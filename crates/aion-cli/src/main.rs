@@ -14,7 +14,10 @@ use aion_cli::web::serve_web;
 use aion_cli::web_build::{build_web_bundle, ProjectMeta, WebBuildOptions};
 use aion_cli::{build_registry, cmd_create, cmd_patch};
 use aion_parser::{parse_file_with_includes, parse_program};
-use aion_runtime_net::{serve, RuntimeConfig};
+use aion_runtime_net::{
+    ext_value_to_json, list_cli_tasks, run_task_by_flag, serve, spawn_job_scheduler, EvalOutcome,
+    RuntimeConfig,
+};
 
 fn find_manifests_dir(args: &[String]) -> PathBuf {
     args.windows(2)
@@ -438,6 +441,63 @@ fn main() {
                 println!("{}", report.to_json_pretty().unwrap());
                 process::exit(1);
             }
+            let reg = Arc::new(reg);
+            let config = RuntimeConfig::new();
+            let cli_tasks = list_cli_tasks(&prog);
+            let matched_flags: Vec<String> = args
+                .iter()
+                .skip(3)
+                .filter(|a| cli_tasks.iter().any(|(_, flag, _)| flag == *a))
+                .cloned()
+                .collect();
+
+            if !matched_flags.is_empty() {
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                for flag in matched_flags {
+                    match run_task_by_flag(&prog, &reg, &config, &flag, Arc::clone(&cancel)) {
+                        Ok(EvalOutcome::Ret(val)) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "ok": true,
+                                    "task": flag,
+                                    "result": ext_value_to_json(&val)
+                                }))
+                                .unwrap()
+                            );
+                        }
+                        Ok(EvalOutcome::Next) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "ok": true,
+                                    "task": flag
+                                }))
+                                .unwrap()
+                            );
+                        }
+                        Ok(EvalOutcome::Err { status, message }) => {
+                            eprintln!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "ok": false,
+                                    "task": flag,
+                                    "status": status,
+                                    "error": message
+                                }))
+                                .unwrap()
+                            );
+                            process::exit(1);
+                        }
+                        Err(e) => {
+                            eprintln!("{{\"ok\":false,\"task\":\"{flag}\",\"error\":\"{e}\"}}");
+                            process::exit(1);
+                        }
+                    }
+                }
+                return;
+            }
+
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
@@ -445,7 +505,17 @@ fn main() {
                     eprintln!("{{\"ok\":false,\"error\":\"tokio runtime error: {e}\"}}");
                     process::exit(1);
                 });
-            if let Err(e) = rt.block_on(serve(prog, Arc::new(reg), RuntimeConfig::new())) {
+            let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let prog_arc = Arc::new(prog.clone());
+            let reg_jobs = Arc::clone(&reg);
+            let cfg_jobs = Arc::new(config.clone());
+            let shut_jobs = Arc::clone(&shutdown);
+            let res = rt.block_on(async move {
+                let _job_handles = spawn_job_scheduler(prog_arc, reg_jobs, cfg_jobs, shut_jobs);
+                serve(prog, reg, config).await
+            });
+            shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Err(e) = res {
                 eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
                 process::exit(1);
             }

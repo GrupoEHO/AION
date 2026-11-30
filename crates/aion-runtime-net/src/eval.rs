@@ -1,19 +1,43 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use aion_ast::{
-    BinaryOp, ErrAction, Expr, ExprKind, ExtNode, FlowControl, NodeId, Program, Stmt,
+    BinaryOp, ErrAction, Expr, ExprKind, ExtNode, FlowControl, FnNode, NodeId, NodeKind,
+    NodePrefix, Program, Stmt,
 };
 use aion_ext::{ExtRegistry, ExtValue};
 
+use crate::proto::{ext_value_to_json, json_to_ext_value};
 use crate::{RuntimeConfig, RuntimeNetError};
 
-/// Per-request execution context passed through `#MW` middlewares and `#API` handlers.
-#[derive(Debug, Clone, Default)]
+static UID_COUNTER: AtomicU64 = AtomicU64::new(1);
+const MAX_CALL_DEPTH: usize = 64;
+const MAX_LOOP_ITERS: usize = 100_000;
+
+/// Per-request execution context passed through `#MW` middlewares, `#API` handlers, `#JOB`, and `#TASK`.
+#[derive(Debug, Clone)]
 pub struct RequestContext {
     pub headers: HashMap<String, String>,
     pub params: HashMap<String, String>,
     pub query: HashMap<String, String>,
+    pub raw_body: Vec<u8>,
     pub vars: BTreeMap<String, ExtValue>,
+    pub cancelled: Arc<AtomicBool>,
+}
+
+impl Default for RequestContext {
+    fn default() -> Self {
+        Self {
+            headers: HashMap::new(),
+            params: HashMap::new(),
+            query: HashMap::new(),
+            raw_body: Vec::new(),
+            vars: BTreeMap::new(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
 }
 
 impl RequestContext {
@@ -32,8 +56,24 @@ impl RequestContext {
             headers: map,
             params,
             query,
+            raw_body: Vec::new(),
             vars: BTreeMap::new(),
+            cancelled: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn with_raw_body(mut self, raw_body: Vec<u8>) -> Self {
+        self.raw_body = raw_body;
+        self
+    }
+
+    pub fn with_cancel_flag(mut self, cancelled: Arc<AtomicBool>) -> Self {
+        self.cancelled = cancelled;
+        self
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
     }
 
     pub fn from_headers(headers: &axum::http::HeaderMap) -> Self {
@@ -54,6 +94,30 @@ pub enum EvalOutcome {
     Err { status: u16, message: String },
 }
 
+enum StmtSignal {
+    Outcome(EvalOutcome),
+    Break,
+    Continue,
+}
+
+struct EvalEnv<'a> {
+    registry: &'a ExtRegistry,
+    config: &'a RuntimeConfig,
+    ext_map: HashMap<&'a str, &'a ExtNode>,
+    fn_map: HashMap<&'a str, &'a FnNode>,
+}
+
+impl<'a> EvalEnv<'a> {
+    fn new(program: &'a Program, registry: &'a ExtRegistry, config: &'a RuntimeConfig) -> Self {
+        Self {
+            registry,
+            config,
+            ext_map: collect_ext_map(program),
+            fn_map: collect_fn_map(program),
+        }
+    }
+}
+
 /// Evaluates a `#MW` middleware body.
 pub fn eval_middleware(
     program: &Program,
@@ -63,24 +127,14 @@ pub fn eval_middleware(
     body: &[Stmt],
     ctx: &mut RequestContext,
 ) -> Result<EvalOutcome, RuntimeNetError> {
-    let ext_map = collect_ext_map(program);
+    let env = EvalEnv::new(program, registry, config);
     let mut locals: HashMap<String, ExtValue> = HashMap::new();
+    let mut last_val = ExtValue::Void;
 
-    for stmt in body {
-        if let Some(outcome) = eval_stmt(
-            registry,
-            config,
-            &ext_map,
-            ctx_param,
-            ctx,
-            None,
-            &mut locals,
-            stmt,
-        )? {
-            return Ok(outcome);
-        }
+    match eval_block(&env, ctx_param, ctx, None, &mut locals, body, &mut last_val, 0)? {
+        Some(StmtSignal::Outcome(outcome)) => Ok(outcome),
+        _ => Ok(EvalOutcome::Next),
     }
-    Ok(EvalOutcome::Next)
 }
 
 /// Evaluates an `#API` handler body with decoded `IN` payload.
@@ -92,181 +146,220 @@ pub fn eval_api(
     ctx: &mut RequestContext,
     input: &BTreeMap<String, ExtValue>,
 ) -> Result<EvalOutcome, RuntimeNetError> {
-    let ext_map = collect_ext_map(program);
+    let env = EvalEnv::new(program, registry, config);
     let mut locals: HashMap<String, ExtValue> = HashMap::new();
     let mut last_val = ExtValue::Void;
 
-    for stmt in body {
-        match stmt {
-            Stmt::Let { .. } => {
-                if let Some(outcome) = eval_stmt(
-                    registry,
-                    config,
-                    &ext_map,
-                    "ctx",
-                    ctx,
-                    Some(input),
-                    &mut locals,
-                    stmt,
-                )? {
-                    return Ok(outcome);
-                }
-            }
-            Stmt::Expr {
-                expr,
-                fallback_err,
-                flow,
-                ..
-            } => {
-                match eval_expr(
-                    registry,
-                    config,
-                    &ext_map,
-                    "ctx",
-                    ctx,
-                    Some(input),
-                    &locals,
-                    expr,
-                ) {
-                    Ok(val) => {
-                        last_val = val.clone();
-                        if let Some(f) = flow {
-                            match f {
-                                FlowControl::Ret => return Ok(EvalOutcome::Ret(val)),
-                                FlowControl::Next => return Ok(EvalOutcome::Next),
-                                FlowControl::Err(err_act) => {
-                                    return Ok(resolve_err_action(
-                                        registry,
-                                        config,
-                                        &ext_map,
-                                        "ctx",
-                                        ctx,
-                                        Some(input),
-                                        &locals,
-                                        err_act,
-                                    )?);
-                                }
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        if let Some(err_act) = fallback_err {
-                            return Ok(resolve_err_action(
-                                registry,
-                                config,
-                                &ext_map,
-                                "ctx",
-                                ctx,
-                                Some(input),
-                                &locals,
-                                err_act,
-                            )?);
-                        }
-                        return Err(err);
-                    }
-                }
-            }
+    match eval_block(&env, "ctx", ctx, Some(input), &mut locals, body, &mut last_val, 0)? {
+        Some(StmtSignal::Outcome(outcome)) => Ok(outcome),
+        _ => Ok(EvalOutcome::Ret(last_val)),
+    }
+}
+
+/// Evaluates a `#JOB` or `#TASK` body with the provided [`RequestContext`].
+pub fn eval_block_entry(
+    program: &Program,
+    registry: &ExtRegistry,
+    config: &RuntimeConfig,
+    body: &[Stmt],
+    ctx: &mut RequestContext,
+) -> Result<EvalOutcome, RuntimeNetError> {
+    let env = EvalEnv::new(program, registry, config);
+    let mut locals: HashMap<String, ExtValue> = HashMap::new();
+    let mut last_val = ExtValue::Void;
+
+    match eval_block(&env, "ctx", ctx, None, &mut locals, body, &mut last_val, 0)? {
+        Some(StmtSignal::Outcome(outcome)) => Ok(outcome),
+        _ => Ok(EvalOutcome::Ret(last_val)),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_block(
+    env: &EvalEnv<'_>,
+    ctx_param: &str,
+    ctx: &mut RequestContext,
+    input: Option<&BTreeMap<String, ExtValue>>,
+    locals: &mut HashMap<String, ExtValue>,
+    stmts: &[Stmt],
+    last_val: &mut ExtValue,
+    depth: usize,
+) -> Result<Option<StmtSignal>, RuntimeNetError> {
+    for stmt in stmts {
+        if let Some(sig) = eval_stmt(env, ctx_param, ctx, input, locals, stmt, last_val, depth)? {
+            return Ok(Some(sig));
         }
     }
-
-    Ok(EvalOutcome::Ret(last_val))
+    Ok(None)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn eval_stmt(
-    registry: &ExtRegistry,
-    config: &RuntimeConfig,
-    ext_map: &HashMap<&str, &ExtNode>,
+    env: &EvalEnv<'_>,
     ctx_param: &str,
     ctx: &mut RequestContext,
     input: Option<&BTreeMap<String, ExtValue>>,
     locals: &mut HashMap<String, ExtValue>,
     stmt: &Stmt,
-) -> Result<Option<EvalOutcome>, RuntimeNetError> {
+    last_val: &mut ExtValue,
+    depth: usize,
+) -> Result<Option<StmtSignal>, RuntimeNetError> {
     match stmt {
         Stmt::Let {
             name,
             value,
             fallback_err,
             ..
-        } => {
-            match eval_expr(
-                registry, config, ext_map, ctx_param, ctx, input, locals, value,
-            ) {
-                Ok(val) => {
-                    locals.insert(name.clone(), val);
-                    Ok(None)
+        } => match eval_expr(env, ctx_param, ctx, input, locals, value, depth) {
+            Ok(val) => {
+                locals.insert(name.clone(), val);
+                Ok(None)
+            }
+            Err(err) => {
+                if let Some(err_act) = fallback_err {
+                    let outcome =
+                        resolve_err_action(env, ctx_param, ctx, input, locals, err_act, depth)?;
+                    Ok(Some(StmtSignal::Outcome(outcome)))
+                } else {
+                    Err(err)
                 }
-                Err(err) => {
-                    if let Some(err_act) = fallback_err {
-                        let outcome = resolve_err_action(
-                            registry, config, ext_map, ctx_param, ctx, input, locals, err_act,
-                        )?;
-                        Ok(Some(outcome))
-                    } else {
-                        Err(err)
+            }
+        },
+        Stmt::Assign { name, value, .. } => {
+            let val = eval_expr(env, ctx_param, ctx, input, locals, value, depth)?;
+            locals.insert(name.clone(), val);
+            Ok(None)
+        }
+        Stmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            let cond_val = eval_expr(env, ctx_param, ctx, input, locals, cond, depth)?;
+            let truthy = match cond_val {
+                ExtValue::Bool(b) => b,
+                other => {
+                    return Err(RuntimeNetError::Eval(format!(
+                        "`if` condition must evaluate to bool, found {other:?}"
+                    )));
+                }
+            };
+            if truthy {
+                eval_block(env, ctx_param, ctx, input, locals, then_body, last_val, depth)
+            } else if let Some(eb) = else_body {
+                eval_block(env, ctx_param, ctx, input, locals, eb, last_val, depth)
+            } else {
+                Ok(None)
+            }
+        }
+        Stmt::For {
+            item,
+            index,
+            iter,
+            body,
+            ..
+        } => {
+            let iter_val = eval_expr(env, ctx_param, ctx, input, locals, iter, depth)?;
+            let items = match iter_val {
+                ExtValue::List(v) => v,
+                other => {
+                    return Err(RuntimeNetError::Eval(format!(
+                        "`for` iterable must evaluate to list, found {other:?}"
+                    )));
+                }
+            };
+            let prev_item = locals.get(item).cloned();
+            let prev_idx = index.as_ref().and_then(|k| locals.get(k).cloned());
+
+            let mut exit_signal = None;
+            for (idx, elem) in items.into_iter().enumerate() {
+                if idx >= MAX_LOOP_ITERS {
+                    return Err(RuntimeNetError::Eval(format!(
+                        "`for` loop exceeded safety limit of {MAX_LOOP_ITERS} iterations"
+                    )));
+                }
+                locals.insert(item.clone(), elem);
+                if let Some(idx_name) = index {
+                    locals.insert(idx_name.clone(), ExtValue::I32(idx as i32));
+                }
+                match eval_block(env, ctx_param, ctx, input, locals, body, last_val, depth)? {
+                    Some(StmtSignal::Break) => break,
+                    Some(StmtSignal::Continue) => continue,
+                    Some(sig @ StmtSignal::Outcome(_)) => {
+                        exit_signal = Some(sig);
+                        break;
+                    }
+                    None => {}
+                }
+            }
+
+            match prev_item {
+                Some(v) => {
+                    locals.insert(item.clone(), v);
+                }
+                None => {
+                    locals.remove(item);
+                }
+            }
+            if let Some(idx_name) = index {
+                match prev_idx {
+                    Some(v) => {
+                        locals.insert(idx_name.clone(), v);
+                    }
+                    None => {
+                        locals.remove(idx_name);
                     }
                 }
             }
+            Ok(exit_signal)
         }
+        Stmt::Break { .. } => Ok(Some(StmtSignal::Break)),
+        Stmt::Continue { .. } => Ok(Some(StmtSignal::Continue)),
         Stmt::Expr {
             expr,
             fallback_err,
             flow,
             ..
-        } => {
-            match eval_expr(
-                registry, config, ext_map, ctx_param, ctx, input, locals, expr,
-            ) {
-                Ok(val) => {
-                    if let Some(f) = flow {
-                        match f {
-                            FlowControl::Next => Ok(Some(EvalOutcome::Next)),
-                            FlowControl::Ret => Ok(Some(EvalOutcome::Ret(val))),
-                            FlowControl::Err(err_act) => Ok(Some(resolve_err_action(
-                                registry, config, ext_map, ctx_param, ctx, input, locals, err_act,
-                            )?)),
-                        }
-                    } else {
-                        Ok(None)
+        } => match eval_expr(env, ctx_param, ctx, input, locals, expr, depth) {
+            Ok(val) => {
+                *last_val = val.clone();
+                if let Some(f) = flow {
+                    match f {
+                        FlowControl::Next => Ok(Some(StmtSignal::Outcome(EvalOutcome::Next))),
+                        FlowControl::Ret => Ok(Some(StmtSignal::Outcome(EvalOutcome::Ret(val)))),
+                        FlowControl::Err(err_act) => Ok(Some(StmtSignal::Outcome(
+                            resolve_err_action(env, ctx_param, ctx, input, locals, err_act, depth)?,
+                        ))),
                     }
-                }
-                Err(err) => {
-                    if let Some(err_act) = fallback_err {
-                        let outcome = resolve_err_action(
-                            registry, config, ext_map, ctx_param, ctx, input, locals, err_act,
-                        )?;
-                        Ok(Some(outcome))
-                    } else {
-                        Err(err)
-                    }
+                } else {
+                    Ok(None)
                 }
             }
-        }
+            Err(err) => {
+                if let Some(err_act) = fallback_err {
+                    let outcome =
+                        resolve_err_action(env, ctx_param, ctx, input, locals, err_act, depth)?;
+                    Ok(Some(StmtSignal::Outcome(outcome)))
+                } else {
+                    Err(err)
+                }
+            }
+        },
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn resolve_err_action(
-    registry: &ExtRegistry,
-    config: &RuntimeConfig,
-    ext_map: &HashMap<&str, &ExtNode>,
+    env: &EvalEnv<'_>,
     ctx_param: &str,
     ctx: &mut RequestContext,
     input: Option<&BTreeMap<String, ExtValue>>,
     locals: &HashMap<String, ExtValue>,
     err_act: &ErrAction,
+    depth: usize,
 ) -> Result<EvalOutcome, RuntimeNetError> {
-    let msg_val = eval_expr(
-        registry,
-        config,
-        ext_map,
-        ctx_param,
-        ctx,
-        input,
-        locals,
-        &err_act.message,
-    )?;
+    let msg_val = eval_expr(env, ctx_param, ctx, input, locals, &err_act.message, depth)?;
     let message = ext_value_to_string(&msg_val);
     let status = u16::try_from(err_act.status).unwrap_or(500);
     Ok(EvalOutcome::Err { status, message })
@@ -274,14 +367,13 @@ fn resolve_err_action(
 
 #[allow(clippy::too_many_arguments)]
 fn eval_expr(
-    registry: &ExtRegistry,
-    config: &RuntimeConfig,
-    ext_map: &HashMap<&str, &ExtNode>,
+    env: &EvalEnv<'_>,
     ctx_param: &str,
     ctx: &mut RequestContext,
     input: Option<&BTreeMap<String, ExtValue>>,
     locals: &HashMap<String, ExtValue>,
     expr: &Expr,
+    depth: usize,
 ) -> Result<ExtValue, RuntimeNetError> {
     match &expr.kind {
         ExprKind::Int(n) => Ok(ExtValue::I32(*n as i32)),
@@ -303,7 +395,8 @@ fn eval_expr(
         ExprKind::Member { object, field } => {
             if let ExprKind::Ident(ns) = &object.kind {
                 if ns == "CFG" {
-                    return config
+                    return env
+                        .config
                         .get_env(field)
                         .map(ExtValue::Str)
                         .ok_or_else(|| {
@@ -320,9 +413,7 @@ fn eval_expr(
                 }
             }
 
-            let obj_val = eval_expr(
-                registry, config, ext_map, ctx_param, ctx, input, locals, object,
-            )?;
+            let obj_val = eval_expr(env, ctx_param, ctx, input, locals, object, depth)?;
             match obj_val {
                 ExtValue::Map(map) => Ok(map.get(field).cloned().unwrap_or(ExtValue::Void)),
                 other => Err(RuntimeNetError::Eval(format!(
@@ -333,21 +424,66 @@ fn eval_expr(
         ExprKind::Call { callee, args } => {
             let mut eval_args = Vec::with_capacity(args.len());
             for arg in args {
-                eval_args.push(eval_expr(
-                    registry, config, ext_map, ctx_param, ctx, input, locals, arg,
-                )?);
+                eval_args.push(eval_expr(env, ctx_param, ctx, input, locals, arg, depth)?);
             }
 
+            // 1. `ctx.<method>(...)` or `<ext_alias>.<fn>(...)`
             if let ExprKind::Member { object, field } = &callee.kind {
                 if let ExprKind::Ident(target) = &object.kind {
                     if target == ctx_param || target == "ctx" {
                         return eval_ctx_method(ctx, field, eval_args);
                     }
-                    if let Some(ext_node) = ext_map.get(target.as_str()) {
-                        return registry
+                    if let Some(ext_node) = env.ext_map.get(target.as_str()) {
+                        return env
+                            .registry
                             .invoke(&ext_node.module_id, &ext_node.version_req, field, eval_args)
                             .map_err(|e| RuntimeNetError::Ext(e.to_string()));
                     }
+                }
+            }
+
+            // 2. `#FN_<name>(args...)`
+            if let ExprKind::NodeRef(fn_id) = &callee.kind {
+                if fn_id.prefix() == Some(NodePrefix::Fn) {
+                    if depth >= MAX_CALL_DEPTH {
+                        return Err(RuntimeNetError::Eval(format!(
+                            "maximum function call depth ({MAX_CALL_DEPTH}) exceeded calling `{fn_id}`"
+                        )));
+                    }
+                    let Some(fn_node) = env.fn_map.get(fn_id.as_str()) else {
+                        return Err(RuntimeNetError::Eval(format!(
+                            "undefined function `{fn_id}`"
+                        )));
+                    };
+                    let mut fn_locals: HashMap<String, ExtValue> = HashMap::new();
+                    for (idx, param) in fn_node.params.iter().enumerate() {
+                        let val = eval_args.get(idx).cloned().unwrap_or(ExtValue::Void);
+                        fn_locals.insert(param.name.clone(), val);
+                    }
+                    let mut fn_last = ExtValue::Void;
+                    return match eval_block(
+                        env,
+                        "ctx",
+                        ctx,
+                        None,
+                        &mut fn_locals,
+                        &fn_node.body,
+                        &mut fn_last,
+                        depth + 1,
+                    )? {
+                        Some(StmtSignal::Outcome(EvalOutcome::Ret(v))) => Ok(v),
+                        Some(StmtSignal::Outcome(EvalOutcome::Err { status, message })) => {
+                            Err(RuntimeNetError::Eval(format!("ERR({status}, {message})")))
+                        }
+                        _ => Ok(fn_last),
+                    };
+                }
+            }
+
+            // 3. Built-in `aion/std` backend functions
+            if let ExprKind::Ident(fname) = &callee.kind {
+                if let Some(res) = eval_std_fn(fname, eval_args)? {
+                    return Ok(res);
                 }
             }
 
@@ -359,9 +495,7 @@ fn eval_expr(
         ExprKind::Object(entries) => {
             let mut map = BTreeMap::new();
             for (k, v) in entries {
-                let val = eval_expr(
-                    registry, config, ext_map, ctx_param, ctx, input, locals, v,
-                )?;
+                let val = eval_expr(env, ctx_param, ctx, input, locals, v, depth)?;
                 map.insert(k.clone(), val);
             }
             Ok(ExtValue::Map(map))
@@ -369,22 +503,141 @@ fn eval_expr(
         ExprKind::List(items) => {
             let mut list = Vec::with_capacity(items.len());
             for item in items {
-                list.push(eval_expr(
-                    registry, config, ext_map, ctx_param, ctx, input, locals, item,
-                )?);
+                list.push(eval_expr(env, ctx_param, ctx, input, locals, item, depth)?);
             }
             Ok(ExtValue::List(list))
         }
         ExprKind::Binary { op, left, right } => {
-            let l = eval_expr(
-                registry, config, ext_map, ctx_param, ctx, input, locals, left,
-            )?;
-            let r = eval_expr(
-                registry, config, ext_map, ctx_param, ctx, input, locals, right,
-            )?;
+            let l = eval_expr(env, ctx_param, ctx, input, locals, left, depth)?;
+            let r = eval_expr(env, ctx_param, ctx, input, locals, right, depth)?;
             eval_binary(*op, l, r)
         }
+        ExprKind::Not(inner) => {
+            let v = eval_expr(env, ctx_param, ctx, input, locals, inner, depth)?;
+            match v {
+                ExtValue::Bool(b) => Ok(ExtValue::Bool(!b)),
+                other => Err(RuntimeNetError::Eval(format!(
+                    "unary `!` expects bool, found {other:?}"
+                ))),
+            }
+        }
     }
+}
+
+fn eval_std_fn(name: &str, args: Vec<ExtValue>) -> Result<Option<ExtValue>, RuntimeNetError> {
+    let res = match name {
+        "TRIM" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            ExtValue::Str(s.trim().to_string())
+        }
+        "LOWER" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            ExtValue::Str(s.to_lowercase())
+        }
+        "UPPER" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            ExtValue::Str(s.to_uppercase())
+        }
+        "REPLACE" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            let from = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            let to = args.get(2).map(ext_value_to_string).unwrap_or_default();
+            ExtValue::Str(s.replace(&from, &to))
+        }
+        "SPLIT" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            let sep = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            let parts = s
+                .split(&sep)
+                .map(|p| ExtValue::Str(p.to_string()))
+                .collect();
+            ExtValue::List(parts)
+        }
+        "JOIN" => {
+            let sep = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            let joined = match args.first() {
+                Some(ExtValue::List(items)) => items
+                    .iter()
+                    .map(ext_value_to_string)
+                    .collect::<Vec<_>>()
+                    .join(&sep),
+                _ => String::new(),
+            };
+            ExtValue::Str(joined)
+        }
+        "CONTAINS" => {
+            let hay = args.first();
+            let needle = args.get(1);
+            let found = match (hay, needle) {
+                (Some(ExtValue::Str(s)), Some(n)) => s.contains(&ext_value_to_string(n)),
+                (Some(ExtValue::List(items)), Some(n)) => items.iter().any(|x| x == n),
+                (Some(ExtValue::Map(map)), Some(n)) => map.contains_key(&ext_value_to_string(n)),
+                _ => false,
+            };
+            ExtValue::Bool(found)
+        }
+        "LEN" | "COUNT" => {
+            let n = match args.first() {
+                Some(ExtValue::List(v)) => v.len() as i32,
+                Some(ExtValue::Str(s)) => s.chars().count() as i32,
+                Some(ExtValue::Map(m)) => m.len() as i32,
+                Some(ExtValue::Bytes(b)) => b.len() as i32,
+                _ => 0,
+            };
+            ExtValue::I32(n)
+        }
+        "LIST_PUSH" => {
+            let mut list = match args.first() {
+                Some(ExtValue::List(v)) => v.clone(),
+                _ => Vec::new(),
+            };
+            if let Some(item) = args.get(1) {
+                list.push(item.clone());
+            }
+            ExtValue::List(list)
+        }
+        "ROUND" => {
+            let n = match args.first() {
+                Some(ExtValue::F64(f)) => *f,
+                Some(ExtValue::I32(i)) => *i as f64,
+                _ => 0.0,
+            };
+            let decimals = match args.get(1) {
+                Some(ExtValue::I32(d)) if *d >= 0 => *d as i32,
+                _ => 0,
+            };
+            let factor = 10f64.powi(decimals);
+            ExtValue::F64((n * factor).round() / factor)
+        }
+        "JSON_PARSE" => {
+            let raw = args.first().map(ext_value_to_string).unwrap_or_default();
+            let val: serde_json::Value = serde_json::from_str(&raw)
+                .map_err(|e| RuntimeNetError::Eval(format!("JSON_PARSE failed: {e}")))?;
+            json_to_ext_value(&val)
+        }
+        "JSON_STRINGIFY" => {
+            let v = args.first().cloned().unwrap_or(ExtValue::Void);
+            let j = ext_value_to_json(&v);
+            ExtValue::Str(serde_json::to_string(&j).unwrap_or_default())
+        }
+        "UID" => {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let seq = UID_COUNTER.fetch_add(1, Ordering::Relaxed);
+            ExtValue::Str(format!("id_{ts}_{seq}"))
+        }
+        "NOW" => {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            ExtValue::F64(ts)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(res))
 }
 
 fn eval_ctx_method(
@@ -436,6 +689,11 @@ fn eval_ctx_method(
                 ctx.query.get(&key).cloned().unwrap_or_default(),
             ))
         }
+        "raw_body" => Ok(ExtValue::Bytes(ctx.raw_body.clone())),
+        "raw_body_str" => Ok(ExtValue::Str(
+            String::from_utf8_lossy(&ctx.raw_body).into_owned(),
+        )),
+        "is_cancelled" => Ok(ExtValue::Bool(ctx.is_cancelled())),
         other => Err(RuntimeNetError::Eval(format!(
             "unknown `ctx.{other}` method"
         ))),
@@ -456,8 +714,23 @@ fn eval_binary(op: BinaryOp, l: ExtValue, r: ExtValue) -> Result<ExtValue, Runti
         (BinaryOp::Div, ExtValue::F64(a), ExtValue::F64(b)) if b != 0.0 => {
             Ok(ExtValue::F64(a / b))
         }
-        (BinaryOp::Add, ExtValue::Str(a), ExtValue::Str(b)) => {
-            Ok(ExtValue::Str(format!("{a}{b}")))
+        (BinaryOp::Add, ExtValue::I32(a), ExtValue::F64(b)) => Ok(ExtValue::F64(a as f64 + b)),
+        (BinaryOp::Add, ExtValue::F64(a), ExtValue::I32(b)) => Ok(ExtValue::F64(a + b as f64)),
+        (BinaryOp::Sub, ExtValue::I32(a), ExtValue::F64(b)) => Ok(ExtValue::F64(a as f64 - b)),
+        (BinaryOp::Sub, ExtValue::F64(a), ExtValue::I32(b)) => Ok(ExtValue::F64(a - b as f64)),
+        (BinaryOp::Mul, ExtValue::I32(a), ExtValue::F64(b)) => Ok(ExtValue::F64(a as f64 * b)),
+        (BinaryOp::Mul, ExtValue::F64(a), ExtValue::I32(b)) => Ok(ExtValue::F64(a * b as f64)),
+        (BinaryOp::Div, ExtValue::I32(a), ExtValue::F64(b)) if b != 0.0 => {
+            Ok(ExtValue::F64(a as f64 / b))
+        }
+        (BinaryOp::Div, ExtValue::F64(a), ExtValue::I32(b)) if b != 0 => {
+            Ok(ExtValue::F64(a / b as f64))
+        }
+        (BinaryOp::Add, ExtValue::Str(a), b) => {
+            Ok(ExtValue::Str(format!("{a}{}", ext_value_to_string(&b))))
+        }
+        (BinaryOp::Add, a, ExtValue::Str(b)) => {
+            Ok(ExtValue::Str(format!("{}{b}", ext_value_to_string(&a))))
         }
         (BinaryOp::Eq, a, b) => Ok(ExtValue::Bool(a == b)),
         (BinaryOp::Ne, a, b) => Ok(ExtValue::Bool(a != b)),
@@ -465,6 +738,14 @@ fn eval_binary(op: BinaryOp, l: ExtValue, r: ExtValue) -> Result<ExtValue, Runti
         (BinaryOp::Le, ExtValue::I32(a), ExtValue::I32(b)) => Ok(ExtValue::Bool(a <= b)),
         (BinaryOp::Gt, ExtValue::I32(a), ExtValue::I32(b)) => Ok(ExtValue::Bool(a > b)),
         (BinaryOp::Ge, ExtValue::I32(a), ExtValue::I32(b)) => Ok(ExtValue::Bool(a >= b)),
+        (BinaryOp::Lt, ExtValue::F64(a), ExtValue::F64(b)) => Ok(ExtValue::Bool(a < b)),
+        (BinaryOp::Le, ExtValue::F64(a), ExtValue::F64(b)) => Ok(ExtValue::Bool(a <= b)),
+        (BinaryOp::Gt, ExtValue::F64(a), ExtValue::F64(b)) => Ok(ExtValue::Bool(a > b)),
+        (BinaryOp::Ge, ExtValue::F64(a), ExtValue::F64(b)) => Ok(ExtValue::Bool(a >= b)),
+        (BinaryOp::Lt, ExtValue::I32(a), ExtValue::F64(b)) => Ok(ExtValue::Bool((a as f64) < b)),
+        (BinaryOp::Gt, ExtValue::I32(a), ExtValue::F64(b)) => Ok(ExtValue::Bool((a as f64) > b)),
+        (BinaryOp::Lt, ExtValue::F64(a), ExtValue::I32(b)) => Ok(ExtValue::Bool(a < (b as f64))),
+        (BinaryOp::Gt, ExtValue::F64(a), ExtValue::I32(b)) => Ok(ExtValue::Bool(a > (b as f64))),
         (BinaryOp::And, ExtValue::Bool(a), ExtValue::Bool(b)) => Ok(ExtValue::Bool(a && b)),
         (BinaryOp::Or, ExtValue::Bool(a), ExtValue::Bool(b)) => Ok(ExtValue::Bool(a || b)),
         _ => Err(RuntimeNetError::Eval(
@@ -488,8 +769,18 @@ fn ext_value_to_string(v: &ExtValue) -> String {
 fn collect_ext_map(program: &Program) -> HashMap<&str, &ExtNode> {
     let mut map = HashMap::new();
     for node in &program.nodes {
-        if let aion_ast::NodeKind::Ext(ext) = &node.kind {
+        if let NodeKind::Ext(ext) = &node.kind {
             map.insert(ext.alias.as_str(), ext);
+        }
+    }
+    map
+}
+
+fn collect_fn_map(program: &Program) -> HashMap<&str, &FnNode> {
+    let mut map = HashMap::new();
+    for node in &program.nodes {
+        if let NodeKind::Fn(f) = &node.kind {
+            map.insert(node.id.as_str(), f);
         }
     }
     map

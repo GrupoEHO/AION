@@ -13,8 +13,12 @@ use std::sync::Arc;
 use aion_ast::{DiagnosticReport, Program};
 use aion_checker::check_program;
 use aion_ext::ExtRegistry;
+use aion_ext_crypto::CryptoPlugin;
 use aion_ext_firebase::FirebaseAuthPlugin;
+use aion_ext_fs::FsPlugin;
+use aion_ext_http::HttpPlugin;
 use aion_ext_mongo::MongoPlugin;
+use aion_ext_sqlite::SqlitePlugin;
 use aion_parser::{parse_program, parse_to_json_report};
 use serde_json::{json, Value};
 
@@ -28,6 +32,14 @@ pub fn build_registry(manifests_dir: Option<&Path>) -> Result<ExtRegistry, Strin
         .map_err(|e| format!("failed to register firebase plugin: {e}"))?;
     reg.register_plugin(Arc::new(MongoPlugin::new()))
         .map_err(|e| format!("failed to register mongo plugin: {e}"))?;
+    reg.register_plugin(Arc::new(CryptoPlugin::new()))
+        .map_err(|e| format!("failed to register crypto plugin: {e}"))?;
+    reg.register_plugin(Arc::new(HttpPlugin::new()))
+        .map_err(|e| format!("failed to register http plugin: {e}"))?;
+    reg.register_plugin(Arc::new(SqlitePlugin::new()))
+        .map_err(|e| format!("failed to register sqlite plugin: {e}"))?;
+    reg.register_plugin(Arc::new(FsPlugin::new()))
+        .map_err(|e| format!("failed to register fs plugin: {e}"))?;
 
     let fallback_local = Path::new("manifests");
     let fallback_sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests");
@@ -749,5 +761,134 @@ entry = "app.aion"
         assert!(disk_src.contains("Temporizador V2"));
 
         let _ = fs::remove_file(&tmp_file);
+    }
+
+    #[test]
+    fn e2e_mini_ehostore_webhook_hmac_sqlite_fs_fn_and_cli_task() {
+        use aion_runtime_net::{
+            build_router, run_task_by_flag, EvalOutcome, RuntimeConfig, JSON_MIME,
+        };
+        use axum::body::Body;
+        use axum::http::{header, Request, StatusCode};
+        use std::sync::atomic::AtomicBool;
+        use tower::ServiceExt;
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("aion_ehostore_e2e_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let log_file = tmp_dir
+            .join("webhook_debug.log")
+            .to_string_lossy()
+            .replace('\\', "/");
+
+        let src = format!(
+            r#"
+#CFG:ENV{{TN_SECRET, DB_PATH}}
+#EXT:crypto = "aion/crypto@1.0"
+#EXT:db = "aion/sqlite@1.0"
+#EXT:fs = "aion/fs@1.0"
+
+#SRV0:HTTP[port:8080, proto:on]
+#M_OrderRes:OrderRes{{ok:bool, saved:i32}}
+
+#MW_hmac:PIPE(ctx) {{
+  let sig = ctx.hdr("x-linkedstore-hmac-sha256")
+  let valid = crypto.verify_hmac_sha256(ctx.raw_body_str(), CFG.TN_SECRET, sig, "hex")
+  if !valid {{
+    -> ERR(401, "invalid_hmac")
+  }}
+  ctx.set("verified", true) -> NEXT
+}}
+
+#FN_normalize_sku(raw:str) -> str {{
+  UPPER(TRIM(raw)) -> RET
+}}
+
+#API_order:#SRV0.POST["/orders/created", #MW_hmac] IN{{order_id:str, sku:str, total:f64}} OUT{{#M_OrderRes}} {{
+  let sku = #FN_normalize_sku(in.sku)
+  db.exec("INSERT INTO orders (id, sku, total) VALUES (?1, ?2, ?3)", [in.order_id, sku, in.total])
+  fs.append_line("{log_file}", "order:" + in.order_id + ":" + sku)
+  let rows = db.query("SELECT id FROM orders", [])
+  {{ok: true, saved: LEN(rows)}} -> RET
+}}
+
+#TASK_migrate:CLI[flag:"--migrate", desc:"Create SQLite tables"] {{
+  db.open(CFG.DB_PATH)
+  db.exec("CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, sku TEXT, total REAL)", [])
+  {{migrated: true}} -> RET
+}}
+"#
+        );
+
+        let reg = Arc::new(build_registry(None).unwrap());
+        let prog = parse_program(&src).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "mini-ehostore check failed: {:?}", rep.diagnostics);
+
+        let cfg = RuntimeConfig::new()
+            .with_env("TN_SECRET", "super-secret-key")
+            .with_env("DB_PATH", ":memory:");
+
+        // 1. Run `--migrate` CLI task to open SQLite and create table
+        let mig = run_task_by_flag(
+            &prog,
+            &reg,
+            &cfg,
+            "--migrate",
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        assert!(matches!(mig, EvalOutcome::Ret(_)));
+
+        // 2. Compute real HMAC-SHA256 over raw JSON payload
+        let raw_payload = r#"{"order_id":"ORD-900","sku":"  ds-2cd  ","total":1599.9}"#;
+        let sig_val = reg
+            .invoke(
+                "aion/crypto",
+                "1.0",
+                "hmac_sha256_hex",
+                vec![
+                    aion_ext::ExtValue::Str(raw_payload.into()),
+                    aion_ext::ExtValue::Str("super-secret-key".into()),
+                ],
+            )
+            .unwrap();
+        let aion_ext::ExtValue::Str(valid_sig) = sig_val else {
+            panic!("expected hex signature");
+        };
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let router = build_router(prog, Arc::clone(&reg), cfg).unwrap();
+
+            // 3. Invalid HMAC -> 401
+            let bad_req = Request::builder()
+                .method("POST")
+                .uri("/orders/created")
+                .header(header::CONTENT_TYPE, JSON_MIME)
+                .header(header::ACCEPT, JSON_MIME)
+                .header("x-linkedstore-hmac-sha256", "deadbeef")
+                .body(Body::from(raw_payload))
+                .unwrap();
+            let bad_resp = router.clone().oneshot(bad_req).await.unwrap();
+            assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
+
+            // 4. Valid HMAC -> 200, stored in SQLite, appended to log file
+            let ok_req = Request::builder()
+                .method("POST")
+                .uri("/orders/created")
+                .header(header::CONTENT_TYPE, JSON_MIME)
+                .header(header::ACCEPT, JSON_MIME)
+                .header("x-linkedstore-hmac-sha256", valid_sig)
+                .body(Body::from(raw_payload))
+                .unwrap();
+            let ok_resp = router.oneshot(ok_req).await.unwrap();
+            assert_eq!(ok_resp.status(), StatusCode::OK);
+        });
+
+        let log_contents = fs::read_to_string(&log_file).unwrap();
+        assert!(log_contents.contains("order:ORD-900:DS-2CD"));
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

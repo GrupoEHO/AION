@@ -14,6 +14,9 @@ pub enum NodePrefix {
     Srv,
     Mw,
     Api,
+    Fn,
+    Job,
+    Task,
     Model,
     Signal,
     Computed,
@@ -31,6 +34,9 @@ impl fmt::Display for NodePrefix {
             NodePrefix::Srv => write!(f, "SRV"),
             NodePrefix::Mw => write!(f, "MW"),
             NodePrefix::Api => write!(f, "API"),
+            NodePrefix::Fn => write!(f, "FN"),
+            NodePrefix::Job => write!(f, "JOB"),
+            NodePrefix::Task => write!(f, "TASK"),
             NodePrefix::Model => write!(f, "M"),
             NodePrefix::Signal => write!(f, "S"),
             NodePrefix::Computed => write!(f, "C"),
@@ -77,6 +83,12 @@ impl NodeId {
             Some(NodePrefix::Mw)
         } else if body.starts_with("API") {
             Some(NodePrefix::Api)
+        } else if body.starts_with("FN") {
+            Some(NodePrefix::Fn)
+        } else if body.starts_with("JOB") {
+            Some(NodePrefix::Job)
+        } else if body.starts_with("TASK") {
+            Some(NodePrefix::Task)
         } else if body.starts_with("ACT") {
             Some(NodePrefix::Action)
         } else if body.starts_with("CMP") {
@@ -151,6 +163,9 @@ pub enum NodeKind {
     Mw(MwNode),
     Model(ModelNode),
     Api(ApiNode),
+    Fn(FnNode),
+    Job(JobNode),
+    Task(TaskNode),
     Signal(SignalNode),
     Computed(ComputedNode),
     Action(ActionNode),
@@ -283,6 +298,30 @@ pub struct ApiNode {
     pub middlewares: Vec<NodeId>,
     pub input_fields: Vec<FieldDef>,
     pub output: Option<ApiOutput>,
+    pub body: Vec<Stmt>,
+}
+
+/// Flat reusable typed backend function: `#FN_name(p:T, ...) -> RetT { ... }`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FnNode {
+    pub params: Vec<FieldDef>,
+    pub ret_ty: AionType,
+    pub body: Vec<Stmt>,
+}
+
+/// Scheduled backend job: `#JOB_name:CRON[schedule:"...", overlap:skip] { ... }` or `EVERY[interval:"12h"]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobNode {
+    pub kind: String,
+    pub props: Vec<SrvProp>,
+    pub body: Vec<Stmt>,
+}
+
+/// CLI-invocable backend task: `#TASK_name:CLI[flag:"--manual-sync", desc:"..."] { ... }`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskNode {
+    pub kind: String,
+    pub props: Vec<SrvProp>,
     pub body: Vec<Stmt>,
 }
 
@@ -465,9 +504,36 @@ pub struct SignalAssign {
 pub enum Stmt {
     Let {
         name: String,
+        #[serde(default)]
+        mutable: bool,
         ty: Option<AionType>,
         value: Expr,
         fallback_err: Option<ErrAction>,
+        span: Span,
+    },
+    Assign {
+        name: String,
+        value: Expr,
+        span: Span,
+    },
+    If {
+        cond: Expr,
+        then_body: Vec<Stmt>,
+        else_body: Option<Vec<Stmt>>,
+        span: Span,
+    },
+    For {
+        item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<String>,
+        iter: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    Break {
+        span: Span,
+    },
+    Continue {
         span: Span,
     },
     Expr {
@@ -540,4 +606,5 @@ pub enum ExprKind {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    Not(Box<Expr>),
 }

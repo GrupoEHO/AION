@@ -1,0 +1,67 @@
+{
+  "abi": 1,
+  "id": "aion/fs",
+  "ver": "1.0.0",
+  "caps": ["fs_read", "fs_write"],
+  "types": {},
+  "errs": [
+    "not_found",
+    "path_traversal",
+    "io_error",
+    "invalid_csv"
+  ],
+  "fns": {
+    "read_text": {
+      "args": [
+        { "n": "path", "t": "str" }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["not_found", "path_traversal", "io_error"]
+    },
+    "write_text": {
+      "args": [
+        { "n": "path", "t": "str" },
+        { "n": "content", "t": "str" }
+      ],
+      "ret": "void",
+      "async": false,
+      "errs": ["path_traversal", "io_error"]
+    },
+    "append_line": {
+      "args": [
+        { "n": "path", "t": "str" },
+        { "n": "line", "t": "str" }
+      ],
+      "ret": "void",
+      "async": false,
+      "errs": ["path_traversal", "io_error"]
+    },
+    "read_csv": {
+      "args": [
+        { "n": "path", "t": "str" }
+      ],
+      "ret": "list<any>",
+      "async": false,
+      "errs": ["not_found", "path_traversal", "io_error", "invalid_csv"]
+    },
+    "write_csv": {
+      "args": [
+        { "n": "path", "t": "str" },
+        { "n": "headers", "t": "list<str>" },
+        { "n": "rows", "t": "list<any>" }
+      ],
+      "ret": "i32",
+      "async": false,
+      "errs": ["path_traversal", "io_error", "invalid_csv"]
+    },
+    "exists": {
+      "args": [
+        { "n": "path", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "errs": ["path_traversal"]
+    }
+  }
+}

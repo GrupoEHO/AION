@@ -1,0 +1,89 @@
+{
+  "abi": 1,
+  "id": "aion/http",
+  "ver": "1.0.0",
+  "caps": ["net"],
+  "types": {
+    "HttpResponse": {
+      "status": "i32",
+      "ok": "bool",
+      "body": "str",
+      "json": "any",
+      "headers": "map<str, str>"
+    }
+  },
+  "errs": [
+    "invalid_url",
+    "invalid_method",
+    "timeout",
+    "network_error"
+  ],
+  "fns": {
+    "get": {
+      "args": [
+        { "n": "url", "t": "str" },
+        { "n": "headers", "t": "map<str, any>" },
+        { "n": "timeout_ms", "t": "i32" }
+      ],
+      "ret": "@HttpResponse",
+      "async": true,
+      "errs": ["invalid_url", "timeout", "network_error"]
+    },
+    "post": {
+      "args": [
+        { "n": "url", "t": "str" },
+        { "n": "headers", "t": "map<str, any>" },
+        { "n": "body", "t": "any" },
+        { "n": "timeout_ms", "t": "i32" }
+      ],
+      "ret": "@HttpResponse",
+      "async": true,
+      "errs": ["invalid_url", "timeout", "network_error"]
+    },
+    "put": {
+      "args": [
+        { "n": "url", "t": "str" },
+        { "n": "headers", "t": "map<str, any>" },
+        { "n": "body", "t": "any" },
+        { "n": "timeout_ms", "t": "i32" }
+      ],
+      "ret": "@HttpResponse",
+      "async": true,
+      "errs": ["invalid_url", "timeout", "network_error"]
+    },
+    "patch": {
+      "args": [
+        { "n": "url", "t": "str" },
+        { "n": "headers", "t": "map<str, any>" },
+        { "n": "body", "t": "any" },
+        { "n": "timeout_ms", "t": "i32" }
+      ],
+      "ret": "@HttpResponse",
+      "async": true,
+      "errs": ["invalid_url", "timeout", "network_error"]
+    },
+    "delete": {
+      "args": [
+        { "n": "url", "t": "str" },
+        { "n": "headers", "t": "map<str, any>" },
+        { "n": "timeout_ms", "t": "i32" }
+      ],
+      "ret": "@HttpResponse",
+      "async": true,
+      "errs": ["invalid_url", "timeout", "network_error"]
+    },
+    "request": {
+      "args": [
+        { "n": "method", "t": "str" },
+        { "n": "url", "t": "str" },
+        { "n": "headers", "t": "map<str, any>" },
+        { "n": "query", "t": "map<str, any>" },
+        { "n": "body", "t": "any" },
+        { "n": "timeout_ms", "t": "i32" }
+      ],
+      "ret": "@HttpResponse",
+      "async": true,
+      "errs": ["invalid_url", "invalid_method", "timeout", "network_error"]
+    }
+  }
+}

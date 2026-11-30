@@ -293,3 +293,112 @@ async fn supports_route_params_and_query_strings() {
     assert_eq!(json["id"], "fb-42");
     assert_eq!(json["status"], "open");
 }
+
+#[tokio::test]
+async fn executes_fn_loops_if_mut_std_jobs_cancellation_and_cli_tasks() {
+    use aion_runtime_net::{list_cli_tasks, run_job_once, run_task_by_flag, EvalOutcome};
+    use std::sync::atomic::AtomicBool;
+
+    let src = r#"
+#SRV0:HTTP[port:8080, proto:on]
+#M_Summary:Summary{processed:i32, skipped:i32, raw_len:i32}
+
+#FN_clean_name(s:str) -> str {
+  UPPER(TRIM(s)) -> RET
+}
+
+#API_batch:#SRV0.POST["/v1/batch"] IN{items:list<any>} OUT{#M_Summary} {
+  let mut processed = 0
+  let mut skipped = 0
+  for item in in.items {
+    if item.price <= 0 {
+      skipped = skipped + 1
+      continue
+    }
+    let clean = #FN_clean_name(item.name)
+    if LEN(clean) > 0 {
+      processed = processed + 1
+    }
+  }
+  {processed: processed, skipped: skipped, raw_len: LEN(ctx.raw_body_str())} -> RET
+}
+
+#JOB_cancellable:EVERY[interval:"10s", overlap:cancel_prev] {
+  let mut count = 0
+  for x in [1, 2, 3, 4, 5] {
+    if ctx.is_cancelled() {
+      break
+    }
+    count = count + x
+  }
+  count -> RET
+}
+
+#TASK_sync:CLI[flag:"--manual-sync", desc:"Sync catalog"] {
+  let name = #FN_clean_name("  camara ip  ")
+  {synced: name, total: ROUND(12.345, 2)} -> RET
+}
+"#;
+
+    let prog = parse_program(src).unwrap();
+    let reg = Arc::new(ExtRegistry::new());
+    let cfg = RuntimeConfig::new();
+
+    // 1. Test #API with #FN, for, if, let mut, continue, ctx.raw_body_str()
+    let router = build_router(prog.clone(), Arc::clone(&reg), cfg.clone()).unwrap();
+    let payload = r#"{"items":[{"name":"  cam  ","price":100},{"name":"free","price":0},{"name":"dvr","price":250}]}"#;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/batch")
+        .header(header::CONTENT_TYPE, JSON_MIME)
+        .header(header::ACCEPT, JSON_MIME)
+        .body(Body::from(payload))
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["processed"], 2);
+    assert_eq!(json["skipped"], 1);
+    assert_eq!(json["raw_len"], payload.len());
+
+    // 2. Test #JOB cooperative cancellation (not cancelled -> 15, pre-cancelled -> 0)
+    let res_ok = run_job_once(
+        &prog,
+        &reg,
+        &cfg,
+        "#JOB_cancellable",
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    assert_eq!(res_ok, EvalOutcome::Ret(ExtValue::I32(15)));
+
+    let res_cancelled = run_job_once(
+        &prog,
+        &reg,
+        &cfg,
+        "#JOB_cancellable",
+        Arc::new(AtomicBool::new(true)),
+    )
+    .unwrap();
+    assert_eq!(res_cancelled, EvalOutcome::Ret(ExtValue::I32(0)));
+
+    // 3. Test #TASK:CLI listing & execution
+    let tasks = list_cli_tasks(&prog);
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].1, "--manual-sync");
+
+    let task_out = run_task_by_flag(
+        &prog,
+        &reg,
+        &cfg,
+        "--manual-sync",
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let EvalOutcome::Ret(ExtValue::Map(tmap)) = task_out else {
+        panic!("expected map return from #TASK_sync");
+    };
+    assert_eq!(tmap.get("synced"), Some(&ExtValue::Str("CAMARA IP".into())));
+    assert_eq!(tmap.get("total"), Some(&ExtValue::F64(12.35)));
+}

@@ -421,6 +421,7 @@ pub fn eval_signal_expr(
                 BinaryOp::Or => SignalValue::Bool(lv.is_truthy() || rv.is_truthy()),
             }
         }
+        ExprKind::Not(inner) => SignalValue::Bool(!eval_signal_expr(inner, values, locals).is_truthy()),
     }
 }
 

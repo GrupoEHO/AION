@@ -3,8 +3,9 @@ use std::ops::Range;
 use aion_ast::{
     ActionNode, AionType, ApiNode, ApiOutput, BinaryOp, CfgNode, CfgVar, ComponentNode,
     ComputedNode, ErrAction, EventAction, EventHandler, Expr, ExprKind, ExtNode, FieldDef,
-    FlatNode, FlowControl, HttpMethod, ModelNode, MwNode, NodeId, NodeKind, Program, PropValue,
-    SignalAssign, SignalNode, Span, SrvNode, SrvProp, Stmt, UiArg, UiBody, UiNode, UseNode,
+    FlatNode, FlowControl, FnNode, HttpMethod, JobNode, ModelNode, MwNode, NodeId, NodeKind,
+    Program, PropValue, SignalAssign, SignalNode, Span, SrvNode, SrvProp, Stmt, TaskNode, UiArg,
+    UiBody, UiNode, UseNode,
 };
 use chumsky::prelude::*;
 
@@ -192,14 +193,27 @@ fn expr_parser<'a>(src: &'a str) -> impl Parser<Token, Expr, Error = Simple<Toke
                 Expr { kind, span }
             });
 
-        let product = postfix
+        let unary = just(Token::Bang)
+            .repeated()
+            .then(postfix)
+            .map_with_span(move |(bangs, mut inner), range| {
+                for _ in bangs {
+                    inner = Expr {
+                        kind: ExprKind::Not(Box::new(inner)),
+                        span: to_span(src, range.clone()),
+                    };
+                }
+                inner
+            });
+
+        let product = unary
             .clone()
             .then(
                 choice((
                     just(Token::Star).to(BinaryOp::Mul),
                     just(Token::Slash).to(BinaryOp::Div),
                 ))
-                .then(postfix)
+                .then(unary)
                 .repeated(),
             )
             .foldl(move |left, (op, right)| {
@@ -304,45 +318,137 @@ fn err_action_parser<'a>(
 }
 
 fn stmt_parser<'a>(src: &'a str) -> impl Parser<Token, Stmt, Error = Simple<Token>> + Clone + 'a {
-    let fallback = just(Token::Question)
-        .ignore_then(err_action_parser(src))
-        .or_not();
+    recursive(move |stmt| {
+        let fallback = just(Token::Question)
+            .ignore_then(err_action_parser(src))
+            .or_not();
 
-    let flow = just(Token::Arrow)
-        .ignore_then(choice((
-            select! { Token::Ident(s) if s == "NEXT" => FlowControl::Next },
-            select! { Token::Ident(s) if s == "RET" => FlowControl::Ret },
-            err_action_parser(src).map(FlowControl::Err),
-        )))
-        .or_not();
+        let flow = just(Token::Arrow)
+            .ignore_then(choice((
+                select! { Token::Ident(s) if s == "NEXT" => FlowControl::Next },
+                select! { Token::Ident(s) if s == "RET" => FlowControl::Ret },
+                err_action_parser(src).map(FlowControl::Err),
+            )))
+            .or_not();
 
-    let let_stmt = just(Token::Let)
-        .ignore_then(ident_parser())
-        .then(just(Token::Colon).ignore_then(type_parser()).or_not())
-        .then_ignore(just(Token::Eq))
-        .then(expr_parser(src))
-        .then(fallback.clone())
-        .then_ignore(just(Token::Semi).or_not())
-        .map_with_span(move |(((name, ty), value), fallback_err), range| Stmt::Let {
-            name,
-            ty,
-            value,
-            fallback_err,
-            span: to_span(src, range),
-        });
+        let let_stmt = just(Token::Let)
+            .ignore_then(select! { Token::Ident(s) if s == "mut" => true }.or_not())
+            .then(ident_parser())
+            .then(just(Token::Colon).ignore_then(type_parser()).or_not())
+            .then_ignore(just(Token::Eq))
+            .then(expr_parser(src))
+            .then(fallback.clone())
+            .then_ignore(just(Token::Semi).or_not())
+            .map_with_span(
+                move |((((mutable, name), ty), value), fallback_err), range| Stmt::Let {
+                    name,
+                    mutable: mutable.unwrap_or(false),
+                    ty,
+                    value,
+                    fallback_err,
+                    span: to_span(src, range),
+                },
+            );
 
-    let expr_stmt = expr_parser(src)
-        .then(fallback)
-        .then(flow)
-        .then_ignore(just(Token::Semi).or_not())
-        .map_with_span(move |((expr, fallback_err), flow), range| Stmt::Expr {
-            expr,
-            fallback_err,
-            flow,
-            span: to_span(src, range),
-        });
+        let block = stmt
+            .clone()
+            .repeated()
+            .delimited_by(just(Token::LBrace), just(Token::RBrace));
 
-    let_stmt.or(expr_stmt).labelled("statement")
+        let if_stmt = select! { Token::Ident(s) if s == "if" => () }
+            .ignore_then(expr_parser(src))
+            .then(block.clone())
+            .then(
+                select! { Token::Ident(s) if s == "else" => () }
+                    .ignore_then(block.clone())
+                    .or_not(),
+            )
+            .then_ignore(just(Token::Semi).or_not())
+            .map_with_span(move |((cond, then_body), else_body), range| Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                span: to_span(src, range),
+            });
+
+        let for_stmt = select! { Token::Ident(s) if s == "for" => () }
+            .ignore_then(ident_parser())
+            .then(just(Token::Comma).ignore_then(ident_parser()).or_not())
+            .then_ignore(select! { Token::Ident(s) if s == "in" => () })
+            .then(expr_parser(src))
+            .then(block)
+            .then_ignore(just(Token::Semi).or_not())
+            .map_with_span(move |(((item, index), iter), body), range| Stmt::For {
+                item,
+                index,
+                iter,
+                body,
+                span: to_span(src, range),
+            });
+
+        let break_stmt = select! { Token::Ident(s) if s == "break" => () }
+            .then_ignore(just(Token::Semi).or_not())
+            .map_with_span(move |(), range| Stmt::Break {
+                span: to_span(src, range),
+            });
+
+        let continue_stmt = select! { Token::Ident(s) if s == "continue" => () }
+            .then_ignore(just(Token::Semi).or_not())
+            .map_with_span(move |(), range| Stmt::Continue {
+                span: to_span(src, range),
+            });
+
+        let assign_stmt = ident_parser()
+            .then_ignore(just(Token::Eq))
+            .then(expr_parser(src))
+            .then_ignore(just(Token::Semi).or_not())
+            .map_with_span(move |(name, value), range| Stmt::Assign {
+                name,
+                value,
+                span: to_span(src, range),
+            });
+
+        // Standalone flow control (`-> NEXT`, `-> RET`, `-> ERR(401, "...")`) inside `if` / `for` blocks
+        let bare_flow_stmt = just(Token::Arrow)
+            .ignore_then(choice((
+                select! { Token::Ident(s) if s == "NEXT" => FlowControl::Next },
+                select! { Token::Ident(s) if s == "RET" => FlowControl::Ret },
+                err_action_parser(src).map(FlowControl::Err),
+            )))
+            .then_ignore(just(Token::Semi).or_not())
+            .map_with_span(move |fl, range| Stmt::Expr {
+                expr: Expr {
+                    kind: ExprKind::Null,
+                    span: to_span(src, range.clone()),
+                },
+                fallback_err: None,
+                flow: Some(fl),
+                span: to_span(src, range),
+            });
+
+        let expr_stmt = expr_parser(src)
+            .then(fallback)
+            .then(flow)
+            .then_ignore(just(Token::Semi).or_not())
+            .map_with_span(move |((expr, fallback_err), flow), range| Stmt::Expr {
+                expr,
+                fallback_err,
+                flow,
+                span: to_span(src, range),
+            });
+
+        choice((
+            let_stmt,
+            if_stmt,
+            for_stmt,
+            break_stmt,
+            continue_stmt,
+            bare_flow_stmt,
+            assign_stmt,
+            expr_stmt,
+        ))
+        .labelled("statement")
+    })
 }
 
 fn extract_interpolations(template: &str) -> Vec<NodeId> {
@@ -441,6 +547,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         .then(ident_parser())
         .then(
             srv_prop
+                .clone()
                 .separated_by(just(Token::Comma))
                 .allow_trailing()
                 .delimited_by(just(Token::LBracket), just(Token::RBracket)),
@@ -808,6 +915,71 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             }
         });
 
+    let fn_node = select! { Token::NodeTag(t) if t.starts_with("#FN") => t }
+        .then(
+            field_def_parser(src)
+                .separated_by(just(Token::Comma))
+                .allow_trailing()
+                .delimited_by(just(Token::LParen), just(Token::RParen)),
+        )
+        .then(just(Token::Arrow).ignore_then(type_parser()).or_not())
+        .then(
+            stmt_parser(src)
+                .repeated()
+                .delimited_by(just(Token::LBrace), just(Token::RBrace)),
+        )
+        .map_with_span(move |(((id, params), ret_ty), body), range| FlatNode {
+            id: NodeId::new(id),
+            span: to_span(src, range),
+            kind: NodeKind::Fn(FnNode {
+                params,
+                ret_ty: ret_ty.unwrap_or(AionType::Any),
+                body,
+            }),
+        });
+
+    let job_node = select! { Token::NodeTag(t) if t.starts_with("#JOB") => t }
+        .then_ignore(just(Token::Colon))
+        .then(ident_parser())
+        .then(
+            srv_prop
+                .clone()
+                .separated_by(just(Token::Comma))
+                .allow_trailing()
+                .delimited_by(just(Token::LBracket), just(Token::RBracket)),
+        )
+        .then(
+            stmt_parser(src)
+                .repeated()
+                .delimited_by(just(Token::LBrace), just(Token::RBrace)),
+        )
+        .map_with_span(move |(((id, kind), props), body), range| FlatNode {
+            id: NodeId::new(id),
+            span: to_span(src, range),
+            kind: NodeKind::Job(JobNode { kind, props, body }),
+        });
+
+    let task_node = select! { Token::NodeTag(t) if t.starts_with("#TASK") => t }
+        .then_ignore(just(Token::Colon))
+        .then(ident_parser())
+        .then(
+            srv_prop
+                .clone()
+                .separated_by(just(Token::Comma))
+                .allow_trailing()
+                .delimited_by(just(Token::LBracket), just(Token::RBracket)),
+        )
+        .then(
+            stmt_parser(src)
+                .repeated()
+                .delimited_by(just(Token::LBrace), just(Token::RBrace)),
+        )
+        .map_with_span(move |(((id, kind), props), body), range| FlatNode {
+            id: NodeId::new(id),
+            span: to_span(src, range),
+            kind: NodeKind::Task(TaskNode { kind, props, body }),
+        });
+
     let top_node = choice((
         cfg_node,
         ext_node,
@@ -815,9 +987,12 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         srv_node,
         mw_node,
         api_node,
-        model_node,
+        fn_node,
     ))
     .or(choice((
+        job_node,
+        task_node,
+        model_node,
         signal_node,
         computed_node,
         action_node,

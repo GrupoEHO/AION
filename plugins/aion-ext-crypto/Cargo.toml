@@ -1,0 +1,12 @@
+[package]
+name = "aion-ext-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aion-ext.workspace = true
+base64 = "0.22"
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"

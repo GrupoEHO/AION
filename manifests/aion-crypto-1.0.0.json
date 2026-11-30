@@ -1,0 +1,62 @@
+{
+  "abi": 1,
+  "id": "aion/crypto",
+  "ver": "1.0.0",
+  "caps": ["crypto"],
+  "types": {},
+  "errs": [
+    "invalid_key",
+    "invalid_encoding",
+    "invalid_signature"
+  ],
+  "fns": {
+    "hmac_sha256_hex": {
+      "args": [
+        { "n": "data", "t": "str" },
+        { "n": "secret", "t": "str" }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["invalid_key"]
+    },
+    "hmac_sha256_b64": {
+      "args": [
+        { "n": "data", "t": "str" },
+        { "n": "secret", "t": "str" }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["invalid_key"]
+    },
+    "verify_hmac_sha256": {
+      "args": [
+        { "n": "data", "t": "str" },
+        { "n": "secret", "t": "str" },
+        { "n": "signature", "t": "str" },
+        { "n": "encoding", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "errs": ["invalid_key", "invalid_encoding"]
+    },
+    "assert_hmac_sha256": {
+      "args": [
+        { "n": "data", "t": "str" },
+        { "n": "secret", "t": "str" },
+        { "n": "signature", "t": "str" },
+        { "n": "encoding", "t": "str" }
+      ],
+      "ret": "void",
+      "async": false,
+      "errs": ["invalid_key", "invalid_encoding", "invalid_signature"]
+    },
+    "sha256_hex": {
+      "args": [
+        { "n": "data", "t": "str" }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": []
+    }
+  }
+}

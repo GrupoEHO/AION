@@ -8,9 +8,9 @@ AION está diseñado para mantenerse **pequeño, determinista y verificable est�
 
 Contiene únicamente la gramática plana, el sistema de tipos y las garantías estáticas del compilador (`aion-ast`, `aion-parser`, `aion-checker`):
 
-- **Grafo plano sin anidación:** `#CFG`, `#EXT`, `#SRV`, `#MW`, `#M`, `#API`, `#S`, `#N` (con IDs semánticos como `#N_inicio`, `#S_total`, `#M_Gasto`, `#API_listar`).
+- **Grafo plano sin anidación:** `#CFG`, `#EXT`, `#USE`, `#SRV`, `#MW`, `#M`, `#API`, `#FN`, `#JOB`, `#TASK`, `#S`, `#C`, `#ACT`, `#CMP`, `#N` (con IDs semánticos como `#N_inicio`, `#S_total`, `#M_Gasto`, `#API_listar`, `#FN_transformar`, `#JOB_sync`, `#TASK_migrar`).
 - **Tipos:** `i32`, `f64`, `str`, `bool`, `bytes`, `ts`, `list<T>`, `map<K,V>`, `#M<id>`, `@ExtType`.
-- **Expresiones y control de flujo:** operadores aritméticos, lógicos y de comparación, concatenación de texto, guardas condicionales `@evento if <expr> -> <acción>`, `? ERR(...)`, `-> RET / NEXT`.
+- **Expresiones y control de flujo:** operadores aritméticos, lógicos (`!`, `&&`, `||`) y de comparación, concatenación de texto, `let`/`let mut`, ramas `if`/`else` con `bool` estricto, bucles `for item in list` (`break`/`continue`), guardas condicionales `@evento if <expr> -> <acción>`, `? ERR(...)`, `-> RET / NEXT`.
 - **Verificación estática:** tipos estrictos, detección de ciclos (`E_CIRCULAR_REF`), `@err` obligatorio en `CALL`, prevención de desbordamientos con Taffy (`E_UI_OVERFLOW`), formateador canónico (`aion fmt`) y parcheo transaccional (`aion patch --write`).
 
 **Regla:** Ninguna dependencia de proveedor, moda visual ni hardware específico entra en `aion-core`.
@@ -54,6 +54,6 @@ Utilidades transversales incluidas en el binario `aion` con comportamiento unifo
 
 Todo lo que depende de SDKs externos, credenciales, infraestructura o permisos sensibles del sistema operativo se integra mediante `#EXT:alias = "org/pkg@ver"` validado contra un manifiesto ABI:
 
-- **Datos y nube:** `aion/mongo`, `aion/firebase-auth` (incluidos como referencia), `aion/postgres`, `aion/sqlite`, `aion/http`, `aion/storage` (S3/GCS), `aion/pdf`, `aion/stripe`.
+- **Datos y nube:** `aion/mongo`, `aion/firebase-auth`, `aion/http`, `aion/sqlite`, `aion/crypto`, `aion/fs` (incluidos en el SDK), `aion/postgres`, `aion/storage` (S3/GCS), `aion/pdf`, `aion/stripe`.
 - **Dispositivo / Hardware:** `aion/device` (notificaciones programadas en background, audio avanzado, cámara, GPS, biometría, archivos). *(Nota: `BEEP()` y `NOTIFY()` están disponibles hoy en el runtime para prototipado rápido y migrarán progresivamente a `aion/device` con permisos declarativos).*
 - **Paquetes visuales de comunidad:** librerías de componentes compuestos (gráficas, mapas, tablas) encima de las 16 primitivas de `aion-ui`.

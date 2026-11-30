@@ -551,4 +551,94 @@ mod tests {
             .expect("overflow diag");
         assert!(ovf_diag.suggested_patch.is_some());
     }
+
+    #[test]
+    fn validates_backend_fn_control_flow_jobs_tasks_and_rejects_errors() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests");
+        let mut reg = ExtRegistry::new();
+        reg.register_manifest_file(&base.join("aion-crypto-1.0.0.json")).unwrap();
+        reg.register_manifest_file(&base.join("aion-http-1.0.0.json")).unwrap();
+        reg.register_manifest_file(&base.join("aion-sqlite-1.0.0.json")).unwrap();
+        reg.register_manifest_file(&base.join("aion-fs-1.0.0.json")).unwrap();
+
+        let valid_src = r#"
+#CFG:ENV{TN_SECRET, DB_PATH}
+#EXT:crypto = "aion/crypto@1.0"
+#EXT:http = "aion/http@1.0"
+#EXT:db = "aion/sqlite@1.0"
+#EXT:fs = "aion/fs@1.0"
+
+#SRV0:HTTP[port:8080, proto:on]
+#M_Prod:Product{sku:str, name:str, price:f64}
+
+#MW_hmac:PIPE(ctx) {
+  let sig = ctx.hdr("x-linkedstore-hmac-sha256")
+  let ok = crypto.verify_hmac_sha256(ctx.raw_body_str(), CFG.TN_SECRET, sig, "hex")
+  if !ok {
+    -> ERR(401, "invalid_hmac")
+  }
+  ctx.set("verified", true) -> NEXT
+}
+
+#FN_transform(raw:map<str,any>, rate:f64) -> #M_Prod {
+  let price = ROUND(raw.precio * rate, 2)
+  {sku: TRIM(raw.sku), name: UPPER(raw.name), price: price} -> RET
+}
+
+#API_order:#SRV0.POST["/orders/created", #MW_hmac] IN{items:list<any>} OUT{count:i32} {
+  let mut total = 0
+  for it, idx in in.items {
+    if ctx.is_cancelled() {
+      break
+    }
+    let p = #FN_transform(it, 1.16)
+    total = total + 1
+  }
+  {count: total} -> RET
+}
+
+#JOB_sync:CRON[schedule:"30 12 */2 * *", overlap:skip] {
+  db.open(CFG.DB_PATH)
+  fs.append_line("cron_last_run.log", "ok") -> RET
+}
+
+#JOB_inv:EVERY[interval:"12h", overlap:cancel_prev] {
+  let resp = http.get("https://api.example.com/inv", {}, 5000)
+  resp.status -> RET
+}
+
+#TASK_manual:CLI[flag:"--manual-sync", desc:"Manual catalog sync"] {
+  db.open(CFG.DB_PATH)
+  {ok: true} -> RET
+}
+"#;
+        let prog = parse_program(valid_src).expect("valid backend program should parse");
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "unexpected errors: {:?}", rep.diagnostics);
+
+        // Formatting round-trip preserves valid syntax
+        let formatted = aion_ast::format_program(&prog);
+        let reparsed = parse_program(&formatted).expect("formatted backend program should reparse");
+        assert!(check_program(&reparsed, &reg).ok);
+
+        // Static rejections: immutable reassignment, break outside loop, invalid cron, invalid duration
+        let bad_src = r#"
+#SRV0:HTTP[port:8080]
+#API_bad:#SRV0.GET["/bad"] {
+  let x = 1
+  x = 2
+  break
+  x -> RET
+}
+#JOB_bad_cron:CRON[schedule:"not-a-cron"] { 1 -> RET }
+#JOB_bad_dur:EVERY[interval:"12x"] { 1 -> RET }
+"#;
+        let bad_rep = check_program(&parse_program(bad_src).unwrap(), &reg);
+        assert!(!bad_rep.ok);
+        let codes: Vec<&str> = bad_rep.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        assert!(codes.contains(&"E_IMMUTABLE_VAR"), "got {codes:?}");
+        assert!(codes.contains(&"E_OUTSIDE_LOOP"), "got {codes:?}");
+        assert!(codes.contains(&"E_INVALID_CRON"), "got {codes:?}");
+        assert!(codes.contains(&"E_INVALID_DURATION"), "got {codes:?}");
+    }
 }

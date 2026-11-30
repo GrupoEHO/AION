@@ -9,8 +9,12 @@ members = [
     "crates/aion-runtime-ui",
     "crates/aion-web-wasm",
     "crates/aion-cli",
+    "plugins/aion-ext-crypto",
     "plugins/aion-ext-firebase",
+    "plugins/aion-ext-fs",
+    "plugins/aion-ext-http",
     "plugins/aion-ext-mongo",
+    "plugins/aion-ext-sqlite",
 ]
 
 [workspace.package]

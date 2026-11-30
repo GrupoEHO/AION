@@ -44,6 +44,9 @@ fn query_summary(program: &Program) -> Value {
     let mut middlewares = Vec::new();
     let mut models = Vec::new();
     let mut apis = Vec::new();
+    let mut fns = Vec::new();
+    let mut jobs = Vec::new();
+    let mut tasks = Vec::new();
     let mut signals = Vec::new();
     let mut computed = Vec::new();
     let mut actions = Vec::new();
@@ -73,6 +76,19 @@ fn query_summary(program: &Program) -> Value {
                 "id": node.id.as_str(),
                 "method": format!("{:?}", a.method).to_uppercase(),
                 "path": a.path
+            })),
+            NodeKind::Fn(f) => fns.push(json!({
+                "id": node.id.as_str(),
+                "params": f.params.iter().map(|p| format!("{}:{}", p.name, p.ty)).collect::<Vec<_>>(),
+                "ret": f.ret_ty.to_string()
+            })),
+            NodeKind::Job(j) => jobs.push(json!({
+                "id": node.id.as_str(),
+                "kind": j.kind
+            })),
+            NodeKind::Task(t) => tasks.push(json!({
+                "id": node.id.as_str(),
+                "kind": t.kind
             })),
             NodeKind::Signal(s) => signals.push(json!({
                 "id": node.id.as_str(),
@@ -126,6 +142,9 @@ fn query_summary(program: &Program) -> Value {
         "middlewares": middlewares,
         "models": models,
         "apis": apis,
+        "fns": fns,
+        "jobs": jobs,
+        "tasks": tasks,
         "signals": signals,
         "computed": computed,
         "actions": actions,
@@ -442,6 +461,7 @@ fn collect_expr_refs(expr: &Expr, out: &mut Vec<NodeId>) {
             collect_expr_refs(left, out);
             collect_expr_refs(right, out);
         }
+        ExprKind::Not(inner) => collect_expr_refs(inner, out),
         _ => {}
     }
 }

@@ -12,8 +12,12 @@ path = "src/main.rs"
 aion-ast.workspace = true
 aion-checker.workspace = true
 aion-ext.workspace = true
+aion-ext-crypto = { path = "../../plugins/aion-ext-crypto" }
 aion-ext-firebase = { path = "../../plugins/aion-ext-firebase" }
+aion-ext-fs = { path = "../../plugins/aion-ext-fs" }
+aion-ext-http = { path = "../../plugins/aion-ext-http" }
 aion-ext-mongo = { path = "../../plugins/aion-ext-mongo" }
+aion-ext-sqlite = { path = "../../plugins/aion-ext-sqlite" }
 aion-parser.workspace = true
 aion-runtime-net = { path = "../aion-runtime-net" }
 aion-runtime-ui = { path = "../aion-runtime-ui", default-features = false }

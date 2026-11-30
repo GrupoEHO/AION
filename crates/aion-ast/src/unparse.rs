@@ -121,6 +121,48 @@ pub fn format_flat_node(node: &FlatNode, out: &mut String) {
             }
             out.push('}');
         }
+        NodeKind::Fn(f) => {
+            let params: Vec<String> = f
+                .params
+                .iter()
+                .map(|p| format!("{}:{}", p.name, p.ty))
+                .collect();
+            let _ = writeln!(out, "{}({}) -> {} {{", node.id, params.join(", "), f.ret_ty);
+            for stmt in &f.body {
+                out.push_str("  ");
+                format_stmt(stmt, out);
+                out.push('\n');
+            }
+            out.push('}');
+        }
+        NodeKind::Job(job) => {
+            let props: Vec<String> = job
+                .props
+                .iter()
+                .map(|p| format!("{}:{}", p.key, format_prop_value(&p.value)))
+                .collect();
+            let _ = writeln!(out, "{}:{}[{}] {{", node.id, job.kind, props.join(", "));
+            for stmt in &job.body {
+                out.push_str("  ");
+                format_stmt(stmt, out);
+                out.push('\n');
+            }
+            out.push('}');
+        }
+        NodeKind::Task(task) => {
+            let props: Vec<String> = task
+                .props
+                .iter()
+                .map(|p| format!("{}:{}", p.key, format_prop_value(&p.value)))
+                .collect();
+            let _ = writeln!(out, "{}:{}[{}] {{", node.id, task.kind, props.join(", "));
+            for stmt in &task.body {
+                out.push_str("  ");
+                format_stmt(stmt, out);
+                out.push('\n');
+            }
+            out.push('}');
+        }
         NodeKind::Signal(sig) => {
             let _ = write!(out, "{}:{} = ", node.id, sig.ty);
             format_expr(&sig.init, out);
@@ -266,15 +308,25 @@ fn format_event_action(action: &EventAction, out: &mut String) {
 }
 
 fn format_stmt(stmt: &Stmt, out: &mut String) {
+    format_stmt_indent(stmt, out, 1);
+}
+
+fn format_stmt_indent(stmt: &Stmt, out: &mut String, indent: usize) {
+    let pad = "  ".repeat(indent);
     match stmt {
         Stmt::Let {
             name,
+            mutable,
             ty,
             value,
             fallback_err,
             ..
         } => {
-            let _ = write!(out, "let {name}");
+            if *mutable {
+                let _ = write!(out, "let mut {name}");
+            } else {
+                let _ = write!(out, "let {name}");
+            }
             if let Some(t) = ty {
                 let _ = write!(out, ":{t}");
             }
@@ -285,6 +337,58 @@ fn format_stmt(stmt: &Stmt, out: &mut String) {
                 format_err_action(err, out);
             }
         }
+        Stmt::Assign { name, value, .. } => {
+            let _ = write!(out, "{name} = ");
+            format_expr(value, out);
+        }
+        Stmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            out.push_str("if ");
+            format_expr(cond, out);
+            out.push_str(" {\n");
+            for s in then_body {
+                let _ = write!(out, "{pad}  ");
+                format_stmt_indent(s, out, indent + 1);
+                out.push('\n');
+            }
+            let _ = write!(out, "{pad}}}");
+            if let Some(eb) = else_body {
+                out.push_str(" else {\n");
+                for s in eb {
+                    let _ = write!(out, "{pad}  ");
+                    format_stmt_indent(s, out, indent + 1);
+                    out.push('\n');
+                }
+                let _ = write!(out, "{pad}}}");
+            }
+        }
+        Stmt::For {
+            item,
+            index,
+            iter,
+            body,
+            ..
+        } => {
+            if let Some(idx) = index {
+                let _ = write!(out, "for {item}, {idx} in ");
+            } else {
+                let _ = write!(out, "for {item} in ");
+            }
+            format_expr(iter, out);
+            out.push_str(" {\n");
+            for s in body {
+                let _ = write!(out, "{pad}  ");
+                format_stmt_indent(s, out, indent + 1);
+                out.push('\n');
+            }
+            let _ = write!(out, "{pad}}}");
+        }
+        Stmt::Break { .. } => out.push_str("break"),
+        Stmt::Continue { .. } => out.push_str("continue"),
         Stmt::Expr {
             expr,
             fallback_err,
@@ -391,6 +495,10 @@ fn format_expr(expr: &Expr, out: &mut String) {
             format_expr(left, out);
             let _ = write!(out, " {op_str} ");
             format_expr(right, out);
+        }
+        ExprKind::Not(inner) => {
+            out.push('!');
+            format_expr(inner, out);
         }
     }
 }

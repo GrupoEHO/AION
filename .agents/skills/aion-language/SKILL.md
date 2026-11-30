@@ -13,7 +13,7 @@ description: >-
 
 ## 1. Core Architectural Rules
 0. **Mandatory AI-First Guidelines:** Always respect `DESIGN_GUIDELINES.md` and `ARCHITECTURE.md`. Prefer explicit `key:value` UI props (`w:`, `h:`, `r:`, `bg:`, `pad:`, `gap:`, `dir:`, `bind:`), semantic IDs, `#C` computed signals, `#ACT` named actions, atomic guard blocks, and `#CMP` flat components.
-1. **Zero Nesting (Flat Graph):** Never nest widget trees or blocks. Every declaration is a top-level flat node identified by `#PREFIX+ID` (`#CFG`, `#EXT`, `#USE`, `#SRV0`, `#MW0`, `#M0`, `#API0`, `#S_id`, `#C_id`, `#ACT_id`, `#CMP_Name`, `#N_id`).
+1. **Zero Nesting (Flat Graph):** Never nest widget trees or top-level declarations. Every declaration is a top-level flat node identified by `#PREFIX+ID` (`#CFG`, `#EXT`, `#USE`, `#SRV0`, `#MW0`, `#M0`, `#API0`, `#FN_id`, `#JOB_id`, `#TASK_id`, `#S_id`, `#C_id`, `#ACT_id`, `#CMP_Name`, `#N_id`).
 2. **Single Contract (`#M`):** Data models generate Protobuf + typed backend/frontend contracts simultaneously.
 3. **External Modules (`#EXT`):** Databases and third-party services are NEVER hardcoded in the language. Always call MCP tool `aion_inspect_ext` first to inspect exact available `#EXT` functions, argument types, and error codes.
 4. **Mandatory `@err` Handler:** Every UI node (`#N`) that invokes `CALL(#API..., ...)` (directly, inside a block, or via `RUN(#ACT_...)`) MUST also declare `@err->...` (e.g. `@err->TOAST("Error")`), otherwise `aion_check` rejects it with `E_MISSING_ERR_HANDLER` (including a ready-to-apply `suggested_patch`).
@@ -33,7 +33,7 @@ description: >-
   - `aion build ios [--release|--debug] [--simulator] [--no-codesign] [file.aion]` — Validates, generates a native SwiftUI Xcode project (`AionApp.xcodeproj`), and compiles an iOS `.app` (Simulator or Device) via `xcodebuild`.
   - `aion build ipa [--release|--debug] [--no-codesign] [--team-id <TEAM>] [file.aion]` — Archives (`AionApp.xcarchive`) and packages a native iOS `.ipa` (`build/ios/build/ipa/AionApp.ipa`).
   - `aion build web --release [--wasm] [file.aion]` — Validates and compiles a static production Web bundle (`build/web/index.html`, `aion_bundle.json`, `schema.proto`; with `--wasm`, compiles Rust `taffy` + `Signals` into `pkg/aion_web_wasm_bg.wasm`).
-  - `aion run <file.aion>` — Runs production `axum` + Protobuf backend server.
+  - `aion run <file.aion> [--<task-flag>]` — Runs production `axum` + Protobuf backend server alongside `#JOB` schedulers, or executes a `#TASK:CLI[flag:"--..."]` one-shot task when a matching CLI flag is passed.
 - **MCP Tools (`aion` server — 11 tools):**
   - `aion_create`: Scaffold a new AION project (`{ name, dir? }`).
   - `aion_inspect_ext`: List or inspect `#EXT` ABI manifests & WIT (`{ module_id?, version? }`).
@@ -70,7 +70,8 @@ Access env vars in `#MW`/`#API` via `CFG.MONGO_URI`, `CFG.FB_PROJ_ID`.
 
 ### Middleware (`#MW`)
 Must terminate with `-> NEXT` or `-> ERR(status, msg)`. Short-circuit fallible calls with `? ERR(status, msg)`.
-Built-in `ctx` methods: `ctx.hdr(name) -> str`, `ctx.get(key) -> any`, `ctx.set(key, val) -> void`, `ctx.param(name) -> str`, `ctx.query(name) -> str`.
+Built-in `ctx` methods: `ctx.hdr(name) -> str`, `ctx.get(key) -> any`, `ctx.set(key, val) -> void`, `ctx.param(name) -> str`, `ctx.query(name) -> str`, `ctx.raw_body() -> bytes`, `ctx.raw_body_str() -> str`, `ctx.is_cancelled() -> bool`.
+Built-in `#EXT` backend modules: `aion/http@1.0`, `aion/sqlite@1.0`, `aion/crypto@1.0`, `aion/fs@1.0`, `aion/mongo@1.2`, `aion/firebase-auth@2.0` (always call `aion_inspect_ext` to inspect exact signatures).
 ```aion
 #MW0:PIPE(ctx) {
   let tok = ctx.hdr("Authorization")
@@ -78,6 +79,13 @@ Built-in `ctx` methods: `ctx.hdr(name) -> str`, `ctx.get(key) -> any`, `ctx.set(
   ctx.set("uid", usr.uid) -> NEXT
 }
 ```
+
+### Reusable Backend Functions (`#FN`), Control Flow, Scheduled Jobs (`#JOB`), and CLI Tasks (`#TASK`)
+- **Flat functions:** `#FN_transform(raw:map<str,any>, rate:f64) -> #M_Prod { ... -> RET }` (invoked directly as `#FN_transform(item, 1.16)`).
+- **Control flow in `#FN`/`#API`/`#MW`/`#JOB`/`#TASK`:** `let` / `let mut`, variable reassignment (`x = expr`), `if <bool> { ... } else { ... }`, `for item in list { ... }` (or `for item, idx in list`), `break`, `continue`, unary `!expr`.
+- **Backend `aion/std` helpers:** `TRIM`, `LOWER`, `UPPER`, `REPLACE`, `SPLIT`, `JOIN`, `CONTAINS`, `LEN`, `LIST_PUSH`, `ROUND`, `JSON_PARSE`, `JSON_STRINGIFY`, `UID`, `NOW`.
+- **Scheduled jobs:** `#JOB_sync:CRON[schedule:"30 12 */2 * *", overlap:skip] { ... }` or `#JOB_inv:EVERY[interval:"12h", overlap:cancel_prev] { ... }` (check `ctx.is_cancelled()` inside loops for cooperative cancellation).
+- **CLI tasks:** `#TASK_manual:CLI[flag:"--manual-sync", desc:"..."] { ... }` invoked via `aion run app.aion --manual-sync`.
 
 ### Data Models (`#M`)
 ```aion

@@ -165,7 +165,7 @@ async fn handle_api_request(
         );
     };
 
-    let mut ctx = RequestContext::from_request(&headers, params, query);
+    let mut ctx = RequestContext::from_request(&headers, params, query).with_raw_body(body.to_vec());
 
     // 1. Run `#MW` middleware pipeline.
     for mw_id in &api.middlewares {

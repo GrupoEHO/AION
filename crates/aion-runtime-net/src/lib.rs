@@ -1,11 +1,16 @@
 pub mod eval;
+pub mod jobs;
 pub mod proto;
 pub mod server;
 
 use std::collections::HashMap;
 use thiserror::Error;
 
-pub use eval::{eval_api, eval_middleware, EvalOutcome, RequestContext};
+pub use eval::{eval_api, eval_block_entry, eval_middleware, EvalOutcome, RequestContext};
+pub use jobs::{
+    cron_matches_utc, list_cli_tasks, parse_duration, run_job_once, run_task_by_flag,
+    spawn_job_scheduler,
+};
 pub use proto::{
     dynamic_msg_to_ext_value, ext_value_to_json, generate_proto3, json_to_ext_value, ProtoSchema,
 };
