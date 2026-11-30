@@ -1,10 +1,10 @@
 use std::ops::Range;
 
 use aion_ast::{
-    AionType, ApiNode, ApiOutput, BinaryOp, CfgNode, CfgVar, ErrAction, EventAction, EventHandler,
-    Expr, ExprKind, ExtNode, FieldDef, FlatNode, FlowControl, HttpMethod, ModelNode, MwNode,
-    NodeId, NodeKind, Program, PropValue, SignalAssign, SignalNode, Span, SrvNode, SrvProp, Stmt,
-    UiArg, UiBody, UiNode, UseNode,
+    ActionNode, AionType, ApiNode, ApiOutput, BinaryOp, CfgNode, CfgVar, ComponentNode,
+    ComputedNode, ErrAction, EventAction, EventHandler, Expr, ExprKind, ExtNode, FieldDef,
+    FlatNode, FlowControl, HttpMethod, ModelNode, MwNode, NodeId, NodeKind, Program, PropValue,
+    SignalAssign, SignalNode, Span, SrvNode, SrvProp, Stmt, UiArg, UiBody, UiNode, UseNode,
 };
 use chumsky::prelude::*;
 
@@ -577,7 +577,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         select! { Token::Int(n) => UiArg::Int(-n) },
     )));
 
-    let ui_arg = choice((
+    let ui_arg_val = choice((
         neg_ui_num,
         select! { Token::Float(s) => s }
             .then_ignore(just(Token::Percent))
@@ -595,11 +595,22 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                 .map_err(|e| Simple::custom(span, format!("invalid float `{s}`: {e}")))
         }),
         select! { Token::Int(n) => UiArg::Int(n) },
+        select! { Token::Bool(b) => UiArg::Bool(b) },
         select! { Token::HexColor(c) => UiArg::HexColor(c) },
         string_parser().map(UiArg::Str),
         node_tag_parser().map(|t| UiArg::NodeRef(NodeId::new(t))),
         ident_parser().map(UiArg::Ident),
     ));
+
+    let named_ui_arg = ident_parser()
+        .then_ignore(just(Token::Colon))
+        .then(ui_arg_val.clone())
+        .map(|(key, value)| UiArg::Named {
+            key,
+            value: Box::new(value),
+        });
+
+    let ui_arg = named_ui_arg.or(ui_arg_val);
 
     let ui_body = choice((
         string_parser()
@@ -680,6 +691,16 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         )
         .map(|(name, args)| EventAction::Generic { name, args });
 
+    let single_action = choice((call_action, toast_action, set_action, generic_action));
+
+    let block_action = single_action
+        .clone()
+        .then_ignore(just(Token::Semi).or_not())
+        .repeated()
+        .at_least(1)
+        .delimited_by(just(Token::LBrace), just(Token::RBrace))
+        .map(|actions| EventAction::Block { actions });
+
     let event_guard = select! { Token::Ident(s) if s == "if" => () }
         .ignore_then(expr_parser(src))
         .or_not();
@@ -687,12 +708,38 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
     let event_handler = select! { Token::AtIdent(ev) => ev }
         .then(event_guard)
         .then_ignore(just(Token::Arrow))
-        .then(choice((call_action, toast_action, set_action, generic_action)))
+        .then(block_action.or(single_action.clone()))
         .map_with_span(move |((event, guard), action), range| EventHandler {
             event,
             action,
             guard,
             span: to_span(src, range),
+        });
+
+    let computed_node = select! {
+        Token::NodeTag(t) if t.starts_with("#C") && !t.starts_with("#CFG") && !t.starts_with("#CMP") => t
+    }
+    .then_ignore(just(Token::Colon))
+    .then(type_then_eq_parser())
+    .then(expr_parser(src))
+    .map_with_span(move |((id, ty), expr), range| FlatNode {
+        id: NodeId::new(id),
+        span: to_span(src, range),
+        kind: NodeKind::Computed(ComputedNode { ty, expr }),
+    });
+
+    let action_node = select! { Token::NodeTag(t) if t.starts_with("#ACT") => t }
+        .then(
+            single_action
+                .then_ignore(just(Token::Semi).or_not())
+                .repeated()
+                .at_least(1)
+                .delimited_by(just(Token::LBrace), just(Token::RBrace)),
+        )
+        .map_with_span(move |(id, actions), range| FlatNode {
+            id: NodeId::new(id),
+            span: to_span(src, range),
+            kind: NodeKind::Action(ActionNode { actions }),
         });
 
     let use_node = select! { Token::NodeTag(t) if t == "#USE" => () }
@@ -734,6 +781,33 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             },
         );
 
+    let cmp_node = select! { Token::NodeTag(t) if t.starts_with("#CMP") => t }
+        .then(
+            field_def_parser(src)
+                .separated_by(just(Token::Comma))
+                .allow_trailing()
+                .delimited_by(just(Token::LParen), just(Token::RParen)),
+        )
+        .then(
+            ui_node
+                .clone()
+                .repeated()
+                .at_least(1)
+                .delimited_by(just(Token::LBrace), just(Token::RBrace)),
+        )
+        .map_with_span(move |((id, params), nodes), range| {
+            let name = id.trim_start_matches('#').to_string();
+            FlatNode {
+                id: NodeId::new(id),
+                span: to_span(src, range),
+                kind: NodeKind::Component(ComponentNode {
+                    name,
+                    params,
+                    nodes,
+                }),
+            }
+        });
+
     let top_node = choice((
         cfg_node,
         ext_node,
@@ -742,9 +816,14 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         mw_node,
         api_node,
         model_node,
+    ))
+    .or(choice((
         signal_node,
+        computed_node,
+        action_node,
+        cmp_node,
         ui_node,
-    ));
+    )));
 
     top_node.repeated().then_ignore(end()).map(Program::new)
 }

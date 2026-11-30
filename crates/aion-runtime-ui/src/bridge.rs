@@ -152,7 +152,7 @@ impl UiRuntime {
     pub fn input_change(&mut self, inp_node_id: &NodeId, text: impl Into<String>) -> Result<Vec<NodeId>, UiError> {
         let bound_sig = match self.program.get(inp_node_id) {
             Some(node) => match &node.kind {
-                NodeKind::Ui(ui) => ui.args.get(4).and_then(|a| match a {
+                NodeKind::Ui(ui) => ui.get_arg("bind", 4).and_then(|a| match a {
                     aion_ast::UiArg::NodeRef(id) => Some(id.clone()),
                     _ => None,
                 }),
@@ -203,6 +203,12 @@ impl UiRuntime {
         let mut all_dirtied: Vec<NodeId> = Vec::new();
 
         for handler in &matching_handlers {
+            if let Some(guard) = &handler.guard {
+                let gval = self.signals.eval_expr(guard, &BTreeMap::new());
+                if !gval.is_truthy() {
+                    continue;
+                }
+            }
             match &handler.action {
                 EventAction::Call { api, payload, bind } => {
                     // 1. Enter @loading state.
@@ -335,6 +341,12 @@ impl UiRuntime {
                 });
                 Ok(())
             }
+            EventAction::Block { actions } => {
+                for inner in actions {
+                    self.run_local_action(inner, res)?;
+                }
+                Ok(())
+            }
             EventAction::Generic { name, args } if name == "NAV" => {
                 if let Some(Expr {
                     kind: ExprKind::NodeRef(target),
@@ -344,6 +356,103 @@ impl UiRuntime {
                     self.active_route = Some(target.clone());
                     self.events_log
                         .push(UiLifecycleEvent::Navigated(target.clone()));
+                }
+                Ok(())
+            }
+            EventAction::Generic { name, args } if name == "RUN" => {
+                if let Some(Expr {
+                    kind: ExprKind::NodeRef(act_id),
+                    ..
+                }) = args.first()
+                {
+                    let act_actions = self.program.get(act_id).and_then(|n| match &n.kind {
+                        NodeKind::Action(a) => Some(a.actions.clone()),
+                        _ => None,
+                    });
+                    if let Some(actions) = act_actions {
+                        for inner in &actions {
+                            self.run_local_action(inner, res)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            EventAction::Generic { name, args } if name == "PUSH" => {
+                if let (
+                    Some(Expr {
+                        kind: ExprKind::NodeRef(sig_id),
+                        ..
+                    }),
+                    Some(item_expr),
+                ) = (args.first(), args.get(1))
+                {
+                    let val = self.signals.eval_expr(item_expr, &BTreeMap::new());
+                    let mut list = match self.signals.get(sig_id) {
+                        Some(SignalValue::List(l)) => l.clone(),
+                        _ => Vec::new(),
+                    };
+                    list.push(val);
+                    let dirtied = self.signals.set(sig_id, SignalValue::List(list))?;
+                    self.events_log.push(UiLifecycleEvent::SignalUpdated {
+                        signal: sig_id.clone(),
+                        dirtied,
+                    });
+                }
+                Ok(())
+            }
+            EventAction::Generic { name, args } if name == "REMOVE" => {
+                if let (
+                    Some(Expr {
+                        kind: ExprKind::NodeRef(sig_id),
+                        ..
+                    }),
+                    Some(idx_expr),
+                ) = (args.first(), args.get(1))
+                {
+                    let idx_val = self.signals.eval_expr(idx_expr, &BTreeMap::new());
+                    if let Some(SignalValue::List(mut list)) = self.signals.get(sig_id).cloned() {
+                        if let Some(idx_f) = idx_val.as_f64() {
+                            let idx = idx_f as usize;
+                            if idx < list.len() {
+                                list.remove(idx);
+                            }
+                        } else {
+                            list.retain(|x| x != &idx_val);
+                        }
+                        let dirtied = self.signals.set(sig_id, SignalValue::List(list))?;
+                        self.events_log.push(UiLifecycleEvent::SignalUpdated {
+                            signal: sig_id.clone(),
+                            dirtied,
+                        });
+                    }
+                }
+                Ok(())
+            }
+            EventAction::Generic { name, args } if name == "SETAT" => {
+                if let (
+                    Some(Expr {
+                        kind: ExprKind::NodeRef(sig_id),
+                        ..
+                    }),
+                    Some(idx_expr),
+                    Some(val_expr),
+                ) = (args.first(), args.get(1), args.get(2))
+                {
+                    let idx_val = self.signals.eval_expr(idx_expr, &BTreeMap::new());
+                    let next_item = self.signals.eval_expr(val_expr, &BTreeMap::new());
+                    if let Some(SignalValue::List(mut list)) = self.signals.get(sig_id).cloned() {
+                        if let Some(idx_f) = idx_val.as_f64() {
+                            let idx = idx_f as usize;
+                            if idx < list.len() {
+                                list[idx] = next_item;
+                            }
+                        }
+                        let dirtied = self.signals.set(sig_id, SignalValue::List(list))?;
+                        self.events_log.push(UiLifecycleEvent::SignalUpdated {
+                            signal: sig_id.clone(),
+                            dirtied,
+                        });
+                    }
                 }
                 Ok(())
             }
@@ -379,35 +488,13 @@ impl UiRuntime {
 }
 
 fn eval_ui_expr(expr: &Expr, signals: &SignalStore, res: Option<&ExtValue>) -> ExtValue {
+    let mut locals = BTreeMap::new();
+    if let Some(r) = res {
+        locals.insert("res".to_string(), ext_to_signal_value(r));
+    }
     match &expr.kind {
-        ExprKind::Int(n) => ExtValue::I32(*n as i32),
-        ExprKind::Float(f) => ExtValue::F64(*f),
         ExprKind::Str(s) => ExtValue::Str(signals.resolve_text(s)),
-        ExprKind::Bool(b) => ExtValue::Bool(*b),
-        ExprKind::Null => ExtValue::Void,
-        ExprKind::NodeRef(id) => signals
-            .get(id)
-            .map(signal_to_ext_value)
-            .unwrap_or(ExtValue::Void),
-        ExprKind::Ident(name) if name == "res" => res.cloned().unwrap_or(ExtValue::Void),
-        ExprKind::Member { object, field } => {
-            let obj = eval_ui_expr(object, signals, res);
-            match obj {
-                ExtValue::Map(map) => map.get(field).cloned().unwrap_or(ExtValue::Void),
-                _ => ExtValue::Void,
-            }
-        }
-        ExprKind::Object(entries) => {
-            let mut map = BTreeMap::new();
-            for (k, v) in entries {
-                map.insert(k.clone(), eval_ui_expr(v, signals, res));
-            }
-            ExtValue::Map(map)
-        }
-        ExprKind::List(items) => {
-            ExtValue::List(items.iter().map(|i| eval_ui_expr(i, signals, res)).collect())
-        }
-        _ => ExtValue::Void,
+        _ => signal_to_ext_value(&signals.eval_expr(expr, &locals)),
     }
 }
 

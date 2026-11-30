@@ -1,9 +1,10 @@
 use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
 
-use aion_ast::{DiagnosticReport, PatchOp};
+use aion_ast::{DiagnosticReport, NodeId, NodeKind, PatchDelta, PatchOp, Program, UiArg};
 use aion_checker::check_program;
 use aion_ext::{manifest_to_wit, ExtRegistry};
-use aion_parser::parse_program;
+use aion_parser::{parse_file_with_includes, parse_program};
 use aion_runtime_ui::{compute_layout, SignalStore, Viewport};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -154,25 +155,31 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "aion_check",
-            "description": "Parse and validate an AION program (types, circular refs, #EXT ABI contracts, @err handlers, and UI layout overflow).",
+            "description": "Parse and validate an AION program (types, circular refs, #EXT ABI contracts, @err handlers, CANVAS ops, strict booleans, and UI layout overflow). Accepts `file_path` (preferred, resolves #USE) or inline `source`.",
             "inputSchema": {
                 "type": "object",
-                "required": ["source"],
                 "properties": {
-                    "source": { "type": "string", "description": "AION source code." }
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk (preferred; resolves #USE includes)." },
+                    "source": { "type": "string", "description": "Inline AION source code (alternative to file_path)." }
                 }
             }
         },
         {
             "name": "aion_patch",
-            "description": "Transactionally apply ADD/PATCH/DEL differential AST patches to an AION program, validate the result, and return canonical formatted_source (optionally writing directly to write_path).",
+            "description": "Transactionally apply AI-First patches (UPSERT/SET_PROP/APPEND_EVENT/REPLACE_EVENTS in AION syntax or AST ADD/PATCH/DEL), validate the result, and return canonical formatted_source. Accepts `file_path` or `source`.",
             "inputSchema": {
                 "type": "object",
-                "required": ["source", "patches"],
+                "required": ["patches"],
                 "properties": {
-                    "source": { "type": "string", "description": "AION source code." },
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk (preferred)." },
+                    "source": { "type": "string", "description": "Inline AION source code (alternative to file_path)." },
                     "patches": {
-                        "description": "A single PatchOp object or an array of PatchOp objects."
+                        "description": "A single patch object or array of patch objects. High-level ops: {op:'UPSERT', code:'#N_...'}, {op:'SET_PROP', id:'#N_...', prop:'bg', value:'#2563EB'}, {op:'APPEND_EVENT', id:'#N_...', code:'@err->TOAST(\"Error\")'}, {op:'REPLACE_EVENTS', id:'#N_...', event:'tap', code:'@tap->...'}, {op:'DEL', id:'#N_...'}, or low-level AST PatchOp."
+                    },
+                    "write": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When `file_path` is provided and validation succeeds, overwrite `file_path` with canonical formatted_source."
                     },
                     "write_path": {
                         "type": "string",
@@ -183,7 +190,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "aion_inspect_ext",
-            "description": "Inspect registered #EXT ABI manifests (functions, types, errors, and WIT interface).",
+            "description": "Inspect registered #EXT ABI manifests (functions, types, widgets, icons, errors, and WIT interface).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -194,16 +201,53 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "aion_layout_tree",
-            "description": "Compute the Taffy Flexbox layout boxes and detect UI overflows for mobile (390x844) or desktop (1440x900).",
+            "description": "Compute the Taffy Flexbox layout boxes and detect UI overflows for mobile (390x844) or desktop (1440x900). Accepts `file_path` or `source`.",
             "inputSchema": {
                 "type": "object",
-                "required": ["source"],
                 "properties": {
-                    "source": { "type": "string", "description": "AION source code." },
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk (preferred; resolves #USE includes)." },
+                    "source": { "type": "string", "description": "Inline AION source code (alternative to file_path)." },
                     "viewport": {
                         "type": "string",
                         "enum": ["mobile", "desktop"],
                         "default": "mobile"
+                    }
+                }
+            }
+        },
+        {
+            "name": "aion_query",
+            "description": "Query an AION program graph without reading the entire file. Modes: `summary`, `refs` (readers/writers/parents/callers of `target`), `subtree` (descendants + snippet of `root`), and `orphans` (unused nodes).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk (preferred; resolves #USE includes)." },
+                    "source": { "type": "string", "description": "Inline AION source code." },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["summary", "refs", "subtree", "orphans"],
+                        "default": "summary"
+                    },
+                    "target": { "type": "string", "description": "Target node ID for `refs` mode (e.g. #S_total)." },
+                    "root": { "type": "string", "description": "Root UI node ID for `subtree` mode (e.g. #N_main)." }
+                }
+            }
+        },
+        {
+            "name": "aion_sim",
+            "description": "Run a deterministic headless simulation of UI events (`init`, `tap`, `drag`, `change`, `tick`, `run`, `set`, `nav`) on an AION program and verify `assert` expectations on `#S`/`#C` signals, routes, toasts, beeps, and notifications.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk (preferred; resolves #USE includes)." },
+                    "source": { "type": "string", "description": "Inline AION source code." },
+                    "steps": {
+                        "type": "array",
+                        "description": "Ordered simulation steps: {event:'init'}, {tap:'#N_btn'}, {change:'#N_inp', value:'hi'}, {tick:3}, {run:'#ACT_reset'}, {set:'#S_x', value:10}, {nav:'#N_scr2'}."
+                    },
+                    "assert": {
+                        "type": "object",
+                        "description": "Expected final values keyed by signal ID (#S_*, #C_*) or active_route / beeps / toasts_count / notifications_count."
                     }
                 }
             }
@@ -222,7 +266,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "aion_spec",
-            "description": "Return the concise AION language grammar, node syntax (#CFG/#EXT/#SRV/#MW/#M/#API/#S/#N), widgets (ROOT/FLEX/NAV/LIST/TXT/INP/BTN), and a full valid example.",
+            "description": "Return the single-source-of-truth AION language specification: all 16 frozen UI primitives, named props, CANVAS ops, #S/#C/#ACT/#CMP nodes, events, std functions, and MCP tools.",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
@@ -230,12 +274,12 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "aion_build_android",
-            "description": "Validate an AION program and compile it into an Android App Bundle (.aab) via Gradle.",
+            "description": "Validate an AION program and compile it into an Android App Bundle (.aab) via Gradle. Accepts `file_path` or `source`.",
             "inputSchema": {
                 "type": "object",
-                "required": ["source"],
                 "properties": {
-                    "source": { "type": "string", "description": "AION source code." },
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk." },
+                    "source": { "type": "string", "description": "Inline AION source code." },
                     "app_id": { "type": "string", "default": "com.aion.app" },
                     "app_name": { "type": "string", "default": "AION App" },
                     "version_code": { "type": "integer", "default": 1 },
@@ -249,12 +293,12 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "aion_build_web",
-            "description": "Validate an AION program and compile a standalone static Web bundle (index.html, aion_bundle.json, schema.proto) ready for hosting.",
+            "description": "Validate an AION program and compile a standalone static Web bundle (index.html, aion_bundle.json, schema.proto) ready for hosting. Accepts `file_path` or `source`.",
             "inputSchema": {
                 "type": "object",
-                "required": ["source"],
                 "properties": {
-                    "source": { "type": "string", "description": "AION source code." },
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk." },
+                    "source": { "type": "string", "description": "Inline AION source code." },
                     "app_name": { "type": "string", "default": "AION App" },
                     "api_base_url": { "type": "string" },
                     "out_dir": { "type": "string", "default": "build/web" },
@@ -265,12 +309,12 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "aion_build_ios",
-            "description": "Validate an AION program, generate a native SwiftUI Xcode project, and compile an iOS .app (Simulator/Device) or .ipa archive via xcodebuild.",
+            "description": "Validate an AION program, generate a native SwiftUI Xcode project, and compile an iOS .app (Simulator/Device) or .ipa archive via xcodebuild. Accepts `file_path` or `source`.",
             "inputSchema": {
                 "type": "object",
-                "required": ["source"],
                 "properties": {
-                    "source": { "type": "string", "description": "AION source code." },
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk." },
+                    "source": { "type": "string", "description": "Inline AION source code." },
                     "bundle_id": { "type": "string", "default": "com.aion.app" },
                     "app_name": { "type": "string", "default": "AION App" },
                     "version_name": { "type": "string", "default": "0.1.0" },
@@ -289,6 +333,34 @@ fn tool_definitions() -> Value {
     ])
 }
 
+fn load_program_from_args(args: &Value) -> Result<Result<Program, Vec<aion_ast::Diagnostic>>, String> {
+    if let Some(fp) = args
+        .get("file_path")
+        .or_else(|| args.get("path"))
+        .and_then(Value::as_str)
+    {
+        return Ok(parse_file_with_includes(Path::new(fp)));
+    }
+    if let Some(source) = args.get("source").and_then(Value::as_str) {
+        return Ok(parse_program(source));
+    }
+    Err("missing required string argument `file_path` or `source`".to_string())
+}
+
+fn resolve_includes_for_program(prog: &Program, base_dir: &Path) -> Result<Program, Vec<aion_ast::Diagnostic>> {
+    let mut merged = Vec::new();
+    for node in &prog.nodes {
+        if let NodeKind::Use(u) = &node.kind {
+            let child_path = base_dir.join(&u.path);
+            let included = parse_file_with_includes(&child_path)?;
+            merged.extend(included.nodes);
+        } else {
+            merged.push(node.clone());
+        }
+    }
+    Ok(Program::new(merged))
+}
+
 fn call_tool(
     name: &str,
     args: &Value,
@@ -296,11 +368,7 @@ fn call_tool(
 ) -> Result<(Value, bool), String> {
     match name {
         "aion_check" => {
-            let source = args
-                .get("source")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "missing required string argument `source`".to_string())?;
-            match parse_program(source) {
+            match load_program_from_args(args)? {
                 Ok(prog) => {
                     let report = check_program(&prog, registry);
                     let is_err = !report.ok;
@@ -313,16 +381,28 @@ fn call_tool(
             }
         }
         "aion_patch" => {
-            let source = args
-                .get("source")
+            let file_path_opt = args
+                .get("file_path")
+                .or_else(|| args.get("path"))
                 .and_then(Value::as_str)
-                .ok_or_else(|| "missing required string argument `source`".to_string())?;
+                .map(PathBuf::from);
+            let source_str = match &file_path_opt {
+                Some(fp) => std::fs::read_to_string(fp)
+                    .map_err(|e| format!("failed to read `{}`: {e}", fp.display()))?,
+                None => args
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        "missing required string argument `file_path` or `source`".to_string()
+                    })?
+                    .to_string(),
+            };
             let patches_val = args
                 .get("patches")
                 .ok_or_else(|| "missing required argument `patches`".to_string())?;
             let ops = parse_patch_ops_value(patches_val)?;
 
-            let mut prog = match parse_program(source) {
+            let mut prog = match parse_program(&source_str) {
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
@@ -332,15 +412,34 @@ fn call_tool(
 
             match prog.apply_patches(&ops) {
                 Ok(patch_report) => {
-                    let check_report = check_program(&prog, registry);
+                    let program_to_check = match &file_path_opt {
+                        Some(fp) => {
+                            let base_dir = fp.parent().unwrap_or_else(|| Path::new("."));
+                            match resolve_includes_for_program(&prog, base_dir) {
+                                Ok(expanded) => expanded,
+                                Err(diags) => {
+                                    let report = DiagnosticReport::from_diagnostics(diags);
+                                    return Ok((serde_json::to_value(report).unwrap(), true));
+                                }
+                            }
+                        }
+                        None => prog.clone(),
+                    };
+                    let check_report = check_program(&program_to_check, registry);
                     let is_err = !check_report.ok;
                     let formatted_source = aion_ast::format_program(&prog);
                     let mut written_to: Option<String> = None;
+                    let write_flag = args.get("write").and_then(Value::as_bool).unwrap_or(false);
+                    let target_write: Option<PathBuf> = args
+                        .get("write_path")
+                        .and_then(Value::as_str)
+                        .map(PathBuf::from)
+                        .or_else(|| if write_flag { file_path_opt.clone() } else { None });
                     if check_report.ok {
-                        if let Some(wp) = args.get("write_path").and_then(Value::as_str) {
-                            std::fs::write(wp, &formatted_source)
-                                .map_err(|e| format!("failed writing to `{wp}`: {e}"))?;
-                            written_to = Some(wp.to_string());
+                        if let Some(wp) = target_write {
+                            std::fs::write(&wp, &formatted_source)
+                                .map_err(|e| format!("failed writing to `{}`: {e}", wp.display()))?;
+                            written_to = Some(wp.display().to_string());
                         }
                     }
                     Ok((
@@ -407,15 +506,18 @@ fn call_tool(
             }
         }
         "aion_layout_tree" => {
-            let source = args
-                .get("source")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "missing required string argument `source`".to_string())?;
             let viewport = match args.get("viewport").and_then(Value::as_str) {
                 Some("desktop") => Viewport::DESKTOP,
                 _ => Viewport::MOBILE,
             };
-            let prog = match parse_program(source) {
+            let raw_prog = match load_program_from_args(args)? {
+                Ok(p) => p,
+                Err(diags) => {
+                    let report = DiagnosticReport::from_diagnostics(diags);
+                    return Ok((serde_json::to_value(report).unwrap(), true));
+                }
+            };
+            let prog = match aion_ast::expand_components(&raw_prog) {
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
@@ -439,6 +541,28 @@ fn call_tool(
                 Err(e) => Ok((json!({ "ok": false, "error": e.to_string() }), true)),
             }
         }
+        "aion_query" => {
+            let prog = match load_program_from_args(args)? {
+                Ok(p) => p,
+                Err(diags) => {
+                    let report = DiagnosticReport::from_diagnostics(diags);
+                    return Ok((serde_json::to_value(report).unwrap(), true));
+                }
+            };
+            let res = crate::query::run_query(&prog, args)?;
+            let is_err = !res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            Ok((res, is_err))
+        }
+        "aion_sim" => {
+            let prog = match load_program_from_args(args)? {
+                Ok(p) => p,
+                Err(diags) => {
+                    let report = DiagnosticReport::from_diagnostics(diags);
+                    return Ok((serde_json::to_value(report).unwrap(), true));
+                }
+            };
+            crate::sim::run_sim(&prog, args)
+        }
         "aion_create" => {
             let project_name = args
                 .get("name")
@@ -454,59 +578,9 @@ fn call_tool(
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }
         }
-        "aion_spec" => Ok((
-            json!({
-                "ok": true,
-                "language": "AION",
-                "version": env!("CARGO_PKG_VERSION"),
-                "types": ["i32", "f64", "str", "bool", "bytes", "ts", "list<T>", "map<K,V>", "void", "any", "#M<id>", "@ExtType"],
-                "nodes": {
-                    "#CFG": "#CFG:ENV{VAR1, VAR2}",
-                    "#EXT": "#EXT:alias = \"org/pkg@ver\"",
-                    "#SRV": "#SRV0:HTTP[port:8080, proto:on]",
-                    "#MW": "#MW0:PIPE(ctx) { let tok = ctx.hdr(\"Authorization\") ... -> NEXT }",
-                    "#M": "#M_Item:Item{id:str, title:str, amount:f64}",
-                    "#API": "#API_list:#SRV0.GET[\"/v1/items\", #MW0] OUT{list<#M_Item>} { ... -> RET }",
-                    "#S": "#S_items:list<#M_Item> = [] @persist",
-                    "#N": "#N_root:ROOT[0,0,100%,100%,#F8FAFC]{#N_main} @init->CALL(#API_list,{})=>#S_items=res @err->TOAST(\"Error\")"
-                },
-                "ctx_methods": ["ctx.hdr(name)", "ctx.get(key)", "ctx.set(key, val)", "ctx.param(name)", "ctx.query(name)"],
-                "widgets": {
-                    "ROOT": "ROOT[pad_x, pad_y, 100%, 100%, #BG_HEX]{#N1} (@init->... supported)",
-                    "FLEX": "FLEX[v|h, c|s|e|sb|sa, c|s|e|st, gap, scroll?]{#N2,#N3}",
-                    "NAV": "NAV[100%, 56, #BG_HEX]{#N_tab1,#N_tab2}",
-                    "ROUTER": "ROUTER[#N_initial_screen]{#N_screen1,#N_screen2} (switched via @tap->NAV(#N_screen2))",
-                    "LIST": "LIST[v|h, gap, #S_list_opt, noscroll?]{#N_row_tpl} (repeats #N_row_tpl with {item.field} & index)",
-                    "TXT": "TXT[font_size, weight, #COLOR_HEX]{\"Text {#S0} or {item.field}\"}",
-                    "INP": "INP[width, height, radius, #BG_HEX, #S_bound]{\"Placeholder\"}",
-                    "SEL": "SEL[width, height, radius, #BG_HEX, #S_bound]{\"MXN|Peso\", \"USD|Dolar\"} @change->#S_total=#S_monto*#S_tasa (native dropdown; options are \"value\" or \"value|label\")",
-                    "SW": "SW[width, height, #OFF_HEX, #ON_HEX, #S_bool] @change->... (native boolean toggle switch)",
-                    "IMG": "IMG[width, height, radius, cover|contain]{\"https://...\" | \"{#S_url}\"}",
-                    "ICON": "ICON[size, color_hex]{\"home\" | \"pack:name\" | \"{#S_icon}\"}",
-                    "CANVAS": "CANVAS[width, height, bg_hex, #S_cmds] @tap->... @drag->... (ops: rect, circle, arc, line, path, text, pixel, pixels; item.x/item.y local coords)",
-                    "PROG": "PROG[width, height, radius, #TRACK_HEX, #FILL_HEX, #S_pct] (linear progress bar, 0..100)",
-                    "RING": "RING[size, thickness, #TRACK_HEX, #FILL_HEX, #S_pct] (circular progress ring, 0..100)",
-                    "MODAL": "MODAL[#S_open]{#N_dialog} (full-screen dialog overlay visible while #S_open is truthy)",
-                    "BTN": "BTN[width, height, radius, #BG_HEX]{#N_lbl} @tap if <cond> -> PUSH | SETAT | REMOVE | BEEP() | NOTIFY(title,body) | CALL(#API0,{...})=>#S0=res.f @err->TOAST(\"Error\")"
-                },
-                "events": ["@tap", "@change", "@init", "@tick (1000ms) / @tick<ms> (e.g. @tick500)", "@loading", "@err", "optional guard: @event if <expr> -> <action>", "std_fns: UID(), NOW(), FMT_TIME(secs), FMT_MONEY(amt, sym?), SUM(#S_list, field?), COUNT(#S_list), ROUND(n, dec?)"],
-                "rules": [
-                    "Flat graph only (zero nesting). Semantic IDs (#N_home, #S_budget, #M_Expense, #API_save) are recommended.",
-                    "UI base set is frozen at 14 primitives (ROOT, FLEX, LIST, ROUTER, MODAL, NAV, BTN, INP, SEL, SW, TXT, IMG, PROG, RING). Any other widget must use `#USE \"lib.aion\"` or a native `#EXT` widget (`alias.Widget[...]`).",
-                    "Never spin up multiple #SRV servers for multiple screens; use one #SRV0 + ROUTER + @tap->NAV(#N_screen).",
-                    "Every #N node with CALL(#API...) MUST declare an @err handler.",
-                    "UI must fit mobile (390x844) and desktop (1440x900) without E_UI_OVERFLOW.",
-                    "Call aion_inspect_ext before using any #EXT method."
-                ]
-            }),
-            false,
-        )),
+        "aion_spec" => Ok((aion_ast::build_spec_json(env!("CARGO_PKG_VERSION")), false)),
         "aion_build_android" => {
-            let source = args
-                .get("source")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "missing required string argument `source`".to_string())?;
-            let prog = match parse_program(source) {
+            let prog = match load_program_from_args(args)? {
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
@@ -547,11 +621,7 @@ fn call_tool(
             }
         }
         "aion_build_web" => {
-            let source = args
-                .get("source")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "missing required string argument `source`".to_string())?;
-            let prog = match parse_program(source) {
+            let prog = match load_program_from_args(args)? {
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
@@ -586,11 +656,7 @@ fn call_tool(
             }
         }
         "aion_build_ios" => {
-            let source = args
-                .get("source")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "missing required string argument `source`".to_string())?;
-            let prog = match parse_program(source) {
+            let prog = match load_program_from_args(args)? {
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
@@ -644,12 +710,183 @@ fn call_tool(
 }
 
 pub fn parse_patch_ops_value(val: &Value) -> Result<Vec<PatchOp>, String> {
-    if val.is_array() {
-        serde_json::from_value::<Vec<PatchOp>>(val.clone())
-            .map_err(|e| format!("invalid PatchOp array: {e}"))
+    let items: Vec<&Value> = if let Some(arr) = val.as_array() {
+        arr.iter().collect()
     } else {
-        serde_json::from_value::<PatchOp>(val.clone())
-            .map(|op| vec![op])
-            .map_err(|e| format!("invalid PatchOp object: {e}"))
+        vec![val]
+    };
+
+    let mut out = Vec::new();
+    for item in items {
+        let op_name = item
+            .get("op")
+            .and_then(Value::as_str)
+            .map(|s| s.to_ascii_uppercase())
+            .unwrap_or_default();
+
+        match op_name.as_str() {
+            "UPSERT" if item.get("code").is_some() => {
+                let code = item
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "UPSERT `code` must be a string".to_string())?;
+                let parsed = parse_program(code).map_err(|diags| {
+                    let msg = diags
+                        .first()
+                        .map(|d| d.message.clone())
+                        .unwrap_or_else(|| "syntax error".to_string());
+                    format!("invalid AION code in UPSERT patch: {msg}")
+                })?;
+                if parsed.nodes.is_empty() {
+                    return Err("UPSERT `code` produced 0 AION nodes".to_string());
+                }
+                let mut prev_after = item
+                    .get("after")
+                    .and_then(Value::as_str)
+                    .map(NodeId::new);
+                for node in parsed.nodes {
+                    let next_after = Some(node.id.clone());
+                    out.push(PatchOp::Upsert {
+                        node,
+                        after: prev_after,
+                    });
+                    prev_after = next_after;
+                }
+            }
+            "SET_PROP" => {
+                let id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "SET_PROP requires string `id`".to_string())?;
+                let prop = item
+                    .get("prop")
+                    .or_else(|| item.get("key"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "SET_PROP requires string `prop`".to_string())?;
+                let val_json = item
+                    .get("value")
+                    .ok_or_else(|| "SET_PROP requires `value`".to_string())?;
+                let ui_arg = json_to_ui_arg(val_json)?;
+                out.push(PatchOp::Patch {
+                    id: NodeId::new(id),
+                    delta: PatchDelta::SetUiProp {
+                        key: prop.to_string(),
+                        value: ui_arg,
+                    },
+                });
+            }
+            "APPEND_EVENT" => {
+                let id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "APPEND_EVENT requires string `id`".to_string())?;
+                let code = item
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "APPEND_EVENT requires string `code`".to_string())?;
+                let handlers = parse_event_handlers_snippet(code)?;
+                for handler in handlers {
+                    out.push(PatchOp::Patch {
+                        id: NodeId::new(id),
+                        delta: PatchDelta::AppendUiEvent { handler },
+                    });
+                }
+            }
+            "REPLACE_EVENTS" => {
+                let id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "REPLACE_EVENTS requires string `id`".to_string())?;
+                let event = item
+                    .get("event")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "REPLACE_EVENTS requires string `event`".to_string())?;
+                let code = item
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "REPLACE_EVENTS requires string `code`".to_string())?;
+                let handlers = parse_event_handlers_snippet(code)?;
+                out.push(PatchOp::Patch {
+                    id: NodeId::new(id),
+                    delta: PatchDelta::ReplaceUiEvents {
+                        event: event.trim_start_matches('@').to_string(),
+                        handlers,
+                    },
+                });
+            }
+            _ => {
+                let op: PatchOp = serde_json::from_value(item.clone())
+                    .map_err(|e| format!("invalid PatchOp object: {e}"))?;
+                out.push(op);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn parse_event_handlers_snippet(code: &str) -> Result<Vec<aion_ast::EventHandler>, String> {
+    let wrapped = format!("#N__tmp:BTN[1,1,0,#000000]{{}} {code}");
+    let parsed = parse_program(&wrapped).map_err(|diags| {
+        let msg = diags
+            .first()
+            .map(|d| d.message.clone())
+            .unwrap_or_else(|| "syntax error".to_string());
+        format!("invalid event handler snippet `{code}`: {msg}")
+    })?;
+    if let Some(node) = parsed.nodes.into_iter().next() {
+        if let NodeKind::Ui(ui) = node.kind {
+            if !ui.events.is_empty() {
+                return Ok(ui.events);
+            }
+        }
+    }
+    Err(format!("snippet `{code}` produced 0 event handlers"))
+}
+
+fn json_to_ui_arg(val: &Value) -> Result<UiArg, String> {
+    match val {
+        Value::Bool(b) => Ok(UiArg::Bool(*b)),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(UiArg::Int(i))
+            } else if let Some(f) = n.as_f64() {
+                Ok(UiArg::Float(f))
+            } else {
+                Err(format!("unsupported number `{n}` in SET_PROP"))
+            }
+        }
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if let Some(pct) = trimmed.strip_suffix('%') {
+                if let Ok(p) = pct.parse::<f64>() {
+                    return Ok(UiArg::Percent(p));
+                }
+            }
+            if let Some(hex) = trimmed.strip_prefix('#') {
+                if (hex.len() == 3 || hex.len() == 6 || hex.len() == 8)
+                    && hex.chars().all(|c| c.is_ascii_hexdigit())
+                {
+                    return Ok(UiArg::HexColor(trimmed.to_string()));
+                }
+                if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    return Ok(UiArg::NodeRef(NodeId::new(trimmed)));
+                }
+            }
+            if !trimmed.is_empty()
+                && trimmed
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && trimmed
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_alphabetic() || c == '_')
+                    .unwrap_or(false)
+            {
+                Ok(UiArg::Ident(trimmed.to_string()))
+            } else {
+                Ok(UiArg::Str(s.clone()))
+            }
+        }
+        other => Err(format!("unsupported SET_PROP value `{other}`")),
     }
 }

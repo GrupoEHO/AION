@@ -12,11 +12,12 @@ description: >-
 **AION** is a flat-graph, full-stack programming language compiled by a Rust toolchain (`aion` CLI + `aion` MCP server) installed globally on this machine.
 
 ## 1. Core Architectural Rules
-1. **Zero Nesting (Flat Graph):** Never nest widget trees or blocks. Every declaration is a top-level flat node identified by `#PREFIX+ID` (`#CFG`, `#EXT`, `#SRV0`, `#MW0`, `#M0`, `#API0`, `#S0`, `#N0`...).
+0. **Mandatory AI-First Guidelines:** Always respect `DESIGN_GUIDELINES.md` and `ARCHITECTURE.md`. Prefer explicit `key:value` UI props (`w:`, `h:`, `r:`, `bg:`, `pad:`, `gap:`, `dir:`, `bind:`), semantic IDs, `#C` computed signals, `#ACT` named actions, atomic guard blocks, and `#CMP` flat components.
+1. **Zero Nesting (Flat Graph):** Never nest widget trees or blocks. Every declaration is a top-level flat node identified by `#PREFIX+ID` (`#CFG`, `#EXT`, `#USE`, `#SRV0`, `#MW0`, `#M0`, `#API0`, `#S_id`, `#C_id`, `#ACT_id`, `#CMP_Name`, `#N_id`).
 2. **Single Contract (`#M`):** Data models generate Protobuf + typed backend/frontend contracts simultaneously.
 3. **External Modules (`#EXT`):** Databases and third-party services are NEVER hardcoded in the language. Always call MCP tool `aion_inspect_ext` first to inspect exact available `#EXT` functions, argument types, and error codes.
-4. **Mandatory `@err` Handler:** Every UI node (`#N`) that invokes `CALL(#API..., ...)` MUST also declare `@err->...` (e.g. `@err->TOAST("Error")`), otherwise `aion_check` rejects it with `E_MISSING_ERR_HANDLER`.
-5. **Layout Safety:** Every UI tree is statically laid out with Taffy for `mobile` (`390x844`) and `desktop` (`1440x900`). Any child exceeding its non-scrollable container emits `E_UI_OVERFLOW`.
+4. **Mandatory `@err` Handler:** Every UI node (`#N`) that invokes `CALL(#API..., ...)` (directly, inside a block, or via `RUN(#ACT_...)`) MUST also declare `@err->...` (e.g. `@err->TOAST("Error")`), otherwise `aion_check` rejects it with `E_MISSING_ERR_HANDLER` (including a ready-to-apply `suggested_patch`).
+5. **Layout Safety & Strict Types:** Every UI tree is statically laid out with Taffy for `mobile` (`390x844`) and `desktop` (`1440x900`). Any child exceeding its non-scrollable container emits `E_UI_OVERFLOW` with `suggested_patch`. `MODAL`, `SW`, and `if` guards require strict `bool`, and `CANVAS` commands are statically schema-checked (`E_CANVAS_*`).
 
 ## 2. Installed CLI & MCP Tools
 - **CLI (on `$PATH`):**
@@ -33,16 +34,18 @@ description: >-
   - `aion build ipa [--release|--debug] [--no-codesign] [--team-id <TEAM>] [file.aion]` — Archives (`AionApp.xcarchive`) and packages a native iOS `.ipa` (`build/ios/build/ipa/AionApp.ipa`).
   - `aion build web --release [--wasm] [file.aion]` — Validates and compiles a static production Web bundle (`build/web/index.html`, `aion_bundle.json`, `schema.proto`; with `--wasm`, compiles Rust `taffy` + `Signals` into `pkg/aion_web_wasm_bg.wasm`).
   - `aion run <file.aion>` — Runs production `axum` + Protobuf backend server.
-- **MCP Tools (`aion` server):**
+- **MCP Tools (`aion` server — 11 tools):**
   - `aion_create`: Scaffold a new AION project (`{ name, dir? }`).
   - `aion_inspect_ext`: List or inspect `#EXT` ABI manifests & WIT (`{ module_id?, version? }`).
-  - `aion_check`: Full compiler verification returning structured JSON diagnostics (`{ source }`).
-  - `aion_patch`: Transactional AST patching + validation (`{ source, patches }`).
-  - `aion_layout_tree`: Compute Taffy layout boxes & detect overflows (`{ source, viewport?: "mobile" | "desktop" }`).
-  - `aion_spec`: Returns the concise AION grammar and examples.
-  - `aion_build_android`: Compiles an AION program into an Android App Bundle (`.aab`).
-  - `aion_build_ios`: Compiles an AION program into a native SwiftUI iOS `.app` or `.xcarchive` + `.ipa`.
-  - `aion_build_web`: Compiles an AION program into a standalone static Web bundle (`build/web/`).
+  - `aion_check`: Full compiler verification returning structured JSON diagnostics + `suggested_patch` (`{ file_path? | source? }`).
+  - `aion_patch`: Transactional patching supporting high-level AION syntax ops (`UPSERT`, `SET_PROP`, `APPEND_EVENT`, `REPLACE_EVENTS`, `DEL`) as well as AST `PatchOp` (`{ file_path? | source?, patches, write?, write_path? }`).
+  - `aion_layout_tree`: Compute Taffy layout boxes & detect overflows (`{ file_path? | source?, viewport?: "mobile" | "desktop" }`).
+  - `aion_query`: Query large program graphs without reading the whole file (`{ file_path? | source?, mode: "summary" | "refs" | "subtree" | "orphans", target?, root? }`).
+  - `aion_sim`: Deterministic headless UI state/event simulator with assertions (`{ file_path? | source?, steps: [...], assert?: {...} }`).
+  - `aion_spec`: Returns the single-source-of-truth AION grammar, all 16 base primitives, `CANVAS` ops, and rules.
+  - `aion_build_android`: Compiles an AION program into an Android App Bundle (`.aab`) (`{ file_path? | source?, ... }`).
+  - `aion_build_ios`: Compiles an AION program into a native SwiftUI iOS `.app` or `.xcarchive` + `.ipa` (`{ file_path? | source?, ... }`).
+  - `aion_build_web`: Compiles an AION program into a standalone static Web bundle (`build/web/`) (`{ file_path? | source?, ... }`).
 
 ## 3. Primitive & Composite Types
 - Primitives: `i32`, `f64`, `str`, `bool`, `bytes`, `ts`, `void`, `any`
@@ -96,11 +99,29 @@ Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` rout
 }
 ```
 
-### Reactive State (`#S`)
+### Reactive State (`#S`), Computed Signals (`#C`), Named Actions (`#ACT`), and Flat Components (`#CMP`)
 ```aion
-#S0:i32=0
-#S1:str=""
+#S_total:i32 = 10
+#S_left:i32 = 10
+#S_running:bool = false
+#C_pct:f64 = #S_left * 100 / #S_total
+
+#ACT_reset {
+  #S_running = false;
+  #S_left = #S_total
+}
+
+#CMP_StatBadge(label:str, value:str) {
+  #N_box:FLEX[dir:v, justify:c, align:c, gap:4, pad:10, bg:#FFFFFF, r:10, w:150, h:64]{#N_lbl, #N_val}
+  #N_lbl:TXT[size:12, weight:600, color:#64748B]{"{label}"}
+  #N_val:TXT[size:18, weight:700, color:#0F172A]{"{value}"}
+}
 ```
+- `#C_*` computed signals are read-only and auto-recomputed on source changes; assigning to them emits `E_READONLY_SIGNAL`.
+- `#ACT_*` actions are invoked with `RUN(#ACT_reset)`.
+- Atomic guard blocks run multiple actions under a single guard check: `@tick if #S_running && #S_left == 0 -> { BEEP(); NOTIFY("Done", "0s"); #S_running=false }`.
+- `#CMP_*` components are instantiated flat (`#N_b1:CMP_StatBadge[label:"Left", value:"{#S_left}s"]`) and expanded deterministically without ID collisions.
+- `FLEX` supports named container styling (`dir`, `justify`, `align`, `gap`, `pad`, `pad_x`, `pad_y`, `bg`, `r`, `w`, `h`, `max_w`, `grow`, `scroll`) — never use `ROOT` as a card/dialog container.
 
 ### UI Nodes (`#N`) — 16 Frozen Base Primitives + External Libraries
 Any widget outside these 16 direct primitives **must** come from an external library:

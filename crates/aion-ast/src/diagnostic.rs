@@ -54,7 +54,7 @@ pub enum Phase {
 }
 
 /// Structured compiler diagnostic emitted as JSON for LLM agents.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Diagnostic {
     pub code: String,
     pub severity: Severity,
@@ -69,6 +69,8 @@ pub struct Diagnostic {
     pub found: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_patch: Option<serde_json::Value>,
 }
 
 impl Diagnostic {
@@ -88,6 +90,7 @@ impl Diagnostic {
             expected: None,
             found: None,
             fix_hint: None,
+            suggested_patch: None,
         }
     }
 
@@ -111,13 +114,18 @@ impl Diagnostic {
         self
     }
 
+    pub fn with_suggested_patch(mut self, patch: serde_json::Value) -> Self {
+        self.suggested_patch = Some(patch);
+        self
+    }
+
     pub fn to_json_string(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
     }
 }
 
 /// Structured compilation/check report serializable to JSON.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiagnosticReport {
     pub ok: bool,
     pub error_count: usize,

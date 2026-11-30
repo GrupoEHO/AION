@@ -117,7 +117,11 @@ pub fn lexer() -> impl Parser<char, Vec<SpannedToken>, Error = Simple<char>> {
                 .collect::<String>(),
         )
         .map(|s| {
-            if (s.len() == 6 || s.len() == 8 || s.len() == 3)
+            let is_computed_num = s.len() == 3
+                && s.starts_with('C')
+                && s[1..].chars().all(|c| c.is_ascii_digit());
+            if !is_computed_num
+                && (s.len() == 6 || s.len() == 8 || s.len() == 3)
                 && s.chars().all(|c| c.is_ascii_hexdigit())
             {
                 Token::HexColor(format!("#{s}"))

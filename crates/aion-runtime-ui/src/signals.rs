@@ -1,12 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use aion_ast::{Expr, ExprKind, NodeId, NodeKind, Program, UiArg, UiBody};
+use aion_ast::{BinaryOp, Expr, ExprKind, NodeId, NodeKind, Program, UiArg, UiBody};
 use serde::{Deserialize, Serialize};
 
 use crate::UiError;
 
-/// Runtime value stored in a reactive `#S` signal.
+static UID_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Runtime value stored in a reactive `#S` signal or `#C` computed signal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SignalValue {
@@ -19,11 +22,40 @@ pub enum SignalValue {
     Null,
 }
 
+impl SignalValue {
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            SignalValue::I32(n) => Some(*n as f64),
+            SignalValue::F64(v) => Some(*v),
+            SignalValue::Str(s) => s.trim().parse::<f64>().ok(),
+            _ => None,
+        }
+    }
+
+    pub fn is_truthy(&self) -> bool {
+        match self {
+            SignalValue::Bool(b) => *b,
+            SignalValue::I32(n) => *n != 0,
+            SignalValue::F64(v) => *v != 0.0,
+            SignalValue::Str(s) => !s.is_empty(),
+            SignalValue::List(l) => !l.is_empty(),
+            SignalValue::Map(m) => !m.is_empty(),
+            SignalValue::Null => false,
+        }
+    }
+}
+
 impl fmt::Display for SignalValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SignalValue::I32(n) => write!(f, "{n}"),
-            SignalValue::F64(v) => write!(f, "{v}"),
+            SignalValue::F64(v) => {
+                if (v - v.round()).abs() < f64::EPSILON {
+                    write!(f, "{}", *v as i64)
+                } else {
+                    write!(f, "{v}")
+                }
+            }
             SignalValue::Str(s) => f.write_str(s),
             SignalValue::Bool(b) => write!(f, "{b}"),
             SignalValue::List(items) => {
@@ -39,12 +71,14 @@ impl fmt::Display for SignalValue {
     }
 }
 
-/// Reactive state graph mapping `#S` signals to subscribed `#N` UI nodes.
+/// Reactive state graph mapping `#S` source signals and `#C` computed signals to subscribed `#N` UI nodes.
 ///
-/// Mutating a signal marks *only* its subscribed `#N` nodes as dirty.
+/// Mutating a source signal automatically recomputes dependent `#C` signals and marks *only*
+/// affected subscribed `#N` nodes as dirty.
 #[derive(Debug, Clone, Default)]
 pub struct SignalStore {
     values: BTreeMap<NodeId, SignalValue>,
+    computed_exprs: BTreeMap<NodeId, Expr>,
     subscribers: BTreeMap<NodeId, BTreeSet<NodeId>>,
     dirty_nodes: BTreeSet<NodeId>,
 }
@@ -54,12 +88,23 @@ impl SignalStore {
         let mut store = Self::default();
 
         for node in &program.nodes {
-            if let NodeKind::Signal(sig) = &node.kind {
-                let initial = eval_signal_init(&sig.init);
-                store.values.insert(node.id.clone(), initial);
-                store.subscribers.entry(node.id.clone()).or_default();
+            match &node.kind {
+                NodeKind::Signal(sig) => {
+                    let initial = eval_signal_expr(&sig.init, &store.values, &BTreeMap::new());
+                    store.values.insert(node.id.clone(), initial);
+                    store.subscribers.entry(node.id.clone()).or_default();
+                }
+                NodeKind::Computed(comp) => {
+                    store.computed_exprs.insert(node.id.clone(), comp.expr.clone());
+                    store.values.insert(node.id.clone(), SignalValue::Null);
+                    store.subscribers.entry(node.id.clone()).or_default();
+                }
+                _ => {}
             }
         }
+
+        // Compute initial derived `#C` values (supporting chained `#C` dependencies).
+        let _ = store.recompute_all();
 
         for node in &program.nodes {
             if let NodeKind::Ui(ui) = &node.kind {
@@ -72,7 +117,7 @@ impl SignalStore {
                             .insert(node.id.clone());
                     }
                 }
-                for arg in &ui.args {
+                for arg in ui.all_arg_values() {
                     if let UiArg::NodeRef(sig_id) = arg {
                         if store.values.contains_key(sig_id) {
                             store
@@ -93,13 +138,35 @@ impl SignalStore {
         self.values.get(signal_id)
     }
 
-    /// Updates `signal_id` and marks only subscribed `#N` nodes as dirty.
-    /// Returns the list of `#N` node IDs marked dirty by this mutation.
+    pub fn all_values(&self) -> &BTreeMap<NodeId, SignalValue> {
+        &self.values
+    }
+
+    pub fn is_computed(&self, signal_id: &NodeId) -> bool {
+        self.computed_exprs.contains_key(signal_id)
+    }
+
+    /// Evaluates an expression against current `#S` and `#C` signal values plus local bindings.
+    pub fn eval_expr(
+        &self,
+        expr: &Expr,
+        locals: &BTreeMap<String, SignalValue>,
+    ) -> SignalValue {
+        eval_signal_expr(expr, &self.values, locals)
+    }
+
+    /// Updates `signal_id`, recomputes all dependent `#C` computed signals, and marks only
+    /// subscribed `#N` nodes as dirty.
     pub fn set(
         &mut self,
         signal_id: &NodeId,
         value: SignalValue,
     ) -> Result<Vec<NodeId>, UiError> {
+        if self.computed_exprs.contains_key(signal_id) {
+            return Err(UiError::Bridge(format!(
+                "cannot assign to read-only computed signal `{signal_id}`"
+            )));
+        }
         let Some(slot) = self.values.get_mut(signal_id) else {
             return Err(UiError::UnknownSignal(signal_id.clone()));
         };
@@ -115,7 +182,50 @@ impl SignalStore {
                 dirtied.push(ui_id.clone());
             }
         }
+
+        let computed_dirtied = self.recompute_all();
+        for ui_id in computed_dirtied {
+            if !dirtied.contains(&ui_id) {
+                dirtied.push(ui_id);
+            }
+        }
+
         Ok(dirtied)
+    }
+
+    fn recompute_all(&mut self) -> Vec<NodeId> {
+        if self.computed_exprs.is_empty() {
+            return Vec::new();
+        }
+        let mut dirtied = Vec::new();
+        let max_passes = self.computed_exprs.len() + 1;
+        let keys: Vec<NodeId> = self.computed_exprs.keys().cloned().collect();
+        let empty = BTreeMap::new();
+
+        for _ in 0..max_passes {
+            let mut changed_any = false;
+            for cid in &keys {
+                let expr = self.computed_exprs[cid].clone();
+                let next_val = eval_signal_expr(&expr, &self.values, &empty);
+                let prev = self.values.get(cid);
+                if prev != Some(&next_val) {
+                    self.values.insert(cid.clone(), next_val);
+                    changed_any = true;
+                    if let Some(subs) = self.subscribers.get(cid) {
+                        for ui_id in subs {
+                            self.dirty_nodes.insert(ui_id.clone());
+                            if !dirtied.contains(ui_id) {
+                                dirtied.push(ui_id.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            if !changed_any {
+                break;
+            }
+        }
+        dirtied
     }
 
     pub fn subscribers(&self, signal_id: &NodeId) -> Vec<NodeId> {
@@ -137,7 +247,7 @@ impl SignalStore {
         std::mem::take(&mut self.dirty_nodes)
     }
 
-    /// Resolves `{#S0}` interpolations inside a text template using current signal values.
+    /// Resolves `{#S0}` and `{#C_pct}` interpolations inside a text template using current values.
     pub fn resolve_text(&self, template: &str) -> String {
         let mut out = template.to_string();
         for (sig_id, val) in &self.values {
@@ -150,20 +260,180 @@ impl SignalStore {
     }
 }
 
-fn eval_signal_init(expr: &Expr) -> SignalValue {
+pub fn eval_signal_expr(
+    expr: &Expr,
+    values: &BTreeMap<NodeId, SignalValue>,
+    locals: &BTreeMap<String, SignalValue>,
+) -> SignalValue {
     match &expr.kind {
         ExprKind::Int(n) => SignalValue::I32(*n as i32),
         ExprKind::Float(f) => SignalValue::F64(*f),
         ExprKind::Str(s) => SignalValue::Str(s.clone()),
         ExprKind::Bool(b) => SignalValue::Bool(*b),
-        ExprKind::List(items) => SignalValue::List(items.iter().map(eval_signal_init).collect()),
+        ExprKind::Null => SignalValue::Null,
+        ExprKind::NodeRef(id) => values.get(id).cloned().unwrap_or(SignalValue::Null),
+        ExprKind::Ident(name) => locals.get(name).cloned().unwrap_or(SignalValue::Null),
+        ExprKind::List(items) => SignalValue::List(
+            items
+                .iter()
+                .map(|i| eval_signal_expr(i, values, locals))
+                .collect(),
+        ),
         ExprKind::Object(entries) => {
             let mut m = BTreeMap::new();
             for (k, v) in entries {
-                m.insert(k.clone(), eval_signal_init(v));
+                m.insert(k.clone(), eval_signal_expr(v, values, locals));
             }
             SignalValue::Map(m)
         }
-        _ => SignalValue::Null,
+        ExprKind::Member { object, field } => {
+            match eval_signal_expr(object, values, locals) {
+                SignalValue::Map(m) => m.get(field).cloned().unwrap_or(SignalValue::Null),
+                _ => SignalValue::Null,
+            }
+        }
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(fname) = &callee.kind {
+                let eval_args: Vec<SignalValue> = args
+                    .iter()
+                    .map(|a| eval_signal_expr(a, values, locals))
+                    .collect();
+                match fname.as_str() {
+                    "UID" => {
+                        let id = UID_COUNTER.fetch_add(1, Ordering::Relaxed);
+                        return SignalValue::Str(format!("id_{id}"));
+                    }
+                    "NOW" => return SignalValue::F64(0.0),
+                    "FMT_TIME" => {
+                        let total = eval_args
+                            .first()
+                            .and_then(SignalValue::as_f64)
+                            .unwrap_or(0.0)
+                            .max(0.0) as i64;
+                        let h = total / 3600;
+                        let m = (total % 3600) / 60;
+                        let s = total % 60;
+                        let text = if h > 0 {
+                            format!("{h:02}:{m:02}:{s:02}")
+                        } else {
+                            format!("{m:02}:{s:02}")
+                        };
+                        return SignalValue::Str(text);
+                    }
+                    "FMT_MONEY" => {
+                        let amt = eval_args
+                            .first()
+                            .and_then(SignalValue::as_f64)
+                            .unwrap_or(0.0);
+                        let sym = eval_args
+                            .get(1)
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "$".to_string());
+                        return SignalValue::Str(format!("{sym}{amt:.2}"));
+                    }
+                    "COUNT" => {
+                        let len = match eval_args.first() {
+                            Some(SignalValue::List(items)) => items.len() as i32,
+                            Some(SignalValue::Str(s)) => s.chars().count() as i32,
+                            _ => 0,
+                        };
+                        return SignalValue::I32(len);
+                    }
+                    "SUM" => {
+                        let field = eval_args.get(1).and_then(|v| match v {
+                            SignalValue::Str(s) => Some(s.as_str()),
+                            _ => None,
+                        });
+                        let mut sum = 0.0;
+                        if let Some(SignalValue::List(items)) = eval_args.first() {
+                            for item in items {
+                                let v = match (item, field) {
+                                    (SignalValue::Map(m), Some(f)) => {
+                                        m.get(f).and_then(SignalValue::as_f64).unwrap_or(0.0)
+                                    }
+                                    (other, None) => other.as_f64().unwrap_or(0.0),
+                                    _ => 0.0,
+                                };
+                                sum += v;
+                            }
+                        }
+                        return SignalValue::F64(sum);
+                    }
+                    "ROUND" => {
+                        let n = eval_args
+                            .first()
+                            .and_then(SignalValue::as_f64)
+                            .unwrap_or(0.0);
+                        let dec = eval_args
+                            .get(1)
+                            .and_then(SignalValue::as_f64)
+                            .unwrap_or(0.0) as i32;
+                        let factor = 10_f64.powi(dec.clamp(0, 10));
+                        return SignalValue::F64((n * factor).round() / factor);
+                    }
+                    _ => {}
+                }
+            }
+            SignalValue::Null
+        }
+        ExprKind::Binary { op, left, right } => {
+            let lv = eval_signal_expr(left, values, locals);
+            let rv = eval_signal_expr(right, values, locals);
+            match op {
+                BinaryOp::Add => {
+                    if matches!(lv, SignalValue::Str(_)) || matches!(rv, SignalValue::Str(_)) {
+                        SignalValue::Str(format!("{lv}{rv}"))
+                    } else if let (SignalValue::I32(a), SignalValue::I32(b)) = (&lv, &rv) {
+                        SignalValue::I32(a.saturating_add(*b))
+                    } else {
+                        SignalValue::F64(lv.as_f64().unwrap_or(0.0) + rv.as_f64().unwrap_or(0.0))
+                    }
+                }
+                BinaryOp::Sub => {
+                    if let (SignalValue::I32(a), SignalValue::I32(b)) = (&lv, &rv) {
+                        SignalValue::I32(a.saturating_sub(*b))
+                    } else {
+                        SignalValue::F64(lv.as_f64().unwrap_or(0.0) - rv.as_f64().unwrap_or(0.0))
+                    }
+                }
+                BinaryOp::Mul => {
+                    if let (SignalValue::I32(a), SignalValue::I32(b)) = (&lv, &rv) {
+                        SignalValue::I32(a.saturating_mul(*b))
+                    } else {
+                        SignalValue::F64(lv.as_f64().unwrap_or(0.0) * rv.as_f64().unwrap_or(0.0))
+                    }
+                }
+                BinaryOp::Div => {
+                    let denom = rv.as_f64().unwrap_or(0.0);
+                    if denom.abs() < f64::EPSILON {
+                        SignalValue::F64(0.0)
+                    } else {
+                        SignalValue::F64(lv.as_f64().unwrap_or(0.0) / denom)
+                    }
+                }
+                BinaryOp::Eq => SignalValue::Bool(signal_eq(&lv, &rv)),
+                BinaryOp::Ne => SignalValue::Bool(!signal_eq(&lv, &rv)),
+                BinaryOp::Lt => SignalValue::Bool(lv.as_f64().unwrap_or(0.0) < rv.as_f64().unwrap_or(0.0)),
+                BinaryOp::Le => SignalValue::Bool(lv.as_f64().unwrap_or(0.0) <= rv.as_f64().unwrap_or(0.0)),
+                BinaryOp::Gt => SignalValue::Bool(lv.as_f64().unwrap_or(0.0) > rv.as_f64().unwrap_or(0.0)),
+                BinaryOp::Ge => SignalValue::Bool(lv.as_f64().unwrap_or(0.0) >= rv.as_f64().unwrap_or(0.0)),
+                BinaryOp::And => SignalValue::Bool(lv.is_truthy() && rv.is_truthy()),
+                BinaryOp::Or => SignalValue::Bool(lv.is_truthy() || rv.is_truthy()),
+            }
+        }
     }
+}
+
+fn signal_eq(a: &SignalValue, b: &SignalValue) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Some(fa), Some(fb)) = (a.as_f64(), b.as_f64()) {
+        if matches!(a, SignalValue::I32(_) | SignalValue::F64(_))
+            && matches!(b, SignalValue::I32(_) | SignalValue::F64(_))
+        {
+            return (fa - fb).abs() < f64::EPSILON;
+        }
+    }
+    false
 }

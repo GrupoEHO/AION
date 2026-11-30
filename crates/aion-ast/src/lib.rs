@@ -1,12 +1,16 @@
 pub mod ast;
 pub mod diagnostic;
+pub mod lower;
 pub mod patch;
+pub mod spec;
 pub mod types;
 pub mod unparse;
 
 pub use ast::*;
 pub use diagnostic::*;
+pub use lower::*;
 pub use patch::*;
+pub use spec::*;
 pub use types::*;
 pub use unparse::*;
 

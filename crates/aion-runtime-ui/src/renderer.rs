@@ -162,8 +162,7 @@ pub fn build_display_list(
         match ui.widget.as_str() {
             "ROOT" => {
                 if let Some(color) = ui
-                    .args
-                    .get(4)
+                    .get_arg("bg", 4)
                     .and_then(|a| match a {
                         UiArg::HexColor(c) => parse_hex_color(c),
                         _ => None,
@@ -180,15 +179,35 @@ pub fn build_display_list(
                     });
                 }
             }
+            "FLEX" => {
+                if let Some(color) = ui.get_named("bg").and_then(|a| match a {
+                    UiArg::HexColor(c) => parse_hex_color(c),
+                    _ => None,
+                }) {
+                    let radius = match ui.get_named("r") {
+                        Some(UiArg::Int(r)) => *r as f32,
+                        Some(UiArg::Float(r)) => *r as f32,
+                        _ => 0.0,
+                    };
+                    list.push(RenderPrimitive::RoundedRect {
+                        node_id: id.clone(),
+                        x: lbox.x,
+                        y: lbox.y,
+                        width: lbox.width,
+                        height: lbox.height,
+                        radius,
+                        color,
+                    });
+                }
+            }
             "BTN" => {
-                let radius = match ui.args.get(2) {
+                let radius = match ui.get_arg("r", 2) {
                     Some(UiArg::Int(r)) => *r as f32,
                     Some(UiArg::Float(r)) => *r as f32,
                     _ => 0.0,
                 };
                 let color = ui
-                    .args
-                    .get(3)
+                    .get_arg("bg", 3)
                     .and_then(|a| match a {
                         UiArg::HexColor(c) => parse_hex_color(c),
                         _ => None,
@@ -205,14 +224,13 @@ pub fn build_display_list(
                 });
             }
             "TXT" => {
-                let font_size = match ui.args.first() {
+                let font_size = match ui.get_arg("size", 0) {
                     Some(UiArg::Int(s)) => *s as f32,
                     Some(UiArg::Float(s)) => *s as f32,
                     _ => 16.0,
                 };
                 let rgba_f = ui
-                    .args
-                    .get(2)
+                    .get_arg("color", 2)
                     .and_then(|a| match a {
                         UiArg::HexColor(c) => parse_hex_color(c),
                         _ => None,
@@ -240,14 +258,13 @@ pub fn build_display_list(
                 });
             }
             "INP" => {
-                let radius = match ui.args.get(2) {
+                let radius = match ui.get_arg("r", 2) {
                     Some(UiArg::Int(r)) => *r as f32,
                     Some(UiArg::Float(r)) => *r as f32,
                     _ => 6.0,
                 };
                 let color = ui
-                    .args
-                    .get(3)
+                    .get_arg("bg", 3)
                     .and_then(|a| match a {
                         UiArg::HexColor(c) => parse_hex_color(c),
                         _ => None,
@@ -262,7 +279,7 @@ pub fn build_display_list(
                     radius,
                     color,
                 });
-                let bound_val = ui.args.get(4).and_then(|a| match a {
+                let bound_val = ui.get_arg("bind", 4).and_then(|a| match a {
                     UiArg::NodeRef(sig_id) => signals.get(sig_id).map(|v| v.to_string()),
                     _ => None,
                 });
@@ -289,8 +306,7 @@ pub fn build_display_list(
             }
             "NAV" => {
                 let color = ui
-                    .args
-                    .get(2)
+                    .get_arg("bg", 2)
                     .and_then(|a| match a {
                         UiArg::HexColor(c) => parse_hex_color(c),
                         _ => None,

@@ -1,6 +1,8 @@
 pub mod android;
 pub mod ios;
 pub mod mcp;
+pub mod query;
+pub mod sim;
 pub mod web;
 pub mod web_build;
 
@@ -397,6 +399,8 @@ mod tests {
                 "aion_patch",
                 "aion_inspect_ext",
                 "aion_layout_tree",
+                "aion_query",
+                "aion_sim",
                 "aion_create",
                 "aion_spec",
                 "aion_build_android",
@@ -573,5 +577,177 @@ entry = "app.aion"
         assert!(bundle_raw.contains("\"desktop\""));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_ai_first_features_file_path_patches_query_sim_and_spec_parity() {
+        let reg = build_registry(None).unwrap();
+        let example_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/countdown_ai_first.aion");
+        let tmp_file =
+            std::env::temp_dir().join(format!("aion_ai_first_patch_{}.aion", std::process::id()));
+        fs::copy(&example_path, &tmp_file).unwrap();
+
+        let requests = [
+            // 1. aion_spec single source of truth parity
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "aion_spec", "arguments": {} }
+            }),
+            // 2. aion_check using file_path
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "aion_check",
+                    "arguments": { "file_path": tmp_file.display().to_string() }
+                }
+            }),
+            // 3. aion_query summary, refs, subtree, orphans
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "aion_query",
+                    "arguments": { "file_path": tmp_file.display().to_string(), "mode": "summary" }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "aion_query",
+                    "arguments": { "file_path": tmp_file.display().to_string(), "mode": "refs", "target": "#S_left" }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "aion_query",
+                    "arguments": { "file_path": tmp_file.display().to_string(), "mode": "subtree", "root": "#N_controls" }
+                }
+            }),
+            // 4. aion_sim headless deterministic run with #C_pct, #ACT_reset, atomic guard block & assertions
+            json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "aion_sim",
+                    "arguments": {
+                        "file_path": tmp_file.display().to_string(),
+                        "steps": [
+                            { "tap": "#N_btn_start" },
+                            { "tick": 5 }
+                        ],
+                        "assert": {
+                            "#S_running": true,
+                            "#S_left": 5,
+                            "#C_pct": 50.0,
+                            "#S_alarm": false,
+                            "beeps": 0
+                        }
+                    }
+                }
+            }),
+            // 5. aion_sim reaching 0 triggers atomic guard block (BEEP + NOTIFY + alarm=true + running=false), then reset restores state
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "aion_sim",
+                    "arguments": {
+                        "file_path": tmp_file.display().to_string(),
+                        "steps": [
+                            { "tap": "#N_btn_start" },
+                            { "tick": 11 }
+                        ],
+                        "assert": {
+                            "#S_left": 0,
+                            "#C_pct": 0.0,
+                            "#S_alarm": true,
+                            "#S_running": false,
+                            "beeps": 1,
+                            "notifications_count": 1
+                        }
+                    }
+                }
+            }),
+            // 6. aion_patch using high-level AION syntax UPSERT + SET_PROP + APPEND_EVENT + write:true
+            json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {
+                    "name": "aion_patch",
+                    "arguments": {
+                        "file_path": tmp_file.display().to_string(),
+                        "write": true,
+                        "patches": [
+                            { "op": "SET_PROP", "id": "#N_btn_start", "prop": "bg", "value": "#15803D" },
+                            { "op": "APPEND_EVENT", "id": "#N_btn_pause", "code": "@tap->TOAST(\"Pausado\")" },
+                            { "op": "UPSERT", "code": "#N_title:TXT[size:24, weight:700, color:#0F172A]{\"Temporizador V2\"}" }
+                        ]
+                    }
+                }
+            }),
+        ];
+
+        let input = requests
+            .iter()
+            .map(|r| serde_json::to_string(r).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut output = Vec::new();
+        serve_mcp_stdio(Cursor::new(input.as_bytes()), &mut output, &reg).unwrap();
+        let lines: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 8);
+
+        // 1. spec parity: 16 frozen widgets
+        let spec: Value = serde_json::from_str(lines[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(spec["base_widget_count"], 16);
+        assert!(spec["canvas_ops"]["rect"].is_object());
+
+        // 2. check ok via file_path
+        assert_eq!(lines[1]["result"]["isError"], false);
+
+        // 3. query summary / refs / subtree
+        let summary: Value = serde_json::from_str(lines[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(summary["computed"].as_array().unwrap().len(), 1);
+        assert_eq!(summary["actions"].as_array().unwrap().len(), 1);
+        assert_eq!(summary["components"].as_array().unwrap().len(), 1);
+
+        let refs: Value = serde_json::from_str(lines[3]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(refs["readers"].as_array().unwrap().iter().any(|v| v == "#C_pct"));
+        assert!(refs["writers"].as_array().unwrap().iter().any(|v| v == "#ACT_reset"));
+
+        let subtree: Value = serde_json::from_str(lines[4]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(subtree["node_count"], 7);
+        assert!(subtree["referenced_actions"].as_array().unwrap().iter().any(|v| v == "#ACT_reset"));
+
+        // 4 & 5. sim assertions passed
+        assert_eq!(lines[5]["result"]["isError"], false, "sim #1 failed: {}", lines[5]);
+        assert_eq!(lines[6]["result"]["isError"], false, "sim #2 failed: {}", lines[6]);
+
+        // 6. high-level AION patch succeeded and wrote back to tmp_file
+        assert_eq!(lines[7]["result"]["isError"], false, "patch failed: {}", lines[7]);
+        let disk_src = fs::read_to_string(&tmp_file).unwrap();
+        assert!(disk_src.contains("#15803D"));
+        assert!(disk_src.contains("TOAST(\"Pausado\")"));
+        assert!(disk_src.contains("Temporizador V2"));
+
+        let _ = fs::remove_file(&tmp_file);
     }
 }

@@ -1,0 +1,417 @@
+use serde_json::{json, Value};
+
+/// Metadata for one of the 16 frozen base UI primitives in `aion-ui`.
+#[derive(Debug, Clone, Copy)]
+pub struct BaseWidgetSpec {
+    pub name: &'static str,
+    pub category: &'static str,
+    pub positional_keys: &'static [&'static str],
+    pub extra_keys: &'static [&'static str],
+    pub canonical_syntax: &'static str,
+    pub legacy_syntax: &'static str,
+    pub description: &'static str,
+}
+
+/// Static schema for one `CANVAS` drawing command (`{op: "..."}`).
+#[derive(Debug, Clone, Copy)]
+pub struct CanvasOpSpec {
+    pub op: &'static str,
+    pub required_fields: &'static [&'static str],
+    pub optional_fields: &'static [&'static str],
+}
+
+/// Metadata for a built-in `aion/std` function.
+#[derive(Debug, Clone, Copy)]
+pub struct StdFnSpec {
+    pub name: &'static str,
+    pub min_args: usize,
+    pub max_args: usize,
+    pub signature: &'static str,
+    pub ret: &'static str,
+}
+
+/// The exact 16 frozen base UI primitives of `aion-ui` (see `ARCHITECTURE.md` & `DESIGN_GUIDELINES.md`).
+pub const BASE_UI_WIDGETS: &[BaseWidgetSpec] = &[
+    BaseWidgetSpec {
+        name: "ROOT",
+        category: "structure",
+        positional_keys: &["pad_x", "pad_y", "w", "h", "bg"],
+        extra_keys: &["pad"],
+        canonical_syntax: "ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_main}",
+        legacy_syntax: "ROOT[pad_x, pad_y, 100%, 100%, #BG_HEX]{#N1}",
+        description: "Top-level root container (supports @init and @tick lifecycle events).",
+    },
+    BaseWidgetSpec {
+        name: "FLEX",
+        category: "structure",
+        positional_keys: &["dir", "justify", "align", "gap", "scroll"],
+        extra_keys: &["pad", "pad_x", "pad_y", "bg", "r", "w", "h", "max_w", "grow"],
+        canonical_syntax: "FLEX[dir:v, justify:s, align:c, gap:12, pad:16, bg:#FFFFFF, r:12]{#N_a,#N_b}",
+        legacy_syntax: "FLEX[v|h, c|s|e|sb|sa, c|s|e|st, gap, scroll?]{#N2,#N3}",
+        description: "Flexbox layout container with optional card styling (pad, bg, r, w, h, max_w, grow, scroll).",
+    },
+    BaseWidgetSpec {
+        name: "LIST",
+        category: "structure",
+        positional_keys: &["dir", "gap", "bind", "noscroll"],
+        extra_keys: &["w", "h", "grow", "scroll"],
+        canonical_syntax: "LIST[dir:v, gap:8, bind:#S_items]{#N_row}",
+        legacy_syntax: "LIST[v|h, gap, #S_list?, noscroll?]{#N_row}",
+        description: "Scrollable list container; repeats #N_row per element when bound to list<T> exposing item and index.",
+    },
+    BaseWidgetSpec {
+        name: "ROUTER",
+        category: "structure",
+        positional_keys: &["initial"],
+        extra_keys: &[],
+        canonical_syntax: "ROUTER[initial:#N_screen1]{#N_screen1,#N_screen2}",
+        legacy_syntax: "ROUTER[#N_initial_screen]{#N_screen1,#N_screen2}",
+        description: "Multi-screen router container switched via @tap->NAV(#N_screen).",
+    },
+    BaseWidgetSpec {
+        name: "MODAL",
+        category: "structure",
+        positional_keys: &["open"],
+        extra_keys: &[],
+        canonical_syntax: "MODAL[open:#S_open]{#N_dialog}",
+        legacy_syntax: "MODAL[#S_open]{#N_dialog}",
+        description: "Full-screen modal overlay visible while #S_open (bool) is true.",
+    },
+    BaseWidgetSpec {
+        name: "NAV",
+        category: "structure",
+        positional_keys: &["w", "h", "bg"],
+        extra_keys: &["pad", "pad_x", "pad_y"],
+        canonical_syntax: "NAV[w:100%, h:56, bg:#0F172A]{#N_tab1,#N_tab2}",
+        legacy_syntax: "NAV[100%, 56, #BG_HEX]{#N_tab1,#N_tab2}",
+        description: "Horizontal navigation bar.",
+    },
+    BaseWidgetSpec {
+        name: "BTN",
+        category: "input",
+        positional_keys: &["w", "h", "r", "bg"],
+        extra_keys: &["grow", "max_w"],
+        canonical_syntax: "BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->...",
+        legacy_syntax: "BTN[width, height, radius, #BG_HEX]{#N_lbl} @tap->...",
+        description: "Interactive button.",
+    },
+    BaseWidgetSpec {
+        name: "INP",
+        category: "input",
+        positional_keys: &["w", "h", "r", "bg", "bind"],
+        extra_keys: &["grow", "max_w"],
+        canonical_syntax: "INP[w:240, h:44, r:8, bg:#FFFFFF, bind:#S_text]{\"Placeholder\"}",
+        legacy_syntax: "INP[width, height, radius, #BG_HEX, #S_bound]{\"Placeholder\"}",
+        description: "Text/number input bound to a signal.",
+    },
+    BaseWidgetSpec {
+        name: "SEL",
+        category: "input",
+        positional_keys: &["w", "h", "r", "bg", "bind"],
+        extra_keys: &["grow", "max_w"],
+        canonical_syntax: "SEL[w:240, h:44, r:8, bg:#FFFFFF, bind:#S_val]{\"MXN|Peso\", \"USD|Dolar\"}",
+        legacy_syntax: "SEL[width, height, radius, #BG_HEX, #S_bound]{\"val|label\", ...}",
+        description: "Native dropdown selector writing selected value into bound signal.",
+    },
+    BaseWidgetSpec {
+        name: "SW",
+        category: "input",
+        positional_keys: &["w", "h", "off", "on", "bind"],
+        extra_keys: &[],
+        canonical_syntax: "SW[w:52, h:30, off:#CBD5E1, on:#2563EB, bind:#S_enabled] @change->...",
+        legacy_syntax: "SW[width, height, #OFF_HEX, #ON_HEX, #S_bool] @change->...",
+        description: "Native boolean toggle switch.",
+    },
+    BaseWidgetSpec {
+        name: "TXT",
+        category: "display",
+        positional_keys: &["size", "weight", "color"],
+        extra_keys: &[],
+        canonical_syntax: "TXT[size:18, weight:600, color:#0F172A]{\"Value: {#S0}\"}",
+        legacy_syntax: "TXT[font_size, weight, #COLOR_HEX]{\"Text {#S0}\"}",
+        description: "Reactive text label supporting {#S_id}, {#C_id}, and {item.field} interpolation.",
+    },
+    BaseWidgetSpec {
+        name: "IMG",
+        category: "display",
+        positional_keys: &["w", "h", "r", "fit"],
+        extra_keys: &["grow", "max_w"],
+        canonical_syntax: "IMG[w:120, h:120, r:12, fit:cover]{\"https://...\"}",
+        legacy_syntax: "IMG[width, height, radius, cover|contain]{\"https://...\"}",
+        description: "Image widget with rounded corners and fit mode (cover|contain).",
+    },
+    BaseWidgetSpec {
+        name: "ICON",
+        category: "display",
+        positional_keys: &["size", "color"],
+        extra_keys: &[],
+        canonical_syntax: "ICON[size:22, color:#38BDF8]{\"home\"}",
+        legacy_syntax: "ICON[size, #COLOR_HEX]{\"home\" | \"pack:name\"}",
+        description: "Vector icon from aion/std catalog or #EXT icon pack.",
+    },
+    BaseWidgetSpec {
+        name: "PROG",
+        category: "display",
+        positional_keys: &["w", "h", "r", "track", "fill", "bind"],
+        extra_keys: &["grow", "max_w"],
+        canonical_syntax: "PROG[w:240, h:10, r:5, track:#E2E8F0, fill:#2563EB, bind:#C_pct]",
+        legacy_syntax: "PROG[width, height, radius, #TRACK_HEX, #FILL_HEX, #S_pct]",
+        description: "Linear progress bar (0..100).",
+    },
+    BaseWidgetSpec {
+        name: "RING",
+        category: "display",
+        positional_keys: &["size", "thickness", "track", "fill", "bind"],
+        extra_keys: &[],
+        canonical_syntax: "RING[size:160, thickness:14, track:#E2E8F0, fill:#2563EB, bind:#C_pct]",
+        legacy_syntax: "RING[size, thickness, #TRACK_HEX, #FILL_HEX, #S_pct]",
+        description: "Circular progress ring (0..100).",
+    },
+    BaseWidgetSpec {
+        name: "CANVAS",
+        category: "display",
+        positional_keys: &["w", "h", "bg", "bind"],
+        extra_keys: &["grow", "max_w"],
+        canonical_syntax: "CANVAS[w:350, h:360, bg:#0F172A, bind:#S_cmds] @tap->... @drag->...",
+        legacy_syntax: "CANVAS[width, height, #BG_HEX, #S_cmds] @tap->... @drag->...",
+        description: "Hardware-accelerated vector and pixel canvas with statically checked drawing ops.",
+    },
+];
+
+/// Valid `CANVAS` drawing operations and their statically verified fields.
+pub const CANVAS_OPS: &[CanvasOpSpec] = &[
+    CanvasOpSpec {
+        op: "rect",
+        required_fields: &["op", "x", "y", "w", "h"],
+        optional_fields: &["r", "fill", "stroke", "sw"],
+    },
+    CanvasOpSpec {
+        op: "circle",
+        required_fields: &["op", "cx", "cy", "r"],
+        optional_fields: &["fill", "stroke", "sw"],
+    },
+    CanvasOpSpec {
+        op: "arc",
+        required_fields: &["op", "cx", "cy", "r", "start", "sweep"],
+        optional_fields: &["fill", "stroke", "sw"],
+    },
+    CanvasOpSpec {
+        op: "line",
+        required_fields: &["op", "x1", "y1", "x2", "y2"],
+        optional_fields: &["stroke", "sw"],
+    },
+    CanvasOpSpec {
+        op: "path",
+        required_fields: &["op", "pts"],
+        optional_fields: &["closed", "fill", "stroke", "sw"],
+    },
+    CanvasOpSpec {
+        op: "text",
+        required_fields: &["op", "x", "y", "text"],
+        optional_fields: &["size", "color", "weight"],
+    },
+    CanvasOpSpec {
+        op: "pixel",
+        required_fields: &["op", "x", "y", "color"],
+        optional_fields: &["size"],
+    },
+    CanvasOpSpec {
+        op: "pixels",
+        required_fields: &["op", "pts"],
+        optional_fields: &["size", "color"],
+    },
+];
+
+/// Built-in `aion/std` functions verified by `aion-checker`.
+pub const STD_FUNCTIONS: &[StdFnSpec] = &[
+    StdFnSpec {
+        name: "UID",
+        min_args: 0,
+        max_args: 0,
+        signature: "UID() -> str",
+        ret: "str",
+    },
+    StdFnSpec {
+        name: "NOW",
+        min_args: 0,
+        max_args: 0,
+        signature: "NOW() -> f64",
+        ret: "f64",
+    },
+    StdFnSpec {
+        name: "FMT_TIME",
+        min_args: 1,
+        max_args: 1,
+        signature: "FMT_TIME(secs: i32|f64) -> str",
+        ret: "str",
+    },
+    StdFnSpec {
+        name: "FMT_MONEY",
+        min_args: 1,
+        max_args: 2,
+        signature: "FMT_MONEY(amount: f64, sym?: str) -> str",
+        ret: "str",
+    },
+    StdFnSpec {
+        name: "SUM",
+        min_args: 1,
+        max_args: 2,
+        signature: "SUM(#S_list, field?: str) -> f64",
+        ret: "f64",
+    },
+    StdFnSpec {
+        name: "COUNT",
+        min_args: 1,
+        max_args: 1,
+        signature: "COUNT(#S_list) -> i32",
+        ret: "i32",
+    },
+    StdFnSpec {
+        name: "ROUND",
+        min_args: 1,
+        max_args: 2,
+        signature: "ROUND(num: f64, decimals?: i32) -> f64",
+        ret: "f64",
+    },
+];
+
+/// Resolves widget aliases (`SELECT` -> `SEL`, `SWITCH` -> `SW`) to the canonical base widget name.
+pub fn canonical_widget_name(name: &str) -> Option<&'static str> {
+    let normalized = match name {
+        "SELECT" => "SEL",
+        "SWITCH" => "SW",
+        other => other,
+    };
+    BASE_UI_WIDGETS
+        .iter()
+        .find(|w| w.name == normalized)
+        .map(|w| w.name)
+}
+
+/// Returns `true` if `name` is one of the 16 frozen base UI primitives (or an accepted alias).
+pub fn is_base_widget(name: &str) -> bool {
+    canonical_widget_name(name).is_some()
+}
+
+/// Looks up the [`BaseWidgetSpec`] for a widget name (resolving aliases).
+pub fn base_widget_spec(name: &str) -> Option<&'static BaseWidgetSpec> {
+    let canonical = canonical_widget_name(name)?;
+    BASE_UI_WIDGETS.iter().find(|w| w.name == canonical)
+}
+
+/// Looks up the [`CanvasOpSpec`] for a `CANVAS` command `op` string.
+pub fn canvas_op_spec(op: &str) -> Option<&'static CanvasOpSpec> {
+    CANVAS_OPS.iter().find(|c| c.op == op)
+}
+
+/// Looks up a [`StdFnSpec`] by function name.
+pub fn std_fn_spec(name: &str) -> Option<&'static StdFnSpec> {
+    STD_FUNCTIONS.iter().find(|f| f.name == name)
+}
+
+/// Builds the single-source-of-truth specification JSON served by MCP `aion_spec`.
+pub fn build_spec_json(version: &str) -> Value {
+    let mut widgets_map = serde_json::Map::new();
+    for w in BASE_UI_WIDGETS {
+        widgets_map.insert(
+            w.name.to_string(),
+            json!({
+                "category": w.category,
+                "canonical": w.canonical_syntax,
+                "legacy": w.legacy_syntax,
+                "props": w.positional_keys,
+                "extra_props": w.extra_keys,
+                "description": w.description,
+            }),
+        );
+    }
+
+    let mut canvas_ops_map = serde_json::Map::new();
+    for c in CANVAS_OPS {
+        canvas_ops_map.insert(
+            c.op.to_string(),
+            json!({
+                "required": c.required_fields,
+                "optional": c.optional_fields,
+            }),
+        );
+    }
+
+    let std_fns: Vec<&str> = STD_FUNCTIONS.iter().map(|f| f.signature).collect();
+    let base_names: Vec<&str> = BASE_UI_WIDGETS.iter().map(|w| w.name).collect();
+
+    json!({
+        "ok": true,
+        "language": "AION",
+        "version": version,
+        "design_guidelines": "DESIGN_GUIDELINES.md",
+        "base_widget_count": BASE_UI_WIDGETS.len(),
+        "base_widgets": base_names,
+        "types": ["i32", "f64", "str", "bool", "bytes", "ts", "list<T>", "map<K,V>", "void", "any", "#M<id>", "@ExtType"],
+        "nodes": {
+            "#CFG": "#CFG:ENV{VAR1, VAR2}",
+            "#EXT": "#EXT:alias = \"org/pkg@ver\"",
+            "#USE": "#USE \"libs/components.aion\"",
+            "#SRV": "#SRV0:HTTP[port:8080, proto:on]",
+            "#MW": "#MW0:PIPE(ctx) { let tok = ctx.hdr(\"Authorization\") ... -> NEXT }",
+            "#M": "#M_Item:Item{id:str, title:str, amount:f64}",
+            "#API": "#API_list:#SRV0.GET[\"/v1/items\", #MW0] OUT{list<#M_Item>} { ... -> RET }",
+            "#S": "#S_items:list<#M_Item> = [] @persist",
+            "#C": "#C_pct:f64 = #S_left * 100 / #S_total (read-only reactive computed signal)",
+            "#ACT": "#ACT_reset { #S_running=false; #S_left=#S_total } (named reusable action invoked via RUN(#ACT_reset))",
+            "#CMP": "#CMP_Card(title:str, val:str) { #N_box:FLEX[dir:v,pad:12,bg:#FFFFFF,r:8]{#N_t,#N_v} ... } (parameterized flat component instantiated as #N_c1:CMP_Card[title:\"A\", val:\"1\"])",
+            "#N": "#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_main}"
+        },
+        "ctx_methods": ["ctx.hdr(name)", "ctx.get(key)", "ctx.set(key, val)", "ctx.param(name)", "ctx.query(name)"],
+        "widgets": widgets_map,
+        "canvas_ops": canvas_ops_map,
+        "std_fns": std_fns,
+        "events": [
+            "@tap",
+            "@drag",
+            "@change",
+            "@init",
+            "@tick (1000ms) / @tick<ms> (e.g. @tick500)",
+            "@loading",
+            "@err",
+            "optional boolean guard: @event if <bool_expr> -> <action>",
+            "atomic action block: @event if <bool_expr> -> { action1; action2; ... }"
+        ],
+        "ui_actions": [
+            "CALL(#API_id, { ... })=>#S_out=res.field (requires @err on same node)",
+            "#S_id = <expr>",
+            "RUN(#ACT_id)",
+            "TOAST(msg)",
+            "NAV(#N_screen)",
+            "PUSH(#S_list, value)",
+            "SETAT(#S_list, index, value)",
+            "REMOVE(#S_list, index)",
+            "BEEP()",
+            "NOTIFY(title, body)"
+        ],
+        "mcp_tools": [
+            "aion_create",
+            "aion_check (accepts file_path or source)",
+            "aion_patch (supports UPSERT/SET_PROP/APPEND_EVENT/DEL in AION syntax + AST PatchOp, accepts file_path or source)",
+            "aion_inspect_ext",
+            "aion_layout_tree (accepts file_path or source)",
+            "aion_query (summary, refs, subtree, orphans)",
+            "aion_sim (headless deterministic state/event simulator with assertions)",
+            "aion_spec",
+            "aion_build_web",
+            "aion_build_android",
+            "aion_build_ios"
+        ],
+        "rules": [
+            "Flat graph only (zero nesting). Prefer semantic IDs (#N_home, #S_budget, #C_pct, #ACT_reset, #M_Expense, #API_save).",
+            "Prefer named key:value UI props (e.g. FLEX[dir:v, gap:12, pad:16, bg:#FFFFFF, r:12]) over positional tuples.",
+            "UI base set is frozen at 16 primitives (ROOT, FLEX, LIST, ROUTER, MODAL, NAV, BTN, INP, SEL, SW, TXT, IMG, ICON, PROG, RING, CANVAS). Compose complex widgets via #CMP/#USE or native #EXT widgets.",
+            "Use #C_<id> for derived values instead of manually syncing signals across handlers, and #ACT_<id> + RUN(...) for shared mutations.",
+            "Strict booleans: MODAL, SW, and `if` guards require `bool` expressions.",
+            "Never spin up multiple #SRV servers for multiple screens; use one #SRV0 + ROUTER + @tap->NAV(#N_screen).",
+            "Every #N node with CALL(#API...) MUST declare an @err handler.",
+            "UI must fit mobile (390x844) and desktop (1440x900) without E_UI_OVERFLOW.",
+            "Call aion_inspect_ext before using any #EXT method."
+        ]
+    })
+}

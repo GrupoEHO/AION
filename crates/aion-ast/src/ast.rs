@@ -16,6 +16,9 @@ pub enum NodePrefix {
     Api,
     Model,
     Signal,
+    Computed,
+    Action,
+    Component,
     Ui,
 }
 
@@ -30,6 +33,9 @@ impl fmt::Display for NodePrefix {
             NodePrefix::Api => write!(f, "API"),
             NodePrefix::Model => write!(f, "M"),
             NodePrefix::Signal => write!(f, "S"),
+            NodePrefix::Computed => write!(f, "C"),
+            NodePrefix::Action => write!(f, "ACT"),
+            NodePrefix::Component => write!(f, "CMP"),
             NodePrefix::Ui => write!(f, "N"),
         }
     }
@@ -71,6 +77,15 @@ impl NodeId {
             Some(NodePrefix::Mw)
         } else if body.starts_with("API") {
             Some(NodePrefix::Api)
+        } else if body.starts_with("ACT") {
+            Some(NodePrefix::Action)
+        } else if body.starts_with("CMP") {
+            Some(NodePrefix::Component)
+        } else if body.starts_with('C')
+            && body.len() >= 2
+            && body[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            Some(NodePrefix::Computed)
         } else if body.starts_with('M')
             && body[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         {
@@ -137,7 +152,28 @@ pub enum NodeKind {
     Model(ModelNode),
     Api(ApiNode),
     Signal(SignalNode),
+    Computed(ComputedNode),
+    Action(ActionNode),
+    Component(ComponentNode),
     Ui(UiNode),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComputedNode {
+    pub ty: AionType,
+    pub expr: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActionNode {
+    pub actions: Vec<EventAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComponentNode {
+    pub name: String,
+    pub params: Vec<FieldDef>,
+    pub nodes: Vec<FlatNode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,16 +302,109 @@ pub struct UiNode {
     pub events: Vec<EventHandler>,
 }
 
+impl UiNode {
+    /// Returns the value of a UI argument by canonical `key` (named `key:value`),
+    /// falling back to the `positional_idx`-th positional (unnamed) argument.
+    pub fn get_arg(&self, key: &str, positional_idx: usize) -> Option<&UiArg> {
+        for arg in &self.args {
+            if let UiArg::Named { key: k, value } = arg {
+                if k == key {
+                    return Some(value.as_ref());
+                }
+            }
+        }
+        self.args
+            .iter()
+            .filter(|a| !matches!(a, UiArg::Named { .. }))
+            .nth(positional_idx)
+    }
+
+    /// Returns the value of an explicitly named `key:value` argument.
+    pub fn get_named(&self, key: &str) -> Option<&UiArg> {
+        for arg in &self.args {
+            if let UiArg::Named { key: k, value } = arg {
+                if k == key {
+                    return Some(value.as_ref());
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns `true` if a boolean flag (e.g. `scroll` or `noscroll`) is enabled either
+    /// as a bare positional identifier or as a named `flag:true` / `flag:on` argument.
+    pub fn has_flag(&self, name: &str) -> bool {
+        for arg in &self.args {
+            match arg {
+                UiArg::Ident(s) if s == name => return true,
+                UiArg::Named { key, value } if key == name => {
+                    return match value.as_ref() {
+                        UiArg::Bool(b) => *b,
+                        UiArg::Ident(s) => s == "true" || s == "on",
+                        UiArg::Int(n) => *n != 0,
+                        _ => true,
+                    };
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Sets a named or positional property on this UI node.
+    pub fn set_prop(&mut self, key: &str, value: UiArg) {
+        for arg in &mut self.args {
+            if let UiArg::Named { key: k, value: v } = arg {
+                if k == key {
+                    *v = Box::new(value);
+                    return;
+                }
+            }
+        }
+        let has_any_named = self.args.iter().any(|a| matches!(a, UiArg::Named { .. }));
+        if !has_any_named {
+            if let Some(spec) = crate::spec::base_widget_spec(&self.widget) {
+                if let Some(pos) = spec.positional_keys.iter().position(|&k| k == key) {
+                    if pos < self.args.len() {
+                        self.args[pos] = value;
+                        return;
+                    }
+                }
+            }
+        }
+        self.args.push(UiArg::Named {
+            key: key.to_string(),
+            value: Box::new(value),
+        });
+    }
+
+    /// Iterates over all UI argument values, unwrapping `UiArg::Named`.
+    pub fn all_arg_values(&self) -> Vec<&UiArg> {
+        self.args
+            .iter()
+            .map(|a| match a {
+                UiArg::Named { value, .. } => value.as_ref(),
+                other => other,
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "arg_kind", content = "value", rename_all = "snake_case")]
 pub enum UiArg {
     Int(i64),
     Float(f64),
     Percent(f64),
+    Bool(bool),
     HexColor(String),
     Ident(String),
     Str(String),
     NodeRef(NodeId),
+    Named {
+        key: String,
+        value: Box<UiArg>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,6 +447,9 @@ pub enum EventAction {
     Generic {
         name: String,
         args: Vec<Expr>,
+    },
+    Block {
+        actions: Vec<EventAction>,
     },
 }
 

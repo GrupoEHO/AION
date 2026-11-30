@@ -449,4 +449,106 @@ mod tests {
             report.to_json_pretty().unwrap()
         );
     }
+
+    #[test]
+    fn validates_ai_first_features_named_props_computed_actions_blocks_and_cmp() {
+        let src = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/countdown_ai_first.aion"),
+        )
+        .expect("read countdown_ai_first.aion");
+        let prog = parse_program(&src).expect("parse countdown_ai_first.aion");
+        let reg = mock_registry();
+        let report = check_program(&prog, &reg);
+        assert!(
+            report.ok,
+            "expected zero errors for countdown_ai_first.aion, got: {}",
+            report.to_json_pretty().unwrap()
+        );
+
+        // Round-trip canonical unparser preserves #C, #ACT, #CMP, named props, and block actions
+        let formatted = aion_ast::format_program(&prog);
+        let reparsed = parse_program(&formatted).expect("formatted countdown_ai_first must re-parse");
+        let report2 = check_program(&reparsed, &reg);
+        assert!(report2.ok, "reparsed countdown_ai_first must pass check");
+    }
+
+    #[test]
+    fn rejects_readonly_computed_assignment_strict_bools_unknown_ui_prop_and_bad_canvas_ops() {
+        let reg = mock_registry();
+
+        // 1. Assigning to read-only computed signal #C_pct -> E_READONLY_SIGNAL
+        let readonly_src = r#"
+#S_a:i32 = 10
+#C_double:i32 = #S_a * 2
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#FFFFFF]{#N_btn}
+#N_btn:BTN[w:120, h:44, r:8, bg:#2563EB]{#N_lbl} @tap -> #C_double = 99
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Fail"}
+"#;
+        let rep = check_program(&parse_program(readonly_src).unwrap(), &reg);
+        assert!(!rep.ok);
+        assert!(rep.diagnostics.iter().any(|d| d.code == "E_READONLY_SIGNAL"));
+
+        // 2. Strict booleans: non-bool guard & non-bool MODAL signal -> E_TYPE_MISMATCH
+        let bad_bool_src = r#"
+#S_flag:i32 = 1
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#FFFFFF]{#N_btn, #N_mod}
+#N_btn:BTN[w:120, h:44, r:8, bg:#2563EB]{#N_lbl} @tap if #S_flag -> #S_flag = 0
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Go"}
+#N_mod:MODAL[open:#S_flag]{#N_dlg}
+#N_dlg:FLEX[dir:v, gap:8, pad:12, bg:#FFFFFF, r:8, w:200, h:100]{}
+"#;
+        let rep2 = check_program(&parse_program(bad_bool_src).unwrap(), &reg);
+        assert!(!rep2.ok);
+        let type_errs: Vec<_> = rep2
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E_TYPE_MISMATCH")
+            .collect();
+        assert!(type_errs.len() >= 2, "expected strict bool errors for guard and MODAL");
+
+        // 3. Unknown named UI prop -> E_UNKNOWN_UI_PROP
+        let bad_prop_src = r#"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#FFFFFF]{#N_btn}
+#N_btn:BTN[w:120, h:44, background:#2563EB]{}
+"#;
+        let rep3 = check_program(&parse_program(bad_prop_src).unwrap(), &reg);
+        assert!(!rep3.ok);
+        assert!(rep3.diagnostics.iter().any(|d| d.code == "E_UNKNOWN_UI_PROP"));
+
+        // 4. Static CANVAS op validation rejects unknown field `radius` instead of `r`
+        let bad_canvas_src = r#"
+#S_cmds:list<map<str,any>> = [{op:"rect", x:0, y:0, w:100, h:50, radius:12}]
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#FFFFFF]{#N_c}
+#N_c:CANVAS[w:300, h:200, bg:#0F172A, bind:#S_cmds]
+"#;
+        let rep4 = check_program(&parse_program(bad_canvas_src).unwrap(), &reg);
+        assert!(!rep4.ok);
+        assert!(rep4
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_CANVAS_UNKNOWN_FIELD"));
+
+        // 5. suggested_patch is emitted on E_MISSING_ERR_HANDLER and E_UI_OVERFLOW
+        let missing_err_src = r#"
+#SRV0:HTTP[port:8080, proto:on]
+#M0:Res{ok:bool}
+#API0:#SRV0.GET["/v1/ping"] OUT{#M0} { {ok:true} -> RET }
+#N0:ROOT[pad:0, w:100%, h:100%, bg:#FFFFFF]{#N1}
+#N1:BTN[w:500, h:44, r:8, bg:#2563EB]{} @tap->CALL(#API0,{})
+"#;
+        let rep5 = check_program(&parse_program(missing_err_src).unwrap(), &reg);
+        assert!(!rep5.ok);
+        let err_diag = rep5
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_MISSING_ERR_HANDLER")
+            .expect("missing err diag");
+        assert!(err_diag.suggested_patch.is_some());
+        let ovf_diag = rep5
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_UI_OVERFLOW")
+            .expect("overflow diag");
+        assert!(ovf_diag.suggested_patch.is_some());
+    }
 }

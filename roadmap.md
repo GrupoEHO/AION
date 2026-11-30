@@ -1,10 +1,11 @@
 # ROADMAP DE DESARROLLO: AION (AI-Oriented Native Full-Stack Language)
 
 ## REGLAS DE EJECUCIÓN PARA EL AGENTE (ANTIGRAVITY)
-1. **Un Hito a la vez:** Completa todas las tareas de un hito antes de pasar al siguiente.
-2. **Cero Regresiones:** Después de cada hito, ejecuta `cargo test --workspace`. Todos los tests anteriores y nuevos deben pasar (0 failed).
-3. **Actualización de Estado:** Marca cada tarea completada cambiando `[ ]` por `[x]` en este archivo.
-4. **Aislamiento de Dependencias:** Mantén `aion-runtime-net` y `aion-runtime-ui` agnósticos a proveedores; toda integración externa (MongoDB, Firebase) debe implementarse como un crate separado que implemente el trait `ExtPlugin` de `aion-ext`.
+1. **Cumplimiento obligatorio de guías AI-First:** Antes de realizar cualquier cambio, lee y respeta [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md) y [ARCHITECTURE.md](./ARCHITECTURE.md).
+2. **Un Hito a la vez:** Completa todas las tareas de un hito antes de pasar al siguiente.
+3. **Cero Regresiones:** Después de cada hito, ejecuta `cargo test --workspace`. Todos los tests anteriores y nuevos deben pasar (0 failed).
+4. **Actualización de Estado:** Marca cada tarea completada cambiando `[ ]` por `[x]` en este archivo.
+5. **Aislamiento de Dependencias:** Mantén `aion-runtime-net` y `aion-runtime-ui` agnósticos a proveedores; toda integración externa (MongoDB, Firebase) debe implementarse como un crate separado que implemente el trait `ExtPlugin` de `aion-ext`.
 
 ---
 

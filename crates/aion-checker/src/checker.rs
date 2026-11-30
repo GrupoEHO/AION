@@ -1,16 +1,26 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use aion_ast::{
-    AionType, ApiNode, ApiOutput, BinaryOp, Diagnostic, DiagnosticReport, EventAction, Expr,
-    ExprKind, ExtNode, FlowControl, ModelNode, MwNode, NodeId, NodeKind, NodePrefix, Phase,
-    Program, SignalNode, Span, SrvNode, Stmt, UiArg, UiBody, UiNode,
+    ActionNode, AionType, ApiNode, ApiOutput, BinaryOp, ComputedNode, Diagnostic, DiagnosticReport,
+    EventAction, Expr, ExprKind, ExtNode, FlowControl, ModelNode, MwNode, NodeId, NodeKind,
+    NodePrefix, Phase, Program, SignalNode, Span, SrvNode, Stmt, UiArg, UiBody, UiNode,
 };
 use aion_ext::{ExtManifest, ExtRegistry};
 
 /// Checks a parsed AION [`Program`] against type rules, cycle constraints, `#EXT` ABI manifests,
-/// and mandatory `@err` handlers on `#API` calls.
+/// mandatory `@err` handlers on `#API` calls, `#C`/`#ACT`/`#CMP` semantics, strict booleans,
+/// `CANVAS` op schemas, and Taffy UI layout overflow.
 pub fn check_program(program: &Program, registry: &ExtRegistry) -> DiagnosticReport {
-    let mut checker = Checker::new(program, registry);
+    let mut pre_diags = Vec::new();
+    let expanded = match aion_ast::expand_components(program) {
+        Ok(p) => p,
+        Err(diags) => {
+            pre_diags = diags;
+            program.clone()
+        }
+    };
+    let mut checker = Checker::new(&expanded, registry);
+    checker.diagnostics.extend(pre_diags);
     checker.run();
     DiagnosticReport::from_diagnostics(checker.diagnostics)
 }
@@ -38,7 +48,10 @@ struct Checker<'a> {
     models: HashMap<NodeId, (&'a ModelNode, Span)>,
     apis: HashMap<NodeId, (&'a ApiNode, Span)>,
     signals: HashMap<NodeId, (&'a SignalNode, Span)>,
+    computed: HashMap<NodeId, (&'a ComputedNode, Span)>,
+    actions: HashMap<NodeId, (&'a ActionNode, Span)>,
     uis: HashMap<NodeId, (&'a UiNode, Span)>,
+    canvas_signals: HashSet<NodeId>,
 }
 
 impl<'a> Checker<'a> {
@@ -54,7 +67,10 @@ impl<'a> Checker<'a> {
             models: HashMap::new(),
             apis: HashMap::new(),
             signals: HashMap::new(),
+            computed: HashMap::new(),
+            actions: HashMap::new(),
             uis: HashMap::new(),
+            canvas_signals: HashSet::new(),
         }
     }
 
@@ -62,11 +78,26 @@ impl<'a> Checker<'a> {
         self.collect_symbols();
         self.check_circular_ui_refs();
         self.check_circular_model_refs();
+        self.check_circular_computed_refs();
+        self.check_circular_action_refs();
         self.check_signals();
+        self.check_computed_signals();
+        self.check_actions();
         self.check_middlewares();
         self.check_apis();
         self.check_ui_nodes();
+        self.check_canvas_signal_inits();
         self.check_ui_layout();
+    }
+
+    fn signal_or_computed_ty(&self, id: &NodeId) -> Option<&'a AionType> {
+        if let Some((sig, _)) = self.signals.get(id) {
+            Some(&sig.ty)
+        } else if let Some((comp, _)) = self.computed.get(id) {
+            Some(&comp.ty)
+        } else {
+            None
+        }
     }
 
     fn collect_symbols(&mut self) {
@@ -136,7 +167,19 @@ impl<'a> Checker<'a> {
                 NodeKind::Signal(sig) => {
                     self.signals.insert(node.id.clone(), (sig, node.span));
                 }
+                NodeKind::Computed(comp) => {
+                    self.computed.insert(node.id.clone(), (comp, node.span));
+                }
+                NodeKind::Action(act) => {
+                    self.actions.insert(node.id.clone(), (act, node.span));
+                }
+                NodeKind::Component(_) => {}
                 NodeKind::Ui(ui) => {
+                    if ui.widget == "CANVAS" {
+                        if let Some(UiArg::NodeRef(sig_id)) = ui.get_arg("bind", 3) {
+                            self.canvas_signals.insert(sig_id.clone());
+                        }
+                    }
                     self.uis.insert(node.id.clone(), (ui, node.span));
                 }
             }
@@ -334,6 +377,380 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    fn check_circular_computed_refs(&mut self) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Color {
+            Visiting,
+            Visited,
+        }
+
+        fn collect_expr_node_refs(expr: &Expr, out: &mut Vec<NodeId>) {
+            match &expr.kind {
+                ExprKind::NodeRef(id) => out.push(id.clone()),
+                ExprKind::Member { object, .. } => collect_expr_node_refs(object, out),
+                ExprKind::Call { callee, args } => {
+                    collect_expr_node_refs(callee, out);
+                    for a in args {
+                        collect_expr_node_refs(a, out);
+                    }
+                }
+                ExprKind::Object(entries) => {
+                    for (_, v) in entries {
+                        collect_expr_node_refs(v, out);
+                    }
+                }
+                ExprKind::List(items) => {
+                    for i in items {
+                        collect_expr_node_refs(i, out);
+                    }
+                }
+                ExprKind::Binary { left, right, .. } => {
+                    collect_expr_node_refs(left, out);
+                    collect_expr_node_refs(right, out);
+                }
+                _ => {}
+            }
+        }
+
+        let mut colors: HashMap<NodeId, Color> = HashMap::new();
+        let mut stack: Vec<NodeId> = Vec::new();
+        let ids: Vec<NodeId> = self.computed.keys().cloned().collect();
+
+        fn dfs(
+            id: &NodeId,
+            computed: &HashMap<NodeId, (&ComputedNode, Span)>,
+            colors: &mut HashMap<NodeId, Color>,
+            stack: &mut Vec<NodeId>,
+            diagnostics: &mut Vec<Diagnostic>,
+        ) {
+            if matches!(colors.get(id), Some(Color::Visited)) {
+                return;
+            }
+            colors.insert(id.clone(), Color::Visiting);
+            stack.push(id.clone());
+
+            if let Some((comp, span)) = computed.get(id) {
+                let mut refs = Vec::new();
+                collect_expr_node_refs(&comp.expr, &mut refs);
+                for dep in refs {
+                    if !computed.contains_key(&dep) {
+                        continue;
+                    }
+                    if matches!(colors.get(&dep), Some(Color::Visiting)) {
+                        let start = stack.iter().position(|x| x == &dep).unwrap_or(0);
+                        let mut cycle: Vec<String> = stack[start..]
+                            .iter()
+                            .map(|n| n.as_str().to_string())
+                            .collect();
+                        cycle.push(dep.as_str().to_string());
+                        diagnostics.push(
+                            Diagnostic::error(
+                                "E_CIRCULAR_REF",
+                                Phase::Checker,
+                                format!("circular computed signal dependency: {}", cycle.join(" -> ")),
+                                *span,
+                            )
+                            .with_node_id(id.as_str())
+                            .with_fix_hint(format!(
+                                "Break the circular reference between `{id}` and `{dep}`."
+                            )),
+                        );
+                    } else if !colors.contains_key(&dep) {
+                        dfs(&dep, computed, colors, stack, diagnostics);
+                    }
+                }
+            }
+
+            stack.pop();
+            colors.insert(id.clone(), Color::Visited);
+        }
+
+        for id in ids {
+            if !colors.contains_key(&id) {
+                dfs(&id, &self.computed, &mut colors, &mut stack, &mut self.diagnostics);
+            }
+        }
+    }
+
+    fn check_circular_action_refs(&mut self) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Color {
+            Visiting,
+            Visited,
+        }
+
+        fn collect_run_targets(action: &EventAction, out: &mut Vec<NodeId>) {
+            match action {
+                EventAction::Generic { name, args } if name == "RUN" => {
+                    if let Some(Expr {
+                        kind: ExprKind::NodeRef(id),
+                        ..
+                    }) = args.first()
+                    {
+                        out.push(id.clone());
+                    }
+                }
+                EventAction::Block { actions } => {
+                    for a in actions {
+                        collect_run_targets(a, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut colors: HashMap<NodeId, Color> = HashMap::new();
+        let mut stack: Vec<NodeId> = Vec::new();
+        let ids: Vec<NodeId> = self.actions.keys().cloned().collect();
+
+        fn dfs(
+            id: &NodeId,
+            actions: &HashMap<NodeId, (&ActionNode, Span)>,
+            colors: &mut HashMap<NodeId, Color>,
+            stack: &mut Vec<NodeId>,
+            diagnostics: &mut Vec<Diagnostic>,
+        ) {
+            if matches!(colors.get(id), Some(Color::Visited)) {
+                return;
+            }
+            colors.insert(id.clone(), Color::Visiting);
+            stack.push(id.clone());
+
+            if let Some((act, span)) = actions.get(id) {
+                let mut targets = Vec::new();
+                for a in &act.actions {
+                    collect_run_targets(a, &mut targets);
+                }
+                for dep in targets {
+                    if !actions.contains_key(&dep) {
+                        continue;
+                    }
+                    if matches!(colors.get(&dep), Some(Color::Visiting)) {
+                        let start = stack.iter().position(|x| x == &dep).unwrap_or(0);
+                        let mut cycle: Vec<String> = stack[start..]
+                            .iter()
+                            .map(|n| n.as_str().to_string())
+                            .collect();
+                        cycle.push(dep.as_str().to_string());
+                        diagnostics.push(
+                            Diagnostic::error(
+                                "E_CIRCULAR_REF",
+                                Phase::Checker,
+                                format!("circular action call detected: {}", cycle.join(" -> ")),
+                                *span,
+                            )
+                            .with_node_id(id.as_str())
+                            .with_fix_hint(format!(
+                                "Remove recursive `RUN({dep})` from `{id}`."
+                            )),
+                        );
+                    } else if !colors.contains_key(&dep) {
+                        dfs(&dep, actions, colors, stack, diagnostics);
+                    }
+                }
+            }
+
+            stack.pop();
+            colors.insert(id.clone(), Color::Visited);
+        }
+
+        for id in ids {
+            if !colors.contains_key(&id) {
+                dfs(&id, &self.actions, &mut colors, &mut stack, &mut self.diagnostics);
+            }
+        }
+    }
+
+    fn check_computed_signals(&mut self) {
+        for node in &self.program.nodes {
+            if let NodeKind::Computed(comp) = &node.kind {
+                let locals = HashMap::new();
+                if !self.check_expr_compatible(node.id.as_str(), &comp.expr, &comp.ty, &locals) {
+                    let actual = self.eval_expr(node.id.as_str(), &comp.expr, &locals, None);
+                    if actual != AionType::Unknown && !actual.is_assignable_to(&comp.ty) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_TYPE_MISMATCH",
+                                Phase::Checker,
+                                format!(
+                                    "computed signal `{}` expects expression of type `{}`, found `{}`",
+                                    node.id, comp.ty, actual
+                                ),
+                                comp.expr.span,
+                            )
+                            .with_node_id(node.id.as_str())
+                            .with_expected(comp.ty.to_string())
+                            .with_found(actual.to_string())
+                            .with_fix_hint(format!(
+                                "Update `{}` expression to evaluate to `{}`.",
+                                node.id, comp.ty
+                            )),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_actions(&mut self) {
+        let empty_locals = HashMap::new();
+        for node in &self.program.nodes {
+            if let NodeKind::Action(act) = &node.kind {
+                for action in &act.actions {
+                    self.check_ui_event_action(
+                        node.id.as_str(),
+                        "action",
+                        action,
+                        node.span,
+                        true,
+                        &empty_locals,
+                    );
+                }
+            }
+        }
+    }
+
+    fn action_contains_api_call(&self, action: &EventAction, visited: &mut HashSet<NodeId>) -> bool {
+        match action {
+            EventAction::Call { .. } => true,
+            EventAction::Block { actions } => actions
+                .iter()
+                .any(|a| self.action_contains_api_call(a, visited)),
+            EventAction::Generic { name, args } if name == "RUN" => {
+                if let Some(Expr {
+                    kind: ExprKind::NodeRef(act_id),
+                    ..
+                }) = args.first()
+                {
+                    if visited.insert(act_id.clone()) {
+                        if let Some((act, _)) = self.actions.get(act_id) {
+                            return act
+                                .actions
+                                .iter()
+                                .any(|a| self.action_contains_api_call(a, visited));
+                        }
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn check_canvas_signal_inits(&mut self) {
+        let canvas_ids: Vec<NodeId> = self.canvas_signals.iter().cloned().collect();
+        for sig_id in canvas_ids {
+            if let Some((sig, _)) = self.signals.get(&sig_id).copied() {
+                if let ExprKind::List(items) = &sig.init.kind {
+                    for item in items {
+                        self.validate_canvas_cmd_expr(sig_id.as_str(), item);
+                    }
+                }
+            }
+        }
+    }
+
+    fn validate_canvas_cmd_expr(&mut self, node_id: &str, expr: &Expr) {
+        let ExprKind::Object(entries) = &expr.kind else {
+            return;
+        };
+        let op_str = entries.iter().find_map(|(k, v)| {
+            if k == "op" {
+                if let ExprKind::Str(s) = &v.kind {
+                    Some(s.as_str())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        });
+        let Some(op_name) = op_str else {
+            let valid_ops: Vec<&str> = aion_ast::CANVAS_OPS.iter().map(|c| c.op).collect();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E_CANVAS_INVALID_OP",
+                    Phase::Checker,
+                    format!("CANVAS command in `{node_id}` is missing string field `op`"),
+                    expr.span,
+                )
+                .with_node_id(node_id)
+                .with_expected(valid_ops.join(", "))
+                .with_fix_hint(format!(
+                    "Include `op: \"<op>\"` where op is one of: {}.",
+                    valid_ops.join(", ")
+                )),
+            );
+            return;
+        };
+
+        let Some(spec) = aion_ast::canvas_op_spec(op_name) else {
+            let valid_ops: Vec<&str> = aion_ast::CANVAS_OPS.iter().map(|c| c.op).collect();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E_CANVAS_INVALID_OP",
+                    Phase::Checker,
+                    format!("unknown CANVAS op `{op_name}` in `{node_id}`"),
+                    expr.span,
+                )
+                .with_node_id(node_id)
+                .with_expected(valid_ops.join(", "))
+                .with_found(op_name.to_string())
+                .with_fix_hint(format!(
+                    "Use a valid CANVAS op: {}.",
+                    valid_ops.join(", ")
+                )),
+            );
+            return;
+        };
+
+        let provided: HashSet<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+        let mut allowed: Vec<&str> = spec.required_fields.to_vec();
+        allowed.extend_from_slice(spec.optional_fields);
+
+        for req in spec.required_fields {
+            if !provided.contains(req) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E_CANVAS_MISSING_FIELD",
+                        Phase::Checker,
+                        format!(
+                            "CANVAS op `{op_name}` in `{node_id}` is missing required field `{req}`"
+                        ),
+                        expr.span,
+                    )
+                    .with_node_id(node_id)
+                    .with_expected(spec.required_fields.join(", "))
+                    .with_fix_hint(format!(
+                        "Add `{req}: ...` to the `{op_name}` command object."
+                    )),
+                );
+            }
+        }
+
+        for (k, v) in entries {
+            if !allowed.contains(&k.as_str()) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E_CANVAS_UNKNOWN_FIELD",
+                        Phase::Checker,
+                        format!(
+                            "CANVAS op `{op_name}` in `{node_id}` has unknown field `{k}`"
+                        ),
+                        v.span,
+                    )
+                    .with_node_id(node_id)
+                    .with_expected(allowed.join(", "))
+                    .with_found(k.clone())
+                    .with_fix_hint(format!(
+                        "Allowed fields for CANVAS `{op_name}`: {}.",
+                        allowed.join(", ")
+                    )),
+                );
             }
         }
     }
@@ -555,8 +972,8 @@ impl<'a> Checker<'a> {
                 // Stop if nested LIST defines its own data source
                 let own_list_sig = ui.widget == "LIST"
                     && ui
-                        .args
-                        .iter()
+                        .all_arg_values()
+                        .into_iter()
                         .any(|a| matches!(a, UiArg::NodeRef(r) if r.prefix() == Some(NodePrefix::Signal)));
                 if !own_list_sig {
                     if let UiBody::Children(children) = &ui.body {
@@ -579,7 +996,7 @@ impl<'a> Checker<'a> {
                 if ui.widget != "LIST" {
                     return None;
                 }
-                let sig_id = ui.args.iter().find_map(|a| match a {
+                let sig_id = ui.all_arg_values().into_iter().find_map(|a| match a {
                     UiArg::NodeRef(id) => Some(id.clone()),
                     _ => None,
                 })?;
@@ -592,30 +1009,28 @@ impl<'a> Checker<'a> {
             .collect();
 
         for (list_id, span, sig_id, children) in list_bindings {
-            match self.signals.get(&sig_id).copied() {
-                Some((sig, _)) => match &sig.ty {
-                    AionType::List(elem_ty) => {
-                        let mut visited = HashSet::new();
-                        for ch in &children {
-                            propagate(ch, elem_ty, &self.uis, &mut item_scopes, &mut visited);
-                        }
+            match self.signal_or_computed_ty(&sig_id) {
+                Some(AionType::List(elem_ty)) => {
+                    let mut visited = HashSet::new();
+                    for ch in &children {
+                        propagate(ch, elem_ty, &self.uis, &mut item_scopes, &mut visited);
                     }
-                    other => {
-                        self.diagnostics.push(
-                            Diagnostic::error(
-                                "E_TYPE_MISMATCH",
-                                Phase::Checker,
-                                format!(
-                                    "dynamic `LIST` `{list_id}` requires a `list<T>` signal, but `{sig_id}` has type `{other}`"
-                                ),
-                                span,
-                            )
-                            .with_node_id(list_id.as_str())
-                            .with_expected("list<T>")
-                            .with_found(other.to_string()),
-                        );
-                    }
-                },
+                }
+                Some(other) => {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_TYPE_MISMATCH",
+                            Phase::Checker,
+                            format!(
+                                "dynamic `LIST` `{list_id}` requires a `list<T>` signal, but `{sig_id}` has type `{other}`"
+                            ),
+                            span,
+                        )
+                        .with_node_id(list_id.as_str())
+                        .with_expected("list<T>")
+                        .with_found(other.to_string()),
+                    );
+                }
                 None => {
                     self.diagnostics.push(
                         Diagnostic::error(
@@ -754,7 +1169,7 @@ impl<'a> Checker<'a> {
                         interpolations,
                     } => {
                         for sig_id in interpolations {
-                            if !self.signals.contains_key(sig_id) {
+                            if self.signal_or_computed_ty(sig_id).is_none() {
                                 self.diagnostics.push(
                                     Diagnostic::error(
                                         "E_UNKNOWN_NODE",
@@ -767,7 +1182,7 @@ impl<'a> Checker<'a> {
                                     )
                                     .with_node_id(node.id.as_str())
                                     .with_fix_hint(format!(
-                                        "Declare signal `{sig_id}` (e.g. `{sig_id}:str=\"\"`)."
+                                        "Declare signal `{sig_id}` (e.g. `{sig_id}:str=\"\"`) or computed signal `{sig_id}:str=...`."
                                     )),
                                 );
                             }
@@ -839,12 +1254,7 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
-                } else if !matches!(
-                    ui.widget.as_str(),
-                    "ROOT" | "FLEX" | "LIST" | "ROUTER" | "MODAL" | "NAV"
-                        | "BTN" | "INP" | "SEL" | "SELECT" | "SW" | "SWITCH"
-                        | "TXT" | "IMG" | "ICON" | "PROG" | "RING" | "CANVAS"
-                ) {
+                } else if !aion_ast::is_base_widget(&ui.widget) {
                     self.diagnostics.push(
                         Diagnostic::error(
                             "E_UNKNOWN_WIDGET",
@@ -860,6 +1270,37 @@ impl<'a> Checker<'a> {
                         .with_found(ui.widget.clone())
                         .with_fix_hint("Use one of the 16 base primitives, import a pure-AION library with `#USE`, or declare a native `#EXT` widget."),
                     );
+                } else if let Some(wspec) = aion_ast::base_widget_spec(&ui.widget) {
+                    // Validate named key:value property names against the canonical spec.
+                    for arg in &ui.args {
+                        if let UiArg::Named { key, .. } = arg {
+                            let valid = wspec.positional_keys.contains(&key.as_str())
+                                || wspec.extra_keys.contains(&key.as_str());
+                            if !valid {
+                                let mut allowed: Vec<&str> = wspec.positional_keys.to_vec();
+                                allowed.extend_from_slice(wspec.extra_keys);
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_UNKNOWN_UI_PROP",
+                                        Phase::Checker,
+                                        format!(
+                                            "unknown property `{key}` on `{}` widget `{}`",
+                                            wspec.name, node.id
+                                        ),
+                                        node.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected(allowed.join(", "))
+                                    .with_found(key.clone())
+                                    .with_fix_hint(format!(
+                                        "Use a supported property on `{}`: {}.",
+                                        wspec.name,
+                                        allowed.join(", ")
+                                    )),
+                                );
+                            }
+                        }
+                    }
                 }
 
                 if ui.widget == "ICON" {
@@ -928,16 +1369,61 @@ impl<'a> Checker<'a> {
                     }
                 }
 
-                let bound_idx = match ui.widget.as_str() {
-                    "INP" | "SEL" | "SELECT" | "SW" | "SWITCH" | "RING" => Some(4),
-                    "PROG" => Some(5),
-                    "CANVAS" => Some(3),
-                    "MODAL" => Some(0),
+                let bound_spec: Option<(&str, usize, bool)> = match ui.widget.as_str() {
+                    "INP" | "SEL" | "SELECT" | "SW" | "SWITCH" => Some(("bind", 4, true)),
+                    "RING" => Some(("bind", 4, false)),
+                    "PROG" => Some(("bind", 5, false)),
+                    "CANVAS" => Some(("bind", 3, false)),
+                    "MODAL" => Some(("open", 0, false)),
                     _ => None,
                 };
-                if let Some(bi) = bound_idx {
-                    if let Some(UiArg::NodeRef(sig_id)) = ui.args.get(bi) {
-                        if !self.signals.contains_key(sig_id) {
+                if let Some((bkey, bi, must_be_mutable)) = bound_spec {
+                    if let Some(UiArg::NodeRef(sig_id)) = ui.get_arg(bkey, bi) {
+                        if must_be_mutable && self.computed.contains_key(sig_id) {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_READONLY_SIGNAL",
+                                    Phase::Checker,
+                                    format!(
+                                        "input widget `{}` ({}) cannot bind to read-only computed signal `{sig_id}`",
+                                        node.id, ui.widget
+                                    ),
+                                    node.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_expected("mutable #S signal")
+                                .with_found(sig_id.as_str())
+                                .with_fix_hint(format!(
+                                    "Bind `{}` to a mutable `#S_*` signal instead of `{sig_id}`.",
+                                    node.id
+                                )),
+                            );
+                        } else if let Some(bound_ty) = self.signal_or_computed_ty(sig_id) {
+                            // Strict boolean rule for SW / SWITCH and MODAL (DESIGN_GUIDELINES.md Rule 2).
+                            if matches!(ui.widget.as_str(), "SW" | "SWITCH" | "MODAL")
+                                && *bound_ty != AionType::Bool
+                                && *bound_ty != AionType::Any
+                                && *bound_ty != AionType::Unknown
+                            {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_TYPE_MISMATCH",
+                                        Phase::Checker,
+                                        format!(
+                                            "`{}` widget `{}` requires a `bool` signal, but `{sig_id}` has type `{bound_ty}`",
+                                            ui.widget, node.id
+                                        ),
+                                        node.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("bool")
+                                    .with_found(bound_ty.to_string())
+                                    .with_fix_hint(format!(
+                                        "Change `{sig_id}` to `bool` (e.g. `{sig_id}:bool = false`)."
+                                    )),
+                                );
+                            }
+                        } else {
                             self.diagnostics.push(
                                 Diagnostic::error(
                                     "E_UNKNOWN_NODE",
@@ -962,148 +1448,215 @@ impl<'a> Checker<'a> {
 
                 for handler in &ui.events {
                     if let Some(g) = &handler.guard {
-                        let _ = self.eval_expr(node.id.as_str(), g, &ui_locals, None);
+                        let guard_ty = self.eval_expr(node.id.as_str(), g, &ui_locals, None);
+                        if guard_ty != AionType::Bool
+                            && guard_ty != AionType::Any
+                            && guard_ty != AionType::Unknown
+                        {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_TYPE_MISMATCH",
+                                    Phase::Checker,
+                                    format!(
+                                        "event guard `if ...` on `{}` (`@{}`) must evaluate to `bool`, found `{guard_ty}`",
+                                        node.id, handler.event
+                                    ),
+                                    g.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_expected("bool")
+                                .with_found(guard_ty.to_string())
+                                .with_fix_hint("Use a strict boolean expression in `if <bool_expr>` (e.g. `#S_running` or `#S_left > 0`)."),
+                            );
+                        }
                     }
-                    match &handler.action {
-                        EventAction::Call { api, payload, bind } => {
-                            if !has_err_handler {
-                                self.diagnostics.push(
-                                    Diagnostic::error(
-                                        "E_MISSING_ERR_HANDLER",
-                                        Phase::Checker,
-                                        format!(
-                                            "UI node `{}` invokes API `{api}` in `@{}` without a mandatory `@err` handler",
-                                            node.id, handler.event
-                                        ),
-                                        handler.span,
-                                    )
-                                    .with_node_id(node.id.as_str())
-                                    .with_expected("@err->TOAST(\"...\")")
-                                    .with_found(format!("@{}->CALL({api}, ...)", handler.event))
-                                    .with_fix_hint(format!(
-                                        "Append `@err->TOAST(\"Error\")` to node `{}`.",
-                                        node.id
-                                    )),
-                                );
-                            }
+                    self.check_ui_event_action(
+                        node.id.as_str(),
+                        &handler.event,
+                        &handler.action,
+                        handler.span,
+                        has_err_handler,
+                        &ui_locals,
+                    );
+                }
+            }
+        }
+    }
 
-                            if let Some((api_node, _)) = self.apis.get(api).copied() {
-                                self.check_api_call_payload(
-                                    node.id.as_str(),
-                                    api,
-                                    api_node,
-                                    payload,
-                                    &ui_locals,
-                                );
-                                if let Some(assign) = bind {
-                                    self.check_api_bind(
-                                        node.id.as_str(),
-                                        api_node,
-                                        &assign.signal,
-                                        &assign.value,
-                                        assign.span,
-                                        &ui_locals,
-                                    );
-                                }
-                            } else {
-                                self.diagnostics.push(
-                                    Diagnostic::error(
-                                        "E_UNKNOWN_NODE",
-                                        Phase::Checker,
-                                        format!(
-                                            "UI node `{}` calls undefined API `{api}`",
-                                            node.id
-                                        ),
-                                        handler.span,
-                                    )
-                                    .with_node_id(node.id.as_str())
-                                    .with_fix_hint(format!(
-                                        "Declare `{api}` as an `#API` node or reference an existing endpoint."
-                                    )),
-                                );
+    fn check_ui_event_action(
+        &mut self,
+        node_id: &str,
+        event_name: &str,
+        action: &EventAction,
+        span: Span,
+        has_err_handler: bool,
+        ui_locals: &HashMap<String, AionType>,
+    ) {
+        match action {
+            EventAction::Block { actions } => {
+                for inner in actions {
+                    self.check_ui_event_action(
+                        node_id,
+                        event_name,
+                        inner,
+                        span,
+                        has_err_handler,
+                        ui_locals,
+                    );
+                }
+            }
+            EventAction::Call { api, payload, bind } => {
+                if !has_err_handler {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_MISSING_ERR_HANDLER",
+                            Phase::Checker,
+                            format!(
+                                "UI node `{node_id}` invokes API `{api}` in `@{event_name}` without a mandatory `@err` handler"
+                            ),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("@err->TOAST(\"...\")")
+                        .with_found(format!("@{event_name}->CALL({api}, ...)"))
+                        .with_fix_hint(format!(
+                            "Append `@err->TOAST(\"Error\")` to node `{node_id}`."
+                        ))
+                        .with_suggested_patch(serde_json::json!({
+                            "op": "APPEND_EVENT",
+                            "id": node_id,
+                            "code": "@err->TOAST(\"Error\")"
+                        })),
+                    );
+                }
+
+                if let Some((api_node, _)) = self.apis.get(api).copied() {
+                    self.check_api_call_payload(node_id, api, api_node, payload, ui_locals);
+                    if let Some(assign) = bind {
+                        self.check_api_bind(
+                            node_id,
+                            api_node,
+                            &assign.signal,
+                            &assign.value,
+                            assign.span,
+                            ui_locals,
+                        );
+                    }
+                } else {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_UNKNOWN_NODE",
+                            Phase::Checker,
+                            format!("UI node `{node_id}` calls undefined API `{api}`"),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_fix_hint(format!(
+                            "Declare `{api}` as an `#API` node or reference an existing endpoint."
+                        )),
+                    );
+                }
+            }
+            EventAction::Set { signal, value } => {
+                if self.computed.contains_key(signal) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_READONLY_SIGNAL",
+                            Phase::Checker,
+                            format!(
+                                "cannot assign to read-only computed signal `{signal}` in `{node_id}`"
+                            ),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("mutable #S signal")
+                        .with_found(signal.as_str())
+                        .with_fix_hint(format!(
+                            "`{signal}` is derived automatically; mutate its source `#S_*` signals instead."
+                        )),
+                    );
+                } else if let Some((sig, _)) = self.signals.get(signal).copied() {
+                    if self.canvas_signals.contains(signal) {
+                        if let ExprKind::List(items) = &value.kind {
+                            for item in items {
+                                self.validate_canvas_cmd_expr(node_id, item);
                             }
                         }
-                        EventAction::Set { signal, value } => {
-                            if let Some((sig, _)) = self.signals.get(signal).copied() {
-                                if !self.check_expr_compatible(
-                                    node.id.as_str(),
-                                    value,
-                                    &sig.ty,
-                                    &ui_locals,
-                                ) {
-                                    let val_ty = self.eval_expr(
-                                        node.id.as_str(),
-                                        value,
-                                        &ui_locals,
-                                        None,
-                                    );
-                                    if val_ty != AionType::Unknown
-                                        && !val_ty.is_assignable_to(&sig.ty)
-                                    {
-                                        self.diagnostics.push(
-                                            Diagnostic::error(
-                                                "E_TYPE_MISMATCH",
-                                                Phase::Checker,
-                                                format!(
-                                                    "cannot assign `{val_ty}` to signal `{signal}` of type `{}`",
-                                                    sig.ty
-                                                ),
-                                                handler.span,
-                                            )
-                                            .with_node_id(node.id.as_str())
-                                            .with_expected(sig.ty.to_string())
-                                            .with_found(val_ty.to_string()),
-                                        );
-                                    }
-                                }
-                            } else {
-                                self.diagnostics.push(
-                                    Diagnostic::error(
-                                        "E_UNKNOWN_NODE",
-                                        Phase::Checker,
-                                        format!(
-                                            "UI node `{}` assigns to undefined signal `{signal}`",
-                                            node.id
-                                        ),
-                                        handler.span,
-                                    )
-                                    .with_node_id(node.id.as_str()),
-                                );
-                            }
-                        }
-                        EventAction::Toast { message } => {
-                            let msg_ty = self.eval_expr(
-                                node.id.as_str(),
-                                message,
-                                &ui_locals,
-                                None,
+                    }
+                    if !self.check_expr_compatible(node_id, value, &sig.ty, ui_locals) {
+                        let val_ty = self.eval_expr(node_id, value, ui_locals, None);
+                        if val_ty != AionType::Unknown && !val_ty.is_assignable_to(&sig.ty) {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_TYPE_MISMATCH",
+                                    Phase::Checker,
+                                    format!(
+                                        "cannot assign `{val_ty}` to signal `{signal}` of type `{}`",
+                                        sig.ty
+                                    ),
+                                    span,
+                                )
+                                .with_node_id(node_id)
+                                .with_expected(sig.ty.to_string())
+                                .with_found(val_ty.to_string()),
                             );
-                            if msg_ty != AionType::Unknown && !msg_ty.is_assignable_to(&AionType::Str)
-                            {
-                                self.diagnostics.push(
-                                    Diagnostic::error(
-                                        "E_TYPE_MISMATCH",
-                                        Phase::Checker,
-                                        format!("TOAST expects `str`, found `{msg_ty}`"),
-                                        message.span,
-                                    )
-                                    .with_node_id(node.id.as_str())
-                                    .with_expected("str")
-                                    .with_found(msg_ty.to_string()),
-                                );
-                            }
                         }
-                        EventAction::Generic { name, args } => {
-                            self.check_generic_ui_action(
-                                node.id.as_str(),
-                                name,
-                                args,
-                                handler.span,
-                                &ui_locals,
-                            );
-                        }
+                    }
+                } else {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_UNKNOWN_NODE",
+                            Phase::Checker,
+                            format!("UI node `{node_id}` assigns to undefined signal `{signal}`"),
+                            span,
+                        )
+                        .with_node_id(node_id),
+                    );
+                }
+            }
+            EventAction::Toast { message } => {
+                let msg_ty = self.eval_expr(node_id, message, ui_locals, None);
+                if msg_ty != AionType::Unknown && !msg_ty.is_assignable_to(&AionType::Str) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_TYPE_MISMATCH",
+                            Phase::Checker,
+                            format!("TOAST expects `str`, found `{msg_ty}`"),
+                            message.span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("str")
+                        .with_found(msg_ty.to_string()),
+                    );
+                }
+            }
+            EventAction::Generic { name, args } => {
+                if name == "RUN" && !has_err_handler {
+                    let mut visited = HashSet::new();
+                    if self.action_contains_api_call(action, &mut visited) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_MISSING_ERR_HANDLER",
+                                Phase::Checker,
+                                format!(
+                                    "UI node `{node_id}` runs an `#ACT` containing `CALL` in `@{event_name}` without a mandatory `@err` handler"
+                                ),
+                                span,
+                            )
+                            .with_node_id(node_id)
+                            .with_expected("@err->TOAST(\"...\")")
+                            .with_fix_hint(format!(
+                                "Append `@err->TOAST(\"Error\")` to node `{node_id}`."
+                            ))
+                            .with_suggested_patch(serde_json::json!({
+                                "op": "APPEND_EVENT",
+                                "id": node_id,
+                                "code": "@err->TOAST(\"Error\")"
+                            })),
+                        );
                     }
                 }
+                self.check_generic_ui_action(node_id, name, args, span, ui_locals);
             }
         }
     }
@@ -1148,6 +1701,48 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
+            "RUN" => {
+                if args.len() != 1 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!("`RUN` in `{node_id}` expects 1 `#ACT` argument"),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("RUN(#ACT_name)"),
+                    );
+                    return;
+                }
+                if let ExprKind::NodeRef(act_id) = &args[0].kind {
+                    if !self.actions.contains_key(act_id) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_UNKNOWN_NODE",
+                                Phase::Checker,
+                                format!("`RUN` in `{node_id}` references undefined action `{act_id}`"),
+                                args[0].span,
+                            )
+                            .with_node_id(node_id)
+                            .with_fix_hint(format!(
+                                "Declare `{act_id} {{ ... }}` before calling `RUN({act_id})`."
+                            )),
+                        );
+                    }
+                } else {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_TYPE_MISMATCH",
+                            Phase::Checker,
+                            format!("`RUN` in `{node_id}` expects an `#ACT_*` node reference"),
+                            args[0].span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("#ACT_name"),
+                    );
+                }
+            }
             "PUSH" => {
                 if args.len() != 2 {
                     self.diagnostics.push(
@@ -1163,6 +1758,21 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 if let ExprKind::NodeRef(sig_id) = &args[0].kind {
+                    if self.computed.contains_key(sig_id) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_READONLY_SIGNAL",
+                                Phase::Checker,
+                                format!("cannot `PUSH` into read-only computed signal `{sig_id}`"),
+                                args[0].span,
+                            )
+                            .with_node_id(node_id),
+                        );
+                        return;
+                    }
+                    if self.canvas_signals.contains(sig_id) {
+                        self.validate_canvas_cmd_expr(node_id, &args[1]);
+                    }
                     if let Some((sig, _)) = self.signals.get(sig_id).copied() {
                         if let AionType::List(elem_ty) = &sig.ty {
                             if !self.check_expr_compatible(node_id, &args[1], elem_ty, ui_locals) {
@@ -1289,6 +1899,21 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 if let ExprKind::NodeRef(sig_id) = &args[0].kind {
+                    if self.computed.contains_key(sig_id) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_READONLY_SIGNAL",
+                                Phase::Checker,
+                                format!("cannot `SETAT` on read-only computed signal `{sig_id}`"),
+                                args[0].span,
+                            )
+                            .with_node_id(node_id),
+                        );
+                        return;
+                    }
+                    if self.canvas_signals.contains(sig_id) {
+                        self.validate_canvas_cmd_expr(node_id, &args[2]);
+                    }
                     match self.signals.get(sig_id).copied() {
                         Some((sig, _)) => match &sig.ty {
                             AionType::List(elem_ty) => {
@@ -1538,8 +2163,8 @@ impl<'a> Checker<'a> {
             ExprKind::Bool(_) => AionType::Bool,
             ExprKind::Null => AionType::Any,
             ExprKind::NodeRef(id) => {
-                if let Some((sig, _)) = self.signals.get(id) {
-                    sig.ty.clone()
+                if let Some(ty) = self.signal_or_computed_ty(id) {
+                    ty.clone()
                 } else if id.prefix() == Some(NodePrefix::Model) && self.models.contains_key(id) {
                     AionType::ModelRef(id.clone())
                 } else {
@@ -2059,31 +2684,51 @@ impl<'a> Checker<'a> {
                         ),
                     };
 
-                    self.diagnostics.push(
-                        Diagnostic::error(
-                            "E_UI_OVERFLOW",
-                            Phase::Checker,
-                            format!(
-                                "UI node `{}` overflows {} ({}) on {} viewport ({:.0}x{:.0}px > {:.0}x{:.0}px)",
-                                issue.child_id,
-                                parent_desc,
-                                issue.axis,
-                                issue.viewport_name,
-                                issue.child_width,
-                                issue.child_height,
-                                issue.container_width,
-                                issue.container_height,
-                            ),
-                            span,
-                        )
-                        .with_node_id(issue.child_id.as_str())
-                        .with_expected(format!(
-                            "<= {:.0}x{:.0}px",
-                            issue.container_width, issue.container_height
-                        ))
-                        .with_found(format!("{:.0}x{:.0}px", issue.child_width, issue.child_height))
-                        .with_fix_hint(fix_hint),
-                    );
+                    let suggested_patch = if issue.axis == "vertical" {
+                        issue.parent_id.as_ref().map(|pid| {
+                            serde_json::json!({
+                                "op": "SET_PROP",
+                                "id": pid.as_str(),
+                                "prop": "scroll",
+                                "value": true
+                            })
+                        })
+                    } else {
+                        Some(serde_json::json!({
+                            "op": "SET_PROP",
+                            "id": issue.child_id.as_str(),
+                            "prop": "w",
+                            "value": (issue.container_width.floor() as i64).max(1)
+                        }))
+                    };
+
+                    let mut diag = Diagnostic::error(
+                        "E_UI_OVERFLOW",
+                        Phase::Checker,
+                        format!(
+                            "UI node `{}` overflows {} ({}) on {} viewport ({:.0}x{:.0}px > {:.0}x{:.0}px)",
+                            issue.child_id,
+                            parent_desc,
+                            issue.axis,
+                            issue.viewport_name,
+                            issue.child_width,
+                            issue.child_height,
+                            issue.container_width,
+                            issue.container_height,
+                        ),
+                        span,
+                    )
+                    .with_node_id(issue.child_id.as_str())
+                    .with_expected(format!(
+                        "<= {:.0}x{:.0}px",
+                        issue.container_width, issue.container_height
+                    ))
+                    .with_found(format!("{:.0}x{:.0}px", issue.child_width, issue.child_height))
+                    .with_fix_hint(fix_hint);
+                    if let Some(patch) = suggested_patch {
+                        diag = diag.with_suggested_patch(patch);
+                    }
+                    self.diagnostics.push(diag);
                 }
             }
         }

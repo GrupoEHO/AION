@@ -1,6 +1,6 @@
 # Arquitectura Oficial de AION (Modelo de 4 Capas)
 
-AION está diseñado para mantenerse **pequeño, determinista y verificable estáticamente** por compiladores y agentes de IA. Para evitar que el lenguaje crezca como un monolito, toda funcionalidad pertenece estrictamente a una de las siguientes 4 capas:
+AION está diseñado para mantenerse **pequeño, determinista y verificable estáticamente** por compiladores y agentes de IA. Para evitar que el lenguaje crezca como un monolito, toda funcionalidad pertenece estrictamente a una de las siguientes 4 capas y **todo cambio debe respetar obligatoriamente las reglas AI-First definidas en [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md)**.
 
 ---
 
@@ -56,4 +56,4 @@ Todo lo que depende de SDKs externos, credenciales, infraestructura o permisos s
 
 - **Datos y nube:** `aion/mongo`, `aion/firebase-auth` (incluidos como referencia), `aion/postgres`, `aion/sqlite`, `aion/http`, `aion/storage` (S3/GCS), `aion/pdf`, `aion/stripe`.
 - **Dispositivo / Hardware:** `aion/device` (notificaciones programadas en background, audio avanzado, cámara, GPS, biometría, archivos). *(Nota: `BEEP()` y `NOTIFY()` están disponibles hoy en el runtime para prototipado rápido y migrarán progresivamente a `aion/device` con permisos declarativos).*
-- **Paquetes visuales de comunidad:** librerías de componentes compuestos (gráficas, mapas, tablas) encima de las 14 primitivas de `aion-ui`.
+- **Paquetes visuales de comunidad:** librerías de componentes compuestos (gráficas, mapas, tablas) encima de las 16 primitivas de `aion-ui`.

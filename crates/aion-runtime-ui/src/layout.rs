@@ -364,13 +364,16 @@ pub fn compute_layout(
 
 fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool) {
     let mut scrollable = false;
+    let opt_grow = arg_as_f32(ui.get_named("grow")).unwrap_or(0.0);
+    let opt_max_w = arg_as_dim(ui.get_named("max_w")).unwrap_or_else(auto);
     match ui.widget.as_str() {
         "ROOT" => {
-            // ROOT[pad_x, pad_y, width, height, bg_hex]
-            let pad_x = arg_as_f32(ui.args.first()).unwrap_or(0.0);
-            let pad_y = arg_as_f32(ui.args.get(1)).unwrap_or(0.0);
-            let width = arg_as_dim(ui.args.get(2)).unwrap_or_else(|| percent(1.0_f32));
-            let height = arg_as_dim(ui.args.get(3)).unwrap_or_else(|| percent(1.0_f32));
+            // ROOT[pad_x, pad_y, w, h, bg] (positional or named; also supports `pad`)
+            let pad_all = arg_as_f32(ui.get_named("pad"));
+            let pad_x = arg_as_f32(ui.get_arg("pad_x", 0)).or(pad_all).unwrap_or(0.0);
+            let pad_y = arg_as_f32(ui.get_arg("pad_y", 1)).or(pad_all).unwrap_or(0.0);
+            let width = arg_as_dim(ui.get_arg("w", 2)).unwrap_or_else(|| percent(1.0_f32));
+            let height = arg_as_dim(ui.get_arg("h", 3)).unwrap_or_else(|| percent(1.0_f32));
             let style = Style {
                 display: Display::Flex,
                 flex_direction: FlexDirection::Column,
@@ -386,67 +389,81 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             (style, false)
         }
         "FLEX" => {
-            // FLEX[dir(v|h), justify(c|s|e|sb|sa), align(c|s|e|st), gap, optional scroll]
-            let flex_direction = match arg_as_ident(ui.args.first()) {
+            // FLEX[dir(v|h|col|row), justify(c|s|e|sb|sa), align(c|s|e|st), gap, scroll?, pad?, pad_x?, pad_y?, bg?, r?, w?, h?, max_w?, grow?]
+            let flex_direction = match arg_as_ident(ui.get_arg("dir", 0)) {
                 Some("h") | Some("row") => FlexDirection::Row,
                 _ => FlexDirection::Column,
             };
-            let justify_content = Some(match arg_as_ident(ui.args.get(1)) {
+            let justify_content = Some(match arg_as_ident(ui.get_arg("justify", 1)) {
                 Some("c") | Some("center") => JustifyContent::Center,
                 Some("e") | Some("end") => JustifyContent::FlexEnd,
-                Some("sb") => JustifyContent::SpaceBetween,
-                Some("sa") => JustifyContent::SpaceAround,
+                Some("sb") | Some("space_between") => JustifyContent::SpaceBetween,
+                Some("sa") | Some("space_around") => JustifyContent::SpaceAround,
                 _ => JustifyContent::FlexStart,
             });
-            let align_items = Some(match arg_as_ident(ui.args.get(2)) {
+            let align_items = Some(match arg_as_ident(ui.get_arg("align", 2)) {
                 Some("c") | Some("center") => AlignItems::Center,
                 Some("e") | Some("end") => AlignItems::FlexEnd,
                 Some("st") | Some("stretch") => AlignItems::Stretch,
                 _ => AlignItems::FlexStart,
             });
-            let gap_px = arg_as_f32(ui.args.get(3)).unwrap_or(0.0);
-            if ui
-                .args
-                .iter()
-                .any(|a| matches!(a, UiArg::Ident(s) if s == "scroll"))
-            {
+            let gap_px = arg_as_f32(ui.get_arg("gap", 3)).unwrap_or(0.0);
+            if ui.has_flag("scroll") {
                 scrollable = true;
             }
+            let pad_all = arg_as_f32(ui.get_named("pad")).unwrap_or(0.0);
+            let pad_x = arg_as_f32(ui.get_named("pad_x")).unwrap_or(pad_all);
+            let pad_y = arg_as_f32(ui.get_named("pad_y")).unwrap_or(pad_all);
+            let width = arg_as_dim(ui.get_named("w")).unwrap_or_else(|| percent(1.0_f32));
+            let height = arg_as_dim(ui.get_named("h")).unwrap_or_else(|| percent(1.0_f32));
             let style = Style {
                 display: Display::Flex,
                 flex_direction,
                 justify_content,
                 align_items,
+                flex_grow: opt_grow,
                 gap: Size {
                     width: length(gap_px),
                     height: length(gap_px),
                 },
-                size: Size {
-                    width: percent(1.0_f32),
-                    height: percent(1.0_f32),
+                padding: Rect {
+                    left: length(pad_x),
+                    right: length(pad_x),
+                    top: length(pad_y),
+                    bottom: length(pad_y),
+                },
+                size: Size { width, height },
+                max_size: Size {
+                    width: opt_max_w,
+                    height: auto(),
                 },
                 ..Default::default()
             };
             (style, scrollable)
         }
         "BTN" => {
-            // BTN[width, height, radius, bg_hex]
-            let width = arg_as_dim(ui.args.first()).unwrap_or_else(|| length(120.0_f32));
-            let height = arg_as_dim(ui.args.get(1)).unwrap_or_else(|| length(44.0_f32));
+            // BTN[w, h, r, bg]
+            let width = arg_as_dim(ui.get_arg("w", 0)).unwrap_or_else(|| length(120.0_f32));
+            let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(|| length(44.0_f32));
             let style = Style {
                 display: Display::Flex,
                 flex_direction: FlexDirection::Row,
                 justify_content: Some(JustifyContent::Center),
                 align_items: Some(AlignItems::Center),
                 flex_shrink: 0.0,
+                flex_grow: opt_grow,
                 size: Size { width, height },
+                max_size: Size {
+                    width: opt_max_w,
+                    height: auto(),
+                },
                 ..Default::default()
             };
             (style, false)
         }
         "TXT" => {
-            // TXT[font_size, weight, color_hex]
-            let font_size = arg_as_f32(ui.args.first()).unwrap_or(16.0);
+            // TXT[size, weight, color]
+            let font_size = arg_as_f32(ui.get_arg("size", 0)).unwrap_or(16.0);
             let text = match &ui.body {
                 UiBody::Text { template, .. } => match signals {
                     Some(store) => store.resolve_text(template),
@@ -468,30 +485,34 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             (style, false)
         }
         "INP" | "SEL" | "SELECT" => {
-            // INP/SEL[width, height, radius, bg_hex, #S_bound?]{"placeholder" | "opt1","opt2"}
-            let width = arg_as_dim(ui.args.first()).unwrap_or_else(|| length(240.0_f32));
-            let height = arg_as_dim(ui.args.get(1)).unwrap_or_else(|| length(44.0_f32));
+            // INP/SEL[w, h, r, bg, bind?]{"placeholder" | "opt1","opt2"}
+            let width = arg_as_dim(ui.get_arg("w", 0)).unwrap_or_else(|| length(240.0_f32));
+            let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(|| length(44.0_f32));
             let style = Style {
                 display: Display::Flex,
                 flex_direction: FlexDirection::Row,
                 align_items: Some(AlignItems::Center),
                 flex_shrink: 0.0,
+                flex_grow: opt_grow,
                 size: Size { width, height },
+                max_size: Size {
+                    width: opt_max_w,
+                    height: auto(),
+                },
                 ..Default::default()
             };
             (style, false)
         }
         "LIST" => {
-            // LIST[dir(v|h), gap, noscroll?]{#N_items...}
-            let flex_direction = match arg_as_ident(ui.args.first()) {
+            // LIST[dir(v|h), gap, bind?, noscroll?]{#N_items...}
+            let flex_direction = match arg_as_ident(ui.get_arg("dir", 0)) {
                 Some("h") | Some("row") => FlexDirection::Row,
                 _ => FlexDirection::Column,
             };
-            let gap_px = arg_as_f32(ui.args.get(1)).unwrap_or(8.0);
-            let is_scrollable = !ui
-                .args
-                .iter()
-                .any(|a| matches!(a, UiArg::Ident(s) if s == "noscroll"));
+            let gap_px = arg_as_f32(ui.get_arg("gap", 1)).unwrap_or(8.0);
+            let is_scrollable = !ui.has_flag("noscroll");
+            let width = arg_as_dim(ui.get_named("w")).unwrap_or_else(|| percent(1.0_f32));
+            let height = arg_as_dim(ui.get_named("h")).unwrap_or_else(auto);
             let style = Style {
                 display: Display::Flex,
                 flex_direction,
@@ -499,19 +520,16 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
                     width: length(gap_px),
                     height: length(gap_px),
                 },
-                flex_grow: 1.0,
-                size: Size {
-                    width: percent(1.0_f32),
-                    height: auto(),
-                },
+                flex_grow: if opt_grow > 0.0 { opt_grow } else { 1.0 },
+                size: Size { width, height },
                 ..Default::default()
             };
             (style, is_scrollable)
         }
         "NAV" => {
-            // NAV[width, height, bg_hex]{#N_tabs...}
-            let width = arg_as_dim(ui.args.first()).unwrap_or_else(|| percent(1.0_f32));
-            let height = arg_as_dim(ui.args.get(1)).unwrap_or_else(|| length(56.0_f32));
+            // NAV[w, h, bg]{#N_tabs...}
+            let width = arg_as_dim(ui.get_arg("w", 0)).unwrap_or_else(|| percent(1.0_f32));
+            let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(|| length(56.0_f32));
             let style = Style {
                 display: Display::Flex,
                 flex_direction: FlexDirection::Row,
@@ -524,7 +542,7 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             (style, false)
         }
         "ROUTER" => {
-            // ROUTER[#N_initial_screen?]{#N_screen1, #N_screen2, ...}
+            // ROUTER[initial:#N_initial_screen?]{#N_screen1, #N_screen2, ...}
             let style = Style {
                 display: Display::Flex,
                 flex_grow: 1.0,
@@ -537,9 +555,9 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             (style, false)
         }
         "SW" | "SWITCH" => {
-            // SW[width, height, #off_hex, #on_hex, #S_bool]
-            let width = arg_as_dim(ui.args.first()).unwrap_or_else(|| length(52.0_f32));
-            let height = arg_as_dim(ui.args.get(1)).unwrap_or_else(|| length(30.0_f32));
+            // SW[w, h, off, on, bind]
+            let width = arg_as_dim(ui.get_arg("w", 0)).unwrap_or_else(|| length(52.0_f32));
+            let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(|| length(30.0_f32));
             let style = Style {
                 flex_shrink: 0.0,
                 size: Size { width, height },
@@ -548,19 +566,24 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             (style, false)
         }
         "IMG" => {
-            // IMG[width, height, radius, fit?]{"url"}
-            let width = arg_as_dim(ui.args.first()).unwrap_or_else(|| length(120.0_f32));
-            let height = arg_as_dim(ui.args.get(1)).unwrap_or_else(|| length(120.0_f32));
+            // IMG[w, h, r, fit?]{"url"}
+            let width = arg_as_dim(ui.get_arg("w", 0)).unwrap_or_else(|| length(120.0_f32));
+            let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(|| length(120.0_f32));
             let style = Style {
                 flex_shrink: 0.0,
+                flex_grow: opt_grow,
                 size: Size { width, height },
+                max_size: Size {
+                    width: opt_max_w,
+                    height: auto(),
+                },
                 ..Default::default()
             };
             (style, false)
         }
         "ICON" => {
-            // ICON[size, color_hex]{"name" | "pack:name" | "{#S_icon}"}
-            let size = arg_as_f32(ui.args.first()).unwrap_or(24.0);
+            // ICON[size, color]{"name" | "pack:name" | "{#S_icon}"}
+            let size = arg_as_f32(ui.get_arg("size", 0)).unwrap_or(24.0);
             let style = Style {
                 flex_shrink: 0.0,
                 size: Size {
@@ -572,30 +595,40 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             (style, false)
         }
         "CANVAS" => {
-            // CANVAS[width, height, bg_hex, #S_cmds]
-            let width = arg_as_dim(ui.args.first()).unwrap_or_else(|| length(300.0_f32));
-            let height = arg_as_dim(ui.args.get(1)).unwrap_or_else(|| length(200.0_f32));
+            // CANVAS[w, h, bg, bind]
+            let width = arg_as_dim(ui.get_arg("w", 0)).unwrap_or_else(|| length(300.0_f32));
+            let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(|| length(200.0_f32));
             let style = Style {
                 flex_shrink: 0.0,
+                flex_grow: opt_grow,
                 size: Size { width, height },
+                max_size: Size {
+                    width: opt_max_w,
+                    height: auto(),
+                },
                 ..Default::default()
             };
             (style, false)
         }
         "PROG" => {
-            // PROG[width, height, radius, #track, #fill, #S_pct]  (pct 0..100)
-            let width = arg_as_dim(ui.args.first()).unwrap_or_else(|| length(200.0_f32));
-            let height = arg_as_dim(ui.args.get(1)).unwrap_or_else(|| length(10.0_f32));
+            // PROG[w, h, r, track, fill, bind]  (pct 0..100)
+            let width = arg_as_dim(ui.get_arg("w", 0)).unwrap_or_else(|| length(200.0_f32));
+            let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(|| length(10.0_f32));
             let style = Style {
                 flex_shrink: 0.0,
+                flex_grow: opt_grow,
                 size: Size { width, height },
+                max_size: Size {
+                    width: opt_max_w,
+                    height: auto(),
+                },
                 ..Default::default()
             };
             (style, false)
         }
         "RING" => {
-            // RING[size, thickness, #track, #fill, #S_pct]  (pct 0..100)
-            let size = arg_as_f32(ui.args.first()).unwrap_or(120.0);
+            // RING[size, thickness, track, fill, bind]  (pct 0..100)
+            let size = arg_as_f32(ui.get_arg("size", 0)).unwrap_or(120.0);
             let style = Style {
                 flex_shrink: 0.0,
                 size: Size {
@@ -607,7 +640,7 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             (style, false)
         }
         "MODAL" => {
-            // MODAL[#S_open]{#N_content...}: full-screen overlay shown while `#S_open` is truthy.
+            // MODAL[open:#S_open]{#N_content...}: full-screen overlay shown while `#S_open` is true.
             let style = Style {
                 display: Display::Flex,
                 flex_direction: FlexDirection::Column,
@@ -629,8 +662,8 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             (style, false)
         }
         _ => {
-            let width = arg_as_dim(ui.args.first()).unwrap_or_else(auto);
-            let height = arg_as_dim(ui.args.get(1)).unwrap_or_else(auto);
+            let width = arg_as_dim(ui.get_arg("w", 0)).unwrap_or_else(auto);
+            let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(auto);
             let style = Style {
                 display: Display::Flex,
                 flex_shrink: 0.0,

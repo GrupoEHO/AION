@@ -128,6 +128,34 @@ pub fn format_flat_node(node: &FlatNode, out: &mut String) {
                 out.push_str(" @persist");
             }
         }
+        NodeKind::Computed(comp) => {
+            let _ = write!(out, "{}:{} = ", node.id, comp.ty);
+            format_expr(&comp.expr, out);
+        }
+        NodeKind::Action(act) => {
+            let _ = write!(out, "{} {{ ", node.id);
+            for (i, a) in act.actions.iter().enumerate() {
+                if i > 0 {
+                    out.push_str("; ");
+                }
+                format_event_action(a, out);
+            }
+            out.push_str(" }");
+        }
+        NodeKind::Component(cmp) => {
+            let params: Vec<String> = cmp
+                .params
+                .iter()
+                .map(|p| format!("{}:{}", p.name, p.ty))
+                .collect();
+            let _ = writeln!(out, "{}({}) {{", node.id, params.join(", "));
+            for inner in &cmp.nodes {
+                out.push_str("  ");
+                format_flat_node(inner, out);
+                out.push('\n');
+            }
+            out.push('}');
+        }
         NodeKind::Ui(ui) => {
             let args: Vec<String> = ui.args.iter().map(format_ui_arg).collect();
             let _ = write!(out, "{}:{}[{}]", node.id, ui.widget, args.join(","));
@@ -174,10 +202,12 @@ fn format_ui_arg(a: &UiArg) -> String {
                 format!("{p}%")
             }
         }
+        UiArg::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         UiArg::HexColor(c) => c.clone(),
         UiArg::Ident(s) => s.clone(),
         UiArg::Str(s) => escape_str(s),
         UiArg::NodeRef(id) => id.to_string(),
+        UiArg::Named { key, value } => format!("{key}:{}", format_ui_arg(value)),
     }
 }
 
@@ -189,7 +219,11 @@ fn format_event_handler(ev: &EventHandler, out: &mut String) {
         out.push(' ');
     }
     out.push_str("->");
-    match &ev.action {
+    format_event_action(&ev.action, out);
+}
+
+fn format_event_action(action: &EventAction, out: &mut String) {
+    match action {
         EventAction::Call { api, payload, bind } => {
             let _ = write!(out, "CALL({api},");
             format_expr(payload, out);
@@ -217,6 +251,16 @@ fn format_event_handler(ev: &EventHandler, out: &mut String) {
                 format_expr(a, out);
             }
             out.push(')');
+        }
+        EventAction::Block { actions } => {
+            out.push_str("{ ");
+            for (i, a) in actions.iter().enumerate() {
+                if i > 0 {
+                    out.push_str("; ");
+                }
+                format_event_action(a, out);
+            }
+            out.push_str(" }");
         }
     }
 }
