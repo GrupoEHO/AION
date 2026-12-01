@@ -1,0 +1,86 @@
+{
+  "abi": 1,
+  "id": "aion/firebase-storage",
+  "ver": "1.0.0",
+  "caps": ["net", "env"],
+  "types": {
+    "StorageObject": {
+      "name": "str",
+      "bucket": "str",
+      "content_type": "str",
+      "size": "i32",
+      "download_url": "str"
+    }
+  },
+  "errs": [
+    "not_found",
+    "unauthorized",
+    "invalid_argument",
+    "network_error"
+  ],
+  "fns": {
+    "upload_text": {
+      "args": [
+        { "n": "bucket", "t": "str" },
+        { "n": "object_path", "t": "str" },
+        { "n": "content", "t": "str" },
+        { "n": "content_type", "t": "str", "opt": true },
+        { "n": "token", "t": "str", "opt": true }
+      ],
+      "ret": "@StorageObject",
+      "async": true,
+      "errs": ["unauthorized", "invalid_argument", "network_error"]
+    },
+    "download_text": {
+      "args": [
+        { "n": "bucket", "t": "str" },
+        { "n": "object_path", "t": "str" },
+        { "n": "token", "t": "str", "opt": true }
+      ],
+      "ret": "str",
+      "async": true,
+      "errs": ["not_found", "unauthorized", "network_error"]
+    },
+    "get_metadata": {
+      "args": [
+        { "n": "bucket", "t": "str" },
+        { "n": "object_path", "t": "str" },
+        { "n": "token", "t": "str", "opt": true }
+      ],
+      "ret": "@StorageObject",
+      "async": true,
+      "errs": ["not_found", "unauthorized", "network_error"]
+    },
+    "delete_object": {
+      "args": [
+        { "n": "bucket", "t": "str" },
+        { "n": "object_path", "t": "str" },
+        { "n": "token", "t": "str", "opt": true }
+      ],
+      "ret": "void",
+      "async": true,
+      "errs": ["not_found", "unauthorized", "network_error"]
+    },
+    "list_objects": {
+      "args": [
+        { "n": "bucket", "t": "str" },
+        { "n": "prefix", "t": "str", "opt": true },
+        { "n": "limit", "t": "i32", "opt": true },
+        { "n": "token", "t": "str", "opt": true }
+      ],
+      "ret": "list<any>",
+      "async": true,
+      "errs": ["unauthorized", "network_error"]
+    },
+    "public_url": {
+      "args": [
+        { "n": "bucket", "t": "str" },
+        { "n": "object_path", "t": "str" },
+        { "n": "download_token", "t": "str", "opt": true }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["invalid_argument"]
+    }
+  }
+}

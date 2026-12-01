@@ -10,6 +10,8 @@ use sha2::Sha256;
 
 const GOOGLE_FIREBASE_JWKS_URL: &str =
     "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
+const DEFAULT_IDENTITY_TOOLKIT_BASE: &str = "https://identitytoolkit.googleapis.com/v1";
+const DEFAULT_SECURETOKEN_BASE: &str = "https://securetoken.googleapis.com/v1";
 
 #[link(wasm_import_module = "aion_host")]
 extern "C" {
@@ -77,14 +79,17 @@ fn host_now_secs() -> u64 {
     }
 }
 
-fn host_http_get(url: &str) -> Result<String, String> {
-    let req = serde_json::to_vec(&json!({
-        "method": "GET",
+fn host_http_call(method: &str, url: &str, body: Option<Value>) -> Result<(u64, String), String> {
+    let mut req_obj = json!({
+        "method": method,
         "url": url,
+        "headers": { "Content-Type": "application/json" },
         "timeout_ms": 15000
-    }))
-    .map_err(|_| "network_error".to_string())?;
-
+    });
+    if let Some(b) = body {
+        req_obj["body"] = Value::String(b.to_string());
+    }
+    let req = serde_json::to_vec(&req_obj).map_err(|_| "network_error".to_string())?;
     let packed = unsafe { http_request(req.as_ptr() as i32, req.len() as i32) };
     if packed == 0 {
         return Err("network_error".to_string());
@@ -96,14 +101,78 @@ fn host_http_get(url: &str) -> Result<String, String> {
         return Err("network_error".to_string());
     }
     let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0);
-    if !(200..300).contains(&status) {
-        return Err("network_error".to_string());
-    }
-    Ok(resp
+    let resp_body = resp
         .get("body")
         .and_then(Value::as_str)
         .unwrap_or_default()
-        .to_string())
+        .to_string();
+    Ok((status, resp_body))
+}
+
+fn identity_toolkit_base() -> String {
+    host_env_get("FIREBASE_IDENTITY_TOOLKIT_URL")
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .unwrap_or_else(|| DEFAULT_IDENTITY_TOOLKIT_BASE.to_string())
+}
+
+fn securetoken_base() -> String {
+    host_env_get("FIREBASE_SECURETOKEN_URL")
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .unwrap_or_else(|| DEFAULT_SECURETOKEN_BASE.to_string())
+}
+
+fn map_firebase_rest_error(body_str: &str) -> String {
+    let raw_msg = serde_json::from_str::<Value>(body_str)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        })
+        .unwrap_or_default();
+
+    let code = raw_msg.split(':').next().unwrap_or("").trim();
+    match code {
+        "EMAIL_NOT_FOUND" | "USER_NOT_FOUND" => "user_not_found".to_string(),
+        "INVALID_PASSWORD" | "INVALID_LOGIN_CREDENTIALS" | "USER_DISABLED" => {
+            "invalid_credentials".to_string()
+        }
+        "EMAIL_EXISTS" => "email_exists".to_string(),
+        "WEAK_PASSWORD" => "weak_password".to_string(),
+        "INVALID_EMAIL" => "invalid_email".to_string(),
+        "TOKEN_EXPIRED" => "expired_token".to_string(),
+        "INVALID_ID_TOKEN" | "INVALID_REFRESH_TOKEN" | "INVALID_GRANT_TYPE" => {
+            "invalid_token".to_string()
+        }
+        _ => "network_error".to_string(),
+    }
+}
+
+fn firebase_post_json(url: &str, payload: Value) -> Result<Value, String> {
+    let (status, body_str) = host_http_call("POST", url, Some(payload))?;
+    if !(200..300).contains(&status) {
+        return Err(map_firebase_rest_error(&body_str));
+    }
+    serde_json::from_str(&body_str).map_err(|_| "network_error".to_string())
+}
+
+fn parse_expires_in(v: Option<&Value>) -> i32 {
+    match v {
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(3600) as i32,
+        Some(Value::String(s)) => s.parse::<i32>().unwrap_or(3600),
+        _ => 3600,
+    }
+}
+
+fn req_str<'a>(args: &'a [Value], idx: usize, err_code: &str) -> Result<&'a str, String> {
+    args.get(idx)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| err_code.to_string())
 }
 
 fn handle_request(req_bytes: &[u8]) -> Result<Value, String> {
@@ -120,25 +189,140 @@ fn handle_request(req_bytes: &[u8]) -> Result<Value, String> {
 
     match fn_name {
         "verify" => {
-            let raw_token = args
-                .first()
-                .and_then(Value::as_str)
-                .ok_or_else(|| "invalid_token".to_string())?;
-            let project_id = args
-                .get(1)
-                .and_then(Value::as_str)
-                .ok_or_else(|| "invalid_token".to_string())?;
+            let raw_token = req_str(&args, 0, "invalid_token")?;
+            let project_id = req_str(&args, 1, "invalid_token")?;
             verify_firebase_jwt(raw_token, project_id)
         }
         "revoke" => {
-            let uid = args
-                .first()
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or_default();
-            if uid.is_empty() {
-                return Err("unauthorized".to_string());
-            }
+            let _uid = req_str(&args, 0, "unauthorized")?;
+            Ok(Value::Null)
+        }
+        "sign_in_email" => {
+            let email = req_str(&args, 0, "invalid_email")?;
+            let password = req_str(&args, 1, "invalid_credentials")?;
+            let api_key = req_str(&args, 2, "unauthorized")?;
+            let url = format!(
+                "{}/accounts:signInWithPassword?key={api_key}",
+                identity_toolkit_base()
+            );
+            let res = firebase_post_json(
+                &url,
+                json!({
+                    "email": email,
+                    "password": password,
+                    "returnSecureToken": true
+                }),
+            )?;
+            Ok(json!({
+                "uid": res.get("localId").and_then(Value::as_str).unwrap_or_default(),
+                "email": res.get("email").and_then(Value::as_str).unwrap_or(email),
+                "id_token": res.get("idToken").and_then(Value::as_str).unwrap_or_default(),
+                "refresh_token": res.get("refreshToken").and_then(Value::as_str).unwrap_or_default(),
+                "expires_in": parse_expires_in(res.get("expiresIn"))
+            }))
+        }
+        "sign_up_email" => {
+            let email = req_str(&args, 0, "invalid_email")?;
+            let password = req_str(&args, 1, "weak_password")?;
+            let api_key = req_str(&args, 2, "unauthorized")?;
+            let url = format!("{}/accounts:signUp?key={api_key}", identity_toolkit_base());
+            let res = firebase_post_json(
+                &url,
+                json!({
+                    "email": email,
+                    "password": password,
+                    "returnSecureToken": true
+                }),
+            )?;
+            Ok(json!({
+                "uid": res.get("localId").and_then(Value::as_str).unwrap_or_default(),
+                "email": res.get("email").and_then(Value::as_str).unwrap_or(email),
+                "id_token": res.get("idToken").and_then(Value::as_str).unwrap_or_default(),
+                "refresh_token": res.get("refreshToken").and_then(Value::as_str).unwrap_or_default(),
+                "expires_in": parse_expires_in(res.get("expiresIn"))
+            }))
+        }
+        "refresh_token" => {
+            let refresh_tok = req_str(&args, 0, "invalid_token")?;
+            let api_key = req_str(&args, 1, "unauthorized")?;
+            let url = format!("{}/token?key={api_key}", securetoken_base());
+            let res = firebase_post_json(
+                &url,
+                json!({
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_tok
+                }),
+            )?;
+            Ok(json!({
+                "uid": res.get("user_id").and_then(Value::as_str).unwrap_or_default(),
+                "email": "",
+                "id_token": res.get("id_token").and_then(Value::as_str).unwrap_or_default(),
+                "refresh_token": res.get("refresh_token").and_then(Value::as_str).unwrap_or(refresh_tok),
+                "expires_in": parse_expires_in(res.get("expires_in"))
+            }))
+        }
+        "send_password_reset" => {
+            let email = req_str(&args, 0, "invalid_email")?;
+            let api_key = req_str(&args, 1, "unauthorized")?;
+            let url = format!(
+                "{}/accounts:sendOobCode?key={api_key}",
+                identity_toolkit_base()
+            );
+            firebase_post_json(
+                &url,
+                json!({
+                    "requestType": "PASSWORD_RESET",
+                    "email": email
+                }),
+            )?;
+            Ok(Value::Null)
+        }
+        "get_user" => {
+            let id_token = req_str(&args, 0, "invalid_token")?;
+            let api_key = req_str(&args, 1, "unauthorized")?;
+            let url = format!("{}/accounts:lookup?key={api_key}", identity_toolkit_base());
+            let res = firebase_post_json(&url, json!({ "idToken": id_token }))?;
+            let user = res
+                .get("users")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .ok_or_else(|| "user_not_found".to_string())?;
+            Ok(json!({
+                "uid": user.get("localId").and_then(Value::as_str).unwrap_or_default(),
+                "email": user.get("email").and_then(Value::as_str).unwrap_or_default(),
+                "display_name": user.get("displayName").and_then(Value::as_str).unwrap_or_default(),
+                "photo_url": user.get("photoUrl").and_then(Value::as_str).unwrap_or_default(),
+                "verified": user.get("emailVerified").and_then(Value::as_bool).unwrap_or(false)
+            }))
+        }
+        "update_profile" => {
+            let id_token = req_str(&args, 0, "invalid_token")?;
+            let display_name = args.get(1).and_then(Value::as_str).unwrap_or_default();
+            let photo_url = args.get(2).and_then(Value::as_str).unwrap_or_default();
+            let api_key = req_str(&args, 3, "unauthorized")?;
+            let url = format!("{}/accounts:update?key={api_key}", identity_toolkit_base());
+            let res = firebase_post_json(
+                &url,
+                json!({
+                    "idToken": id_token,
+                    "displayName": display_name,
+                    "photoUrl": photo_url,
+                    "returnSecureToken": false
+                }),
+            )?;
+            Ok(json!({
+                "uid": res.get("localId").and_then(Value::as_str).unwrap_or_default(),
+                "email": res.get("email").and_then(Value::as_str).unwrap_or_default(),
+                "display_name": res.get("displayName").and_then(Value::as_str).unwrap_or(display_name),
+                "photo_url": res.get("photoUrl").and_then(Value::as_str).unwrap_or(photo_url),
+                "verified": res.get("emailVerified").and_then(Value::as_bool).unwrap_or(false)
+            }))
+        }
+        "delete_account" => {
+            let id_token = req_str(&args, 0, "invalid_token")?;
+            let api_key = req_str(&args, 1, "unauthorized")?;
+            let url = format!("{}/accounts:delete?key={api_key}", identity_toolkit_base());
+            firebase_post_json(&url, json!({ "idToken": id_token }))?;
             Ok(Value::Null)
         }
         other => Err(format!("unknown function `{other}`")),
@@ -177,7 +361,10 @@ fn verify_firebase_jwt(raw_token: &str, project_id: &str) -> Result<Value, Strin
     let jwks_url = host_env_get("FIREBASE_JWKS_URL")
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| GOOGLE_FIREBASE_JWKS_URL.to_string());
-    let jwks_body = host_http_get(&jwks_url)?;
+    let (status, jwks_body) = host_http_call("GET", &jwks_url, None)?;
+    if !(200..300).contains(&status) {
+        return Err("network_error".to_string());
+    }
     let jwks: Value =
         serde_json::from_str(&jwks_body).map_err(|_| "network_error".to_string())?;
     let keys = jwks
@@ -204,8 +391,9 @@ fn verify_firebase_jwt(raw_token: &str, project_id: &str) -> Result<Value, Strin
     let e_bytes = URL_SAFE_NO_PAD
         .decode(e_b64)
         .map_err(|_| "invalid_token".to_string())?;
-    let pub_key = RsaPublicKey::new(BigUint::from_bytes_be(&n_bytes), BigUint::from_bytes_be(&e_bytes))
-        .map_err(|_| "invalid_token".to_string())?;
+    let pub_key =
+        RsaPublicKey::new(BigUint::from_bytes_be(&n_bytes), BigUint::from_bytes_be(&e_bytes))
+            .map_err(|_| "invalid_token".to_string())?;
 
     let sig_bytes = URL_SAFE_NO_PAD
         .decode(sig_b64)
@@ -219,7 +407,6 @@ fn verify_firebase_jwt(raw_token: &str, project_id: &str) -> Result<Value, Strin
         .verify(signing_input.as_bytes(), &signature)
         .map_err(|_| "invalid_token".to_string())?;
 
-    // Signature is valid! Now validate Firebase standard claims.
     let payload_bytes = URL_SAFE_NO_PAD
         .decode(payload_b64)
         .map_err(|_| "invalid_token".to_string())?;

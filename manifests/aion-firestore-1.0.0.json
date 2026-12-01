@@ -1,0 +1,96 @@
+{
+  "abi": 1,
+  "id": "aion/firestore",
+  "ver": "1.0.0",
+  "caps": ["net", "env"],
+  "types": {},
+  "errs": [
+    "not_found",
+    "unauthorized",
+    "invalid_argument",
+    "network_error"
+  ],
+  "fns": {
+    "get_doc": {
+      "args": [
+        { "n": "project_id", "t": "str" },
+        { "n": "collection", "t": "str" },
+        { "n": "doc_id", "t": "str" },
+        { "n": "token", "t": "str", "opt": true }
+      ],
+      "ret": "map<str, any>",
+      "async": true,
+      "errs": ["not_found", "unauthorized", "network_error"]
+    },
+    "set_doc": {
+      "args": [
+        { "n": "project_id", "t": "str" },
+        { "n": "collection", "t": "str" },
+        { "n": "doc_id", "t": "str" },
+        { "n": "data", "t": "map<str, any>" },
+        { "n": "token", "t": "str", "opt": true }
+      ],
+      "ret": "map<str, any>",
+      "async": true,
+      "errs": ["unauthorized", "invalid_argument", "network_error"]
+    },
+    "add_doc": {
+      "args": [
+        { "n": "project_id", "t": "str" },
+        { "n": "collection", "t": "str" },
+        { "n": "data", "t": "map<str, any>" },
+        { "n": "token", "t": "str", "opt": true }
+      ],
+      "ret": "map<str, any>",
+      "async": true,
+      "errs": ["unauthorized", "invalid_argument", "network_error"]
+    },
+    "update_doc": {
+      "args": [
+        { "n": "project_id", "t": "str" },
+        { "n": "collection", "t": "str" },
+        { "n": "doc_id", "t": "str" },
+        { "n": "data", "t": "map<str, any>" },
+        { "n": "token", "t": "str", "opt": true }
+      ],
+      "ret": "map<str, any>",
+      "async": true,
+      "errs": ["not_found", "unauthorized", "invalid_argument", "network_error"]
+    },
+    "delete_doc": {
+      "args": [
+        { "n": "project_id", "t": "str" },
+        { "n": "collection", "t": "str" },
+        { "n": "doc_id", "t": "str" },
+        { "n": "token", "t": "str", "opt": true }
+      ],
+      "ret": "void",
+      "async": true,
+      "errs": ["unauthorized", "network_error"]
+    },
+    "list_docs": {
+      "args": [
+        { "n": "project_id", "t": "str" },
+        { "n": "collection", "t": "str" },
+        { "n": "limit", "t": "i32", "opt": true },
+        { "n": "token", "t": "str", "opt": true }
+      ],
+      "ret": "list<any>",
+      "async": true,
+      "errs": ["unauthorized", "network_error"]
+    },
+    "query_eq": {
+      "args": [
+        { "n": "project_id", "t": "str" },
+        { "n": "collection", "t": "str" },
+        { "n": "field", "t": "str" },
+        { "n": "value", "t": "any" },
+        { "n": "limit", "t": "i32", "opt": true },
+        { "n": "token", "t": "str", "opt": true }
+      ],
+      "ret": "list<any>",
+      "async": true,
+      "errs": ["unauthorized", "invalid_argument", "network_error"]
+    }
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "abi": 1,
+  "id": "aion/fcm",
+  "ver": "1.0.0",
+  "caps": ["net", "env"],
+  "types": {
+    "FcmResult": {
+      "message_id": "str",
+      "ok": "bool"
+    }
+  },
+  "errs": [
+    "unauthorized",
+    "invalid_argument",
+    "unregistered_token",
+    "network_error"
+  ],
+  "fns": {
+    "send_to_token": {
+      "args": [
+        { "n": "project_id", "t": "str" },
+        { "n": "device_token", "t": "str" },
+        { "n": "title", "t": "str" },
+        { "n": "body", "t": "str" },
+        { "n": "data", "t": "map<str, str>", "opt": true },
+        { "n": "access_token", "t": "str", "opt": true }
+      ],
+      "ret": "@FcmResult",
+      "async": true,
+      "errs": ["unauthorized", "invalid_argument", "unregistered_token", "network_error"]
+    },
+    "send_to_topic": {
+      "args": [
+        { "n": "project_id", "t": "str" },
+        { "n": "topic", "t": "str" },
+        { "n": "title", "t": "str" },
+        { "n": "body", "t": "str" },
+        { "n": "data", "t": "map<str, str>", "opt": true },
+        { "n": "access_token", "t": "str", "opt": true }
+      ],
+      "ret": "@FcmResult",
+      "async": true,
+      "errs": ["unauthorized", "invalid_argument", "network_error"]
+    },
+    "send_data": {
+      "args": [
+        { "n": "project_id", "t": "str" },
+        { "n": "device_token", "t": "str" },
+        { "n": "data", "t": "map<str, str>" },
+        { "n": "access_token", "t": "str", "opt": true }
+      ],
+      "ret": "@FcmResult",
+      "async": true,
+      "errs": ["unauthorized", "invalid_argument", "unregistered_token", "network_error"]
+    }
+  }
+}

@@ -1,9 +1,9 @@
 [package]
 name = "aion-ext-firebase-wasm"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 license = "MIT"
-description = "External WebAssembly #EXT plugin for AION: Firebase Auth RS256 JWT verification (aion/firebase-auth@2.0.0)"
+description = "External WebAssembly #EXT plugin for AION: Firebase Auth full REST + RS256 JWT (aion/firebase-auth@2.1.0)"
 
 [lib]
 crate-type = ["cdylib"]

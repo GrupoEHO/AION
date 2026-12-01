@@ -19,7 +19,10 @@ members = [
 ]
 exclude = [
     "plugins/aion-ext-dotenv-wasm",
+    "plugins/aion-ext-fcm-wasm",
+    "plugins/aion-ext-firebase-storage-wasm",
     "plugins/aion-ext-firebase-wasm",
+    "plugins/aion-ext-firestore-wasm",
     "plugins/aion-ext-sqlite-wasm",
     "plugins/aion-ext-mongo-wasm",
 ]

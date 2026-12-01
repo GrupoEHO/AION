@@ -1,0 +1,124 @@
+{
+  "abi": 1,
+  "id": "aion/firebase-auth",
+  "ver": "2.1.0",
+  "caps": ["net", "env", "crypto", "clock"],
+  "types": {
+    "AuthUser": {
+      "uid": "str",
+      "email": "str",
+      "verified": "bool"
+    },
+    "AuthSession": {
+      "uid": "str",
+      "email": "str",
+      "id_token": "str",
+      "refresh_token": "str",
+      "expires_in": "i32"
+    },
+    "UserProfile": {
+      "uid": "str",
+      "email": "str",
+      "display_name": "str",
+      "photo_url": "str",
+      "verified": "bool"
+    }
+  },
+  "errs": [
+    "invalid_token",
+    "expired_token",
+    "unauthorized",
+    "network_error",
+    "invalid_credentials",
+    "email_exists",
+    "weak_password",
+    "user_not_found",
+    "invalid_email"
+  ],
+  "fns": {
+    "verify": {
+      "args": [
+        { "n": "token", "t": "str" },
+        { "n": "project_id", "t": "str" }
+      ],
+      "ret": "@AuthUser",
+      "async": true,
+      "errs": ["invalid_token", "expired_token", "network_error"]
+    },
+    "revoke": {
+      "args": [
+        { "n": "uid", "t": "str" }
+      ],
+      "ret": "void",
+      "async": true,
+      "errs": ["unauthorized", "network_error"]
+    },
+    "sign_in_email": {
+      "args": [
+        { "n": "email", "t": "str" },
+        { "n": "password", "t": "str" },
+        { "n": "api_key", "t": "str" }
+      ],
+      "ret": "@AuthSession",
+      "async": true,
+      "errs": ["invalid_credentials", "user_not_found", "invalid_email", "network_error"]
+    },
+    "sign_up_email": {
+      "args": [
+        { "n": "email", "t": "str" },
+        { "n": "password", "t": "str" },
+        { "n": "api_key", "t": "str" }
+      ],
+      "ret": "@AuthSession",
+      "async": true,
+      "errs": ["email_exists", "weak_password", "invalid_email", "network_error"]
+    },
+    "refresh_token": {
+      "args": [
+        { "n": "refresh_token", "t": "str" },
+        { "n": "api_key", "t": "str" }
+      ],
+      "ret": "@AuthSession",
+      "async": true,
+      "errs": ["invalid_token", "expired_token", "network_error"]
+    },
+    "send_password_reset": {
+      "args": [
+        { "n": "email", "t": "str" },
+        { "n": "api_key", "t": "str" }
+      ],
+      "ret": "void",
+      "async": true,
+      "errs": ["user_not_found", "invalid_email", "network_error"]
+    },
+    "get_user": {
+      "args": [
+        { "n": "id_token", "t": "str" },
+        { "n": "api_key", "t": "str" }
+      ],
+      "ret": "@UserProfile",
+      "async": true,
+      "errs": ["invalid_token", "expired_token", "user_not_found", "network_error"]
+    },
+    "update_profile": {
+      "args": [
+        { "n": "id_token", "t": "str" },
+        { "n": "display_name", "t": "str" },
+        { "n": "photo_url", "t": "str" },
+        { "n": "api_key", "t": "str" }
+      ],
+      "ret": "@UserProfile",
+      "async": true,
+      "errs": ["invalid_token", "expired_token", "network_error"]
+    },
+    "delete_account": {
+      "args": [
+        { "n": "id_token", "t": "str" },
+        { "n": "api_key", "t": "str" }
+      ],
+      "ret": "void",
+      "async": true,
+      "errs": ["invalid_token", "expired_token", "network_error"]
+    }
+  }
+}
