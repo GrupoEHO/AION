@@ -1,0 +1,8 @@
+[package]
+name = "aion-ext-dotenv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aion-ext.workspace = true

@@ -560,6 +560,7 @@ mod tests {
         reg.register_manifest_file(&base.join("aion-http-1.0.0.json")).unwrap();
         reg.register_manifest_file(&base.join("aion-sqlite-1.0.0.json")).unwrap();
         reg.register_manifest_file(&base.join("aion-fs-1.0.0.json")).unwrap();
+        reg.register_manifest_file(&base.join("aion-dotenv-1.0.0.json")).unwrap();
 
         let valid_src = r#"
 #CFG:ENV{TN_SECRET, DB_PATH}
@@ -567,6 +568,7 @@ mod tests {
 #EXT:http = "aion/http@1.0"
 #EXT:db = "aion/sqlite@1.0"
 #EXT:fs = "aion/fs@1.0"
+#EXT:dotenv = "aion/dotenv@1.0"
 
 #SRV0:HTTP[port:8080, proto:on]
 #M_Prod:Product{sku:str, name:str, price:f64}
@@ -640,5 +642,62 @@ mod tests {
         assert!(codes.contains(&"E_OUTSIDE_LOOP"), "got {codes:?}");
         assert!(codes.contains(&"E_INVALID_CRON"), "got {codes:?}");
         assert!(codes.contains(&"E_INVALID_DURATION"), "got {codes:?}");
+    }
+
+    #[test]
+    fn validates_regex_sleep_and_cross_job_cancels() {
+        let reg = ExtRegistry::new();
+        let valid_src = r#"
+#SRV0:HTTP[port:8080]
+#FN_clean(html:str) -> str {
+  let no_tags = REGEX_REPLACE(html, "<[^>]+>", "")
+  let has_mail = REGEX_MATCH(no_tags, "[a-z]+@syscom\\.mx")
+  let hits = REGEX_FIND(no_tags, "[0-9]+")
+  if has_mail {
+    SLEEP(500)
+  }
+  TRIM(no_tags) -> RET
+}
+#JOB_inv:EVERY[interval:"12h", overlap:cancel_prev] {
+  LOG("Iniciando inventario")
+  LOG("Nivel de prueba", "DEBUG")
+  SLEEP(1000)
+  1 -> RET
+}
+#JOB_full:CRON[schedule:"30 12 */2 * *", overlap:skip, cancels:#JOB_inv] {
+  #FN_clean("<p>Hola</p>") -> RET
+}
+"#;
+        let prog = parse_program(valid_src).expect("should parse regex, sleep, and cancels");
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "unexpected diagnostics: {:?}", rep.diagnostics);
+
+        // Format round-trip preserves cancels:#JOB_inv
+        let formatted = aion_ast::format_program(&prog);
+        let reparsed = parse_program(&formatted).expect("formatted should reparse");
+        assert!(check_program(&reparsed, &reg).ok);
+
+        let bad_src = r#"
+#SRV0:HTTP[port:8080, mode:invalid_mode]
+#FN_bad_rx(s:str) -> str {
+  LOG()
+  LOG("bad level", 123)
+  SLEEP("not-ms")
+  REGEX_REPLACE(s, "[unclosed", "") -> RET
+}
+#JOB_self:EVERY[interval:"10s", cancels:#JOB_self] { 1 -> RET }
+#JOB_missing:EVERY[interval:"10s", cancels:#JOB_ghost] { 1 -> RET }
+"#;
+        let bad_rep = check_program(&parse_program(bad_src).unwrap(), &reg);
+        assert!(!bad_rep.ok);
+        let codes: Vec<&str> = bad_rep.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        assert!(codes.contains(&"E_INVALID_REGEX"), "got {codes:?}");
+        assert!(codes.contains(&"E_TYPE_MISMATCH"), "got {codes:?}");
+        assert!(codes.contains(&"E_INVALID_PROP"), "got {codes:?}");
+        assert!(codes.contains(&"E_UNDEF_REF"), "got {codes:?}");
+        assert!(
+            bad_rep.diagnostics.iter().any(|d| d.message.contains("invalid_mode")),
+            "expected invalid #SRV mode diagnostic"
+        );
     }
 }

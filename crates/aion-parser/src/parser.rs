@@ -525,6 +525,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                 .map_err(|e| Simple::custom(span, format!("invalid float `{s}`: {e}")))
         }),
         select! { Token::Bool(b) => PropValue::Bool(b) },
+        select! { Token::NodeTag(t) => PropValue::Ident(t) },
         string_parser().map(PropValue::Str),
         ident_parser().map(|s| match s.as_str() {
             "on" => PropValue::Bool(true),

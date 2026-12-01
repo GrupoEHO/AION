@@ -2,7 +2,7 @@
   "abi": 1,
   "id": "aion/firebase-auth",
   "ver": "2.0.0",
-  "caps": ["net", "env", "crypto"],
+  "caps": ["net", "env", "crypto", "clock"],
   "types": {
     "AuthUser": {
       "uid": "str",

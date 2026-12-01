@@ -1,11 +1,13 @@
 pub mod icons;
 pub mod manifest;
 pub mod registry;
+pub mod wasm;
 pub mod wit;
 
 pub use icons::*;
 pub use manifest::*;
 pub use registry::*;
+pub use wasm::*;
 pub use wit::*;
 
 #[cfg(test)]

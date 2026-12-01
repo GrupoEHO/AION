@@ -1,0 +1,68 @@
+{
+  "abi": 1,
+  "id": "aion/sqlite",
+  "ver": "1.0.0",
+  "caps": ["net", "env"],
+  "types": {},
+  "errs": [
+    "not_connected",
+    "open_failed",
+    "sql_error",
+    "not_found"
+  ],
+  "fns": {
+    "open": {
+      "args": [
+        { "n": "path", "t": "str" }
+      ],
+      "ret": "void",
+      "async": false,
+      "errs": ["open_failed"]
+    },
+    "exec": {
+      "args": [
+        { "n": "sql", "t": "str" },
+        { "n": "params", "t": "list<any>" }
+      ],
+      "ret": "i32",
+      "async": false,
+      "errs": ["not_connected", "sql_error"]
+    },
+    "query": {
+      "args": [
+        { "n": "sql", "t": "str" },
+        { "n": "params", "t": "list<any>" }
+      ],
+      "ret": "list<any>",
+      "async": false,
+      "errs": ["not_connected", "sql_error"]
+    },
+    "query_one": {
+      "args": [
+        { "n": "sql", "t": "str" },
+        { "n": "params", "t": "list<any>" }
+      ],
+      "ret": "any",
+      "async": false,
+      "errs": ["not_connected", "sql_error", "not_found"]
+    },
+    "tx_begin": {
+      "args": [],
+      "ret": "void",
+      "async": false,
+      "errs": ["not_connected", "sql_error"]
+    },
+    "tx_commit": {
+      "args": [],
+      "ret": "void",
+      "async": false,
+      "errs": ["not_connected", "sql_error"]
+    },
+    "tx_rollback": {
+      "args": [],
+      "ret": "void",
+      "async": false,
+      "errs": ["not_connected", "sql_error"]
+    }
+  }
+}

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -170,6 +171,9 @@ pub fn run_job_once(
     )))
 }
 
+type JobCancelSlot = Arc<Mutex<Option<Arc<AtomicBool>>>>;
+type JobCancelMap = Arc<HashMap<String, JobCancelSlot>>;
+
 /// Spawns background tokio tasks for all `#JOB:EVERY` and `#JOB:CRON` nodes in `program`.
 /// Stops cooperatively when `shutdown` is set to `true`.
 pub fn spawn_job_scheduler(
@@ -178,6 +182,14 @@ pub fn spawn_job_scheduler(
     config: Arc<RuntimeConfig>,
     shutdown: Arc<AtomicBool>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
+    let mut slots_map: HashMap<String, JobCancelSlot> = HashMap::new();
+    for node in &program.nodes {
+        if matches!(&node.kind, NodeKind::Job(_)) {
+            slots_map.insert(node.id.as_str().to_string(), Arc::new(Mutex::new(None)));
+        }
+    }
+    let cancel_map: JobCancelMap = Arc::new(slots_map);
+
     let mut handles = Vec::new();
     for node in &program.nodes {
         let NodeKind::Job(job) = &node.kind else {
@@ -188,6 +200,9 @@ pub fn spawn_job_scheduler(
         let overlap = job_prop_str(job, "overlap").unwrap_or_else(|| "skip".to_string());
         let schedule = job_prop_str(job, "schedule");
         let interval = job_prop_str(job, "interval");
+        let cancel_targets = job_cancel_targets(job);
+        let active_cancel = Arc::clone(cancel_map.get(&job_id).expect("job slot registered"));
+        let all_cancels = Arc::clone(&cancel_map);
 
         let prog = Arc::clone(&program);
         let reg = Arc::clone(&registry);
@@ -195,7 +210,6 @@ pub fn spawn_job_scheduler(
         let shut = Arc::clone(&shutdown);
 
         let handle = tokio::spawn(async move {
-            let active_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::new(Mutex::new(None));
             let running = Arc::new(AtomicBool::new(false));
 
             if kind == "EVERY" {
@@ -210,7 +224,17 @@ pub fn spawn_job_scheduler(
                     if shut.load(Ordering::Relaxed) {
                         break;
                     }
-                    trigger_job_run(&job_id, &overlap, &prog, &reg, &cfg, &running, &active_cancel);
+                    trigger_job_run(
+                        &job_id,
+                        &overlap,
+                        &cancel_targets,
+                        &all_cancels,
+                        &prog,
+                        &reg,
+                        &cfg,
+                        &running,
+                        &active_cancel,
+                    );
                 }
             } else if kind == "CRON" {
                 let Some(cron_expr) = schedule else { return };
@@ -235,6 +259,8 @@ pub fn spawn_job_scheduler(
                         trigger_job_run(
                             &job_id,
                             &overlap,
+                            &cancel_targets,
+                            &all_cancels,
                             &prog,
                             &reg,
                             &cfg,
@@ -250,14 +276,27 @@ pub fn spawn_job_scheduler(
     handles
 }
 
+fn cancel_targets_now(cancel_map: &JobCancelMap, targets: &[String]) {
+    for target in targets {
+        if let Some(slot) = cancel_map.get(target) {
+            if let Some(flag) = slot.lock().unwrap().as_ref() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn trigger_job_run(
     job_id: &str,
     overlap: &str,
+    cancel_targets: &[String],
+    cancel_map: &JobCancelMap,
     program: &Arc<Program>,
     registry: &Arc<ExtRegistry>,
     config: &Arc<RuntimeConfig>,
     running: &Arc<AtomicBool>,
-    active_cancel: &Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    active_cancel: &JobCancelSlot,
 ) {
     if running.load(Ordering::SeqCst) {
         match overlap {
@@ -270,6 +309,9 @@ fn trigger_job_run(
             _ => {}
         }
     }
+    // Cooperatively cancel any other `#JOB`s listed in `cancels:...`
+    cancel_targets_now(cancel_map, cancel_targets);
+
     let cancel = Arc::new(AtomicBool::new(false));
     *active_cancel.lock().unwrap() = Some(Arc::clone(&cancel));
     running.store(true, Ordering::SeqCst);
@@ -284,6 +326,18 @@ fn trigger_job_run(
         let _ = run_job_once(&prog, &reg, &cfg, &id, cancel);
         run_flag.store(false, Ordering::SeqCst);
     });
+}
+
+pub fn job_cancel_targets(job: &JobNode) -> Vec<String> {
+    job_prop_str(job, "cancels")
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn job_prop_str(job: &JobNode, key: &str) -> Option<String> {
@@ -335,5 +389,19 @@ mod tests {
         assert!(cron_matches_utc("30 12 */2 * *", 30, 12, 14, 5, 2));
         assert!(!cron_matches_utc("30 12 */2 * *", 31, 12, 14, 5, 2));
         assert!(!cron_matches_utc("30 12 */2 * *", 30, 12, 15, 5, 3));
+    }
+
+    #[test]
+    fn cancels_other_jobs_cooperatively() {
+        let flag_inv = Arc::new(AtomicBool::new(false));
+        let flag_other = Arc::new(AtomicBool::new(false));
+        let mut map = HashMap::new();
+        map.insert("#JOB_inv".to_string(), Arc::new(Mutex::new(Some(Arc::clone(&flag_inv)))));
+        map.insert("#JOB_other".to_string(), Arc::new(Mutex::new(Some(Arc::clone(&flag_other)))));
+        let cancel_map: JobCancelMap = Arc::new(map);
+
+        cancel_targets_now(&cancel_map, &["#JOB_inv".to_string()]);
+        assert!(flag_inv.load(Ordering::SeqCst));
+        assert!(!flag_other.load(Ordering::SeqCst));
     }
 }

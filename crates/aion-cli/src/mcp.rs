@@ -498,9 +498,11 @@ fn call_tool(
                 }
             } else {
                 let modules: Vec<Value> = registry
-                    .list_modules()
+                    .list_modules_detailed()
                     .into_iter()
-                    .map(|(id, ver)| json!({ "id": id, "ver": ver }))
+                    .map(|(id, ver, backend, caps)| {
+                        json!({ "id": id, "ver": ver, "backend": backend, "caps": caps })
+                    })
                     .collect();
                 Ok((json!({ "ok": true, "modules": modules }), false))
             }

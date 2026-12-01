@@ -1,11 +1,14 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aion_ast::{ApiNode, HttpMethod, MwNode, NodeId, NodeKind, Program, PropValue};
 use aion_ext::{ExtRegistry, ExtValue};
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
@@ -19,6 +22,45 @@ use crate::{RuntimeConfig, RuntimeNetError};
 pub const PROTOBUF_MIME: &str = "application/x-protobuf";
 pub const JSON_MIME: &str = "application/json";
 
+/// Execution mode for the HTTP server (Gin-style request logging toggle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerMode {
+    /// Logs every HTTP request (date, time, status, latency, IP, method, path) to stdout.
+    Debug,
+    /// Disables per-request terminal logging for production deployments.
+    Prod,
+}
+
+/// Resolves the effective [`ServerMode`] with precedence:
+/// 1. `AION_MODE` env/config (`prod` | `release` | `production` vs `debug` | `dev`)
+/// 2. `#SRV` `mode:prod` / `mode:debug` property
+/// 3. Default: [`ServerMode::Debug`]
+pub fn resolve_server_mode(program: &Program, config: &RuntimeConfig) -> ServerMode {
+    if let Some(raw) = config.get_env("AION_MODE") {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "prod" | "release" | "production" => return ServerMode::Prod,
+            "debug" | "dev" | "development" => return ServerMode::Debug,
+            _ => {}
+        }
+    }
+    for node in &program.nodes {
+        if let NodeKind::Srv(srv) = &node.kind {
+            for prop in &srv.props {
+                if prop.key == "mode" {
+                    if let PropValue::Str(s) | PropValue::Ident(s) = &prop.value {
+                        match s.trim().to_ascii_lowercase().as_str() {
+                            "prod" | "release" | "production" => return ServerMode::Prod,
+                            "debug" | "dev" | "development" => return ServerMode::Debug,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ServerMode::Debug
+}
+
 #[derive(Clone)]
 struct AppState {
     program: Arc<Program>,
@@ -27,6 +69,7 @@ struct AppState {
     schema: Arc<ProtoSchema>,
     middlewares: Arc<HashMap<NodeId, MwNode>>,
     apis: Arc<HashMap<NodeId, ApiNode>>,
+    mode: ServerMode,
 }
 
 /// Builds a dynamic `axum::Router` from the `#SRV`, `#MW`, `#M`, and `#API` nodes of `program`.
@@ -54,6 +97,7 @@ pub fn build_router(
         }
     }
 
+    let mode = resolve_server_mode(&program, &config);
     let state = AppState {
         program: Arc::new(program),
         registry,
@@ -61,6 +105,7 @@ pub fn build_router(
         schema,
         middlewares: Arc::new(middlewares),
         apis: Arc::new(apis),
+        mode,
     };
 
     let mut router = Router::new().route("/__aion/schema.proto", get(serve_proto_schema));
@@ -86,7 +131,14 @@ pub fn build_router(
         router = router.route(&axum_path, method_router);
     }
 
-    Ok(router.with_state(state))
+    let router = router
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            request_logger_middleware,
+        ))
+        .with_state(state);
+
+    Ok(router)
 }
 
 /// Extracts the configured port from the first `#SRV` node (defaulting to `8080`)
@@ -97,14 +149,121 @@ pub async fn serve(
     config: RuntimeConfig,
 ) -> Result<(), RuntimeNetError> {
     let port = extract_server_port(&program).unwrap_or(8080);
+    let mode = resolve_server_mode(&program, &config);
     let router = build_router(program, registry, config)?;
     let addr = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .map_err(|e| RuntimeNetError::Io(format!("failed to bind {addr}: {e}")))?;
-    axum::serve(listener, router)
-        .await
-        .map_err(|e| RuntimeNetError::Io(format!("server error: {e}")))
+    if mode == ServerMode::Debug {
+        println!(
+            "[AION-debug] Listening and serving HTTP on {addr} (set AION_MODE=prod or --prod to disable request logs)"
+        );
+    }
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .map_err(|e| RuntimeNetError::Io(format!("server error: {e}")))
+}
+
+async fn request_logger_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if state.mode == ServerMode::Prod {
+        return next.run(req).await;
+    }
+    let method = req.method().as_str().to_string();
+    let path = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str().to_string())
+        .unwrap_or_else(|| req.uri().path().to_string());
+    let client_ip = extract_client_ip(&req);
+    let started = Instant::now();
+
+    let resp = next.run(req).await;
+    let status = resp.status().as_u16();
+    let elapsed = started.elapsed();
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    println!(
+        "{}",
+        format_request_log(now_secs, status, elapsed, &client_ip, &method, &path)
+    );
+    resp
+}
+
+fn extract_client_ip(req: &Request) -> String {
+    if let Some(xff) = req
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+            return first.to_string();
+        }
+    }
+    if let Some(real_ip) = req
+        .headers()
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return real_ip.to_string();
+    }
+    if let Some(ConnectInfo(addr)) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
+        return addr.ip().to_string();
+    }
+    "-".to_string()
+}
+
+/// Formats a Gin-style HTTP access log line in UTC (`YYYY/MM/DD - HH:MM:SS`).
+pub fn format_request_log(
+    unix_secs: u64,
+    status: u16,
+    latency: Duration,
+    client_ip: &str,
+    method: &str,
+    path: &str,
+) -> String {
+    let (year, month, day, hour, minute, second) = unix_secs_to_utc_ymdhms(unix_secs);
+    let lat_str = if latency.as_millis() >= 1 {
+        format!("{:.2}ms", latency.as_secs_f64() * 1_000.0)
+    } else {
+        format!("{}µs", latency.as_micros())
+    };
+    format!(
+        "[AION] {year:04}/{month:02}/{day:02} - {hour:02}:{minute:02}:{second:02} | {status:3} | {lat_str:>9} | {client_ip:<15} | {method:<7} \"{path}\""
+    )
+}
+
+fn unix_secs_to_utc_ymdhms(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = (rem / 3600) as u32;
+    let minute = ((rem % 3600) / 60) as u32;
+    let second = (rem % 60) as u32;
+    // Howard Hinnant's civil_from_days algorithm
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    (year, month, day, hour, minute, second)
 }
 
 fn extract_server_port(program: &Program) -> Option<u16> {
@@ -337,4 +496,50 @@ fn prefers_protobuf(headers: &HeaderMap) -> bool {
         }
     }
     is_protobuf_content_type(headers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aion_parser::parse_program;
+
+    #[test]
+    fn resolves_server_mode_with_env_override_and_formats_gin_style_log() {
+        let debug_prog = parse_program("#SRV0:HTTP[port:8080, proto:on]").unwrap();
+        let prod_prog = parse_program("#SRV0:HTTP[port:8080, proto:on, mode:prod]").unwrap();
+
+        // Default is Debug when unspecified
+        assert_eq!(
+            resolve_server_mode(&debug_prog, &RuntimeConfig::new()),
+            ServerMode::Debug
+        );
+        // `#SRV` mode:prod disables request logging
+        assert_eq!(
+            resolve_server_mode(&prod_prog, &RuntimeConfig::new()),
+            ServerMode::Prod
+        );
+        // `AION_MODE` overrides `#SRV` prop in both directions
+        assert_eq!(
+            resolve_server_mode(&debug_prog, &RuntimeConfig::new().with_env("AION_MODE", "prod")),
+            ServerMode::Prod
+        );
+        assert_eq!(
+            resolve_server_mode(&prod_prog, &RuntimeConfig::new().with_env("AION_MODE", "debug")),
+            ServerMode::Debug
+        );
+
+        // 2026-11-30 16:32:59 UTC = 1796056379
+        let line = format_request_log(
+            1_796_056_379,
+            200,
+            Duration::from_micros(1240),
+            "192.168.1.10",
+            "POST",
+            "/v1/orders/created",
+        );
+        assert_eq!(
+            line,
+            "[AION] 2026/11/30 - 16:32:59 | 200 |    1.24ms | 192.168.1.10    | POST    \"/v1/orders/created\""
+        );
+    }
 }

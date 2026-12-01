@@ -1,4 +1,5 @@
 /target/
+plugins/*/target/
 /AION/
 .DS_Store
 **/*.rs.bk

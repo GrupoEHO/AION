@@ -482,7 +482,7 @@ fn eval_expr(
 
             // 3. Built-in `aion/std` backend functions
             if let ExprKind::Ident(fname) = &callee.kind {
-                if let Some(res) = eval_std_fn(fname, eval_args)? {
+                if let Some(res) = eval_std_fn(fname, eval_args, ctx)? {
                     return Ok(res);
                 }
             }
@@ -524,7 +524,11 @@ fn eval_expr(
     }
 }
 
-fn eval_std_fn(name: &str, args: Vec<ExtValue>) -> Result<Option<ExtValue>, RuntimeNetError> {
+fn eval_std_fn(
+    name: &str,
+    args: Vec<ExtValue>,
+    ctx: &RequestContext,
+) -> Result<Option<ExtValue>, RuntimeNetError> {
     let res = match name {
         "TRIM" => {
             let s = args.first().map(ext_value_to_string).unwrap_or_default();
@@ -634,6 +638,75 @@ fn eval_std_fn(name: &str, args: Vec<ExtValue>) -> Result<Option<ExtValue>, Runt
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
             ExtValue::F64(ts)
+        }
+        "REGEX_MATCH" => {
+            let text = args.first().map(ext_value_to_string).unwrap_or_default();
+            let pattern = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            let re = regex::Regex::new(&pattern)
+                .map_err(|e| RuntimeNetError::Eval(format!("REGEX_MATCH invalid pattern `{pattern}`: {e}")))?;
+            ExtValue::Bool(re.is_match(&text))
+        }
+        "REGEX_REPLACE" => {
+            let text = args.first().map(ext_value_to_string).unwrap_or_default();
+            let pattern = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            let repl = args.get(2).map(ext_value_to_string).unwrap_or_default();
+            let re = regex::Regex::new(&pattern)
+                .map_err(|e| RuntimeNetError::Eval(format!("REGEX_REPLACE invalid pattern `{pattern}`: {e}")))?;
+            ExtValue::Str(re.replace_all(&text, repl.as_str()).into_owned())
+        }
+        "REGEX_FIND" => {
+            let text = args.first().map(ext_value_to_string).unwrap_or_default();
+            let pattern = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            let re = regex::Regex::new(&pattern)
+                .map_err(|e| RuntimeNetError::Eval(format!("REGEX_FIND invalid pattern `{pattern}`: {e}")))?;
+            let matches = re
+                .find_iter(&text)
+                .map(|m| ExtValue::Str(m.as_str().to_string()))
+                .collect();
+            ExtValue::List(matches)
+        }
+        "SLEEP" => {
+            let ms = match args.first() {
+                Some(ExtValue::I32(v)) if *v > 0 => *v as u64,
+                Some(ExtValue::F64(v)) if *v > 0.0 => *v as u64,
+                _ => 0,
+            };
+            if ms > 0 {
+                let mut remaining = ms;
+                while remaining > 0 {
+                    if ctx.is_cancelled() {
+                        break;
+                    }
+                    let chunk = remaining.min(50);
+                    std::thread::sleep(std::time::Duration::from_millis(chunk));
+                    remaining -= chunk;
+                }
+            }
+            ExtValue::Void
+        }
+        "LOG" => {
+            let msg = match args.first() {
+                Some(ExtValue::Map(_)) | Some(ExtValue::List(_)) => {
+                    serde_json::to_string(&ext_value_to_json(args.first().unwrap()))
+                        .unwrap_or_default()
+                }
+                Some(v) => ext_value_to_string(v),
+                None => String::new(),
+            };
+            let level = args
+                .get(1)
+                .map(|v| {
+                    let s = ext_value_to_string(v);
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        "INFO".to_string()
+                    } else {
+                        trimmed.to_ascii_uppercase()
+                    }
+                })
+                .unwrap_or_else(|| "INFO".to_string());
+            eprintln!("[AION][{level}] {msg}");
+            ExtValue::Void
         }
         _ => return Ok(None),
     };

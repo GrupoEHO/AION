@@ -20,7 +20,21 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "==> 2/4 Instalando aion.exe en PATH de usuario ($InstallBinDir)..."
 New-Item -ItemType Directory -Force -Path $InstallBinDir | Out-Null
-Copy-Item -Force $BinSrc $BinDest
+$BinOld = "$BinDest.old"
+if (Test-Path $BinOld) {
+    Remove-Item -Force $BinOld -ErrorAction SilentlyContinue
+}
+if (Test-Path $BinDest) {
+    try {
+        Copy-Item -Force $BinSrc $BinDest
+    } catch {
+        Move-Item -Force $BinDest $BinOld
+        Copy-Item -Force $BinSrc $BinDest
+        Write-Host "    Binario anterior en uso renombrado a aion.exe.old (se reemplazo aion.exe)."
+    }
+} else {
+    Copy-Item -Force $BinSrc $BinDest
+}
 
 $CurrentUserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (-not $CurrentUserPath) { $CurrentUserPath = "" }

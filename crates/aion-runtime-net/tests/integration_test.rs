@@ -402,3 +402,62 @@ async fn executes_fn_loops_if_mut_std_jobs_cancellation_and_cli_tasks() {
     assert_eq!(tmap.get("synced"), Some(&ExtValue::Str("CAMARA IP".into())));
     assert_eq!(tmap.get("total"), Some(&ExtValue::F64(12.35)));
 }
+
+#[tokio::test]
+async fn executes_regex_helpers_and_cancellation_aware_sleep() {
+    use aion_runtime_net::{run_job_once, EvalOutcome};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    let src = r#"
+#SRV0:HTTP[port:8080]
+#FN_clean_desc(html:str) -> str {
+  let step1 = REGEX_REPLACE(html, "<iframe[^>]*>.*?</iframe>", "")
+  let step2 = REGEX_REPLACE(step1, "<[^>]+>", " ")
+  let step3 = REGEX_REPLACE(step2, "[a-zA-Z0-9._%+-]+@syscom\\.mx", "")
+  TRIM(REGEX_REPLACE(step3, "\\s+", " ")) -> RET
+}
+
+#FN_handle(title:str) -> str {
+  let low = LOWER(TRIM(title))
+  REGEX_REPLACE(REGEX_REPLACE(low, "[^a-z0-9]+", "-"), "^-|-$", "") -> RET
+}
+
+#JOB_rx:EVERY[interval:"10s"] {
+  LOG("Procesando regex")
+  LOG("Nivel personalizado", "WARN")
+  let cleaned = #FN_clean_desc("<p>Camara HD</p><iframe src=\"yt\">x</iframe> contacto: ventas@syscom.mx")
+  let handle = #FN_handle("  Cámara IP 4MP / Hikvision! ")
+  let matched = REGEX_MATCH(cleaned, "Camara HD")
+  let nums = REGEX_FIND("SKU 1042 y 9981", "[0-9]+")
+  SLEEP(5000)
+  {cleaned: cleaned, handle: handle, matched: matched, nums_len: LEN(nums)} -> RET
+}
+"#;
+    let prog = parse_program(src).unwrap();
+    let reg = Arc::new(ExtRegistry::new());
+    let cfg = RuntimeConfig::new();
+
+    // Pre-cancelled job should abort SLEEP(5000) immediately (< 200ms) while still returning computed values
+    let started = Instant::now();
+    let out = run_job_once(
+        &prog,
+        &reg,
+        &cfg,
+        "#JOB_rx",
+        Arc::new(AtomicBool::new(true)),
+    )
+    .unwrap();
+    assert!(
+        started.elapsed().as_millis() < 500,
+        "SLEEP(5000) should abort immediately when cancelled, took {:?}",
+        started.elapsed()
+    );
+    let EvalOutcome::Ret(ExtValue::Map(map)) = out else {
+        panic!("expected map return from #JOB_rx");
+    };
+    assert_eq!(map.get("cleaned"), Some(&ExtValue::Str("Camara HD contacto:".into())));
+    assert_eq!(map.get("handle"), Some(&ExtValue::Str("c-mara-ip-4mp-hikvision".into())));
+    assert_eq!(map.get("matched"), Some(&ExtValue::Bool(true)));
+    assert_eq!(map.get("nums_len"), Some(&ExtValue::I32(2)));
+}

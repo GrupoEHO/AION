@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
 use thiserror::Error;
 
-use crate::manifest::{parse_semver, version_matches, ExtManifest, ManifestError};
+use crate::manifest::{parse_semver, version_matches, ExtCapability, ExtManifest, ManifestError};
+use crate::wasm::WasmExtPlugin;
 
 /// Runtime value passed across the AION `#EXT` ABI boundary.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,8 +64,22 @@ pub enum ExtBackend {
     NativeRust(Arc<dyn ExtPlugin>),
     /// C ABI FFI dynamic plugin descriptor (ready for `libloading` integration).
     FfiCAbi(FfiPluginDescriptor),
-    /// WebAssembly Component / WIT descriptor (ready for `wasmtime` component integration).
+    /// WebAssembly Component / WIT descriptor (manifest-only placeholder).
     WasmComponent(WasmComponentDescriptor),
+    /// Dynamically loaded external WebAssembly plugin (`.wasm` + ABI v1 manifest).
+    WasmRuntime(Arc<WasmExtPlugin>),
+}
+
+impl ExtBackend {
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            ExtBackend::ManifestOnly => "manifest-only",
+            ExtBackend::NativeRust(_) => "builtin",
+            ExtBackend::FfiCAbi(_) => "ffi-c-abi",
+            ExtBackend::WasmComponent(_) => "wasm-descriptor",
+            ExtBackend::WasmRuntime(_) => "wasm",
+        }
+    }
 }
 
 pub struct RegisteredExt {
@@ -137,6 +153,50 @@ impl ExtRegistry {
         Ok(())
     }
 
+    pub fn register_wasm_plugin(&mut self, plugin: Arc<WasmExtPlugin>) -> Result<(), ManifestError> {
+        let manifest = plugin.manifest().clone();
+        manifest.validate()?;
+        let key = (manifest.id.clone(), manifest.ver.clone());
+        self.entries.insert(
+            key,
+            RegisteredExt {
+                manifest,
+                backend: ExtBackend::WasmRuntime(plugin),
+            },
+        );
+        Ok(())
+    }
+
+    /// Recursively discovers and loads external WASM plugins (`manifest.json` + `plugin.wasm`)
+    /// from `dir`. Returns the number of WASM plugins registered.
+    pub fn load_wasm_dir(&mut self, dir: &Path) -> Result<usize, String> {
+        if !dir.is_dir() {
+            return Ok(0);
+        }
+        let mut loaded = 0usize;
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(cur) = stack.pop() {
+            let manifest_path = cur.join("manifest.json");
+            let wasm_path = cur.join("plugin.wasm");
+            if manifest_path.is_file() && wasm_path.is_file() {
+                let plugin = WasmExtPlugin::from_files(&manifest_path, &wasm_path)?;
+                self.register_wasm_plugin(Arc::new(plugin))
+                    .map_err(|e| format!("register wasm plugin {}: {e}", manifest_path.display()))?;
+                loaded += 1;
+                continue;
+            }
+            if let Ok(entries) = fs::read_dir(&cur) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    }
+                }
+            }
+        }
+        Ok(loaded)
+    }
+
     /// Resolves the highest compatible manifest matching `module_id` and `version_req` (e.g. `1.2` -> `1.2.0`).
     pub fn resolve(&self, module_id: &str, version_req: &str) -> Option<&ExtManifest> {
         self.resolve_entry(module_id, version_req)
@@ -167,6 +227,7 @@ impl ExtRegistry {
 
         match &entry.backend {
             ExtBackend::NativeRust(plugin) => plugin.invoke(fn_name, args),
+            ExtBackend::WasmRuntime(plugin) => plugin.invoke(fn_name, args),
             _ => Err(ExtRuntimeError::NoRuntimeBackend {
                 module_id: module_id.to_string(),
             }),
@@ -177,6 +238,20 @@ impl ExtRegistry {
         self.entries
             .keys()
             .map(|(id, ver)| (id.as_str(), ver.as_str()))
+            .collect()
+    }
+
+    pub fn list_modules_detailed(&self) -> Vec<(&str, &str, &'static str, &[ExtCapability])> {
+        self.entries
+            .values()
+            .map(|entry| {
+                (
+                    entry.manifest.id.as_str(),
+                    entry.manifest.ver.as_str(),
+                    entry.backend.kind_name(),
+                    entry.manifest.caps.as_slice(),
+                )
+            })
             .collect()
     }
 }

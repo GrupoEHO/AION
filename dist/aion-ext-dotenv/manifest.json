@@ -1,0 +1,65 @@
+{
+  "abi": 1,
+  "id": "aion/dotenv",
+  "ver": "1.0.0",
+  "caps": ["fs_read", "env"],
+  "types": {},
+  "errs": [
+    "not_found",
+    "path_traversal",
+    "io_error",
+    "parse_error",
+    "missing_var"
+  ],
+  "fns": {
+    "load": {
+      "args": [
+        { "n": "path", "t": "str", "opt": true }
+      ],
+      "ret": "map<str,str>",
+      "async": false,
+      "errs": ["not_found", "path_traversal", "io_error", "parse_error"]
+    },
+    "load_optional": {
+      "args": [
+        { "n": "path", "t": "str", "opt": true }
+      ],
+      "ret": "map<str,str>",
+      "async": false,
+      "errs": ["path_traversal", "io_error", "parse_error"]
+    },
+    "overload": {
+      "args": [
+        { "n": "path", "t": "str", "opt": true }
+      ],
+      "ret": "map<str,str>",
+      "async": false,
+      "errs": ["not_found", "path_traversal", "io_error", "parse_error"]
+    },
+    "read": {
+      "args": [
+        { "n": "path", "t": "str", "opt": true }
+      ],
+      "ret": "map<str,str>",
+      "async": false,
+      "errs": ["not_found", "path_traversal", "io_error", "parse_error"]
+    },
+    "parse": {
+      "args": [
+        { "n": "content", "t": "str" }
+      ],
+      "ret": "map<str,str>",
+      "async": false,
+      "errs": ["parse_error"]
+    },
+    "get": {
+      "args": [
+        { "n": "key", "t": "str" },
+        { "n": "default", "t": "str", "opt": true }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["missing_var"]
+    }
+  }
+}

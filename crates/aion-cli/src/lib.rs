@@ -1,4 +1,5 @@
 pub mod android;
+pub mod ext_pkg;
 pub mod ios;
 pub mod mcp;
 pub mod query;
@@ -7,39 +8,58 @@ pub mod web;
 pub mod web_build;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aion_ast::{DiagnosticReport, Program};
 use aion_checker::check_program;
-use aion_ext::ExtRegistry;
+use aion_ext::{manifest_to_wit, ExtRegistry, WasmExtPlugin};
 use aion_ext_crypto::CryptoPlugin;
-use aion_ext_firebase::FirebaseAuthPlugin;
 use aion_ext_fs::FsPlugin;
 use aion_ext_http::HttpPlugin;
-use aion_ext_mongo::MongoPlugin;
 use aion_ext_sqlite::SqlitePlugin;
 use aion_parser::{parse_program, parse_to_json_report};
 use serde_json::{json, Value};
 
 use crate::mcp::parse_patch_ops_value;
 
-/// Builds an [`ExtRegistry`] preloaded with built-in plugins (`aion-ext-firebase`, `aion-ext-mongo`)
-/// plus any additional `.json` ABI manifests in `manifests_dir`.
+/// User-global external WASM plugin directory (`~/.aion/ext`).
+pub fn global_ext_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|h| PathBuf::from(h).join(".aion").join("ext"))
+}
+
+/// Project-local external WASM plugin directory (`./.aion/ext`).
+pub fn local_ext_dir() -> PathBuf {
+    PathBuf::from(".aion").join("ext")
+}
+
+/// Builds an [`ExtRegistry`] preloaded with built-in plugins, any `.json` ABI manifests in
+/// `manifests_dir`, and dynamically discovered external `.wasm` plugins from `~/.aion/ext` and
+/// `./.aion/ext`.
 pub fn build_registry(manifests_dir: Option<&Path>) -> Result<ExtRegistry, String> {
+    build_registry_with_ext_dir(manifests_dir, None)
+}
+
+/// Same as [`build_registry`], plus an optional extra directory `ext_dir` containing WASM plugins.
+pub fn build_registry_with_ext_dir(
+    manifests_dir: Option<&Path>,
+    ext_dir: Option<&Path>,
+) -> Result<ExtRegistry, String> {
     let mut reg = ExtRegistry::new();
-    reg.register_plugin(Arc::new(FirebaseAuthPlugin::new()))
-        .map_err(|e| format!("failed to register firebase plugin: {e}"))?;
-    reg.register_plugin(Arc::new(MongoPlugin::new()))
-        .map_err(|e| format!("failed to register mongo plugin: {e}"))?;
+    // Core SDK built-ins: the 4 local OS/network/storage primitives (`http`, `fs`, `crypto`, `sqlite`).
+    // All other `#EXT` modules (`dotenv`, `mongo`, `firebase-auth`, etc. — or a Turso/libSQL WASM
+    // override for `aion/sqlite`) are external WebAssembly plugins installed via
+    // `aion ext install github.com/<owner>/<repo>[@tag]`.
     reg.register_plugin(Arc::new(CryptoPlugin::new()))
         .map_err(|e| format!("failed to register crypto plugin: {e}"))?;
     reg.register_plugin(Arc::new(HttpPlugin::new()))
         .map_err(|e| format!("failed to register http plugin: {e}"))?;
-    reg.register_plugin(Arc::new(SqlitePlugin::new()))
-        .map_err(|e| format!("failed to register sqlite plugin: {e}"))?;
     reg.register_plugin(Arc::new(FsPlugin::new()))
         .map_err(|e| format!("failed to register fs plugin: {e}"))?;
+    reg.register_plugin(Arc::new(SqlitePlugin::new()))
+        .map_err(|e| format!("failed to register sqlite plugin: {e}"))?;
 
     let fallback_local = Path::new("manifests");
     let fallback_sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests");
@@ -64,7 +84,135 @@ pub fn build_registry(manifests_dir: Option<&Path>) -> Result<ExtRegistry, Strin
         }
     }
 
+    // Auto-discover external WebAssembly plugins (global -> project-local -> explicit --ext-dir).
+    if let Some(gdir) = global_ext_dir() {
+        let _ = reg.load_wasm_dir(&gdir);
+    }
+    let ldir = local_ext_dir();
+    let _ = reg.load_wasm_dir(&ldir);
+    if let Some(extra) = ext_dir {
+        reg.load_wasm_dir(extra)?;
+    }
+
     Ok(reg)
+}
+
+/// Lists all registered `#EXT` modules (built-in, dynamic `.wasm`, and manifest-only).
+pub fn cmd_ext_list(reg: &ExtRegistry) -> Value {
+    let modules: Vec<Value> = reg
+        .list_modules_detailed()
+        .into_iter()
+        .map(|(id, ver, backend, caps)| {
+            json!({
+                "id": id,
+                "ver": ver,
+                "backend": backend,
+                "caps": caps
+            })
+        })
+        .collect();
+    json!({
+        "ok": true,
+        "count": modules.len(),
+        "modules": modules
+    })
+}
+
+/// Validates and installs an external WASM `#EXT` plugin directory (`manifest.json` + `plugin.wasm`)
+/// into `<target_root>/<org>/<pkg>/<ver>/`.
+pub fn cmd_ext_install(source_dir: &Path, target_root: &Path) -> Result<Value, String> {
+    let manifest_src = source_dir.join("manifest.json");
+    let wasm_src = source_dir.join("plugin.wasm");
+    if !manifest_src.is_file() {
+        return Err(format!("missing manifest.json in {}", source_dir.display()));
+    }
+    if !wasm_src.is_file() {
+        return Err(format!("missing plugin.wasm in {}", source_dir.display()));
+    }
+
+    // Validate manifest + compile WASM module + check ABI v1 exports before installing.
+    let plugin = WasmExtPlugin::from_files(&manifest_src, &wasm_src)?;
+    let manifest = aion_ext::ExtPlugin::manifest(&plugin);
+    let (org, pkg) = manifest
+        .id
+        .split_once('/')
+        .ok_or_else(|| format!("invalid module id `{}`", manifest.id))?;
+
+    let dest_dir = target_root.join(org).join(pkg).join(&manifest.ver);
+    fs::create_dir_all(&dest_dir)
+        .map_err(|e| format!("failed to create {}: {e}", dest_dir.display()))?;
+    fs::copy(&manifest_src, dest_dir.join("manifest.json"))
+        .map_err(|e| format!("failed to copy manifest.json: {e}"))?;
+    fs::copy(&wasm_src, dest_dir.join("plugin.wasm"))
+        .map_err(|e| format!("failed to copy plugin.wasm: {e}"))?;
+
+    Ok(json!({
+        "ok": true,
+        "id": manifest.id,
+        "ver": manifest.ver,
+        "backend": "wasm",
+        "caps": manifest.caps,
+        "installed_path": dest_dir.display().to_string()
+    }))
+}
+
+/// Removes an installed external WASM `#EXT` plugin (`org/pkg`) from `target_root`.
+pub fn cmd_ext_remove(module_id: &str, target_root: &Path) -> Result<Value, String> {
+    let Some((org, pkg)) = module_id.split_once('/') else {
+        return Err(format!(
+            "invalid module id `{module_id}`: expected `org/pkg`"
+        ));
+    };
+    if org.is_empty()
+        || pkg.is_empty()
+        || org.contains("..")
+        || pkg.contains("..")
+        || pkg.contains('/')
+        || pkg.contains('\\')
+    {
+        return Err(format!("invalid module id `{module_id}`"));
+    }
+    let pkg_dir = target_root.join(org).join(pkg);
+    if !pkg_dir.exists() {
+        return Err(format!(
+            "wasm plugin `{module_id}` is not installed in {}",
+            target_root.display()
+        ));
+    }
+    fs::remove_dir_all(&pkg_dir)
+        .map_err(|e| format!("failed to remove {}: {e}", pkg_dir.display()))?;
+    Ok(json!({
+        "ok": true,
+        "removed": module_id,
+        "path": pkg_dir.display().to_string()
+    }))
+}
+
+/// Inspects a registered `#EXT` module (manifest JSON, backend kind, and generated WIT).
+pub fn cmd_ext_inspect(
+    reg: &ExtRegistry,
+    module_id: &str,
+    version_req: Option<&str>,
+) -> Result<Value, String> {
+    let entry = if let Some(ver) = version_req {
+        reg.resolve_entry(module_id, ver)
+    } else {
+        reg.list_modules()
+            .into_iter()
+            .filter(|(id, _)| *id == module_id)
+            .last()
+            .and_then(|(id, ver)| reg.resolve_entry(id, ver))
+    }
+    .ok_or_else(|| format!("module `{module_id}` not found"))?;
+
+    Ok(json!({
+        "ok": true,
+        "id": entry.manifest.id,
+        "ver": entry.manifest.ver,
+        "backend": entry.backend.kind_name(),
+        "manifest": entry.manifest,
+        "wit": manifest_to_wit(&entry.manifest)
+    }))
 }
 
 /// Executes `aion create <name> [dir]`: scaffolds a canonical 3-file AION project
@@ -490,7 +638,10 @@ mod tests {
 
     #[test]
     fn web_hot_reload_and_hot_restart_swap_program_and_preserve_on_error() {
-        let reg = Arc::new(build_registry(None).unwrap());
+        let mut reg = build_registry(None).unwrap();
+        reg.register_plugin(Arc::new(aion_ext_sqlite::SqlitePlugin::new()))
+            .unwrap();
+        let reg = Arc::new(reg);
         let tmp_file = std::env::temp_dir().join(format!("aion_hot_reload_{}.aion", std::process::id()));
         let v1 = r#"
 #SRV0:HTTP[port:8080, proto:on]
@@ -821,7 +972,10 @@ entry = "app.aion"
 "#
         );
 
-        let reg = Arc::new(build_registry(None).unwrap());
+        let mut reg = build_registry(None).unwrap();
+        reg.register_plugin(Arc::new(aion_ext_sqlite::SqlitePlugin::new()))
+            .unwrap();
+        let reg = Arc::new(reg);
         let prog = parse_program(&src).unwrap();
         let rep = check_program(&prog, &reg);
         assert!(rep.ok, "mini-ehostore check failed: {:?}", rep.diagnostics);
@@ -890,5 +1044,315 @@ entry = "app.aion"
         let log_contents = fs::read_to_string(&log_file).unwrap();
         assert!(log_contents.contains("order:ORD-900:DS-2CD"));
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn e2e_dotenv_ext_loads_env_file_for_cfg_and_get() {
+        use aion_runtime_net::{run_task_by_flag, EvalOutcome, RuntimeConfig};
+        use std::sync::atomic::AtomicBool;
+
+        let pid = std::process::id();
+        let tmp_dir = std::env::temp_dir().join(format!("aion_dotenv_e2e_{pid}"));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let env_file = tmp_dir.join(".env");
+        let env_path = env_file.to_string_lossy().replace('\\', "/");
+        let var_name = format!("AION_E2E_API_TOKEN_{pid}");
+        std::env::remove_var(&var_name);
+        fs::write(
+            &env_file,
+            format!("# local secrets\n{var_name}=\"tok_live_12345\"\n"),
+        )
+        .unwrap();
+
+        let src = format!(
+            r#"
+#CFG:ENV{{{var_name}}}
+#EXT:dotenv = "aion/dotenv@1.0"
+
+#TASK_check_env:CLI[flag:"--check-env", desc:"Verify dotenv loading"] {{
+  let loaded = dotenv.load("{env_path}")
+  let via_cfg = CFG.{var_name}
+  let via_get = dotenv.get("{var_name}", "missing")
+  let via_fallback = dotenv.get("AION_NONEXISTENT_{pid}", "default_ok")
+  {{cfg: via_cfg, get: via_get, fallback: via_fallback, map_val: loaded.{var_name}}} -> RET
+}}
+"#
+        );
+
+        let dist_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist");
+        let reg = Arc::new(build_registry_with_ext_dir(None, Some(&dist_dir)).unwrap());
+        let prog = parse_program(&src).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "dotenv e2e check failed: {:?}", rep.diagnostics);
+
+        let outcome = run_task_by_flag(
+            &prog,
+            &reg,
+            &RuntimeConfig::new(),
+            "--check-env",
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+
+        let EvalOutcome::Ret(aion_ext::ExtValue::Map(res)) = outcome else {
+            panic!("expected Ret(Map), got {outcome:?}");
+        };
+        assert_eq!(
+            res.get("cfg"),
+            Some(&aion_ext::ExtValue::Str("tok_live_12345".into()))
+        );
+        assert_eq!(
+            res.get("get"),
+            Some(&aion_ext::ExtValue::Str("tok_live_12345".into()))
+        );
+        assert_eq!(
+            res.get("fallback"),
+            Some(&aion_ext::ExtValue::Str("default_ok".into()))
+        );
+        assert_eq!(
+            res.get("map_val"),
+            Some(&aion_ext::ExtValue::Str("tok_live_12345".into()))
+        );
+
+        std::env::remove_var(&var_name);
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn e2e_external_wasm_plugin_install_discover_check_and_run() {
+        use aion_runtime_net::{run_task_by_flag, EvalOutcome, RuntimeConfig};
+        use std::sync::atomic::AtomicBool;
+
+        let pid = std::process::id();
+        let tmp_dir = std::env::temp_dir().join(format!("aion_wasm_ext_e2e_{pid}"));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let pkg_src = tmp_dir.join("pkg_src");
+        let ext_root = tmp_dir.join("ext_installed");
+        fs::create_dir_all(&pkg_src).unwrap();
+
+        let manifest_json = r#"{
+          "abi": 1,
+          "id": "acme/tax-wasm",
+          "ver": "1.0.0",
+          "caps": ["clock"],
+          "types": {},
+          "errs": [],
+          "fns": {
+            "rate_label": {
+              "args": [{ "n": "country", "t": "str" }],
+              "ret": "str",
+              "async": false,
+              "errs": []
+            }
+          }
+        }"#;
+
+        let wat_src = r#"
+        (module
+          (import "aion_host" "clock_now_ms" (func $clock_now_ms (result i64)))
+          (memory (export "memory") 1)
+          (global $heap (mut i32) (i32.const 1024))
+          (data (i32.const 64) "{\"ok\":\"IVA-16-WASM\"}")
+
+          (func (export "aion_alloc") (param $len i32) (result i32)
+            (local $ptr i32)
+            (local.set $ptr (global.get $heap))
+            (global.set $heap (i32.add (global.get $heap) (local.get $len)))
+            (local.get $ptr)
+          )
+
+          (func (export "aion_invoke") (param $req_ptr i32) (param $req_len i32) (result i64)
+            (drop (call $clock_now_ms))
+            ;; ptr=64, len=20
+            (i64.or
+              (i64.shl (i64.const 64) (i64.const 32))
+              (i64.const 20)
+            )
+          )
+        )
+        "#;
+
+        let wasm_bytes = wat::parse_str(wat_src).unwrap();
+        fs::write(pkg_src.join("manifest.json"), manifest_json).unwrap();
+        fs::write(pkg_src.join("plugin.wasm"), wasm_bytes).unwrap();
+
+        // 1. Install external WASM plugin into ext_root
+        let installed = cmd_ext_install(&pkg_src, &ext_root).unwrap();
+        assert_eq!(installed["ok"], true);
+        assert_eq!(installed["backend"], "wasm");
+
+        // 2. Auto-discover via build_registry_with_ext_dir
+        let reg = Arc::new(build_registry_with_ext_dir(None, Some(&ext_root)).unwrap());
+        let listed = cmd_ext_list(&reg);
+        let found = listed["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "acme/tax-wasm")
+            .expect("wasm plugin should be listed");
+        assert_eq!(found["backend"], "wasm");
+
+        // 3. Parse, check, and execute an AION program invoking the external .wasm plugin
+        let src = r#"
+#EXT:tax = "acme/tax-wasm@1.0"
+
+#TASK_tax:CLI[flag:"--tax", desc:"Invoke external WASM plugin"] {
+  let label = tax.rate_label("MX")
+  {label: label} -> RET
+}
+"#;
+        let prog = parse_program(src).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "wasm e2e check failed: {:?}", rep.diagnostics);
+
+        let outcome = run_task_by_flag(
+            &prog,
+            &reg,
+            &RuntimeConfig::new(),
+            "--tax",
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let EvalOutcome::Ret(aion_ext::ExtValue::Map(res)) = outcome else {
+            panic!("expected Ret(Map), got {outcome:?}");
+        };
+        assert_eq!(
+            res.get("label"),
+            Some(&aion_ext::ExtValue::Str("IVA-16-WASM".into()))
+        );
+
+        // 4. Uninstall cleanly
+        let removed = cmd_ext_remove("acme/tax-wasm", &ext_root).unwrap();
+        assert_eq!(removed["ok"], true);
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn e2e_remote_http_install_records_aion_toml_and_ext_sync_restores() {
+        use crate::ext_pkg::{install_remote_ext, sync_ext_from_toml};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let pid = std::process::id();
+        let tmp_dir = std::env::temp_dir().join(format!("aion_ext_remote_e2e_{pid}"));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let manifest_bytes = br#"{
+          "abi": 1,
+          "id": "acme/remote-demo",
+          "ver": "1.2.0",
+          "caps": [],
+          "types": {},
+          "errs": [],
+          "fns": {
+            "ping": {
+              "args": [],
+              "ret": "str",
+              "async": false,
+              "errs": []
+            }
+          }
+        }"#
+        .to_vec();
+        let wasm_bytes = wat::parse_str(
+            r#"
+        (module
+          (memory (export "memory") 1)
+          (global $heap (mut i32) (i32.const 1024))
+          (data (i32.const 64) "{\"ok\":\"remote-pong\"}")
+          (func (export "aion_alloc") (param $len i32) (result i32)
+            (local $ptr i32)
+            (local.set $ptr (global.get $heap))
+            (global.set $heap (i32.add (global.get $heap) (local.get $len)))
+            (local.get $ptr)
+          )
+          (func (export "aion_invoke") (param $req_ptr i32) (param $req_len i32) (result i64)
+            (i64.or (i64.shl (i64.const 64) (i64.const 32)) (i64.const 20))
+          )
+        )
+        "#,
+        )
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let m_clone = manifest_bytes.clone();
+        let w_clone = wasm_bytes.clone();
+        // Serve 4 HTTP requests: 2 for install_remote_ext + 2 for sync_ext_from_toml
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let (body, ctype) = if req.contains("GET /manifest.json") {
+                        (&m_clone[..], "application/json")
+                    } else if req.contains("GET /plugin.wasm") {
+                        (&w_clone[..], "application/wasm")
+                    } else {
+                        (&b"not found"[..], "text/plain")
+                    };
+                    let status = if req.contains("GET /manifest.json") || req.contains("GET /plugin.wasm") {
+                        "200 OK"
+                    } else {
+                        "404 Not Found"
+                    };
+                    let header = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(body);
+                }
+            }
+        });
+
+        let toml_path = tmp_dir.join("aion.toml");
+        fs::write(&toml_path, "[project]\nname = \"demo\"\n\n[ext]\n").unwrap();
+        let ext_root = tmp_dir.join(".aion").join("ext");
+        let base_url = format!("http://{addr}");
+
+        // 1. Install remote plugin and verify it records into aion.toml
+        let res = install_remote_ext(&base_url, &ext_root, Some(&toml_path)).unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["id"], "acme/remote-demo");
+        assert_eq!(res["recorded_in_toml"], true);
+        assert!(res["sha256"].as_str().unwrap().starts_with("sha256:"));
+
+        let toml_after = fs::read_to_string(&toml_path).unwrap();
+        assert!(toml_after.contains(&format!("remote_demo = \"{base_url}\"")));
+
+        // 2. Wipe .aion/ext and restore with `sync_ext_from_toml`
+        fs::remove_dir_all(&ext_root).unwrap();
+        let sync_res = sync_ext_from_toml(&toml_path, &ext_root).unwrap();
+        assert_eq!(sync_res["ok"], true);
+        assert_eq!(sync_res["synced_count"], 1);
+
+        // 3. Verify restored WASM plugin executes cleanly
+        let reg = build_registry_with_ext_dir(None, Some(&ext_root)).unwrap();
+        let out = reg.invoke("acme/remote-demo", "1.2", "ping", vec![]).unwrap();
+        assert_eq!(out, aion_ext::ExtValue::Str("remote-pong".into()));
+
+        let _ = server.join();
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn slim_sdk_bundles_only_crypto_fs_http_and_sqlite() {
+        let reg = build_registry(None).unwrap();
+        let mut builtins: Vec<&str> = reg
+            .list_modules_detailed()
+            .into_iter()
+            .filter(|(_, _, backend, _)| *backend == "builtin")
+            .map(|(id, _, _, _)| id)
+            .collect();
+        builtins.sort();
+        assert_eq!(
+            builtins,
+            vec!["aion/crypto", "aion/fs", "aion/http", "aion/sqlite"]
+        );
     }
 }

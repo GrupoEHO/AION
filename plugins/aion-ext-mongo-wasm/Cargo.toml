@@ -1,0 +1,19 @@
+[package]
+name = "aion-ext-mongo-wasm"
+version = "1.2.0"
+edition = "2021"
+license = "MIT"
+description = "External WebAssembly #EXT plugin for AION: MongoDB over Data API / HTTP REST bridge (aion/mongo@1.2.0)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json = "1.0"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

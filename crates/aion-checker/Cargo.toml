@@ -8,6 +8,7 @@ license.workspace = true
 aion-ast.workspace = true
 aion-ext.workspace = true
 aion-runtime-ui = { path = "../aion-runtime-ui", default-features = false }
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

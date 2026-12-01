@@ -90,6 +90,7 @@ impl<'a> Checker<'a> {
         self.check_signals();
         self.check_computed_signals();
         self.check_actions();
+        self.check_servers();
         self.check_middlewares();
         self.check_fns();
         self.check_apis();
@@ -991,7 +992,92 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_servers(&mut self) {
+        for node in &self.program.nodes {
+            if let NodeKind::Srv(srv) = &node.kind {
+                for prop in &srv.props {
+                    match prop.key.as_str() {
+                        "port" => match prop.value {
+                            PropValue::Int(p) if (1..=65535).contains(&p) => {}
+                            _ => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!("server `{}` `port` must be an integer between 1 and 65535", node.id),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("integer 1..=65535")
+                                    .with_fix_hint("Use e.g. port:8080"),
+                                );
+                            }
+                        },
+                        "proto" => {
+                            if !matches!(prop.value, PropValue::Bool(_)) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!("server `{}` `proto` must be `on` or `off`", node.id),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("on | off")
+                                    .with_fix_hint("Use proto:on or proto:off"),
+                                );
+                            }
+                        }
+                        "mode" => {
+                            let val = match &prop.value {
+                                PropValue::Str(s) | PropValue::Ident(s) => s.as_str(),
+                                _ => "",
+                            };
+                            if !matches!(val, "debug" | "prod" | "release") {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!("server `{}` has invalid `mode` `{val}`", node.id),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("debug | prod")
+                                    .with_found(val.to_string())
+                                    .with_fix_hint("Use mode:debug (request logs on) or mode:prod (silent in production)"),
+                                );
+                            }
+                        }
+                        other => {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_INVALID_PROP",
+                                    Phase::Checker,
+                                    format!("server `{}` has unknown property `{other}`", node.id),
+                                    prop.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_expected("port, proto, mode")
+                                .with_found(other.to_string()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn check_jobs(&mut self) {
+        let defined_jobs: HashSet<&str> = self
+            .program
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                NodeKind::Job(_) => Some(n.id.as_str()),
+                _ => None,
+            })
+            .collect();
+
         for node in &self.program.nodes {
             if let NodeKind::Job(job) = &node.kind {
                 let kind_upper = job.kind.to_ascii_uppercase();
@@ -1084,6 +1170,66 @@ impl<'a> Checker<'a> {
                                 );
                             }
                         }
+                        "cancels" => {
+                            let raw = match &prop.value {
+                                PropValue::Str(s) | PropValue::Ident(s) => s.as_str(),
+                                _ => "",
+                            };
+                            let targets: Vec<&str> = raw
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            if targets.is_empty() {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!("job `{}` `cancels` must reference at least one `#JOB` id", node.id),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("#JOB_<id> or comma-separated \"#JOB_a,#JOB_b\"")
+                                    .with_found(raw.to_string())
+                                    .with_fix_hint("Specify an existing #JOB id, e.g. cancels:#JOB_inv"),
+                                );
+                            }
+                            for target in targets {
+                                if target == node.id.as_str() {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_PROP",
+                                            Phase::Checker,
+                                            format!(
+                                                "job `{}` cannot reference itself in `cancels` (use `overlap:cancel_prev` instead)",
+                                                node.id
+                                            ),
+                                            prop.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("another #JOB id")
+                                        .with_found(target.to_string())
+                                        .with_fix_hint("Use overlap:cancel_prev for self-cancellation, or reference a different #JOB id"),
+                                    );
+                                } else if !defined_jobs.contains(target) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_UNDEF_REF",
+                                            Phase::Checker,
+                                            format!(
+                                                "job `{}` `cancels` references unknown `#JOB` `{target}`",
+                                                node.id
+                                            ),
+                                            prop.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("defined #JOB id")
+                                        .with_found(target.to_string())
+                                        .with_fix_hint("Define the target #JOB node or fix the referenced ID"),
+                                    );
+                                }
+                            }
+                        }
                         other => {
                             self.diagnostics.push(
                                 Diagnostic::error(
@@ -1093,7 +1239,7 @@ impl<'a> Checker<'a> {
                                     prop.span,
                                 )
                                 .with_node_id(node.id.as_str())
-                                .with_expected("schedule, interval, overlap")
+                                .with_expected("schedule, interval, overlap, cancels")
                                 .with_found(other.to_string()),
                             );
                         }
@@ -2866,6 +3012,120 @@ impl<'a> Checker<'a> {
                                 let _ = self.eval_expr(node_id, arg, locals, api_ctx);
                             }
                             return AionType::I32;
+                        }
+                        "REGEX_MATCH" | "REGEX_FIND" | "REGEX_REPLACE" => {
+                            let expected_arity = if fname == "REGEX_REPLACE" { 3 } else { 2 };
+                            if args.len() != expected_arity {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_ARG_COUNT",
+                                        Phase::Checker,
+                                        format!(
+                                            "`{fname}` expects {expected_arity} arguments, found {}",
+                                            args.len()
+                                        ),
+                                        expr.span,
+                                    )
+                                    .with_node_id(node_id)
+                                    .with_expected(format!("{expected_arity} arguments"))
+                                    .with_found(format!("{} arguments", args.len())),
+                                );
+                            }
+                            if let Some(pat_arg) = args.get(1) {
+                                if let ExprKind::Str(pat) = &pat_arg.kind {
+                                    if let Err(err) = regex::Regex::new(pat) {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_INVALID_REGEX",
+                                                Phase::Checker,
+                                                format!("invalid regex pattern `{pat}` in `{fname}`: {err}"),
+                                                pat_arg.span,
+                                            )
+                                            .with_node_id(node_id)
+                                            .with_expected("valid regular expression pattern")
+                                            .with_found(pat.clone())
+                                            .with_fix_hint("Fix the regex syntax (Rust `regex` flavor)"),
+                                        );
+                                    }
+                                }
+                            }
+                            for arg in args {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return match fname.as_str() {
+                                "REGEX_MATCH" => AionType::Bool,
+                                "REGEX_FIND" => AionType::List(Box::new(AionType::Str)),
+                                _ => AionType::Str,
+                            };
+                        }
+                        "SLEEP" => {
+                            if args.len() != 1 {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_ARG_COUNT",
+                                        Phase::Checker,
+                                        format!("`SLEEP` expects 1 argument (milliseconds), found {}", args.len()),
+                                        expr.span,
+                                    )
+                                    .with_node_id(node_id)
+                                    .with_expected("1 argument (ms: i32)")
+                                    .with_found(format!("{} arguments", args.len()))
+                                    .with_fix_hint("Call SLEEP(1000) with duration in milliseconds"),
+                                );
+                            } else {
+                                let arg_ty = self.eval_expr(node_id, &args[0], locals, api_ctx);
+                                if !matches!(arg_ty, AionType::I32 | AionType::F64 | AionType::Any | AionType::Unknown) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!("`SLEEP` expects numeric milliseconds (`i32`), found `{arg_ty}`"),
+                                            args[0].span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected("i32")
+                                        .with_found(arg_ty.to_string())
+                                        .with_fix_hint("Pass an integer number of milliseconds, e.g. SLEEP(1500)"),
+                                    );
+                                }
+                            }
+                            return AionType::Void;
+                        }
+                        "LOG" => {
+                            if args.is_empty() || args.len() > 2 {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_ARG_COUNT",
+                                        Phase::Checker,
+                                        format!("`LOG` expects 1 or 2 arguments (msg, level?), found {}", args.len()),
+                                        expr.span,
+                                    )
+                                    .with_node_id(node_id)
+                                    .with_expected("1 or 2 arguments (msg: any, level?: str)")
+                                    .with_found(format!("{} arguments", args.len()))
+                                    .with_fix_hint("Call LOG(\"Procesando...\") or LOG(\"Advertencia\", \"WARN\")"),
+                                );
+                            } else {
+                                let _ = self.eval_expr(node_id, &args[0], locals, api_ctx);
+                                if let Some(lvl_arg) = args.get(1) {
+                                    let lvl_ty = self.eval_expr(node_id, lvl_arg, locals, api_ctx);
+                                    if !matches!(lvl_ty, AionType::Str | AionType::Any | AionType::Unknown) {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_TYPE_MISMATCH",
+                                                Phase::Checker,
+                                                format!("`LOG` level argument expects `str`, found `{lvl_ty}`"),
+                                                lvl_arg.span,
+                                            )
+                                            .with_node_id(node_id)
+                                            .with_expected("str")
+                                            .with_found(lvl_ty.to_string())
+                                            .with_fix_hint("Pass a string log level such as \"INFO\", \"WARN\", \"ERROR\", or \"DEBUG\""),
+                                        );
+                                    }
+                                }
+                            }
+                            return AionType::Void;
                         }
                         _ => {}
                     }

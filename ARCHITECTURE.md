@@ -43,17 +43,19 @@ Widgets compuestos (tarjetas, calendarios, gráficas, firmas, selectores complej
 
 Utilidades transversales incluidas en el binario `aion` con comportamiento uniforme en todas las plataformas:
 
-- **Colecciones:** `PUSH(#S, val)`, `SETAT(#S, idx, val)`, `REMOVE(#S, idx)`, `SUM(#S, "campo"?)`, `COUNT(#S)`.
+- **Colecciones:** `PUSH(#S, val)`, `SETAT(#S, idx, val)`, `REMOVE(#S, idx)`, `SUM(#S, "campo"?)`, `COUNT(#S)`, `LEN(v)`, `LIST_PUSH(list, item)`, `CONTAINS(hay, needle)`.
+- **Texto, regex y JSON:** `TRIM(s)`, `LOWER(s)`, `UPPER(s)`, `REPLACE(s, from, to)`, `SPLIT(s, sep)`, `JOIN(list, sep)`, `REGEX_MATCH(s, pat)`, `REGEX_REPLACE(s, pat, repl)`, `REGEX_FIND(s, pat)`, `JSON_PARSE(raw)`, `JSON_STRINGIFY(val)`.
 - **Formato y cálculo:** `FMT_TIME(segundos)`, `FMT_MONEY(monto, simbolo?)`, `ROUND(num, decimales?)`.
-- **Identidad y tiempo:** `UID()`, `NOW()`, `@init`, `@tick` / `@tick<ms>`.
+- **Identidad, tiempo y consola:** `UID()`, `NOW()`, `SLEEP(ms)` (cooperativo con `ctx.is_cancelled()`), `LOG(msg, level?)` (imprime en `stderr` sin ensuciar el JSON de `stdout`), `@init`, `@tick` / `@tick<ms>`.
 - **Estado y feedback:** persistencia local automática de `#S` (`localStorage` / `SharedPreferences` / `UserDefaults`) y `TOAST(msg)`.
 
 ---
 
-## Capa 4: Ecosistema Externo (`#EXT` con ABI JSON + WIT) — *Opt-in e intercambiable*
+## Capa 4: Ecosistema Externo (`#EXT` con ABI JSON + WASM/WIT) — *Opt-in e intercambiable*
 
 Todo lo que depende de SDKs externos, credenciales, infraestructura o permisos sensibles del sistema operativo se integra mediante `#EXT:alias = "org/pkg@ver"` validado contra un manifiesto ABI:
 
-- **Datos y nube:** `aion/mongo`, `aion/firebase-auth`, `aion/http`, `aion/sqlite`, `aion/crypto`, `aion/fs` (incluidos en el SDK), `aion/postgres`, `aion/storage` (S3/GCS), `aion/pdf`, `aion/stripe`.
+- **SDK base incluido en `aion` (4 primitivas locales de SO/red/almacenamiento):** `aion/http`, `aion/fs`, `aion/crypto`, `aion/sqlite` (SQLite embebido en archivo local `.db`; puede sobrescribirse por proyecto con `aion-ext-sqlite` WASM para Turso/libSQL).
+- **Plugins dinámicos externos WebAssembly (`.wasm`) vía GitHub:** Todo lo demás (`aion/dotenv`, `aion/mongo`, `aion/firebase-auth`, `aion/postgres`, `aion/storage`, `aion/pdf`, `aion/stripe`, etc.) vive fuera del binario `aion` como `manifest.json` + `plugin.wasm` (AION WASM ABI v1 con sandbox de capacidades `env`, `fs_read`, `fs_write`, `clock`, `net`/`http_request` y límite de *fuel*), se instala estilo Go con `aion ext install github.com/owner/repo@v1.0.0` (registrado en `aion.toml`) y se restaura con `aion ext sync` en `./.aion/ext/` o `~/.aion/ext/` sin recompilar `aion` ni requerir un servidor central de paquetes.
 - **Dispositivo / Hardware:** `aion/device` (notificaciones programadas en background, audio avanzado, cámara, GPS, biometría, archivos). *(Nota: `BEEP()` y `NOTIFY()` están disponibles hoy en el runtime para prototipado rápido y migrarán progresivamente a `aion/device` con permisos declarativos).*
 - **Paquetes visuales de comunidad:** librerías de componentes compuestos (gráficas, mapas, tablas) encima de las 16 primitivas de `aion-ui`.
