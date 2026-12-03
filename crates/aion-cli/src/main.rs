@@ -8,6 +8,7 @@ use std::sync::Arc;
 use aion_ast::DiagnosticReport;
 use aion_checker::check_program;
 use aion_cli::android::{build_android_aab, AndroidBuildOptions};
+use aion_cli::android_dev::{list_android_devices, run_android_dev, AndroidDevOptions};
 use aion_cli::ios::{build_ios_app, IosBuildOptions};
 use aion_cli::mcp::serve_mcp_stdio;
 use aion_cli::web::serve_web;
@@ -42,6 +43,99 @@ fn find_flag(args: &[String], flag: &str) -> Option<String> {
         .map(|w| w[1].clone())
 }
 
+fn parse_android_dev_options(
+    args: &[String],
+    skip: usize,
+    manifests_dir: &Path,
+    ext_dir: Option<&Path>,
+) -> AndroidDevOptions {
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let meta = ProjectMeta::load_from_dir(&cwd);
+
+    // Find optional positional `.aion` file, skipping flag values (e.g. `-d Pixel_8`).
+    let mut file_path: Option<PathBuf> = None;
+    let mut i = skip;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if matches!(
+            a,
+            "-d" | "--device"
+                | "--dev-port"
+                | "--app-id"
+                | "--name"
+                | "--api-base-url"
+                | "--out"
+                | "--manifests-dir"
+                | "--ext-dir"
+        ) {
+            i += 2;
+            continue;
+        }
+        if !a.starts_with('-') {
+            if a.ends_with(".aion") || file_path.is_none() {
+                file_path = Some(PathBuf::from(a));
+                if a.ends_with(".aion") {
+                    break;
+                }
+            }
+        }
+        i += 1;
+    }
+    let file_path = file_path.unwrap_or_else(|| {
+        PathBuf::from(meta.entry.clone().unwrap_or_else(|| "app.aion".to_string()))
+    });
+
+    let mut build_opts = AndroidBuildOptions::default();
+    if let Some(ref name) = meta.name {
+        build_opts.app_name = name.clone();
+        let safe_pkg: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if !safe_pkg.is_empty() {
+            build_opts.app_id = format!("com.aion.{safe_pkg}");
+        }
+    }
+    if let Some(ref app_id) = meta.app_id {
+        build_opts.app_id = app_id.clone();
+    }
+    if let Some(ref ver) = meta.version {
+        build_opts.version_name = ver.clone();
+    }
+    if let Some(bn) = meta.build_number {
+        build_opts.version_code = bn;
+    }
+    if let Some(v) = find_flag(args, "--app-id") {
+        build_opts.app_id = v;
+    }
+    if let Some(v) = find_flag(args, "--name") {
+        build_opts.app_name = v;
+    }
+    if let Some(v) = find_flag(args, "--api-base-url") {
+        build_opts.api_base_url = Some(v);
+    }
+    if let Some(v) = find_flag(args, "--out") {
+        build_opts.out_dir = PathBuf::from(v);
+    }
+    build_opts.debug = true;
+    build_opts.apk = true;
+
+    let device = find_flag(args, "-d").or_else(|| find_flag(args, "--device"));
+    let dev_port = find_flag(args, "--dev-port")
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(8081);
+
+    AndroidDevOptions {
+        file_path,
+        device,
+        dev_port,
+        build_opts,
+        manifests_dir: Some(manifests_dir.to_path_buf()),
+        ext_dir: ext_dir.map(Path::to_path_buf),
+    }
+}
+
 fn read_file_or_exit(path: &Path) -> String {
     match fs::read_to_string(path) {
         Ok(s) => s,
@@ -60,7 +154,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!(
-            "Usage:\n  aion create <name> [dir]\n  aion parse <file.aion>\n  aion check <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion patch <file.aion> <patch.json> [--manifests-dir <dir>]\n  aion ext <list|install|remove|inspect> [args...]\n  aion build appbundle [--release|--debug] [file.aion] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build ios|ipa [--release|--debug] [--simulator] [--no-codesign] [file.aion] [--bundle-id <id>] [--name <name>] [--team-id <id>] [--out <dir>]\n  aion build web [--release|--debug] [--wasm] [file.aion] [--name <name>] [--api-base-url <url>] [--out <dir>]\n  aion run <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion web <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion mcp [--manifests-dir <dir>] [--ext-dir <dir>]"
+            "Usage:\n  aion create <name> [dir]\n  aion parse <file.aion>\n  aion check <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion patch <file.aion> <patch.json> [--manifests-dir <dir>]\n  aion ext <list|install|remove|inspect> [args...]\n  aion devices\n  aion dev android [file.aion] [-d|--device <serial|avd>] [--dev-port <port>] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build appbundle|apk [--release|--debug] [file.aion] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build ios|ipa [--release|--debug] [--simulator] [--no-codesign] [file.aion] [--bundle-id <id>] [--name <name>] [--team-id <id>] [--out <dir>]\n  aion build web [--release|--debug] [--wasm] [file.aion] [--name <name>] [--api-base-url <url>] [--out <dir>]\n  aion run <file.aion> [-d|--device <serial|avd>] [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion web <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion mcp [--manifests-dir <dir>] [--ext-dir <dir>]"
         );
         process::exit(2);
     }
@@ -231,8 +325,9 @@ fn main() {
             let is_release = args.iter().any(|a| a == "--release") || !is_debug;
 
             match target {
-                "appbundle" | "android" => {
+                "appbundle" | "android" | "apk" => {
                     let mut opts = AndroidBuildOptions::default();
+                    opts.apk = target == "apk";
                     if let Some(ref name) = meta.name {
                         opts.app_name = name.clone();
                         let safe_pkg: String = name
@@ -424,14 +519,50 @@ fn main() {
                     }
                 }
                 other => {
-                    eprintln!("Unknown build target `{other}`. Expected `appbundle` (or `android`), `ios`, `ipa`, or `web`.");
+                    eprintln!("Unknown build target `{other}`. Expected `appbundle` (or `android`), `apk`, `ios`, `ipa`, or `web`.");
                     process::exit(2);
                 }
             }
         }
+        "devices" => {
+            let report = list_android_devices();
+            println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        }
+        "dev" => {
+            if args.len() < 3 || args[2] != "android" {
+                eprintln!(
+                    "Usage: aion dev android [file.aion] [-d|--device <serial|avd>] [--dev-port <port>] [--app-id <id>] [--name <name>] [--api-base-url <url>] [--out <dir>]"
+                );
+                process::exit(2);
+            }
+            let dev_opts = parse_android_dev_options(&args, 3, &manifests_dir, ext_dir.as_deref());
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            if let Err(err) = rt.block_on(run_android_dev(dev_opts)) {
+                eprintln!("{err}");
+                process::exit(1);
+            }
+        }
         "run" => {
+            let is_android_device_run = args.get(2).map(String::as_str) == Some("android")
+                || find_flag(&args, "-d").is_some()
+                || find_flag(&args, "--device").is_some();
+            if is_android_device_run {
+                let skip = if args.get(2).map(String::as_str) == Some("android") {
+                    3
+                } else {
+                    2
+                };
+                let dev_opts =
+                    parse_android_dev_options(&args, skip, &manifests_dir, ext_dir.as_deref());
+                let rt = tokio::runtime::Runtime::new().unwrap();
+                if let Err(err) = rt.block_on(run_android_dev(dev_opts)) {
+                    eprintln!("{err}");
+                    process::exit(1);
+                }
+                return;
+            }
             if args.len() < 3 {
-                eprintln!("Usage: aion run <file.aion> [--manifests-dir <dir>]");
+                eprintln!("Usage: aion run <file.aion> [-d|--device <serial|avd>] [--manifests-dir <dir>]");
                 process::exit(2);
             }
             let src = read_file_or_exit(Path::new(&args[2]));

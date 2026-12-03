@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -68,6 +68,8 @@ pub enum ExtBackend {
     WasmComponent(WasmComponentDescriptor),
     /// Dynamically loaded external WebAssembly plugin (`.wasm` + ABI v1 manifest).
     WasmRuntime(Arc<WasmExtPlugin>),
+    /// External native platform plugin (e.g. Android CameraX/ML Kit Java/Kotlin sources + ABI v1 manifest).
+    NativePlatform { root_dir: PathBuf },
 }
 
 impl ExtBackend {
@@ -78,6 +80,14 @@ impl ExtBackend {
             ExtBackend::FfiCAbi(_) => "ffi-c-abi",
             ExtBackend::WasmComponent(_) => "wasm-descriptor",
             ExtBackend::WasmRuntime(_) => "wasm",
+            ExtBackend::NativePlatform { .. } => "native-platform",
+        }
+    }
+
+    pub fn plugin_root_dir(&self) -> Option<&Path> {
+        match self {
+            ExtBackend::NativePlatform { root_dir } => Some(root_dir.as_path()),
+            _ => None,
         }
     }
 }
@@ -167,8 +177,26 @@ impl ExtRegistry {
         Ok(())
     }
 
-    /// Recursively discovers and loads external WASM plugins (`manifest.json` + `plugin.wasm`)
-    /// from `dir`. Returns the number of WASM plugins registered.
+    pub fn register_native_platform_plugin(
+        &mut self,
+        manifest: ExtManifest,
+        root_dir: PathBuf,
+    ) -> Result<(), ManifestError> {
+        manifest.validate()?;
+        let key = (manifest.id.clone(), manifest.ver.clone());
+        self.entries.insert(
+            key,
+            RegisteredExt {
+                manifest,
+                backend: ExtBackend::NativePlatform { root_dir },
+            },
+        );
+        Ok(())
+    }
+
+    /// Recursively discovers and loads external `#EXT` plugins (WASM `manifest.json` + `plugin.wasm`
+    /// OR native platform `manifest.json` with `android` sources) from `dir`.
+    /// Returns the number of plugins registered.
     pub fn load_wasm_dir(&mut self, dir: &Path) -> Result<usize, String> {
         if !dir.is_dir() {
             return Ok(0);
@@ -184,6 +212,18 @@ impl ExtRegistry {
                     .map_err(|e| format!("register wasm plugin {}: {e}", manifest_path.display()))?;
                 loaded += 1;
                 continue;
+            }
+            if manifest_path.is_file() {
+                if let Ok(manifest) = ExtManifest::from_file(&manifest_path) {
+                    if manifest.android.is_some() {
+                        self.register_native_platform_plugin(manifest, cur.clone())
+                            .map_err(|e| {
+                                format!("register native plugin {}: {e}", manifest_path.display())
+                            })?;
+                        loaded += 1;
+                        continue;
+                    }
+                }
             }
             if let Ok(entries) = fs::read_dir(&cur) {
                 for entry in entries.flatten() {

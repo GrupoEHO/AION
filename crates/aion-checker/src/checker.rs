@@ -1621,11 +1621,13 @@ impl<'a> Checker<'a> {
                     UiBody::Empty | UiBody::Options(_) => {}
                 }
 
-                // Validate widget is either one of the 14 frozen base primitives or a declared #EXT widget (`alias.Widget`).
+                // Validate widget is either one of the 16 frozen base primitives or a declared #EXT widget (`alias.Widget`).
+                let mut ext_widget_ctx: Option<(&str, &aion_ext::ExtWidgetSpec)> = None;
                 if let Some((alias, widget_name)) = ui.widget.split_once('.') {
                     match self.ext_nodes.get(alias).copied() {
                         Some((_, Some(manifest), _)) => {
                             if let Some(wspec) = manifest.widgets.get(widget_name) {
+                                ext_widget_ctx = Some((alias, wspec));
                                 let min_args = wspec.args.iter().filter(|a| !a.opt).count();
                                 let max_args = wspec.args.len();
                                 if ui.args.len() < min_args || ui.args.len() > max_args {
@@ -1641,6 +1643,75 @@ impl<'a> Checker<'a> {
                                         )
                                         .with_node_id(node.id.as_str()),
                                     );
+                                }
+                                let allowed_keys: Vec<&str> =
+                                    wspec.args.iter().map(|a| a.n.as_str()).collect();
+                                for arg in &ui.args {
+                                    match arg {
+                                        UiArg::Named { key, value } => {
+                                            if !allowed_keys.contains(&key.as_str()) {
+                                                self.diagnostics.push(
+                                                    Diagnostic::error(
+                                                        "E_UNKNOWN_UI_PROP",
+                                                        Phase::Ext,
+                                                        format!(
+                                                            "unknown property `{key}` on external widget `{alias}.{widget_name}` in `{}`",
+                                                            node.id
+                                                        ),
+                                                        node.span,
+                                                    )
+                                                    .with_node_id(node.id.as_str())
+                                                    .with_expected(allowed_keys.join(", "))
+                                                    .with_found(key.clone())
+                                                    .with_fix_hint(format!(
+                                                        "Use a supported property on `{alias}.{widget_name}`: {}.",
+                                                        allowed_keys.join(", ")
+                                                    )),
+                                                );
+                                            }
+                                            if let UiArg::NodeRef(sig_id) = value.as_ref() {
+                                                if self.signal_or_computed_ty(sig_id).is_none() {
+                                                    self.diagnostics.push(
+                                                        Diagnostic::error(
+                                                            "E_UNKNOWN_NODE",
+                                                            Phase::Checker,
+                                                            format!(
+                                                                "external widget `{}` ({alias}.{widget_name}) binds property `{key}` to undefined signal `{sig_id}`",
+                                                                node.id
+                                                            ),
+                                                            node.span,
+                                                        )
+                                                        .with_node_id(node.id.as_str())
+                                                        .with_fix_hint(format!(
+                                                            "Declare signal `{sig_id}` before binding it to `{}`.",
+                                                            node.id
+                                                        )),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        UiArg::NodeRef(sig_id) => {
+                                            if self.signal_or_computed_ty(sig_id).is_none() {
+                                                self.diagnostics.push(
+                                                    Diagnostic::error(
+                                                        "E_UNKNOWN_NODE",
+                                                        Phase::Checker,
+                                                        format!(
+                                                            "external widget `{}` ({alias}.{widget_name}) binds to undefined signal `{sig_id}`",
+                                                            node.id
+                                                        ),
+                                                        node.span,
+                                                    )
+                                                    .with_node_id(node.id.as_str())
+                                                    .with_fix_hint(format!(
+                                                        "Declare signal `{sig_id}` before binding it to `{}`.",
+                                                        node.id
+                                                    )),
+                                                );
+                                            }
+                                        }
+                                        _ => {}
+                                    }
                                 }
                             } else {
                                 let known: Vec<&str> = manifest.widgets.keys().map(String::as_str).collect();
@@ -1658,7 +1729,7 @@ impl<'a> Checker<'a> {
                                     .with_expected(known.join(", "))
                                     .with_found(ui.widget.clone())
                                     .with_fix_hint(format!(
-                                        "Use a widget declared in `{}` manifest ({}) or compose from the 14 base primitives.",
+                                        "Use a widget declared in `{}` manifest ({}) or compose from the 16 base primitives.",
                                         manifest.id, known.join(", ")
                                     )),
                                 );
@@ -1871,8 +1942,51 @@ impl<'a> Checker<'a> {
                 let has_err_handler = ui.events.iter().any(|h| h.event == "err");
 
                 for handler in &ui.events {
+                    let mut event_locals = ui_locals.clone();
+                    if let Some((alias, wspec)) = ext_widget_ctx {
+                        let is_builtin_ev = matches!(
+                            handler.event.as_str(),
+                            "err" | "loading" | "init" | "tap" | "change"
+                        ) || handler.event.starts_with("tick");
+                        if !wspec.events.is_empty()
+                            && !is_builtin_ev
+                            && !wspec.events.iter().any(|e| e == &handler.event)
+                        {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_UNKNOWN_EXT_EVENT",
+                                    Phase::Ext,
+                                    format!(
+                                        "event `@{}` is not declared on external widget `{}` in `{}`",
+                                        handler.event, ui.widget, node.id
+                                    ),
+                                    handler.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_expected(wspec.events.join(", "))
+                                .with_found(format!("@{}", handler.event))
+                                .with_fix_hint(format!(
+                                    "Use a declared event on `{}`: {}.",
+                                    ui.widget,
+                                    wspec.events.join(", ")
+                                )),
+                            );
+                        }
+                        if let Some(raw_ty) = wspec.event_payloads.get(&handler.event) {
+                            if let Ok(mut parsed) = AionType::parse(raw_ty) {
+                                attach_ext_alias(&mut parsed, alias);
+                                event_locals.insert("item".to_string(), parsed);
+                            }
+                        } else if !event_locals.contains_key("item") {
+                            event_locals.insert(
+                                "item".to_string(),
+                                AionType::Map(Box::new(AionType::Str), Box::new(AionType::Any)),
+                            );
+                        }
+                    }
+
                     if let Some(g) = &handler.guard {
-                        let guard_ty = self.eval_expr(node.id.as_str(), g, &ui_locals, None);
+                        let guard_ty = self.eval_expr(node.id.as_str(), g, &event_locals, None);
                         if guard_ty != AionType::Bool
                             && guard_ty != AionType::Any
                             && guard_ty != AionType::Unknown
@@ -1900,7 +2014,7 @@ impl<'a> Checker<'a> {
                         &handler.action,
                         handler.span,
                         has_err_handler,
-                        &ui_locals,
+                        &event_locals,
                     );
                 }
             }

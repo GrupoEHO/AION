@@ -1,4 +1,5 @@
 pub mod android;
+pub mod android_dev;
 pub mod ext_pkg;
 pub mod ios;
 pub mod mcp;
@@ -118,21 +119,49 @@ pub fn cmd_ext_list(reg: &ExtRegistry) -> Value {
     })
 }
 
-/// Validates and installs an external WASM `#EXT` plugin directory (`manifest.json` + `plugin.wasm`)
-/// into `<target_root>/<org>/<pkg>/<ver>/`.
+/// Validates and installs an external `#EXT` plugin directory (WASM `manifest.json` + `plugin.wasm`
+/// or native Android `manifest.json` + `android.sources`) into `<target_root>/<org>/<pkg>/<ver>/`.
 pub fn cmd_ext_install(source_dir: &Path, target_root: &Path) -> Result<Value, String> {
     let manifest_src = source_dir.join("manifest.json");
     let wasm_src = source_dir.join("plugin.wasm");
     if !manifest_src.is_file() {
         return Err(format!("missing manifest.json in {}", source_dir.display()));
     }
-    if !wasm_src.is_file() {
-        return Err(format!("missing plugin.wasm in {}", source_dir.display()));
+
+    let manifest = aion_ext::ExtManifest::from_file(&manifest_src)
+        .map_err(|e| format!("invalid manifest.json in {}: {e}", source_dir.display()))?;
+
+    let has_wasm = wasm_src.is_file();
+    let has_android = manifest
+        .android
+        .as_ref()
+        .map(|a| !a.sources.is_empty())
+        .unwrap_or(false);
+
+    if !has_wasm && !has_android {
+        return Err(format!(
+            "missing plugin.wasm (and no android.sources declared in manifest.json) in {}",
+            source_dir.display()
+        ));
     }
 
-    // Validate manifest + compile WASM module + check ABI v1 exports before installing.
-    let plugin = WasmExtPlugin::from_files(&manifest_src, &wasm_src)?;
-    let manifest = aion_ext::ExtPlugin::manifest(&plugin);
+    if has_wasm {
+        // Validate manifest + compile WASM module + check ABI v1 exports before installing.
+        let _ = WasmExtPlugin::from_files(&manifest_src, &wasm_src)?;
+    }
+
+    if let Some(android) = &manifest.android {
+        for rel in &android.sources {
+            let src_file = source_dir.join(rel);
+            if !src_file.is_file() {
+                return Err(format!(
+                    "missing declared android source `{rel}` in {}",
+                    source_dir.display()
+                ));
+            }
+        }
+    }
+
     let (org, pkg) = manifest
         .id
         .split_once('/')
@@ -143,15 +172,42 @@ pub fn cmd_ext_install(source_dir: &Path, target_root: &Path) -> Result<Value, S
         .map_err(|e| format!("failed to create {}: {e}", dest_dir.display()))?;
     fs::copy(&manifest_src, dest_dir.join("manifest.json"))
         .map_err(|e| format!("failed to copy manifest.json: {e}"))?;
-    fs::copy(&wasm_src, dest_dir.join("plugin.wasm"))
-        .map_err(|e| format!("failed to copy plugin.wasm: {e}"))?;
+
+    if has_wasm {
+        fs::copy(&wasm_src, dest_dir.join("plugin.wasm"))
+            .map_err(|e| format!("failed to copy plugin.wasm: {e}"))?;
+    }
+
+    let mut copied_android_sources = Vec::new();
+    if let Some(android) = &manifest.android {
+        for rel in &android.sources {
+            let src_file = source_dir.join(rel);
+            let dst_file = dest_dir.join(rel);
+            if let Some(parent) = dst_file.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+            }
+            fs::copy(&src_file, &dst_file)
+                .map_err(|e| format!("failed to copy {rel}: {e}"))?;
+            copied_android_sources.push(rel.clone());
+        }
+    }
+
+    let backend = if has_wasm && has_android {
+        "wasm+native-platform"
+    } else if has_wasm {
+        "wasm"
+    } else {
+        "native-platform"
+    };
 
     Ok(json!({
         "ok": true,
         "id": manifest.id,
         "ver": manifest.ver,
-        "backend": "wasm",
+        "backend": backend,
         "caps": manifest.caps,
+        "android_sources": copied_android_sources,
         "installed_path": dest_dir.display().to_string()
     }))
 }
@@ -1354,5 +1410,104 @@ entry = "app.aion"
             builtins,
             vec!["aion/crypto", "aion/fs", "aion/http", "aion/sqlite"]
         );
+    }
+
+    #[test]
+    fn e2e_native_android_camera_and_barcode_plugins_install_check_and_generate() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cam_dist = workspace_root.join("dist/aion-ext-camera");
+        let bc_dist = workspace_root.join("dist/aion-ext-barcode");
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "aion_android_ext_e2e_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ext_root = tmp_dir.join(".aion/ext");
+        let out_dir = tmp_dir.join("build/android");
+
+        // 1. Install both external native Android plugins into isolated ext_root
+        let cam_res = cmd_ext_install(&cam_dist, &ext_root).unwrap();
+        assert_eq!(cam_res["ok"], true);
+        assert_eq!(cam_res["id"], "aion/camera");
+        assert_eq!(cam_res["backend"], "native-platform");
+
+        let bc_res = cmd_ext_install(&bc_dist, &ext_root).unwrap();
+        assert_eq!(bc_res["ok"], true);
+        assert_eq!(bc_res["id"], "aion/barcode");
+        assert_eq!(bc_res["backend"], "native-platform");
+
+        // 2. Check a full AION program using both CameraView and BarcodeScanner
+        let src = r#"
+#EXT:cam = "aion/camera@1.0"
+#EXT:bc = "aion/barcode@1.0"
+
+#S_facing:str = "back"
+#S_torch:bool = false
+#S_capture_seq:i32 = 0
+#S_photo:str = ""
+#S_code:str = ""
+#S_fmt:str = ""
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#0F172A]{#N_router}
+#N_router:ROUTER[#N_scr_scan]{#N_scr_scan, #N_scr_cam}
+
+#N_scr_scan:FLEX[dir:v, justify:s, align:c, gap:12]{#N_scanner, #N_lbl_code}
+#N_scanner:bc.BarcodeScanner[w:340, h:300, formats:"QR,EAN13,CODE128", torch:#S_torch]{}
+  @scan->{ #S_code = item.code; #S_fmt = item.format }
+  @error->TOAST(item.message)
+#N_lbl_code:TXT[size:16, weight:700, color:#38BDF8]{"[{#S_fmt}] {#S_code}"}
+
+#N_scr_cam:FLEX[dir:v, justify:s, align:c, gap:12]{#N_cam, #N_lbl_photo}
+#N_cam:cam.CameraView[w:340, h:300, facing:#S_facing, torch:#S_torch, capture:#S_capture_seq]{}
+  @capture->#S_photo = item.path
+  @error->TOAST(item.message)
+#N_lbl_photo:TXT[size:14, weight:500, color:#E2E8F0]{"{#S_photo}"}
+"#;
+
+        let reg = build_registry_with_ext_dir(None, Some(&ext_root)).unwrap();
+        let prog = parse_program(src).expect("parse camera + barcode app");
+        let report = check_program(&prog, &reg);
+        assert!(report.ok, "{}", report.to_json_pretty().unwrap());
+
+        // 3. Generate native Android Gradle project and verify permissions, deps, and Java sources
+        let mut opts = android::AndroidBuildOptions::default();
+        opts.app_id = "com.aion.scannerdemo".to_string();
+        opts.app_name = "AION Scanner Demo".to_string();
+        opts.out_dir = out_dir.clone();
+        opts.generate_only = true;
+        opts.ext_dir = Some(ext_root.clone());
+
+        let build_res = android::build_android_aab(&prog, &opts).unwrap();
+        assert!(build_res.ok);
+
+        let manifest_xml = fs::read_to_string(out_dir.join("app/src/main/AndroidManifest.xml")).unwrap();
+        assert!(manifest_xml.contains("android.permission.CAMERA"));
+        assert!(manifest_xml.contains("android.hardware.camera.any"));
+
+        let gradle_kts = fs::read_to_string(out_dir.join("app/build.gradle.kts")).unwrap();
+        assert!(gradle_kts.contains("androidx.camera:camera-core:1.4.1"));
+        assert!(gradle_kts.contains("com.google.mlkit:barcode-scanning:17.3.0"));
+
+        assert!(out_dir.join("app/src/main/java/dev/aion/ext/AionExtHost.java").is_file());
+        assert!(out_dir.join("app/src/main/java/dev/aion/ext/camera/AionCameraView.java").is_file());
+        assert!(out_dir.join("app/src/main/java/dev/aion/ext/barcode/AionBarcodeScannerView.java").is_file());
+
+        let bundle_json: Value = serde_json::from_str(
+            &fs::read_to_string(out_dir.join("app/src/main/assets/aion_bundle.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            bundle_json["extWidgets"]["cam.CameraView"],
+            "dev.aion.ext.camera.AionCameraView"
+        );
+        assert_eq!(
+            bundle_json["extWidgets"]["bc.BarcodeScanner"],
+            "dev.aion.ext.barcode.AionBarcodeScannerView"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

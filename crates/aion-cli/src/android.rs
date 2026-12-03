@@ -1,12 +1,127 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use aion_ast::{NodeKind, Program, PropValue};
+use aion_ext::ExtRegistry;
 use aion_runtime_net::generate_proto3;
 use aion_runtime_ui::{compute_layout, SignalStore, Viewport};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+#[derive(Debug, Default)]
+struct AndroidPluginBundle {
+    min_sdk: u32,
+    permissions: Vec<String>,
+    features: Vec<(String, bool)>,
+    dependencies: Vec<String>,
+    widget_classes: BTreeMap<String, String>,
+    source_files: Vec<PathBuf>,
+}
+
+fn collect_android_ext_plugins(
+    program: &Program,
+    reg: &ExtRegistry,
+) -> Result<AndroidPluginBundle, String> {
+    let mut out = AndroidPluginBundle {
+        min_sdk: 24,
+        ..Default::default()
+    };
+    let mut seen_perms: BTreeSet<String> = [
+        "android.permission.INTERNET".to_string(),
+        "android.permission.VIBRATE".to_string(),
+        "android.permission.POST_NOTIFICATIONS".to_string(),
+    ]
+    .into_iter()
+    .collect();
+    let mut seen_features: BTreeSet<String> = BTreeSet::new();
+    let mut seen_deps: BTreeSet<String> = BTreeSet::new();
+
+    for node in &program.nodes {
+        if let NodeKind::Ext(ext) = &node.kind {
+            if let Some(entry) = reg.resolve_entry(&ext.module_id, &ext.version_req) {
+                if let Some(android) = &entry.manifest.android {
+                    if let Some(msdk) = android.min_sdk {
+                        out.min_sdk = out.min_sdk.max(msdk);
+                    }
+                    for perm in &android.permissions {
+                        if seen_perms.insert(perm.clone()) {
+                            out.permissions.push(perm.clone());
+                        }
+                    }
+                    for feat in &android.features {
+                        if seen_features.insert(feat.name.clone()) {
+                            out.features.push((feat.name.clone(), feat.required));
+                        }
+                    }
+                    for dep in &android.dependencies {
+                        if seen_deps.insert(dep.clone()) {
+                            out.dependencies.push(dep.clone());
+                        }
+                    }
+                    for (wname, class_name) in &android.widget_classes {
+                        out.widget_classes
+                            .insert(format!("{}.{wname}", ext.alias), class_name.clone());
+                    }
+                    if let Some(root_dir) = entry.backend.plugin_root_dir() {
+                        for rel in &android.sources {
+                            let full = root_dir.join(rel);
+                            if !full.is_file() {
+                                return Err(format!(
+                                    "android plugin `{}` is missing source file `{}`",
+                                    entry.manifest.id,
+                                    full.display()
+                                ));
+                            }
+                            out.source_files.push(full);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn extract_java_package(source: &str) -> Option<String> {
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("package ") {
+            let pkg = rest.trim_end_matches(';').trim();
+            if !pkg.is_empty() {
+                return Some(pkg.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn generate_aion_ext_host_java() -> &'static str {
+    r#"package dev.aion.ext;
+
+import android.app.Activity;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Stable host contract implemented by AION's MainActivity and passed to
+ * external native Android #EXT UI widgets via `public static View create(AionExtHost host)`.
+ */
+public interface AionExtHost {
+    Activity getActivity();
+    void emitEvent(String eventName, JSONObject payload);
+    Object getSignal(String signalId);
+    void setSignal(String signalId, Object value);
+    void addSignalListener(Runnable listener);
+    void requestPermission(String permission, Runnable onGranted, Runnable onDenied);
+    void showToast(String message);
+    float getScale();
+    JSONArray getArgs();
+    JSONObject getUiNode();
+}
+"#
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AndroidBuildOptions {
@@ -17,11 +132,17 @@ pub struct AndroidBuildOptions {
     pub api_base_url: Option<String>,
     pub out_dir: PathBuf,
     pub debug: bool,
+    #[serde(default)]
+    pub apk: bool,
+    #[serde(default)]
+    pub dev_server_url: Option<String>,
     pub generate_only: bool,
     pub keystore: Option<PathBuf>,
     pub keystore_pass: Option<String>,
     pub key_alias: Option<String>,
     pub key_pass: Option<String>,
+    #[serde(default)]
+    pub ext_dir: Option<PathBuf>,
 }
 
 impl Default for AndroidBuildOptions {
@@ -34,11 +155,14 @@ impl Default for AndroidBuildOptions {
             api_base_url: None,
             out_dir: PathBuf::from("build/android"),
             debug: false,
+            apk: false,
+            dev_server_url: None,
             generate_only: false,
             keystore: None,
             keystore_pass: None,
             key_alias: None,
             key_pass: None,
+            ext_dir: None,
         }
     }
 }
@@ -56,7 +180,72 @@ pub struct AndroidBuildResult {
     pub aab_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aab_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apk_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apk_size_bytes: Option<u64>,
     pub mode: String,
+}
+
+/// Builds the `aion_bundle.json` payload for the Android runtime (used by both static builds
+/// and live Hot Reload / Hot Restart in `aion dev android`).
+pub fn build_android_bundle_payload(
+    program: &Program,
+    api_base_url: Option<&str>,
+    dev_server_url: Option<&str>,
+    ext_dir: Option<&Path>,
+) -> Result<serde_json::Value, String> {
+    let reg = crate::build_registry_with_ext_dir(None, ext_dir).unwrap_or_default();
+    let plugin_bundle = collect_android_ext_plugins(program, &reg)?;
+    build_android_bundle_payload_with_plugins(
+        program,
+        api_base_url,
+        dev_server_url,
+        &reg,
+        &plugin_bundle,
+    )
+}
+
+fn build_android_bundle_payload_with_plugins(
+    program: &Program,
+    api_base_url: Option<&str>,
+    dev_server_url: Option<&str>,
+    reg: &ExtRegistry,
+    plugin_bundle: &AndroidPluginBundle,
+) -> Result<serde_json::Value, String> {
+    let signal_store = SignalStore::from_program(program);
+    let mut initial_signals = serde_json::Map::new();
+    for node in &program.nodes {
+        if let NodeKind::Signal(_) = &node.kind {
+            if let Some(val) = signal_store.get(&node.id) {
+                initial_signals.insert(
+                    node.id.as_str().to_string(),
+                    serde_json::to_value(val).unwrap_or(serde_json::Value::Null),
+                );
+            }
+        }
+    }
+    let layout = compute_layout(program, Viewport::MOBILE, Some(&signal_store))
+        .map_err(|e| format!("layout error: {e}"))?;
+    let proto = generate_proto3(program);
+    let default_port = extract_port(program).unwrap_or(8080);
+    let api_base_url = api_base_url
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("http://10.0.2.2:{default_port}"));
+    let icons = aion_ext::collect_program_icons(program, reg);
+    let mut obj = json!({
+        "apiBaseUrl": api_base_url,
+        "program": program,
+        "signals": initial_signals,
+        "icons": icons,
+        "extWidgets": plugin_bundle.widget_classes,
+        "layout": layout,
+        "proto": proto,
+    });
+    if let Some(dev_url) = dev_server_url {
+        obj["devServerUrl"] = json!(dev_url);
+    }
+    Ok(obj)
 }
 
 /// Generates a self-contained native Android project for `program` and compiles an
@@ -79,43 +268,48 @@ pub fn build_android_aab(
         .map_err(|e| format!("failed to create {}: {e}", assets_dir.display()))?;
 
     // 1. Precompute mobile (390x844) Taffy layout + Signals + AST + .proto bundle.
-    let signal_store = SignalStore::from_program(program);
-    let mut initial_signals = serde_json::Map::new();
-    for node in &program.nodes {
-        if let NodeKind::Signal(_) = &node.kind {
-            if let Some(val) = signal_store.get(&node.id) {
-                initial_signals.insert(
-                    node.id.as_str().to_string(),
-                    serde_json::to_value(val).unwrap_or(serde_json::Value::Null),
-                );
-            }
-        }
-    }
-    let layout = compute_layout(program, Viewport::MOBILE, Some(&signal_store))
-        .map_err(|e| format!("layout error: {e}"))?;
-    let proto = generate_proto3(program);
-    let default_port = extract_port(program).unwrap_or(8080);
-    let api_base_url = opts
-        .api_base_url
-        .clone()
-        .unwrap_or_else(|| format!("http://10.0.2.2:{default_port}"));
-
-    let reg = crate::build_registry(None).unwrap_or_default();
-    let icons = aion_ext::collect_program_icons(program, &reg);
-    let bundle_payload = json!({
-        "apiBaseUrl": api_base_url,
-        "program": program,
-        "signals": initial_signals,
-        "icons": icons,
-        "layout": layout,
-        "proto": proto,
-    });
+    let reg = crate::build_registry_with_ext_dir(None, opts.ext_dir.as_deref()).unwrap_or_default();
+    let plugin_bundle = collect_android_ext_plugins(program, &reg)?;
+    let bundle_payload = build_android_bundle_payload_with_plugins(
+        program,
+        opts.api_base_url.as_deref(),
+        opts.dev_server_url.as_deref(),
+        &reg,
+        &plugin_bundle,
+    )?;
     let bundle_json_path = assets_dir.join("aion_bundle.json");
     fs::write(
         &bundle_json_path,
         serde_json::to_string_pretty(&bundle_payload).unwrap(),
     )
     .map_err(|e| format!("write aion_bundle.json: {e}"))?;
+
+    // Copy AionExtHost interface + external native Android #EXT plugin sources.
+    let java_src_root = app_dir.join("src/main/java");
+    let ext_host_dir = java_src_root.join("dev/aion/ext");
+    fs::create_dir_all(&ext_host_dir)
+        .map_err(|e| format!("failed to create {}: {e}", ext_host_dir.display()))?;
+    fs::write(
+        ext_host_dir.join("AionExtHost.java"),
+        generate_aion_ext_host_java(),
+    )
+    .map_err(|e| format!("write AionExtHost.java: {e}"))?;
+
+    for src_path in &plugin_bundle.source_files {
+        let src_text = fs::read_to_string(src_path)
+            .map_err(|e| format!("read {}: {e}", src_path.display()))?;
+        let pkg_rel = extract_java_package(&src_text)
+            .map(|p| p.replace('.', "/"))
+            .unwrap_or_else(|| "dev/aion/ext".to_string());
+        let file_name = src_path
+            .file_name()
+            .ok_or_else(|| format!("invalid plugin source path {}", src_path.display()))?;
+        let dest_dir = java_src_root.join(pkg_rel);
+        fs::create_dir_all(&dest_dir)
+            .map_err(|e| format!("create {}: {e}", dest_dir.display()))?;
+        fs::write(dest_dir.join(file_name), src_text)
+            .map_err(|e| format!("write plugin source {}: {e}", dest_dir.display()))?;
+    }
 
     // 2. Write Gradle project files.
     let sdk_dir = detect_android_sdk();
@@ -148,13 +342,13 @@ pub fn build_android_aab(
 
     fs::write(
         app_dir.join("build.gradle.kts"),
-        generate_app_build_gradle(opts),
+        generate_app_build_gradle(opts, &plugin_bundle),
     )
     .map_err(|e| format!("write app/build.gradle.kts: {e}"))?;
 
     fs::write(
         app_dir.join("src/main/AndroidManifest.xml"),
-        generate_manifest(&opts.app_name),
+        generate_manifest(&opts.app_name, &plugin_bundle),
     )
     .map_err(|e| format!("write AndroidManifest.xml: {e}"))?;
 
@@ -177,11 +371,13 @@ pub fn build_android_aab(
             bundle_json_path: bundle_json_path.display().to_string(),
             aab_path: None,
             aab_size_bytes: None,
+            apk_path: None,
+            apk_size_bytes: None,
             mode,
         });
     }
 
-    // 3. Locate Android SDK, JDK, and Gradle to assemble the `.aab`.
+    // 3. Locate Android SDK, JDK, and Gradle to assemble the `.aab` or `.apk`.
     let sdk = sdk_dir.ok_or_else(|| {
         "Android SDK not found. Set ANDROID_HOME or install Android SDK in ~/Library/Android/sdk."
             .to_string()
@@ -194,10 +390,11 @@ pub fn build_android_aab(
             .to_string()
     })?;
 
-    let task = if opts.debug {
-        ":app:bundleDebug"
-    } else {
-        ":app:bundleRelease"
+    let task = match (opts.apk, opts.debug) {
+        (true, true) => ":app:assembleDebug",
+        (true, false) => ":app:assembleRelease",
+        (false, true) => ":app:bundleDebug",
+        (false, false) => ":app:bundleRelease",
     };
 
     let output = Command::new(&gradle_bin)
@@ -217,6 +414,40 @@ pub fn build_android_aab(
             "Gradle `{task}` failed (exit {:?}):\n{stdout}\n{stderr}",
             output.status.code()
         ));
+    }
+
+    if opts.apk {
+        let apk_file = if opts.debug {
+            app_dir.join("build/outputs/apk/debug/app-debug.apk")
+        } else {
+            let signed = app_dir.join("build/outputs/apk/release/app-release.apk");
+            if signed.is_file() {
+                signed
+            } else {
+                app_dir.join("build/outputs/apk/release/app-release-unsigned.apk")
+            }
+        };
+        if !apk_file.is_file() {
+            return Err(format!(
+                "Gradle succeeded but expected APK was not found at {}",
+                apk_file.display()
+            ));
+        }
+        let size_bytes = fs::metadata(&apk_file).map(|m| m.len()).ok();
+        return Ok(AndroidBuildResult {
+            ok: true,
+            app_id: opts.app_id.clone(),
+            app_name: opts.app_name.clone(),
+            version_code: opts.version_code,
+            version_name: opts.version_name.clone(),
+            project_dir: project_dir.display().to_string(),
+            bundle_json_path: bundle_json_path.display().to_string(),
+            aab_path: None,
+            aab_size_bytes: None,
+            apk_path: Some(apk_file.display().to_string()),
+            apk_size_bytes: size_bytes,
+            mode,
+        });
     }
 
     let aab_file = if opts.debug {
@@ -244,6 +475,8 @@ pub fn build_android_aab(
         bundle_json_path: bundle_json_path.display().to_string(),
         aab_path: Some(aab_file.display().to_string()),
         aab_size_bytes: size_bytes,
+        apk_path: None,
+        apk_size_bytes: None,
         mode,
     })
 }
@@ -393,7 +626,10 @@ include(":app")
     )
 }
 
-fn generate_app_build_gradle(opts: &AndroidBuildOptions) -> String {
+fn generate_app_build_gradle(
+    opts: &AndroidBuildOptions,
+    plugins: &AndroidPluginBundle,
+) -> String {
     let signing_block = match (
         &opts.keystore,
         &opts.keystore_pass,
@@ -427,6 +663,17 @@ fn generate_app_build_gradle(opts: &AndroidBuildOptions) -> String {
         ""
     };
 
+    let deps_block = if plugins.dependencies.is_empty() {
+        String::new()
+    } else {
+        let mut lines = String::from("\ndependencies {\n");
+        for dep in &plugins.dependencies {
+            lines.push_str(&format!("    implementation(\"{dep}\")\n"));
+        }
+        lines.push_str("}\n");
+        lines
+    };
+
     format!(
         r#"plugins {{
     id("com.android.application")
@@ -438,7 +685,7 @@ android {{
 
     defaultConfig {{
         applicationId = "{app_id}"
-        minSdk = 24
+        minSdk = {min_sdk}
         targetSdk = 35
         versionCode = {version_code}
         versionName = "{version_name}"
@@ -468,28 +715,41 @@ android {{
         }}
     }}
 }}
-"#,
+{deps_block}"#,
         app_id = opts.app_id,
+        min_sdk = plugins.min_sdk,
         version_code = opts.version_code,
         version_name = opts.version_name,
         signing_block = signing_block,
         release_signing = release_signing,
+        deps_block = deps_block,
     )
 }
 
-fn generate_manifest(app_name: &str) -> String {
+fn generate_manifest(app_name: &str, plugins: &AndroidPluginBundle) -> String {
     let safe_name = app_name
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;");
+    let mut extra_perms = String::new();
+    for perm in &plugins.permissions {
+        extra_perms.push_str(&format!("    <uses-permission android:name=\"{perm}\" />\n"));
+    }
+    let mut extra_features = String::new();
+    for (feat, req) in &plugins.features {
+        let req_str = if *req { "true" } else { "false" };
+        extra_features.push_str(&format!(
+            "    <uses-feature android:name=\"{feat}\" android:required=\"{req_str}\" />\n"
+        ));
+    }
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
+{extra_perms}{extra_features}
     <application
         android:label="{safe_name}"
         android:usesCleartextTraffic="true"
@@ -559,6 +819,7 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
+import dev.aion.ext.AionExtHost;
 
 import java.io.BufferedReader;
 import java.io.InputStream;
@@ -601,7 +862,14 @@ public class MainActivity extends Activity {{
     );
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final List<View> shapeViews = new ArrayList<>();
+    private final Map<String, String> extWidgetClasses = new HashMap<>();
+    private final List<Runnable> extSignalListeners = new ArrayList<>();
+    private final Map<Integer, Runnable[]> pendingPerms = new HashMap<>();
+    private int nextPermReqCode = 7000;
     private boolean ticking = false;
+    private String devServerUrl = "";
+    private volatile boolean devReloadRunning = false;
+    private long devReloadVersion = 0L;
 
     private static class TextBinding {{
         final TextView view;
@@ -617,69 +885,195 @@ public class MainActivity extends Activity {{
         super.onCreate(savedInstanceState);
         try {{
             String jsonText = readAsset("aion_bundle.json");
-            bundle = new JSONObject(jsonText);
-            apiBaseUrl = bundle.optString("apiBaseUrl", apiBaseUrl);
-
-            JSONObject sigObj = bundle.optJSONObject("signals");
-            if (sigObj != null) {{
-                Iterator<String> keys = sigObj.keys();
-                while (keys.hasNext()) {{
-                    String k = keys.next();
-                    signals.put(k, sigObj.opt(k));
-                }}
-            }}
-
-            JSONObject iconObj = bundle.optJSONObject("icons");
-            if (iconObj != null) {{
-                Iterator<String> ik = iconObj.keys();
-                while (ik.hasNext()) {{
-                    String k = ik.next();
-                    icons.put(k, iconObj.optString(k, ""));
-                }}
-            }}
-
-            SharedPreferences prefs = getSharedPreferences("aion_persist", MODE_PRIVATE);
-            JSONArray nodes = bundle.getJSONObject("program").getJSONArray("nodes");
-            for (int i = 0; i < nodes.length(); i++) {{
-                JSONObject n = nodes.getJSONObject(i);
-                String nid = n.getString("id");
-                JSONObject kind = n.getJSONObject("kind");
-                nodeMap.put(nid, kind);
-                if ("signal".equals(kind.optString("node_type"))) {{
-                    persistedSignals.add(nid);
-                    signalTypes.put(nid, kind.optString("ty", ""));
-                    String saved = prefs.getString(nid, null);
-                    if (saved != null) {{
-                        try {{ signals.put(nid, new JSONTokener(saved).nextValue()); }} catch (Exception ignored) {{}}
-                    }}
-                }}
-                if ("ui".equals(kind.optString("node_type")) && "ROUTER".equals(kind.optString("widget"))) {{
-                    JSONArray args = kind.optJSONArray("args");
-                    String initial = getStringArg(args, 0, null);
-                    if (initial == null) {{
-                        JSONObject body = kind.optJSONObject("body");
-                        if (body != null && "children".equals(body.optString("body_kind"))) {{
-                            JSONArray ch = body.optJSONArray("value");
-                            if (ch != null && ch.length() > 0) initial = ch.optString(0, null);
-                        }}
-                    }}
-                    if (initial != null) activeScreens.put(nid, initial);
-                }}
-            }}
-
-            setContentView(renderStage());
-            for (JSONObject k : nodeMap.values()) {{
-                if ("ui".equals(k.optString("node_type"))) {{
-                    runNodeEvent(k, "init", null, -1);
-                }}
-            }}
-            startTicks();
+            JSONObject initialBundle = new JSONObject(jsonText);
+            devServerUrl = initialBundle.optString("devServerUrl", "");
+            applyBundle(initialBundle, false, false);
+            startDevHotReload();
         }} catch (Exception e) {{
             TextView err = new TextView(this);
             err.setText("AION runtime error: " + e.getMessage());
             err.setPadding(32, 64, 32, 32);
             setContentView(err);
         }}
+    }}
+
+    private void applyBundle(JSONObject newBundle, boolean preserveSignals, boolean clearPersisted) throws Exception {{
+        mainHandler.removeCallbacksAndMessages(null);
+        Map<String, Object> prevSignals = preserveSignals ? new HashMap<>(signals) : null;
+        Map<String, String> prevScreens = preserveSignals ? new HashMap<>(activeScreens) : null;
+
+        bundle = newBundle;
+        apiBaseUrl = bundle.optString("apiBaseUrl", apiBaseUrl);
+
+        signals.clear();
+        icons.clear();
+        persistedSignals.clear();
+        signalTypes.clear();
+        nodeMap.clear();
+        parentMap.clear();
+        activeScreens.clear();
+        viewMap.clear();
+        textBindings.clear();
+        listUpdaters.clear();
+        shapeViews.clear();
+        extWidgetClasses.clear();
+        extSignalListeners.clear();
+
+        SharedPreferences prefs = getSharedPreferences("aion_persist", MODE_PRIVATE);
+        if (clearPersisted) {{
+            prefs.edit().clear().apply();
+        }}
+
+        JSONObject sigObj = bundle.optJSONObject("signals");
+        if (sigObj != null) {{
+            Iterator<String> keys = sigObj.keys();
+            while (keys.hasNext()) {{
+                String k = keys.next();
+                if (prevSignals != null && prevSignals.containsKey(k)) {{
+                    signals.put(k, prevSignals.get(k));
+                }} else {{
+                    signals.put(k, sigObj.opt(k));
+                }}
+            }}
+        }}
+        JSONObject extObj = bundle.optJSONObject("extWidgets");
+        if (extObj != null) {{
+            Iterator<String> keys = extObj.keys();
+            while (keys.hasNext()) {{
+                String k = keys.next();
+                extWidgetClasses.put(k, extObj.optString(k));
+            }}
+        }}
+
+        JSONObject iconObj = bundle.optJSONObject("icons");
+        if (iconObj != null) {{
+            Iterator<String> ik = iconObj.keys();
+            while (ik.hasNext()) {{
+                String k = ik.next();
+                icons.put(k, iconObj.optString(k, ""));
+            }}
+        }}
+
+        JSONArray nodes = bundle.getJSONObject("program").getJSONArray("nodes");
+        for (int i = 0; i < nodes.length(); i++) {{
+            JSONObject n = nodes.getJSONObject(i);
+            String nid = n.getString("id");
+            JSONObject kind = n.getJSONObject("kind");
+            nodeMap.put(nid, kind);
+            if ("signal".equals(kind.optString("node_type"))) {{
+                persistedSignals.add(nid);
+                signalTypes.put(nid, kind.optString("ty", ""));
+                if (!preserveSignals && !clearPersisted) {{
+                    String saved = prefs.getString(nid, null);
+                    if (saved != null) {{
+                        try {{ signals.put(nid, new JSONTokener(saved).nextValue()); }} catch (Exception ignored) {{}}
+                    }}
+                }}
+            }}
+            if ("ui".equals(kind.optString("node_type")) && "ROUTER".equals(kind.optString("widget"))) {{
+                JSONArray args = kind.optJSONArray("args");
+                String initial = getStringArg(args, 0, null);
+                if (initial == null) {{
+                    JSONObject body = kind.optJSONObject("body");
+                    if (body != null && "children".equals(body.optString("body_kind"))) {{
+                        JSONArray ch = body.optJSONArray("value");
+                        if (ch != null && ch.length() > 0) initial = ch.optString(0, null);
+                    }}
+                }}
+                if (prevScreens != null && prevScreens.containsKey(nid)) {{
+                    activeScreens.put(nid, prevScreens.get(nid));
+                }} else if (initial != null) {{
+                    activeScreens.put(nid, initial);
+                }}
+            }}
+        }}
+
+        // Ensure preserved activeScreens still point to valid nodes in the new bundle.
+        if (prevScreens != null) {{
+            for (Map.Entry<String, String> entry : new HashMap<>(activeScreens).entrySet()) {{
+                if (!nodeMap.containsKey(entry.getValue())) {{
+                    JSONObject routerKind = nodeMap.get(entry.getKey());
+                    if (routerKind != null) {{
+                        String fallback = getStringArg(routerKind.optJSONArray("args"), 0, null);
+                        if (fallback != null) activeScreens.put(entry.getKey(), fallback);
+                    }}
+                }}
+            }}
+        }}
+
+        setContentView(renderStage());
+        if (!preserveSignals) {{
+            for (JSONObject k : nodeMap.values()) {{
+                if ("ui".equals(k.optString("node_type"))) {{
+                    runNodeEvent(k, "init", null, -1);
+                }}
+            }}
+        }}
+        startTicks();
+    }}
+
+    private void startDevHotReload() {{
+        if (devServerUrl == null || devServerUrl.isEmpty() || devReloadRunning) return;
+        devReloadRunning = true;
+        Thread t = new Thread(() -> {{
+            while (devReloadRunning) {{
+                HttpURLConnection conn = null;
+                try {{
+                    URL url = new URL(devServerUrl + "/__aion/dev/poll?since=" + devReloadVersion);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(4000);
+                    conn.setReadTimeout(20000);
+                    int code = conn.getResponseCode();
+                    if (code == 200) {{
+                        String body = readStream(conn.getInputStream());
+                        JSONObject msg = new JSONObject(body);
+                        long ver = msg.optLong("version", devReloadVersion);
+                        if (ver > devReloadVersion) {{
+                            devReloadVersion = ver;
+                            String errMsg = msg.optString("error", "");
+                            if (!errMsg.isEmpty()) {{
+                                mainHandler.post(() -> Toast.makeText(
+                                    MainActivity.this,
+                                    "AION check error: " + errMsg,
+                                    Toast.LENGTH_LONG
+                                ).show());
+                            }} else {{
+                                JSONObject nextBundle = msg.optJSONObject("bundle");
+                                String mode = msg.optString("mode", "reload");
+                                if (nextBundle != null) {{
+                                    boolean isRestart = "restart".equals(mode);
+                                    mainHandler.post(() -> {{
+                                        try {{
+                                            applyBundle(nextBundle, !isRestart, isRestart);
+                                            Toast.makeText(
+                                                MainActivity.this,
+                                                isRestart ? "AION Hot Restart" : "AION Hot Reload",
+                                                Toast.LENGTH_SHORT
+                                            ).show();
+                                        }} catch (Exception ex) {{
+                                            Toast.makeText(
+                                                MainActivity.this,
+                                                "Hot reload error: " + ex.getMessage(),
+                                                Toast.LENGTH_LONG
+                                            ).show();
+                                        }}
+                                    }});
+                                }}
+                            }}
+                        }}
+                    }} else if (code != 204) {{
+                        Thread.sleep(1000);
+                    }}
+                }} catch (Exception ignored) {{
+                    try {{ Thread.sleep(1000); }} catch (InterruptedException ie) {{ break; }}
+                }} finally {{
+                    if (conn != null) conn.disconnect();
+                }}
+            }}
+        }}, "aion-dev-hot-reload");
+        t.setDaemon(true);
+        t.start();
     }}
 
     private View renderStage() throws Exception {{
@@ -872,6 +1266,50 @@ public class MainActivity extends Activity {{
                 listUpdaters.add(populate);
                 populate.run();
                 view = sv;
+            }} else if (widget.contains(".") && extWidgetClasses.containsKey(widget)) {{
+                String clsName = extWidgetClasses.get(widget);
+                final JSONObject finalUi = ui;
+                final JSONArray finalArgs = args;
+                final float finalScale = scale;
+                AionExtHost host = new AionExtHost() {{
+                    @Override public Activity getActivity() {{ return MainActivity.this; }}
+                    @Override public void emitEvent(String eventName, JSONObject payload) {{
+                        mainHandler.post(() -> {{
+                            runNodeEvent(finalUi, eventName, payload, -1);
+                            updateTexts();
+                        }});
+                    }}
+                    @Override public Object getSignal(String signalId) {{ return signals.get(signalId); }}
+                    @Override public void setSignal(String signalId, Object value) {{
+                        mainHandler.post(() -> {{
+                            signals.put(signalId, value);
+                            savePersistedSignals();
+                            updateTexts();
+                        }});
+                    }}
+                    @Override public void addSignalListener(Runnable listener) {{
+                        if (listener != null) extSignalListeners.add(listener);
+                    }}
+                    @Override public void requestPermission(String permission, Runnable onGranted, Runnable onDenied) {{
+                        requestExtPermission(permission, onGranted, onDenied);
+                    }}
+                    @Override public void showToast(String message) {{
+                        mainHandler.post(() -> Toast.makeText(MainActivity.this, message == null ? "" : message, Toast.LENGTH_SHORT).show());
+                    }}
+                    @Override public float getScale() {{ return finalScale; }}
+                    @Override public JSONArray getArgs() {{ return finalArgs; }}
+                    @Override public JSONObject getUiNode() {{ return finalUi; }}
+                }};
+                try {{
+                    Class<?> cls = Class.forName(clsName);
+                    Object created = cls.getMethod("create", AionExtHost.class).invoke(null, host);
+                    view = (View) created;
+                }} catch (Throwable t) {{
+                    TextView errTv = new TextView(this);
+                    errTv.setText("EXT widget error (" + widget + "): " + t.getMessage());
+                    errTv.setTextColor(Color.RED);
+                    view = errTv;
+                }}
             }} else {{
                 FrameLayout boxView = new FrameLayout(this);
                 if ("ROOT".equals(widget)) {{
@@ -1475,8 +1913,31 @@ public class MainActivity extends Activity {{
 
     @Override
     protected void onDestroy() {{
+        devReloadRunning = false;
         mainHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
+    }}
+
+    private void requestExtPermission(String permission, Runnable onGranted, Runnable onDenied) {{
+        if (Build.VERSION.SDK_INT < 23 || checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {{
+            if (onGranted != null) mainHandler.post(onGranted);
+            return;
+        }}
+        int code = nextPermReqCode++;
+        pendingPerms.put(code, new Runnable[]{{onGranted, onDenied}});
+        requestPermissions(new String[]{{permission}}, code);
+    }}
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {{
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        Runnable[] cbs = pendingPerms.remove(requestCode);
+        if (cbs != null) {{
+            boolean granted = grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            Runnable cb = granted ? cbs[0] : cbs[1];
+            if (cb != null) mainHandler.post(cb);
+        }}
     }}
 
     private void updateTexts() {{
@@ -1486,6 +1947,7 @@ public class MainActivity extends Activity {{
             b.view.setText(resolveText(b.template, null));
         }}
         for (Runnable r : listUpdaters) r.run();
+        for (Runnable r : extSignalListeners) r.run();
     }}
 
     private String resolveText(String template, Object item) {{

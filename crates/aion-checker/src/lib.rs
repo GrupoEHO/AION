@@ -275,6 +275,73 @@ mod tests {
     }
 
     #[test]
+    fn validates_ext_widget_named_props_events_and_typed_event_payloads() {
+        let mut reg = mock_registry();
+        reg.register_manifest_json(
+            r#"{
+                "abi": 1,
+                "id": "aion/barcode",
+                "ver": "1.0.0",
+                "caps": ["ui", "camera"],
+                "types": {
+                    "BarcodeResult": { "code": "str", "format": "str" },
+                    "BarcodeError": { "code": "str", "message": "str" }
+                },
+                "errs": ["E_PERMISSION_DENIED"],
+                "fns": {},
+                "widgets": {
+                    "BarcodeScanner": {
+                        "args": [
+                            { "n": "w", "t": "i32" },
+                            { "n": "h", "t": "i32" },
+                            { "n": "torch", "t": "bool", "opt": true }
+                        ],
+                        "events": ["scan", "error"],
+                        "event_payloads": {
+                            "scan": "@BarcodeResult",
+                            "error": "@BarcodeError"
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let ok_src = r#"
+#EXT:bc = "aion/barcode@1.0"
+#S_code:str = ""
+#S_fmt:str = ""
+#S_torch:bool = false
+#N_root:ROOT[0,0,100%,100%,#0F172A]{#N_scan}
+#N_scan:bc.BarcodeScanner[w:340, h:280, torch:#S_torch]{}
+  @scan->{ #S_code = item.code; #S_fmt = item.format }
+  @error->TOAST(item.message)
+"#;
+        let prog = parse_program(ok_src).expect("parse barcode widget");
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "{}", rep.to_json_pretty().unwrap());
+
+        let bad_prop_src = r#"
+#EXT:bc = "aion/barcode@1.0"
+#N_root:ROOT[0,0,100%,100%,#0F172A]{#N_scan}
+#N_scan:bc.BarcodeScanner[w:340, h:280, flash:true]{}
+"#;
+        let bad_prop_rep = check_program(&parse_program(bad_prop_src).unwrap(), &reg);
+        assert!(!bad_prop_rep.ok);
+        assert!(bad_prop_rep.diagnostics.iter().any(|d| d.code == "E_UNKNOWN_UI_PROP"));
+
+        let bad_event_src = r#"
+#EXT:bc = "aion/barcode@1.0"
+#S_code:str = ""
+#N_root:ROOT[0,0,100%,100%,#0F172A]{#N_scan}
+#N_scan:bc.BarcodeScanner[w:340, h:280]{} @barcode_read->#S_code="x"
+"#;
+        let bad_event_rep = check_program(&parse_program(bad_event_src).unwrap(), &reg);
+        assert!(!bad_event_rep.ok);
+        assert!(bad_event_rep.diagnostics.iter().any(|d| d.code == "E_UNKNOWN_EXT_EVENT"));
+    }
+
+    #[test]
     fn validates_sw_img_and_std_functions_fmt_time_fmt_money_sum_count_round() {
         let src = r#"
 #M_Gasto:Gasto{id:str, concepto:str, monto:f64}

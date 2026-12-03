@@ -1,0 +1,66 @@
+{
+  "abi": 1,
+  "id": "aion/barcode",
+  "ver": "1.0.0",
+  "caps": ["ui", "camera"],
+  "types": {
+    "BarcodeResult": {
+      "code": "str",
+      "format": "str",
+      "raw_type": "str"
+    },
+    "BarcodeError": {
+      "code": "str",
+      "message": "str"
+    }
+  },
+  "errs": [
+    "E_PERMISSION_DENIED",
+    "E_CAMERA_UNAVAILABLE",
+    "E_SCANNER_FAILED"
+  ],
+  "fns": {},
+  "widgets": {
+    "BarcodeScanner": {
+      "desc": "Native Android CameraX + ML Kit barcode & QR scanner widget for phones and tablets (1D/2D offline scanning, torch, lens switch, and cooldown deduplication).",
+      "args": [
+        { "n": "w", "t": "i32" },
+        { "n": "h", "t": "i32" },
+        { "n": "formats", "t": "str", "opt": true },
+        { "n": "facing", "t": "str", "opt": true },
+        { "n": "torch", "t": "bool", "opt": true },
+        { "n": "active", "t": "bool", "opt": true },
+        { "n": "cooldown_ms", "t": "i32", "opt": true }
+      ],
+      "events": ["scan", "error"],
+      "event_payloads": {
+        "scan": "@BarcodeResult",
+        "error": "@BarcodeError"
+      }
+    }
+  },
+  "android": {
+    "min_sdk": 24,
+    "permissions": [
+      "android.permission.CAMERA"
+    ],
+    "features": [
+      { "name": "android.hardware.camera.any", "required": false }
+    ],
+    "dependencies": [
+      "androidx.camera:camera-core:1.4.1",
+      "androidx.camera:camera-camera2:1.4.1",
+      "androidx.camera:camera-lifecycle:1.4.1",
+      "androidx.camera:camera-view:1.4.1",
+      "androidx.lifecycle:lifecycle-runtime:2.8.7",
+      "com.google.guava:guava:33.3.1-android",
+      "com.google.mlkit:barcode-scanning:17.3.0"
+    ],
+    "sources": [
+      "android/AionBarcodeScannerView.java"
+    ],
+    "widget_classes": {
+      "BarcodeScanner": "dev.aion.ext.barcode.AionBarcodeScannerView"
+    }
+  }
+}

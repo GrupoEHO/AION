@@ -17,6 +17,7 @@ pub enum ExtCapability {
     Crypto,
     Clock,
     Ui,
+    Camera,
 }
 
 /// Positional function argument descriptor in an ABI manifest.
@@ -69,8 +70,40 @@ pub struct ExtWidgetSpec {
     pub args: Vec<ExtArg>,
     #[serde(default)]
     pub events: Vec<String>,
+    /// Optional static payload type per event (e.g. `"scan": "@BarcodeResult"`), exposed as `item` in `@event->...`.
+    #[serde(default)]
+    pub event_payloads: BTreeMap<String, String>,
     #[serde(default)]
     pub desc: Option<String>,
+}
+
+/// Optional `<uses-feature>` declaration for native Android `#EXT` plugins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AndroidFeatureSpec {
+    pub name: String,
+    #[serde(default)]
+    pub required: bool,
+}
+
+/// Native Android platform integration metadata for `#EXT` plugins (CameraX, ML Kit, sensors, etc.).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AndroidExtSpec {
+    #[serde(default)]
+    pub min_sdk: Option<u32>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub features: Vec<AndroidFeatureSpec>,
+    #[serde(default)]
+    pub dependencies: Vec<String>,
+    /// Relative paths inside the plugin directory (e.g. `android/AionCameraView.java`).
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// Maps widget name (declared in `widgets`) to fully-qualified Java/Kotlin class name.
+    #[serde(default)]
+    pub widget_classes: BTreeMap<String, String>,
 }
 
 /// AION External Module ABI v1 Manifest (`https://aion.dev/schemas/ext-abi-v1.json`).
@@ -91,6 +124,8 @@ pub struct ExtManifest {
     pub widgets: BTreeMap<String, ExtWidgetSpec>,
     #[serde(default)]
     pub icons: BTreeMap<String, String>,
+    #[serde(default)]
+    pub android: Option<AndroidExtSpec>,
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -117,6 +152,10 @@ pub enum ManifestError {
     UndeclaredErrorCode { fn_name: String, err_code: String },
     #[error("function `{fn_name}` has required argument `{arg_name}` after optional argument")]
     RequiredAfterOptional { fn_name: String, arg_name: String },
+    #[error("invalid android source path `{0}` (must be relative without `..`)")]
+    InvalidAndroidSourcePath(String),
+    #[error("android widget_classes references undeclared widget `{0}`")]
+    UnknownAndroidWidgetClass(String),
 }
 
 impl ExtManifest {
@@ -176,6 +215,37 @@ impl ExtManifest {
                             err_code: err_code.clone(),
                         });
                     }
+                }
+            }
+        }
+
+        for (widget_name, wspec) in &self.widgets {
+            for arg in &wspec.args {
+                self.validate_type_ref(&arg.t, &format!("widgets.{widget_name}.args.{}", arg.n))?;
+            }
+            for (ev_name, payload_ty) in &wspec.event_payloads {
+                self.validate_type_ref(
+                    payload_ty,
+                    &format!("widgets.{widget_name}.event_payloads.{ev_name}"),
+                )?;
+            }
+        }
+
+        if let Some(android) = &self.android {
+            for src in &android.sources {
+                if src.is_empty()
+                    || src.starts_with('/')
+                    || src.contains("..")
+                    || src.contains('\\')
+                {
+                    return Err(ManifestError::InvalidAndroidSourcePath(src.clone()));
+                }
+            }
+            for widget_name in android.widget_classes.keys() {
+                if !self.widgets.contains_key(widget_name) {
+                    return Err(ManifestError::UnknownAndroidWidgetClass(
+                        widget_name.clone(),
+                    ));
                 }
             }
         }

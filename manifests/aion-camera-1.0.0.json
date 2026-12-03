@@ -1,0 +1,71 @@
+{
+  "abi": 1,
+  "id": "aion/camera",
+  "ver": "1.0.0",
+  "caps": ["ui", "camera"],
+  "types": {
+    "PhotoResult": {
+      "path": "str",
+      "width": "i32",
+      "height": "i32",
+      "facing": "str"
+    },
+    "CameraState": {
+      "facing": "str",
+      "has_flash": "bool",
+      "ready": "bool"
+    },
+    "CameraError": {
+      "code": "str",
+      "message": "str"
+    }
+  },
+  "errs": [
+    "E_PERMISSION_DENIED",
+    "E_CAMERA_UNAVAILABLE",
+    "E_CAPTURE_FAILED"
+  ],
+  "fns": {},
+  "widgets": {
+    "CameraView": {
+      "desc": "Native Android CameraX preview & photo capture widget for phones and tablets (supports front/back lens, torch, and reactive capture trigger).",
+      "args": [
+        { "n": "w", "t": "i32" },
+        { "n": "h", "t": "i32" },
+        { "n": "facing", "t": "str", "opt": true },
+        { "n": "torch", "t": "bool", "opt": true },
+        { "n": "capture", "t": "i32", "opt": true },
+        { "n": "active", "t": "bool", "opt": true }
+      ],
+      "events": ["capture", "ready", "error"],
+      "event_payloads": {
+        "capture": "@PhotoResult",
+        "ready": "@CameraState",
+        "error": "@CameraError"
+      }
+    }
+  },
+  "android": {
+    "min_sdk": 24,
+    "permissions": [
+      "android.permission.CAMERA"
+    ],
+    "features": [
+      { "name": "android.hardware.camera.any", "required": false }
+    ],
+    "dependencies": [
+      "androidx.camera:camera-core:1.4.1",
+      "androidx.camera:camera-camera2:1.4.1",
+      "androidx.camera:camera-lifecycle:1.4.1",
+      "androidx.camera:camera-view:1.4.1",
+      "androidx.lifecycle:lifecycle-runtime:2.8.7",
+      "com.google.guava:guava:33.3.1-android"
+    ],
+    "sources": [
+      "android/AionCameraView.java"
+    ],
+    "widget_classes": {
+      "CameraView": "dev.aion.ext.camera.AionCameraView"
+    }
+  }
+}

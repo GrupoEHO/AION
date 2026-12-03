@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use aion_ext::{ExtManifest, ExtPlugin, WasmExtPlugin};
+use aion_ext::{ExtManifest, WasmExtPlugin};
 use reqwest::Client;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -141,42 +141,84 @@ pub fn install_remote_ext(
     ))
 }
 
+struct FetchedPlugin {
+    manifest_bytes: Vec<u8>,
+    wasm_bytes: Option<Vec<u8>>,
+    android_files: Vec<(String, Vec<u8>)>,
+    used_base: String,
+}
+
 fn install_from_candidate_urls(
     candidate_bases: &[String],
     source_label: &str,
     target_root: &Path,
     project_toml: Option<&Path>,
 ) -> Result<Value, String> {
-    let (manifest_bytes, wasm_bytes, used_base) = fetch_plugin_pair(candidate_bases)?;
+    let fetched = fetch_plugin_bundle(candidate_bases)?;
 
-    let manifest_str = String::from_utf8(manifest_bytes)
+    let manifest_str = String::from_utf8(fetched.manifest_bytes)
         .map_err(|e| format!("manifest.json is not valid UTF-8: {e}"))?;
     let manifest = ExtManifest::from_json_str(&manifest_str)
-        .map_err(|e| format!("invalid manifest.json from {used_base}: {e}"))?;
+        .map_err(|e| format!("invalid manifest.json from {}: {e}", fetched.used_base))?;
 
-    // Compile & validate AION WASM ABI v1 exports before writing to disk.
-    let plugin = WasmExtPlugin::from_bytes(manifest, &wasm_bytes, None)?;
-    let manifest = plugin.manifest();
+    if let Some(ref wasm_bytes) = fetched.wasm_bytes {
+        // Compile & validate AION WASM ABI v1 exports before writing to disk.
+        let _ = WasmExtPlugin::from_bytes(manifest.clone(), wasm_bytes, None)?;
+    }
 
     let (org, pkg) = manifest
         .id
         .split_once('/')
         .ok_or_else(|| format!("invalid module id `{}`", manifest.id))?;
 
-    let sha256_hex = compute_sha256_hex(&wasm_bytes);
+    let mut hasher = Sha256::new();
+    hasher.update(manifest_str.as_bytes());
+    if let Some(ref wb) = fetched.wasm_bytes {
+        hasher.update(wb);
+    }
+    for (rel, bytes) in &fetched.android_files {
+        hasher.update(rel.as_bytes());
+        hasher.update(bytes);
+    }
+    let digest = hasher.finalize();
+    let mut sha256_hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut sha256_hex, "{b:02x}");
+    }
+
     let dest_dir = target_root.join(org).join(pkg).join(&manifest.ver);
     fs::create_dir_all(&dest_dir)
         .map_err(|e| format!("failed to create {}: {e}", dest_dir.display()))?;
     fs::write(dest_dir.join("manifest.json"), &manifest_str)
         .map_err(|e| format!("failed to write manifest.json: {e}"))?;
-    fs::write(dest_dir.join("plugin.wasm"), &wasm_bytes)
-        .map_err(|e| format!("failed to write plugin.wasm: {e}"))?;
+
+    if let Some(ref wasm_bytes) = fetched.wasm_bytes {
+        fs::write(dest_dir.join("plugin.wasm"), wasm_bytes)
+            .map_err(|e| format!("failed to write plugin.wasm: {e}"))?;
+    }
+    for (rel, bytes) in &fetched.android_files {
+        let out_path = dest_dir.join(rel);
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+        }
+        fs::write(&out_path, bytes).map_err(|e| format!("failed to write {rel}: {e}"))?;
+    }
+
+    let backend = match (fetched.wasm_bytes.is_some(), !fetched.android_files.is_empty()) {
+        (true, true) => "wasm+native-platform",
+        (true, false) => "wasm",
+        (false, true) => "native-platform",
+        (false, false) => "manifest-only",
+    };
 
     let meta = json!({
         "source": source_label,
-        "download_base": used_base,
+        "download_base": fetched.used_base,
         "id": manifest.id,
         "ver": manifest.ver,
+        "backend": backend,
         "sha256": format!("sha256:{sha256_hex}")
     });
     fs::write(
@@ -198,9 +240,9 @@ fn install_from_candidate_urls(
         "ok": true,
         "id": manifest.id,
         "ver": manifest.ver,
-        "backend": "wasm",
+        "backend": backend,
         "source": source_label,
-        "download_base": used_base,
+        "download_base": fetched.used_base,
         "sha256": format!("sha256:{sha256_hex}"),
         "caps": manifest.caps,
         "installed_path": dest_dir.display().to_string(),
@@ -208,9 +250,9 @@ fn install_from_candidate_urls(
     }))
 }
 
-fn fetch_plugin_pair(candidate_bases: &[String]) -> Result<(Vec<u8>, Vec<u8>, String), String> {
+fn fetch_plugin_bundle(candidate_bases: &[String]) -> Result<FetchedPlugin, String> {
     let bases = candidate_bases.to_vec();
-    let run = move || -> Result<(Vec<u8>, Vec<u8>, String), String> {
+    let run = move || -> Result<FetchedPlugin, String> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -225,8 +267,6 @@ fn fetch_plugin_pair(candidate_bases: &[String]) -> Result<(Vec<u8>, Vec<u8>, St
             let mut attempts = Vec::new();
             for base in bases {
                 let manifest_url = format!("{base}/manifest.json");
-                let wasm_url = format!("{base}/plugin.wasm");
-
                 let m_resp = match client.get(&manifest_url).send().await {
                     Ok(r) if r.status().is_success() => r,
                     Ok(r) => {
@@ -244,28 +284,82 @@ fn fetch_plugin_pair(candidate_bases: &[String]) -> Result<(Vec<u8>, Vec<u8>, St
                     .map_err(|e| format!("read {manifest_url}: {e}"))?
                     .to_vec();
 
-                let w_resp = match client.get(&wasm_url).send().await {
-                    Ok(r) if r.status().is_success() => r,
-                    Ok(r) => {
-                        attempts.push(format!("{wasm_url} -> HTTP {}", r.status().as_u16()));
-                        continue;
-                    }
+                let manifest_str = match String::from_utf8(manifest_bytes.clone()) {
+                    Ok(s) => s,
                     Err(e) => {
-                        attempts.push(format!("{wasm_url} -> {e}"));
+                        attempts.push(format!("{manifest_url} -> invalid UTF-8: {e}"));
                         continue;
                     }
                 };
-                let wasm_bytes = w_resp
-                    .bytes()
-                    .await
-                    .map_err(|e| format!("read {wasm_url}: {e}"))?
-                    .to_vec();
+                let parsed_manifest = match ExtManifest::from_json_str(&manifest_str) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        attempts.push(format!("{manifest_url} -> invalid manifest: {e}"));
+                        continue;
+                    }
+                };
 
-                return Ok((manifest_bytes, wasm_bytes, base));
+                // Try fetching plugin.wasm (optional if manifest declares native android sources).
+                let wasm_url = format!("{base}/plugin.wasm");
+                let wasm_bytes = match client.get(&wasm_url).send().await {
+                    Ok(r) if r.status().is_success() => Some(
+                        r.bytes()
+                            .await
+                            .map_err(|e| format!("read {wasm_url}: {e}"))?
+                            .to_vec(),
+                    ),
+                    _ => None,
+                };
+
+                // Fetch any declared native Android source files.
+                let mut android_files = Vec::new();
+                let mut android_ok = true;
+                if let Some(ref android) = parsed_manifest.android {
+                    for rel in &android.sources {
+                        let src_url = format!("{base}/{rel}");
+                        match client.get(&src_url).send().await {
+                            Ok(r) if r.status().is_success() => {
+                                let bytes = r
+                                    .bytes()
+                                    .await
+                                    .map_err(|e| format!("read {src_url}: {e}"))?
+                                    .to_vec();
+                                android_files.push((rel.clone(), bytes));
+                            }
+                            Ok(r) => {
+                                attempts.push(format!("{src_url} -> HTTP {}", r.status().as_u16()));
+                                android_ok = false;
+                                break;
+                            }
+                            Err(e) => {
+                                attempts.push(format!("{src_url} -> {e}"));
+                                android_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if !android_ok {
+                    continue;
+                }
+                if wasm_bytes.is_none() && android_files.is_empty() {
+                    attempts.push(format!(
+                        "{base} -> neither plugin.wasm nor android.sources found"
+                    ));
+                    continue;
+                }
+
+                return Ok(FetchedPlugin {
+                    manifest_bytes,
+                    wasm_bytes,
+                    android_files,
+                    used_base: base,
+                });
             }
 
             Err(format!(
-                "could not download manifest.json + plugin.wasm from any candidate URL ({})",
+                "could not download plugin from any candidate URL ({})",
                 attempts.join("; ")
             ))
         })
@@ -278,16 +372,6 @@ fn fetch_plugin_pair(candidate_bases: &[String]) -> Result<(Vec<u8>, Vec<u8>, St
     } else {
         run()
     }
-}
-
-fn compute_sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    hex
 }
 
 /// Inserts or updates `<alias> = "<source>"` inside the `[ext]` table of `aion.toml`.

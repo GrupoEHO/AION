@@ -68,4 +68,54 @@ mod tests {
             Err(ManifestError::Json(_))
         ));
     }
+
+    #[test]
+    fn validates_native_android_camera_and_barcode_manifests() {
+        let barcode_json = r#"{
+            "abi": 1,
+            "id": "aion/barcode",
+            "ver": "1.0.0",
+            "caps": ["ui", "camera"],
+            "types": {
+                "BarcodeResult": { "code": "str", "format": "str" }
+            },
+            "errs": ["E_PERMISSION_DENIED"],
+            "fns": {},
+            "widgets": {
+                "BarcodeScanner": {
+                    "args": [
+                        { "n": "w", "t": "i32" },
+                        { "n": "h", "t": "i32" },
+                        { "n": "torch", "t": "bool", "opt": true }
+                    ],
+                    "events": ["scan", "error"],
+                    "event_payloads": {
+                        "scan": "@BarcodeResult"
+                    }
+                }
+            },
+            "android": {
+                "min_sdk": 24,
+                "permissions": ["android.permission.CAMERA"],
+                "features": [{ "name": "android.hardware.camera.any", "required": false }],
+                "dependencies": ["com.google.mlkit:barcode-scanning:17.3.0"],
+                "sources": ["android/AionBarcodeScannerView.java"],
+                "widget_classes": {
+                    "BarcodeScanner": "dev.aion.ext.barcode.AionBarcodeScannerView"
+                }
+            }
+        }"#;
+        let m = ExtManifest::from_json_str(barcode_json).unwrap();
+        assert!(m.caps.contains(&ExtCapability::Camera));
+        assert!(m.android.is_some());
+
+        let bad_traversal = barcode_json.replace(
+            "android/AionBarcodeScannerView.java",
+            "../evil.java",
+        );
+        assert!(matches!(
+            ExtManifest::from_json_str(&bad_traversal),
+            Err(ManifestError::InvalidAndroidSourcePath(_))
+        ));
+    }
 }
