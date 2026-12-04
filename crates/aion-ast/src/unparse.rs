@@ -500,6 +500,17 @@ fn format_expr(expr: &Expr, out: &mut String) {
             out.push('!');
             format_expr(inner, out);
         }
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            format_expr(cond, out);
+            out.push_str(" ? ");
+            format_expr(then_expr, out);
+            out.push_str(" : ");
+            format_expr(else_expr, out);
+        }
     }
 }
 

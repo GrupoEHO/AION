@@ -379,6 +379,17 @@ pub fn eval_signal_expr(
                             .unwrap_or_else(|| "$".to_string());
                         return SignalValue::Str(format!("{sym}{amt:.2}"));
                     }
+                    "FMT_DATE" => {
+                        let raw = eval_args
+                            .first()
+                            .map(|v| v.to_string())
+                            .unwrap_or_default();
+                        let fmt = eval_args
+                            .get(1)
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "YYYY-MM-DD HH:mm".to_string());
+                        return SignalValue::Str(format_iso_date(&raw, &fmt));
+                    }
                     "COUNT" => {
                         let len = match eval_args.first() {
                             Some(SignalValue::List(items)) => items.len() as i32,
@@ -470,7 +481,51 @@ pub fn eval_signal_expr(
             }
         }
         ExprKind::Not(inner) => SignalValue::Bool(!eval_signal_expr(inner, values, locals).is_truthy()),
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            if eval_signal_expr(cond, values, locals).is_truthy() {
+                eval_signal_expr(then_expr, values, locals)
+            } else {
+                eval_signal_expr(else_expr, values, locals)
+            }
+        }
     }
+}
+
+fn format_iso_date(raw: &str, fmt: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let (date_part, time_part) = trimmed
+        .split_once('T')
+        .or_else(|| trimmed.split_once(' '))
+        .unwrap_or((trimmed, ""));
+    let d: Vec<&str> = date_part.split('-').collect();
+    if d.len() < 3 {
+        return trimmed.to_string();
+    }
+    let yyyy = d[0];
+    let mm = d[1];
+    let dd = d[2].get(..2).unwrap_or(d[2]);
+    let clean_time = time_part
+        .trim_end_matches('Z')
+        .split('.')
+        .next()
+        .unwrap_or("");
+    let t: Vec<&str> = clean_time.split(':').collect();
+    let hh = t.first().copied().unwrap_or("00");
+    let min = t.get(1).copied().unwrap_or("00");
+    let ss = t.get(2).and_then(|s| s.get(..2)).unwrap_or("00");
+    fmt.replace("YYYY", yyyy)
+        .replace("MM", mm)
+        .replace("DD", dd)
+        .replace("HH", hh)
+        .replace("mm", min)
+        .replace("ss", ss)
 }
 
 fn signal_eq(a: &SignalValue, b: &SignalValue) -> bool {

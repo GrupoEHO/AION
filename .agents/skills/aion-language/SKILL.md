@@ -153,12 +153,12 @@ The 16 frozen base primitives (zero nesting):
 - `ROUTER[#N_initial_screen]{#N_screen1,#N_screen2,...}` — Multi-screen container (shows ONLY the active screen; switches live via `@tap->NAV(#N_screen2)` without restarting or creating extra servers).
 - `LIST[dir(v|h), gap, #S_list?, noscroll?]{#N_row}` — Scrollable list container. When bound to a `list<#M>` signal `#S_list`, dynamically repeats `#N_row` for every element exposing `{item.field}` and `index`.
 - `TXT[font_size, weight, color_hex]{"Text with {#S0} or {item.field}"}` — Text label.
-- `INP[width, height, radius, bg_hex, #S_bound]{"Placeholder..."}` — Text input bound to signal `#S_bound` (value coerced to the signal type `i32`/`f64`/`str`).
-- `SEL[width, height, radius, bg_hex, #S_bound]{"MXN|Peso MXN", "USD|Dolar USD"}` — Native dropdown (Web `<select>`, Android `Spinner`, iOS `Menu`). Each option is `"value"` or `"value|label"`; selecting writes `value` into `#S_bound` and fires `@change` (and `@tap`) handlers. **Use `SEL` instead of faking dropdowns with BTN + ROUTER.**
+- `INP[width, height, radius, bg_hex, #S_bound]{"Placeholder..."}` — Text input bound to signal `#S_bound` (value coerced to the signal type `i32`/`f64`/`str`). Supports named props `type:password|email|number`, `multiline:true` (`<textarea>`), `color:`, `placeholder_color:`, `border:`, and `visible:#S_bool`.
+- `SEL[width, height, radius, bg_hex, #S_bound]{"MXN|Peso MXN", "USD|Dolar USD"}` — Native dropdown (Web `<select>`, Android `Spinner`, iOS `Menu`). Supports `color:`, `border:`, and `visible:#S_bool`. Each option is `"value"` or `"value|label"`; selecting writes `value` into `#S_bound` and fires `@change` (and `@tap`) handlers. **Use `SEL` instead of faking dropdowns with BTN + ROUTER.**
 - `SW[width, height, off_hex, on_hex, #S_bool] @change->...` — Native boolean toggle switch (Web toggle, Android `Switch`, iOS `Toggle`).
 - `IMG[width, height, radius, cover|contain]{"https://..." | "{#S_url}"}` — Image widget with rounded corners and fit mode.
 - `ICON[size, color_hex]{"home" | "pack:name" | "{#S_icon}"}` — Vector icon widget (24×24 stroke SVG rendered natively on Web/WASM, Android `Path`, and SwiftUI `Shape`). Includes ~65 built-in `aion/std` icons (`home`, `menu`, `back`, `add`, `edit`, `trash`, `search`, `settings`, `play`, `pause`, `stop`, `clock`, `timer`, `user`, `bell`, `star`, `heart`, `wallet`, `chart`, etc.) plus custom/third-party icon packs via `#EXT` manifests (`"icons": { ... }`) referenced as `"alias:name"`.
-- `CANVAS[width, height, bg_hex, #S_cmds] @tap->... @drag->...` — Hardware-accelerated vector & pixel-by-pixel drawing canvas (Web `<canvas>` HiDPI, Android `Canvas`, iOS SwiftUI `Canvas`/Metal). Bound to `#S_cmds:list<map<str,any>>` supporting `rect`, `circle`, `arc`, `line`, `path`, `text`, `pixel`, `pixels`. `@tap` and `@drag` expose local coordinates `item.x` and `item.y`.
+- `CANVAS[width, height, bg_hex, #S_cmds] @tap->... @drag->... @hover->...` — Hardware-accelerated vector & pixel-by-pixel drawing canvas (Web `<canvas>` HiDPI, Android `Canvas`, iOS SwiftUI `Canvas`/Metal). Bound to `#S_cmds:list<map<str,any>>` supporting `rect`, `circle`, `arc`, `line`, `path`, `text`, `pixel`, `pixels`. `@tap`, `@drag`, and `@hover` expose local coordinates `item.x` and `item.y`.
 - `PROG[width, height, radius, track_hex, fill_hex, #S_pct]` — Linear progress bar (`0..100`).
 - `RING[size, thickness, track_hex, fill_hex, #S_pct]` — Circular progress ring (`0..100`, animated on Web/Android/iOS).
 - `MODAL[#S_open]{#N_dialog}` — Full-screen modal overlay shown while `#S_open` is truthy (`true`/`1`).
@@ -185,7 +185,9 @@ The 16 frozen base primitives (zero nesting):
 - **Every `#S` signal is automatically persisted** on-device (Web `localStorage`, Android `SharedPreferences`, iOS `UserDefaults`) — `@persist` is accepted but no longer required. `aion web` Hot Restart clears it.
 - **Multiple handlers per event are all executed in order**, so a node may chain several actions:
   `@tap->#S_tasa=0.055 @tap->#S_total=#S_monto*#S_tasa @tap->TOAST("Listo")`
-- Local expressions run on the client without a backend: `+ - * /`, comparisons, string concatenation (`"Total " + #S_total`).
+- Local expressions run on the client without a backend: `+ - * /`, comparisons, ternary (`cond ? a : b` with strict `bool` condition), string concatenation (`"Total " + #S_total`).
+- Conditional rendering on any UI node via `visible:#S_bool` (or `visible:#C_bool`, strict `bool`).
+- Sequential `CALL(...)`: if `CALL` fails, `@err` runs and remaining chained actions in the same event (`NAV`, `TOAST`) are aborted.
 - Apps can be 100% local (no `#SRV`/`#API`): use `SEL`, `INP`, `#S_x=expr`, `PUSH`, `REMOVE`, `TOAST`, `NAV`.
 - Note: non-interactive containers (FLEX/ROOT/NAV) never intercept taps, so a BTN with FLEX/TXT children is always clickable.
 - Local persistence across Web (`localStorage`), Android (`SharedPreferences`), and iOS (`UserDefaults`):
@@ -198,7 +200,7 @@ The 16 frozen base primitives (zero nesting):
   `@loading->TOAST("Cargando...")`
 - Navigation:
   `@tap->NAV(#N_screen)`
-- Dynamic list mutations (`PUSH` / `SETAT` / `REMOVE`) & `aion/std` built-in functions (`UID()`, `NOW()`, `FMT_TIME(secs)`, `FMT_MONEY(amt, "$")`, `SUM(#S_list, "field")`, `COUNT(#S_list)`, `ROUND(n, 2)`):
+- Dynamic list mutations (`PUSH` / `SETAT` / `REMOVE`) & `aion/std` built-in functions (`UID()`, `NOW()`, `FMT_TIME(secs)`, `FMT_MONEY(amt, "$")`, `FMT_DATE(iso, "DD/MM/YYYY HH:mm")`, `CLIPBOARD(text)`, `SUM(#S_list, "field")`, `COUNT(#S_list)`, `ROUND(n, 2)`):
   `@tap->PUSH(#S_presets, {id:UID(), name:#S_name, secs:300})`
   `@tap->SETAT(#S_presets, index, {id:item.id, name:#S_name, secs:#S_secs})`
   `@tap->REMOVE(#S_presets, index)`

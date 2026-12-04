@@ -1682,4 +1682,70 @@ entry = "app.aion"
         assert!(html.contains("width: 100vw; height: 100vh;"));
         let _ = fs::remove_dir_all(&out_dir);
     }
+
+    #[test]
+    fn p2_ternary_visible_inp_sel_dark_props_hover_clipboard_and_fmt_date() {
+        let src = r##"
+#S_has_err:bool = true
+#S_pass:str = ""
+#S_notes:str = ""
+#S_env:str = "prod"
+#S_iso:str = "2026-12-04T15:30:00Z"
+#S_cmds:list<map<str,any>> = []
+#S_hover_x:i32 = 0
+
+#C_badge_color:str = #S_has_err ? "#EF4444" : "#22C55E"
+#C_fmt_dt:str = FMT_DATE(#S_iso, "DD/MM/YYYY HH:mm")
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#0F172A]{#N_col}
+#N_col:FLEX[dir:v, justify:s, align:st, gap:12, scroll:true]{#N_err_box, #N_pass, #N_notes, #N_env, #N_chart, #N_copy}
+#N_err_box:FLEX[dir:h, justify:c, align:c, gap:8, pad:10, bg:#C_badge_color, r:8, h:44, visible:#S_has_err]{#N_err_txt}
+#N_err_txt:TXT[size:14, weight:600, color:#FFFFFF]{"Fecha: {#C_fmt_dt}"}
+#N_pass:INP[w:100%, h:44, r:8, bg:#1E293B, color:#F8FAFC, placeholder_color:#94A3B8, border:#334155, type:password, bind:#S_pass]{"Contraseña"}
+#N_notes:INP[w:100%, h:90, r:8, bg:#1E293B, color:#F8FAFC, border:#334155, multiline:true, bind:#S_notes]{"Respuesta soporte..."}
+#N_env:SEL[w:100%, h:44, r:8, bg:#1E293B, color:#F8FAFC, border:#334155, bind:#S_env]{"prod|Producción", "dev|Desarrollo"}
+#N_chart:CANVAS[w:320, h:160, bg:#1E293B, bind:#S_cmds] @hover->#S_hover_x=item.x
+#N_copy:BTN[w:180, h:44, r:8, bg:#2563EB]{#N_copy_lbl} @tap->CLIPBOARD(#C_fmt_dt) @tap->TOAST("Copiado")
+#N_copy_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Copiar fecha"}
+"##;
+        let prog = parse_program(src).unwrap();
+        let reg = build_registry(None).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(
+            rep.ok,
+            "expected zero P2 diagnostics, got: {:?}",
+            rep.diagnostics
+        );
+
+        let store = aion_runtime_ui::SignalStore::from_program(&prog);
+        assert_eq!(
+            store.get(&aion_ast::NodeId::new("#C_badge_color")),
+            Some(&aion_runtime_ui::SignalValue::Str("#EF4444".to_string()))
+        );
+        assert_eq!(
+            store.get(&aion_ast::NodeId::new("#C_fmt_dt")),
+            Some(&aion_runtime_ui::SignalValue::Str("04/12/2026 15:30".to_string()))
+        );
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "aion_p2_web_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out_dir);
+        let res = crate::web_build::build_web_bundle(
+            &prog,
+            &crate::web_build::WebBuildOptions {
+                out_dir: out_dir.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(res.ok);
+        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        assert!(html.contains("function aionFmtDate("));
+        assert!(html.contains("function aionClipboard("));
+        assert!(html.contains("k === 'ternary'"));
+        assert!(html.contains("firePt('hover', ev)"));
+        let _ = fs::remove_dir_all(&out_dir);
+    }
 }

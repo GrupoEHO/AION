@@ -432,6 +432,15 @@ impl<'a> Checker<'a> {
                     collect_expr_node_refs(left, out);
                     collect_expr_node_refs(right, out);
                 }
+                ExprKind::Ternary {
+                    cond,
+                    then_expr,
+                    else_expr,
+                } => {
+                    collect_expr_node_refs(cond, out);
+                    collect_expr_node_refs(then_expr, out);
+                    collect_expr_node_refs(else_expr, out);
+                }
                 _ => {}
             }
         }
@@ -1868,7 +1877,68 @@ impl<'a> Checker<'a> {
                 } else if let Some(wspec) = aion_ast::base_widget_spec(&ui.widget) {
                     // Validate named key:value property names against the canonical spec.
                     for arg in &ui.args {
-                        if let UiArg::Named { key, .. } = arg {
+                        if let UiArg::Named { key, value } = arg {
+                            if key == "visible" {
+                                match value.as_ref() {
+                                    UiArg::Bool(_) => {}
+                                    UiArg::NodeRef(sig_id) => {
+                                        if let Some(ty) = self.signal_or_computed_ty(sig_id) {
+                                            if *ty != AionType::Bool
+                                                && *ty != AionType::Any
+                                                && *ty != AionType::Unknown
+                                            {
+                                                self.diagnostics.push(
+                                                    Diagnostic::error(
+                                                        "E_TYPE_MISMATCH",
+                                                        Phase::Checker,
+                                                        format!(
+                                                            "UI node `{}` `visible` requires a `bool` signal, found `{}` (`{ty}`)",
+                                                            node.id, sig_id
+                                                        ),
+                                                        node.span,
+                                                    )
+                                                    .with_node_id(node.id.as_str())
+                                                    .with_expected("bool")
+                                                    .with_found(ty.to_string())
+                                                    .with_fix_hint(format!(
+                                                        "Bind `visible` to a `bool` signal (e.g. `#S_show:bool = true` or `#C_show:bool = ...`)."
+                                                    )),
+                                                );
+                                            }
+                                        } else {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E_UNKNOWN_NODE",
+                                                    Phase::Checker,
+                                                    format!(
+                                                        "UI node `{}` `visible` references undefined signal `{}`",
+                                                        node.id, sig_id
+                                                    ),
+                                                    node.span,
+                                                )
+                                                .with_node_id(node.id.as_str())
+                                                .with_fix_hint(format!("Declare `{sig_id}:bool = true` before using it in `visible:{sig_id}`.")),
+                                            );
+                                        }
+                                    }
+                                    _ => {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_TYPE_MISMATCH",
+                                                Phase::Checker,
+                                                format!(
+                                                    "UI node `{}` `visible` must be `bool` or `#S_bool` / `#C_bool`",
+                                                    node.id
+                                                ),
+                                                node.span,
+                                            )
+                                            .with_node_id(node.id.as_str())
+                                            .with_expected("bool | #S_<id>:bool | #C_<id>:bool"),
+                                        );
+                                    }
+                                }
+                                continue;
+                            }
                             let valid = wspec.positional_keys.contains(&key.as_str())
                                 || wspec.extra_keys.contains(&key.as_str());
                             if !valid {
@@ -2505,6 +2575,23 @@ impl<'a> Checker<'a> {
                 let _ = self.eval_expr(node_id, &args[1], ui_locals, None);
             }
             "BEEP" => {}
+            "CLIPBOARD" => {
+                if args.len() != 1 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!("`CLIPBOARD` expects 1 argument (text), found {}", args.len()),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("CLIPBOARD(text: str)"),
+                    );
+                }
+                for a in args {
+                    let _ = self.eval_expr(node_id, a, ui_locals, None);
+                }
+            }
             "NOTIFY" => {
                 if args.len() != 2 {
                     self.diagnostics.push(
@@ -3180,7 +3267,7 @@ impl<'a> Checker<'a> {
                     match fname.as_str() {
                         "UID" => return AionType::Str,
                         "NOW" => return AionType::F64,
-                        "FMT_TIME" | "FMT_MONEY" | "TRIM" | "LOWER" | "UPPER" | "REPLACE"
+                        "FMT_TIME" | "FMT_MONEY" | "FMT_DATE" | "TRIM" | "LOWER" | "UPPER" | "REPLACE"
                         | "JOIN" | "JSON_STRINGIFY" => {
                             for arg in args {
                                 let _ = self.eval_expr(node_id, arg, locals, api_ctx);
@@ -3406,6 +3493,62 @@ impl<'a> Checker<'a> {
                     );
                 }
                 AionType::Bool
+            }
+            ExprKind::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let cond_ty = self.eval_expr(node_id, cond, locals, api_ctx);
+                if cond_ty != AionType::Unknown
+                    && cond_ty != AionType::Any
+                    && cond_ty != AionType::Bool
+                {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_TYPE_MISMATCH",
+                            Phase::Checker,
+                            format!("ternary condition requires `bool`, found `{cond_ty}`"),
+                            cond.span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("bool")
+                        .with_found(cond_ty.to_string())
+                        .with_fix_hint("Use a boolean expression before `?` (e.g. `#S_ok ? \"OK\" : \"ERR\"`)."),
+                    );
+                }
+                let then_ty = self.eval_expr(node_id, then_expr, locals, api_ctx);
+                let else_ty = self.eval_expr(node_id, else_expr, locals, api_ctx);
+                let numeric_pair = matches!(
+                    (&then_ty, &else_ty),
+                    (AionType::I32, AionType::F64) | (AionType::F64, AionType::I32)
+                );
+                if then_ty != AionType::Unknown
+                    && then_ty != AionType::Any
+                    && else_ty != AionType::Unknown
+                    && else_ty != AionType::Any
+                    && then_ty != else_ty
+                    && !numeric_pair
+                {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_TYPE_MISMATCH",
+                            Phase::Checker,
+                            format!("ternary branches have incompatible types `{then_ty}` and `{else_ty}`"),
+                            else_expr.span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected(then_ty.to_string())
+                        .with_found(else_ty.to_string()),
+                    );
+                }
+                if then_ty == AionType::F64 || else_ty == AionType::F64 {
+                    AionType::F64
+                } else if then_ty != AionType::Unknown && then_ty != AionType::Any {
+                    then_ty
+                } else {
+                    else_ty
+                }
             }
         }
     }

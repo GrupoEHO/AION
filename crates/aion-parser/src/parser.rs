@@ -166,6 +166,7 @@ fn expr_parser<'a>(src: &'a str) -> impl Parser<Token, Expr, Error = Simple<Toke
             .map(Postfix::Member);
 
         let call_op = expr
+            .clone()
             .separated_by(just(Token::Comma))
             .allow_trailing()
             .delimited_by(just(Token::LParen), just(Token::RParen))
@@ -276,7 +277,8 @@ fn expr_parser<'a>(src: &'a str) -> impl Parser<Token, Expr, Error = Simple<Toke
                 }
             });
 
-        cmp.clone()
+        let logical = cmp
+            .clone()
             .then(
                 choice((
                     just(Token::AndAnd).to(BinaryOp::And),
@@ -295,6 +297,29 @@ fn expr_parser<'a>(src: &'a str) -> impl Parser<Token, Expr, Error = Simple<Toke
                     },
                     span,
                 }
+            });
+
+        logical
+            .then(
+                just(Token::Question)
+                    .ignore_then(expr.clone())
+                    .then_ignore(just(Token::Colon))
+                    .then(expr.clone())
+                    .or_not(),
+            )
+            .map(move |(cond, branches)| match branches {
+                Some((then_expr, else_expr)) => {
+                    let span = Span::from_range(src, cond.span.start, else_expr.span.end);
+                    Expr {
+                        kind: ExprKind::Ternary {
+                            cond: Box::new(cond),
+                            then_expr: Box::new(then_expr),
+                            else_expr: Box::new(else_expr),
+                        },
+                        span,
+                    }
+                }
+                None => cond,
             })
             .labelled("expression")
     })

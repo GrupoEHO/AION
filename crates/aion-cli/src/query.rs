@@ -461,6 +461,15 @@ fn collect_expr_refs(expr: &Expr, out: &mut Vec<NodeId>) {
             collect_expr_refs(left, out);
             collect_expr_refs(right, out);
         }
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_expr_refs(cond, out);
+            collect_expr_refs(then_expr, out);
+            collect_expr_refs(else_expr, out);
+        }
         ExprKind::Not(inner) => collect_expr_refs(inner, out),
         _ => {}
     }

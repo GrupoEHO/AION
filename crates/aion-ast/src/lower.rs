@@ -453,6 +453,15 @@ fn subst_expr(
             left: Box::new(subst_expr(left, params, id_remap)),
             right: Box::new(subst_expr(right, params, id_remap)),
         },
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => ExprKind::Ternary {
+            cond: Box::new(subst_expr(cond, params, id_remap)),
+            then_expr: Box::new(subst_expr(then_expr, params, id_remap)),
+            else_expr: Box::new(subst_expr(else_expr, params, id_remap)),
+        },
         other => other.clone(),
     };
     Expr {

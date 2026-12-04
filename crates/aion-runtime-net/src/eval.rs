@@ -521,6 +521,26 @@ fn eval_expr(
                 ))),
             }
         }
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            let cv = eval_expr(env, ctx_param, ctx, input, locals, cond, depth)?;
+            let is_true = match cv {
+                ExtValue::Bool(b) => b,
+                other => {
+                    return Err(RuntimeNetError::Eval(format!(
+                        "ternary condition expects bool, found {other:?}"
+                    )))
+                }
+            };
+            if is_true {
+                eval_expr(env, ctx_param, ctx, input, locals, then_expr, depth)
+            } else {
+                eval_expr(env, ctx_param, ctx, input, locals, else_expr, depth)
+            }
+        }
     }
 }
 
@@ -541,6 +561,41 @@ fn eval_std_fn(
         "UPPER" => {
             let s = args.first().map(ext_value_to_string).unwrap_or_default();
             ExtValue::Str(s.to_uppercase())
+        }
+        "FMT_DATE" => {
+            let raw = args.first().map(ext_value_to_string).unwrap_or_default();
+            let fmt = args
+                .get(1)
+                .map(ext_value_to_string)
+                .unwrap_or_else(|| "YYYY-MM-DD HH:mm".to_string());
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                ExtValue::Str(String::new())
+            } else {
+                let (date_part, time_part) = trimmed
+                    .split_once('T')
+                    .or_else(|| trimmed.split_once(' '))
+                    .unwrap_or((trimmed, ""));
+                let d: Vec<&str> = date_part.split('-').collect();
+                if d.len() < 3 {
+                    ExtValue::Str(trimmed.to_string())
+                } else {
+                    let clean_time = time_part
+                        .trim_end_matches('Z')
+                        .split('.')
+                        .next()
+                        .unwrap_or("");
+                    let t: Vec<&str> = clean_time.split(':').collect();
+                    let formatted = fmt
+                        .replace("YYYY", d[0])
+                        .replace("MM", d[1])
+                        .replace("DD", d[2].get(..2).unwrap_or(d[2]))
+                        .replace("HH", t.first().copied().unwrap_or("00"))
+                        .replace("mm", t.get(1).copied().unwrap_or("00"))
+                        .replace("ss", t.get(2).and_then(|s| s.get(..2)).unwrap_or("00"));
+                    ExtValue::Str(formatted)
+                }
+            }
         }
         "REPLACE" => {
             let s = args.first().map(ext_value_to_string).unwrap_or_default();

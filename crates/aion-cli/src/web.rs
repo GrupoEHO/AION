@@ -250,6 +250,11 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
       while (mc) {
         const mu = nodeMap[mc];
         if (mu?.widget === 'MODAL' && !truthy(sigVal(getUiArg(mu, 'open', 0)))) return false;
+        const visArg = getUiArg(mu, 'visible', null);
+        if (visArg !== undefined) {
+          const visVal = (typeof visArg === 'string' && (visArg.startsWith('#S') || visArg.startsWith('#C'))) ? sigVal(visArg) : visArg;
+          if (!truthy(visVal)) return false;
+        }
         mc = parentMap[mc];
       }
       let cur = id;
@@ -357,6 +362,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
         if (cn === 'NOW') return Date.now();
         if (cn === 'FMT_TIME') return aionFmtTime(evArgs[0]);
         if (cn === 'FMT_MONEY') return aionFmtMoney(evArgs[0], evArgs[1]);
+        if (cn === 'FMT_DATE') return aionFmtDate(evArgs[0], evArgs[1]);
         if (cn === 'SUM') return aionSum(evArgs[0], evArgs[1]);
         if (cn === 'COUNT') return Array.isArray(evArgs[0]) ? evArgs[0].length : 0;
         if (cn === 'ROUND') {
@@ -383,6 +389,12 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           case 'Or': return Boolean(l) || Boolean(r);
         }
       }
+      if (k === 'not') return !truthy(evalExpr(v, resObj, itemCtx));
+      if (k === 'ternary') {
+        return truthy(evalExpr(v.cond, resObj, itemCtx))
+          ? evalExpr(v.then_expr, resObj, itemCtx)
+          : evalExpr(v.else_expr, resObj, itemCtx);
+      }
       return null;
     }
 
@@ -405,6 +417,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
             continue;
           }
           if (act.name === 'BEEP') { aionBeep(); continue; }
+          if (act.name === 'CLIPBOARD') { aionClipboard(evalExpr(act.args?.[0], null, itemCtx)); continue; }
           if (act.name === 'NOTIFY') {
             aionNotify(String(evalExpr(act.args?.[0], null, itemCtx) ?? ''), String(evalExpr(act.args?.[1], null, itemCtx) ?? ''));
             continue;
@@ -521,6 +534,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
             } else {
               showToast('Error: ' + err.message);
             }
+            break;
           }
         }
       }
@@ -641,14 +655,21 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           applyBorderStyle(el, getUiArg(ui, 'border', null));
           el.onclick = () => handleNodeClick(ui);
         } else if (ui.widget === 'INP') {
-          el = document.createElement('input');
+          const isMultiline = hasUiFlag(ui, 'multiline');
+          el = document.createElement(isMultiline ? 'textarea' : 'input');
           el.className = 'aion-node aion-inp';
-          el.type = 'text';
+          if (!isMultiline) el.type = String(getUiArg(ui, 'type', null) || 'text');
+          else { el.style.padding = '8px 12px'; el.style.resize = 'none'; }
           const radius = getUiArg(ui, 'r', 2) ?? 6;
-          const bg = getUiArg(ui, 'bg', 3) ?? '#FFFFFF';
+          const bg = resolveColor(getUiArg(ui, 'bg', 3), '#FFFFFF');
           const boundSig = getUiArg(ui, 'bind', 4);
           el.style.borderRadius = radius + 'px';
           el.style.background = bg;
+          const inpColor = resolveColor(getUiArg(ui, 'color', null), null);
+          if (inpColor) el.style.color = inpColor;
+          applyBorderStyle(el, getUiArg(ui, 'border', null));
+          const phColor = resolveColor(getUiArg(ui, 'placeholder_color', null), null);
+          if (phColor) el.style.setProperty('--aion-ph', phColor);
           if (ui.body?.body_kind === 'text') el.placeholder = ui.body.value.template;
           if (boundSig) {
             el.value = signals[boundSig] ?? '';
@@ -662,10 +683,13 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           el = document.createElement('select');
           el.className = 'aion-node aion-sel';
           const radius = getUiArg(ui, 'r', 2) ?? 6;
-          const bg = getUiArg(ui, 'bg', 3) ?? '#FFFFFF';
+          const bg = resolveColor(getUiArg(ui, 'bg', 3), '#FFFFFF');
           const boundSig = getUiArg(ui, 'bind', 4);
           el.style.borderRadius = radius + 'px';
           el.style.background = bg;
+          const selColor = resolveColor(getUiArg(ui, 'color', null), null);
+          if (selColor) el.style.color = selColor;
+          applyBorderStyle(el, getUiArg(ui, 'border', null));
           const opts = extractSelectOptions(ui);
           const curVal = boundSig ? String(signals[boundSig] ?? '') : '';
           for (const o of opts) {
@@ -833,7 +857,10 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
               renderStage();
             };
             el.onpointerdown = (ev) => { el._aionDown = true; firePt('tap', ev); };
-            el.onpointermove = (ev) => { if (el._aionDown) firePt('drag', ev); };
+            el.onpointermove = (ev) => {
+              if (el._aionDown) firePt('drag', ev);
+              else if ((ui.events || []).some(e => e.event === 'hover')) firePt('hover', ev);
+            };
             el.onpointerup = () => { el._aionDown = false; };
             el.onpointerleave = () => { el._aionDown = false; };
           }
@@ -984,6 +1011,40 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
       const n = Number(val) || 0;
       const s = sym !== undefined && sym !== null ? String(sym) : '$';
       return s + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    function aionFmtDate(raw, fmt) {
+      const s = String(raw ?? '').trim();
+      if (!s) return '';
+      const f = (fmt !== undefined && fmt !== null && String(fmt)) ? String(fmt) : 'YYYY-MM-DD HH:mm';
+      const d = new Date(isNaN(Number(s)) ? s : Number(s));
+      if (isNaN(d.getTime())) return s;
+      const p = n => String(n).padStart(2, '0');
+      return f
+        .replaceAll('YYYY', String(d.getFullYear()))
+        .replaceAll('MM', p(d.getMonth() + 1))
+        .replaceAll('DD', p(d.getDate()))
+        .replaceAll('HH', p(d.getHours()))
+        .replaceAll('mm', p(d.getMinutes()))
+        .replaceAll('ss', p(d.getSeconds()));
+    }
+    function aionClipboard(text) {
+      const s = String(text ?? '');
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(s).catch(() => {});
+          return;
+        }
+      } catch (_) {}
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = s;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (_) {}
     }
     function aionSum(arr, field) {
       if (!Array.isArray(arr)) return 0;
