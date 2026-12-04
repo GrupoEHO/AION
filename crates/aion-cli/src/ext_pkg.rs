@@ -258,9 +258,16 @@ fn fetch_plugin_bundle(candidate_bases: &[String]) -> Result<FetchedPlugin, Stri
             .build()
             .map_err(|e| format!("tokio runtime error: {e}"))?;
         rt.block_on(async move {
-            let client = Client::builder()
+            let is_loopback = bases.iter().all(|b| {
+                b.starts_with("http://127.0.0.1") || b.starts_with("http://localhost")
+            });
+            let mut builder = Client::builder()
                 .timeout(Duration::from_secs(30))
-                .user_agent(concat!("aion-cli/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("aion-cli/", env!("CARGO_PKG_VERSION")));
+            if is_loopback {
+                builder = builder.no_proxy();
+            }
+            let client = builder
                 .build()
                 .map_err(|e| format!("http client error: {e}"))?;
 

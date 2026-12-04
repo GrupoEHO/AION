@@ -35,9 +35,10 @@ description: >-
   - `aion build ios [--release|--debug] [--simulator] [--no-codesign] [file.aion]` — Validates, generates a native SwiftUI Xcode project (`AionApp.xcodeproj`), and compiles an iOS `.app` (Simulator or Device) via `xcodebuild`.
   - `aion build ipa [--release|--debug] [--no-codesign] [--team-id <TEAM>] [file.aion]` — Archives (`AionApp.xcarchive`) and packages a native iOS `.ipa` (`build/ios/build/ipa/AionApp.ipa`).
   - `aion build web --release [--wasm] [file.aion]` — Validates and compiles a static production Web bundle (`build/web/index.html`, `aion_bundle.json`, `schema.proto`; with `--wasm`, compiles Rust `taffy` + `Signals` into `pkg/aion_web_wasm_bg.wasm`).
+  - `aion build windows [--release|--debug] [--generate-only] [file.aion]` — Validates, generates a self-contained Rust + WebView2 (`tao` + `wry`) desktop project (`build/windows/`), and compiles a single native Windows `.exe`.
   - `aion run <file.aion> [--prod|--debug] [--<task-flag>]` — Runs production `axum` + Protobuf backend server alongside `#JOB` schedulers (Gin-style HTTP request logging in `debug` mode; silent in `prod` via `mode:prod`, `AION_MODE=prod`, or `--prod`), or executes a `#TASK:CLI[flag:"--..."]` one-shot task when a matching CLI flag is passed.
   - `aion ext <list|install|sync|remove|inspect>` — Manages external `#EXT` plugins — both WebAssembly (`manifest.json` + `plugin.wasm`) and native Android platform UI plugins (`manifest.json` + `android` sources/Gradle deps/permissions via `dev.aion.ext.AionExtHost`, e.g. `aion/camera`, `aion/barcode`) — installed from GitHub (`aion ext install github.com/owner/repo@v1.0.0`) or local directories, recorded in `aion.toml` (`aion ext sync`), and auto-discovered from `./.aion/ext/` and `~/.aion/ext/` (or `--ext-dir <dir>`).
-- **MCP Tools (`aion` server — 11 tools):**
+- **MCP Tools (`aion` server — 12 tools):**
   - `aion_create`: Scaffold a new AION project (`{ name, dir? }`).
   - `aion_inspect_ext`: List or inspect `#EXT` ABI manifests & WIT (`{ module_id?, version? }`).
   - `aion_check`: Full compiler verification returning structured JSON diagnostics + `suggested_patch` (`{ file_path? | source? }`).
@@ -49,6 +50,7 @@ description: >-
   - `aion_build_android`: Compiles an AION program into an Android App Bundle (`.aab`) (`{ file_path? | source?, ... }`).
   - `aion_build_ios`: Compiles an AION program into a native SwiftUI iOS `.app` or `.xcarchive` + `.ipa` (`{ file_path? | source?, ... }`).
   - `aion_build_web`: Compiles an AION program into a standalone static Web bundle (`build/web/`) (`{ file_path? | source?, ... }`).
+  - `aion_build_windows`: Compiles an AION program into a native Windows WebView2 desktop executable (`.exe`) (`{ file_path? | source?, ... }`).
 
 ## 3. Primitive & Composite Types
 - Primitives: `i32`, `f64`, `str`, `bool`, `bytes`, `ts`, `void`, `any`
@@ -66,11 +68,13 @@ description: >-
 ```
 Access env vars in `#MW`/`#API` via `CFG.MONGO_URI`, `CFG.FB_PROJ_ID`.
 
-### HTTP Server (`#SRV`)
+### HTTP Server (`#SRV`) & Remote Cloud APIs (`#SRV:REMOTE`)
 ```aion
 #SRV0:HTTP[port:8080, proto:on, mode:debug]
+#SRV_api:REMOTE[url:"https://api.example.com", auth:#S_token]
 ```
-- `mode`: `debug` (default — prints Gin-style HTTP access logs with date, time, status, latency, client IP, method, and path) or `prod` (disables per-request terminal logs). Can be overridden at runtime with `AION_MODE=prod` / `AION_MODE=debug` or CLI flags `--prod` / `--debug`.
+- `HTTP` mode: `debug` (default — prints Gin-style HTTP access logs with date, time, status, latency, client IP, method, and path) or `prod` (disables per-request terminal logs). Can be overridden at runtime with `AION_MODE=prod` / `AION_MODE=debug` or CLI flags `--prod` / `--debug`.
+- `REMOTE` mode: Declares an external cloud REST API consumed directly from the client (Web / Windows `.exe` / mobile) with **zero local backend or open localhost ports**. `auth` is optional and accepts either a signal reference (`auth:#S_token`, sent as `Authorization: Bearer <token>`) or an interpolated header string (`auth:"Bearer {#S_token}"`). `#API` endpoints targeting a `REMOTE` server omit the `{ ... }` body (e.g. `#API_dash:#SRV_api.GET["/v1/dashboard"] OUT{#M_Dash}`).
 
 ### Middleware (`#MW`)
 Must terminate with `-> NEXT` or `-> ERR(status, msg)`. Short-circuit fallible calls with `? ERR(status, msg)`.
@@ -134,7 +138,7 @@ Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` rout
 - `#ACT_*` actions are invoked with `RUN(#ACT_reset)`.
 - Atomic guard blocks run multiple actions under a single guard check: `@tick if #S_running && #S_left == 0 -> { BEEP(); NOTIFY("Done", "0s"); #S_running=false }`.
 - `#CMP_*` components are instantiated flat (`#N_b1:CMP_StatBadge[label:"Left", value:"{#S_left}s"]`) and expanded deterministically without ID collisions.
-- `FLEX` supports named container styling (`dir`, `justify`, `align`, `gap`, `pad`, `pad_x`, `pad_y`, `bg`, `r`, `w`, `h`, `max_w`, `grow`, `scroll`) — never use `ROOT` as a card/dialog container.
+- `FLEX` supports named container styling (`dir`, `justify`, `align`, `gap`, `pad`, `pad_x`, `pad_y`, `bg`, `r`, `border`, `w`, `h`, `max_w`, `grow`, `scroll`) — never use `ROOT` as a card/dialog container.
 
 ### UI Nodes (`#N`) — 16 Frozen Base Primitives + External Libraries
 Any widget outside these 16 direct primitives **must** come from an external library:

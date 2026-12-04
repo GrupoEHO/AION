@@ -80,6 +80,15 @@ pub fn build_router(
 ) -> Result<Router, RuntimeNetError> {
     let schema = Arc::new(ProtoSchema::from_program(&program)?);
 
+    let remote_srvs: std::collections::HashSet<NodeId> = program
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.kind {
+            NodeKind::Srv(srv) if srv.protocol.eq_ignore_ascii_case("REMOTE") => Some(n.id.clone()),
+            _ => None,
+        })
+        .collect();
+
     let mut middlewares = HashMap::new();
     let mut apis = HashMap::new();
     let mut routes: Vec<(NodeId, HttpMethod, String)> = Vec::new();
@@ -90,6 +99,9 @@ pub fn build_router(
                 middlewares.insert(node.id.clone(), mw.clone());
             }
             NodeKind::Api(api) => {
+                if remote_srvs.contains(&api.srv_ref) {
+                    continue;
+                }
                 routes.push((node.id.clone(), api.method, api.path.clone()));
                 apis.insert(node.id.clone(), api.clone());
             }

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use aion_ast::{NodeId, NodeKind, Program, UiArg, UiBody, UiNode};
 use serde::{Deserialize, Serialize};
 use taffy::prelude::*;
+use taffy::{Overflow, Point};
 
 use crate::signals::SignalStore;
 use crate::UiError;
@@ -83,7 +84,24 @@ impl LayoutTree {
         const EPS: f32 = 0.5;
         let mut issues = Vec::new();
 
+        let has_scrollable_ancestor = |node_id: &NodeId| -> bool {
+            let mut cur = self.boxes.get(node_id).and_then(|bx| bx.parent.as_ref());
+            while let Some(pid) = cur {
+                if let Some(pbox) = self.boxes.get(pid) {
+                    if pbox.scrollable {
+                        return true;
+                    }
+                    cur = pbox.parent.as_ref();
+                } else {
+                    break;
+                }
+            }
+            false
+        };
+
         for b in self.boxes.values() {
+            let in_scrollable_subtree = has_scrollable_ancestor(&b.node_id);
+
             if let Some(parent_id) = &b.parent {
                 if let Some(parent) = self.boxes.get(parent_id) {
                     if parent.scrollable {
@@ -118,11 +136,15 @@ impl LayoutTree {
                 }
             }
 
-            // Root-level node exceeding viewport bounds.
+            // Root-level / viewport bounds check.
+            // Scrollable containers (`FLEX[scroll:true]` or `LIST`) and their descendants are
+            // allowed to extend beyond the viewport height (vertical scrolling) without false E_UI_OVERFLOW.
             let horiz_vp = b.width > self.viewport.width + EPS
                 || (b.x + b.width) > self.viewport.width + EPS;
-            let vert_vp = b.height > self.viewport.height + EPS
-                || (b.y + b.height) > self.viewport.height + EPS;
+            let vert_vp = !in_scrollable_subtree
+                && !b.scrollable
+                && (b.height > self.viewport.height + EPS
+                    || (b.y + b.height) > self.viewport.height + EPS);
             if horiz_vp || vert_vp {
                 let axis = match (horiz_vp, vert_vp) {
                     (true, true) => "both",
@@ -416,12 +438,38 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             let pad_y = arg_as_f32(ui.get_named("pad_y")).unwrap_or(pad_all);
             let width = arg_as_dim(ui.get_named("w")).unwrap_or_else(|| percent(1.0_f32));
             let height = arg_as_dim(ui.get_named("h")).unwrap_or_else(|| percent(1.0_f32));
+            let overflow = if scrollable {
+                match flex_direction {
+                    FlexDirection::Row => Point {
+                        x: Overflow::Scroll,
+                        y: Overflow::Visible,
+                    },
+                    _ => Point {
+                        x: Overflow::Visible,
+                        y: Overflow::Scroll,
+                    },
+                }
+            } else {
+                Point::default()
+            };
+            let has_fixed_size = ui.get_named("h").is_some() || ui.get_named("w").is_some();
+            let min_size = if scrollable {
+                Size {
+                    width: length(0.0_f32),
+                    height: length(0.0_f32),
+                }
+            } else {
+                Size::auto()
+            };
             let style = Style {
                 display: Display::Flex,
                 flex_direction,
                 justify_content,
                 align_items,
+                flex_shrink: if has_fixed_size { 0.0 } else { 1.0 },
                 flex_grow: opt_grow,
+                overflow,
+                min_size,
                 gap: Size {
                     width: length(gap_px),
                     height: length(gap_px),

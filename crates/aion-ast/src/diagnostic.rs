@@ -20,9 +20,19 @@ impl Span {
     }
 
     /// Computes 1-based line and column from a byte offset in `source`.
+    /// Safely clamps non-char-boundary offsets to the nearest preceding UTF-8 boundary.
     pub fn from_range(source: &str, start: usize, end: usize) -> Self {
-        let clamped_start = start.min(source.len());
-        let clamped_end = end.min(source.len());
+        let mut clamped_start = start.min(source.len());
+        while clamped_start > 0 && !source.is_char_boundary(clamped_start) {
+            clamped_start -= 1;
+        }
+        let mut clamped_end = end.min(source.len());
+        while clamped_end < source.len() && !source.is_char_boundary(clamped_end) {
+            clamped_end += 1;
+        }
+        if clamped_end < clamped_start {
+            clamped_end = clamped_start;
+        }
         let prefix = &source[..clamped_start];
         let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
         let last_nl = prefix.rfind('\n').map(|idx| idx + 1).unwrap_or(0);
@@ -153,5 +163,23 @@ impl DiagnosticReport {
 
     pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn span_from_range_handles_multibyte_utf8_without_panic() {
+        let src = "#N0:TXT[size:14]{\"Precio ↓ ↑ — árbol café\"}";
+        // Pass every byte offset, including offsets inside multi-byte UTF-8 sequences.
+        for i in 0..=src.len() + 2 {
+            let span = Span::from_range(src, i, i + 1);
+            assert!(src.is_char_boundary(span.start));
+            assert!(src.is_char_boundary(span.end));
+            assert!(span.line >= 1);
+            assert!(span.col >= 1);
+        }
     }
 }

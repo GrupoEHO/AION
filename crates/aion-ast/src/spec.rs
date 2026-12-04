@@ -45,10 +45,10 @@ pub const BASE_UI_WIDGETS: &[BaseWidgetSpec] = &[
         name: "FLEX",
         category: "structure",
         positional_keys: &["dir", "justify", "align", "gap", "scroll"],
-        extra_keys: &["pad", "pad_x", "pad_y", "bg", "r", "w", "h", "max_w", "grow"],
+        extra_keys: &["pad", "pad_x", "pad_y", "bg", "r", "border", "w", "h", "max_w", "grow"],
         canonical_syntax: "FLEX[dir:v, justify:s, align:c, gap:12, pad:16, bg:#FFFFFF, r:12]{#N_a,#N_b}",
         legacy_syntax: "FLEX[v|h, c|s|e|sb|sa, c|s|e|st, gap, scroll?]{#N2,#N3}",
-        description: "Flexbox layout container with optional card styling (pad, bg, r, w, h, max_w, grow, scroll).",
+        description: "Flexbox layout container with optional card styling (pad, bg, r, border, w, h, max_w, grow, scroll).",
     },
     BaseWidgetSpec {
         name: "LIST",
@@ -90,7 +90,7 @@ pub const BASE_UI_WIDGETS: &[BaseWidgetSpec] = &[
         name: "BTN",
         category: "input",
         positional_keys: &["w", "h", "r", "bg"],
-        extra_keys: &["grow", "max_w"],
+        extra_keys: &["border", "grow", "max_w"],
         canonical_syntax: "BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->...",
         legacy_syntax: "BTN[width, height, radius, #BG_HEX]{#N_lbl} @tap->...",
         description: "Interactive button.",
@@ -532,7 +532,8 @@ pub fn build_spec_json(version: &str) -> Value {
             "aion_spec",
             "aion_build_web",
             "aion_build_android",
-            "aion_build_ios"
+            "aion_build_ios",
+            "aion_build_windows"
         ],
         "rules": [
             "Flat graph only (zero nesting). Prefer semantic IDs (#N_home, #S_budget, #C_pct, #ACT_reset, #M_Expense, #API_save).",

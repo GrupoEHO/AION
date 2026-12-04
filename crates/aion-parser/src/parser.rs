@@ -532,6 +532,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             "off" => PropValue::Bool(false),
             _ => PropValue::Ident(s),
         }),
+        node_tag_parser().map(PropValue::Ident),
     ));
 
     let srv_prop = ident_parser()
@@ -640,7 +641,8 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         .then(
             stmt_parser(src)
                 .repeated()
-                .delimited_by(just(Token::LBrace), just(Token::RBrace)),
+                .delimited_by(just(Token::LBrace), just(Token::RBrace))
+                .or_not(),
         )
         .map_with_span(
             move |((((((id, srv_ref), method), (path, mws)), input_fields), output), body), range| {
@@ -654,7 +656,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                         middlewares: mws.into_iter().map(NodeId::new).collect(),
                         input_fields: input_fields.unwrap_or_default(),
                         output,
-                        body,
+                        body: body.unwrap_or_default(),
                     }),
                 }
             },

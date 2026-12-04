@@ -995,6 +995,106 @@ impl<'a> Checker<'a> {
     fn check_servers(&mut self) {
         for node in &self.program.nodes {
             if let NodeKind::Srv(srv) = &node.kind {
+                if srv.protocol.eq_ignore_ascii_case("REMOTE") {
+                    let mut has_url = false;
+                    for prop in &srv.props {
+                        match prop.key.as_str() {
+                            "url" => match &prop.value {
+                                PropValue::Str(u)
+                                    if u.starts_with("http://") || u.starts_with("https://") =>
+                                {
+                                    has_url = true;
+                                }
+                                _ => {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_PROP",
+                                            Phase::Checker,
+                                            format!(
+                                                "remote server `{}` `url` must be an http:// or https:// string",
+                                                node.id
+                                            ),
+                                            prop.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("http(s)://... string")
+                                        .with_fix_hint("Use e.g. url:\"https://api.example.com\""),
+                                    );
+                                }
+                            },
+                            "auth" => match &prop.value {
+                                PropValue::Str(_) => {}
+                                PropValue::Ident(sig) if sig.starts_with("#S") => {
+                                    let sig_id = NodeId::new(sig.clone());
+                                    if !self.signals.contains_key(&sig_id)
+                                        && !self.computed.contains_key(&sig_id)
+                                    {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_UNKNOWN_NODE",
+                                                Phase::Checker,
+                                                format!(
+                                                    "remote server `{}` `auth` references undefined signal `{sig}`",
+                                                    node.id
+                                                ),
+                                                prop.span,
+                                            )
+                                            .with_node_id(node.id.as_str())
+                                            .with_fix_hint(format!("Declare `{sig}:str = \"\"` before referencing it in `auth:{sig}`.")),
+                                        );
+                                    }
+                                }
+                                _ => {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_PROP",
+                                            Phase::Checker,
+                                            format!(
+                                                "remote server `{}` `auth` must be a signal (`#S_token`) or header string",
+                                                node.id
+                                            ),
+                                            prop.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("#S_<id> | string")
+                                        .with_fix_hint("Use e.g. auth:#S_token or auth:\"Bearer {#S_token}\""),
+                                    );
+                                }
+                            },
+                            other => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!("remote server `{}` has unknown property `{other}`", node.id),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("url, auth")
+                                    .with_found(other.to_string()),
+                                );
+                            }
+                        }
+                    }
+                    if !has_url {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_MISSING_PROP",
+                                Phase::Checker,
+                                format!("remote server `{}` requires a `url` property", node.id),
+                                node.span,
+                            )
+                            .with_node_id(node.id.as_str())
+                            .with_expected("url:\"https://...\"")
+                            .with_fix_hint(format!(
+                                "Add `url:\"https://api.example.com\"` to `{}:REMOTE[...]`.",
+                                node.id
+                            )),
+                        );
+                    }
+                    continue;
+                }
+
                 for prop in &srv.props {
                     match prop.key.as_str() {
                         "port" => match prop.value {

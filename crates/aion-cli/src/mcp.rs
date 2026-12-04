@@ -329,6 +329,26 @@ fn tool_definitions() -> Value {
                     "generate_only": { "type": "boolean", "default": false }
                 }
             }
+        },
+        {
+            "name": "aion_build_windows",
+            "description": "Validate an AION program, generate a self-contained Rust + WebView2 (tao + wry) desktop project, and compile a single native Windows .exe. Accepts `file_path` or `source`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk." },
+                    "source": { "type": "string", "description": "Inline AION source code." },
+                    "app_name": { "type": "string", "default": "AION App" },
+                    "version_name": { "type": "string", "default": "0.1.0" },
+                    "build_number": { "type": "integer", "default": 1 },
+                    "width": { "type": "integer", "default": 1280 },
+                    "height": { "type": "integer", "default": 820 },
+                    "api_base_url": { "type": "string" },
+                    "out_dir": { "type": "string", "default": "build/windows" },
+                    "debug": { "type": "boolean", "default": false },
+                    "generate_only": { "type": "boolean", "default": false }
+                }
+            }
         }
     ])
 }
@@ -703,6 +723,50 @@ fn call_tool(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             match crate::ios::build_ios_app(&prog, &opts) {
+                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
+            }
+        }
+        "aion_build_windows" => {
+            let prog = match load_program_from_args(args)? {
+                Ok(p) => p,
+                Err(diags) => {
+                    let report = DiagnosticReport::from_diagnostics(diags);
+                    return Ok((serde_json::to_value(report).unwrap(), true));
+                }
+            };
+            let report = check_program(&prog, registry);
+            if !report.ok {
+                return Ok((serde_json::to_value(report).unwrap(), true));
+            }
+            let mut opts = crate::windows::WindowsBuildOptions::default();
+            if let Some(v) = args.get("app_name").and_then(Value::as_str) {
+                opts.app_name = v.to_string();
+            }
+            if let Some(v) = args.get("version_name").and_then(Value::as_str) {
+                opts.version_name = v.to_string();
+            }
+            if let Some(v) = args.get("build_number").and_then(Value::as_u64) {
+                opts.build_number = v as u32;
+            }
+            if let Some(v) = args.get("width").and_then(Value::as_u64) {
+                opts.width = v as u32;
+            }
+            if let Some(v) = args.get("height").and_then(Value::as_u64) {
+                opts.height = v as u32;
+            }
+            if let Some(v) = args.get("api_base_url").and_then(Value::as_str) {
+                opts.api_base_url = Some(v.to_string());
+            }
+            if let Some(v) = args.get("out_dir").and_then(Value::as_str) {
+                opts.out_dir = std::path::PathBuf::from(v);
+            }
+            opts.debug = args.get("debug").and_then(Value::as_bool).unwrap_or(false);
+            opts.generate_only = args
+                .get("generate_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match crate::windows::build_windows_exe(&prog, &opts) {
                 Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }

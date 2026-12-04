@@ -13,6 +13,7 @@ use aion_cli::ios::{build_ios_app, IosBuildOptions};
 use aion_cli::mcp::serve_mcp_stdio;
 use aion_cli::web::serve_web;
 use aion_cli::web_build::{build_web_bundle, ProjectMeta, WebBuildOptions};
+use aion_cli::windows::{build_windows_exe, WindowsBuildOptions};
 use aion_cli::ext_pkg::{install_remote_ext, is_remote_ext_source, sync_ext_from_toml};
 use aion_cli::{
     build_registry_with_ext_dir, cmd_create, cmd_ext_inspect, cmd_ext_install, cmd_ext_list,
@@ -154,7 +155,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!(
-            "Usage:\n  aion create <name> [dir]\n  aion parse <file.aion>\n  aion check <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion patch <file.aion> <patch.json> [--manifests-dir <dir>]\n  aion ext <list|install|remove|inspect> [args...]\n  aion devices\n  aion dev android [file.aion] [-d|--device <serial|avd>] [--dev-port <port>] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build appbundle|apk [--release|--debug] [file.aion] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build ios|ipa [--release|--debug] [--simulator] [--no-codesign] [file.aion] [--bundle-id <id>] [--name <name>] [--team-id <id>] [--out <dir>]\n  aion build web [--release|--debug] [--wasm] [file.aion] [--name <name>] [--api-base-url <url>] [--out <dir>]\n  aion run <file.aion> [-d|--device <serial|avd>] [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion web <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion mcp [--manifests-dir <dir>] [--ext-dir <dir>]"
+            "Usage:\n  aion create <name> [dir]\n  aion parse <file.aion>\n  aion check <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion patch <file.aion> <patch.json> [--manifests-dir <dir>]\n  aion ext <list|install|remove|inspect> [args...]\n  aion devices\n  aion dev android [file.aion] [-d|--device <serial|avd>] [--dev-port <port>] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build appbundle|apk [--release|--debug] [file.aion] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build ios|ipa [--release|--debug] [--simulator] [--no-codesign] [file.aion] [--bundle-id <id>] [--name <name>] [--team-id <id>] [--out <dir>]\n  aion build web [--release|--debug] [--wasm] [file.aion] [--name <name>] [--api-base-url <url>] [--out <dir>]\n  aion build windows [--release|--debug] [--generate-only] [file.aion] [--name <name>] [--width <px>] [--height <px>] [--api-base-url <url>] [--out <dir>]\n  aion run <file.aion> [-d|--device <serial|avd>] [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion web <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion mcp [--manifests-dir <dir>] [--ext-dir <dir>]"
         );
         process::exit(2);
     }
@@ -518,8 +519,65 @@ fn main() {
                         }
                     }
                 }
+                "windows" | "win" | "exe" => {
+                    let mut opts = WindowsBuildOptions::default();
+                    if let Some(ref name) = meta.name {
+                        opts.app_name = name.clone();
+                    }
+                    if let Some(ref ver) = meta.version {
+                        opts.version_name = ver.clone();
+                    }
+                    if let Some(bn) = meta.build_number {
+                        opts.build_number = bn;
+                    }
+                    if let Some(ref aion_v) = meta.aion_version {
+                        opts.aion_version = aion_v.clone();
+                    }
+                    if let Some(v) = find_flag(&args, "--name") {
+                        opts.app_name = v;
+                    }
+                    if let Some(v) = find_flag(&args, "--version")
+                        .or_else(|| find_flag(&args, "--version-name"))
+                    {
+                        opts.version_name = v;
+                    }
+                    if let Some(v) = find_flag(&args, "--build-number")
+                        .or_else(|| find_flag(&args, "--version-code"))
+                    {
+                        opts.build_number = v.parse().unwrap_or(1);
+                    }
+                    if let Some(v) = find_flag(&args, "--width") {
+                        opts.width = v.parse().unwrap_or(1280);
+                    }
+                    if let Some(v) = find_flag(&args, "--height") {
+                        opts.height = v.parse().unwrap_or(820);
+                    }
+                    if let Some(v) = find_flag(&args, "--api-base-url") {
+                        opts.api_base_url = Some(v);
+                    }
+                    if let Some(v) = find_flag(&args, "--out") {
+                        opts.out_dir = PathBuf::from(v);
+                    }
+                    opts.debug = is_debug;
+                    opts.generate_only = args.iter().any(|a| a == "--generate-only");
+
+                    match build_windows_exe(&prog, &opts) {
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Err(err) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "ok": false,
+                                    "error": err
+                                }))
+                                .unwrap()
+                            );
+                            process::exit(1);
+                        }
+                    }
+                }
                 other => {
-                    eprintln!("Unknown build target `{other}`. Expected `appbundle` (or `android`), `apk`, `ios`, `ipa`, or `web`.");
+                    eprintln!("Unknown build target `{other}`. Expected `appbundle` (or `android`), `apk`, `ios`, `ipa`, `web`, or `windows`.");
                     process::exit(2);
                 }
             }

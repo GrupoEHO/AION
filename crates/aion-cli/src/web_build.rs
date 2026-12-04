@@ -461,9 +461,52 @@ fn generate_wasm_index_html(
       }});
     }}
 
+    function getUiArg(ui, name, posIndex) {{
+      const args = ui?.args || [];
+      if (name) {{
+        const named = args.find(a => a?.arg_kind === 'named' && a.value?.key === name);
+        if (named) return named.value?.value?.value;
+      }}
+      if (posIndex !== undefined && posIndex !== null) {{
+        let pi = 0;
+        for (const a of args) {{
+          if (a?.arg_kind === 'named') continue;
+          if (pi === posIndex) return a?.value;
+          pi++;
+        }}
+      }}
+      return undefined;
+    }}
+
+    function hasUiFlag(ui, name) {{
+      const args = ui?.args || [];
+      for (const a of args) {{
+        if (a?.arg_kind === 'ident' && a.value === name) return true;
+        if (a?.arg_kind === 'named' && a.value?.key === name) {{
+          const inner = a.value?.value;
+          if (!inner) return true;
+          if (inner.arg_kind === 'bool') return Boolean(inner.value);
+          if (inner.arg_kind === 'ident') return inner.value === 'true' || inner.value === 'on';
+          if (inner.arg_kind === 'int') return inner.value !== 0;
+          return true;
+        }}
+      }}
+      return false;
+    }}
+
+    function applyBorderStyle(el, borderVal) {{
+      if (!borderVal) return;
+      const s = String(borderVal).trim();
+      if (!s) return;
+      el.style.border = s.startsWith('#') || s.startsWith('rgb') ? ('1px solid ' + s) : s;
+      el.style.boxSizing = 'border-box';
+    }}
+
     function getDynamicListSig(ui) {{
       if (!ui || ui.widget !== 'LIST') return null;
-      const ref = (ui.args || []).find(a => a.arg_kind === 'node_ref');
+      const named = (ui.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'bind' && a.value?.value?.arg_kind === 'node_ref');
+      if (named) return named.value.value.value;
+      const ref = (ui.args || []).find(a => a?.arg_kind === 'node_ref');
       return ref ? ref.value : null;
     }}
 
@@ -483,7 +526,7 @@ fn generate_wasm_index_html(
         const ui = n.kind;
         if (ui?.node_type === 'ui' && ui.widget === 'ROUTER') {{
           const children = ui.body?.body_kind === 'children' ? ui.body.value : [];
-          const initial = ui.args?.[0]?.value || children[0];
+          const initial = getUiArg(ui, 'initial', 0) || children[0];
           if (initial && !(n.id in activeScreens)) activeScreens[n.id] = initial;
         }}
       }}
@@ -494,7 +537,7 @@ fn generate_wasm_index_html(
       let mc = id;
       while (mc) {{
         const mu = nodeMap[mc];
-        if (mu?.widget === 'MODAL' && !truthy(sigVal(mu.args?.[0]?.value))) return false;
+        if (mu?.widget === 'MODAL' && !truthy(sigVal(getUiArg(mu, 'open', 0)))) return false;
         mc = parentMap[mc];
       }}
       let cur = id;
@@ -751,12 +794,50 @@ fn generate_wasm_index_html(
           const apiNode = bundle.program.nodes.find(n => n.id === act.api)?.kind;
           if (!apiNode) continue;
           const payload = evalExpr(act.payload, null, signals, itemCtx) || {{}};
-          const base = (bundle.apiBaseUrl || '').replace(/\/+$/, '');
+          const srvNode = bundle.program.nodes.find(n => n.id === apiNode.srv_ref)?.kind;
+          const isRemote = srvNode?.node_type === 'srv' && String(srvNode.protocol || '').toUpperCase() === 'REMOTE';
+          const headers = {{ 'Content-Type': 'application/json', 'Accept': 'application/json' }};
+          let base = (bundle.apiBaseUrl || '').replace(/\/+$/, '');
+          if (isRemote) {{
+            const urlProp = (srvNode.props || []).find(p => p.key === 'url')?.value;
+            if (urlProp) base = String(urlProp).replace(/\/+$/, '');
+            const authProp = (srvNode.props || []).find(p => p.key === 'auth')?.value;
+            if (typeof authProp === 'string' && authProp) {{
+              if (authProp.startsWith('#S') || authProp.startsWith('#C')) {{
+                const tok = sigVal(authProp);
+                if (tok) headers['Authorization'] = 'Bearer ' + String(tok);
+              }} else {{
+                const resolvedAuth = resolveText(authProp, currentSignals(), itemCtx);
+                if (resolvedAuth) headers['Authorization'] = resolvedAuth;
+              }}
+            }}
+          }}
+          const remaining = {{ ...payload }};
+          let resolvedPath = String(apiNode.path || '');
+          resolvedPath = resolvedPath.replace(/:([A-Za-z_][A-Za-z0-9_]*)|\{{([A-Za-z_][A-Za-z0-9_]*)\}}/g, (m, k1, k2) => {{
+            const key = k1 || k2;
+            if (key in remaining) {{
+              const v = remaining[key];
+              delete remaining[key];
+              return encodeURIComponent(String(v ?? ''));
+            }}
+            return m;
+          }});
+          const method = apiNode.method.toUpperCase();
+          let finalUrl = base + resolvedPath;
+          if ((method === 'GET' || method === 'DELETE') && Object.keys(remaining).length > 0) {{
+            const qs = new URLSearchParams();
+            for (const [k, v] of Object.entries(remaining)) {{
+              if (v !== undefined && v !== null) qs.append(k, String(v));
+            }}
+            const qstr = qs.toString();
+            if (qstr) finalUrl += (finalUrl.includes('?') ? '&' : '?') + qstr;
+          }}
           try {{
-            const resp = await fetch(base + apiNode.path, {{
-              method: apiNode.method.toUpperCase(),
-              headers: {{ 'Content-Type': 'application/json', 'Accept': 'application/json' }},
-              body: apiNode.method.toUpperCase() === 'GET' ? undefined : JSON.stringify(payload)
+            const resp = await fetch(finalUrl, {{
+              method,
+              headers,
+              body: (method === 'GET' || method === 'DELETE') ? undefined : JSON.stringify(remaining)
             }});
             const data = await resp.json();
             if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
@@ -789,9 +870,9 @@ fn generate_wasm_index_html(
       if (!ui || ui.node_type !== 'ui') return null;
       if (ui.widget === 'TXT') {{
         const span = document.createElement('span');
-        span.style.fontSize = (ui.args[0]?.value ?? 14) + 'px';
-        span.style.fontWeight = String(ui.args[1]?.value ?? 400);
-        span.style.color = ui.args[2]?.value ?? '#0F172A';
+        span.style.fontSize = (getUiArg(ui, 'size', 0) ?? 14) + 'px';
+        span.style.fontWeight = String(getUiArg(ui, 'weight', 1) ?? 400);
+        span.style.color = getUiArg(ui, 'color', 2) ?? '#0F172A';
         if (ui.body?.body_kind === 'text') span.textContent = resolveText(ui.body.value.template, signals, itemCtx);
         return span;
       }}
@@ -800,10 +881,11 @@ fn generate_wasm_index_html(
         btn.className = 'aion-btn';
         btn.style.display = 'inline-flex';
         btn.style.alignItems = 'center';
-        btn.style.width = (ui.args[0]?.value ?? 90) + 'px';
-        btn.style.height = (ui.args[1]?.value ?? 32) + 'px';
-        btn.style.borderRadius = (ui.args[2]?.value ?? 6) + 'px';
-        btn.style.background = ui.args[3]?.value ?? '#2563EB';
+        btn.style.width = (getUiArg(ui, 'w', 0) ?? 90) + 'px';
+        btn.style.height = (getUiArg(ui, 'h', 1) ?? 32) + 'px';
+        btn.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
+        btn.style.background = getUiArg(ui, 'bg', 3) ?? '#2563EB';
+        applyBorderStyle(btn, getUiArg(ui, 'border', null));
         btn.onclick = () => runNodeEvent(ui, 'tap', itemCtx);
         for (const ch of (ui.body?.body_kind === 'children' ? ui.body.value : [])) {{
           const c = renderDynamicNode(ch, nodeMap, signals, itemCtx);
@@ -813,15 +895,21 @@ fn generate_wasm_index_html(
       }}
       const div = document.createElement('div');
       div.style.display = 'flex';
-      div.style.flexDirection = ui.args[0]?.value === 'h' ? 'row' : 'column';
-      const j = ui.args[1]?.value;
-      div.style.justifyContent = j === 'sb' ? 'space-between' : j === 'c' ? 'center' : 'flex-start';
-      div.style.alignItems = 'center';
-      div.style.gap = (ui.args[3]?.value ?? 8) + 'px';
-      div.style.padding = '8px 10px';
-      div.style.background = '#FFFFFF';
-      div.style.borderRadius = '8px';
-      div.style.border = '1px solid #E2E8F0';
+      const dir = getUiArg(ui, 'dir', 0);
+      div.style.flexDirection = (dir === 'h' || dir === 'row') ? 'row' : 'column';
+      const j = getUiArg(ui, 'justify', 1);
+      div.style.justifyContent = (j === 'sb' || j === 'space_between') ? 'space-between' : (j === 'sa' || j === 'space_around') ? 'space-around' : (j === 'c' || j === 'center') ? 'center' : (j === 'e' || j === 'end') ? 'flex-end' : 'flex-start';
+      const al = getUiArg(ui, 'align', 2);
+      div.style.alignItems = (al === 's' || al === 'start') ? 'flex-start' : (al === 'e' || al === 'end') ? 'flex-end' : (al === 'st' || al === 'stretch') ? 'stretch' : 'center';
+      div.style.gap = (getUiArg(ui, 'gap', 3) ?? 8) + 'px';
+      const pad = getUiArg(ui, 'pad', null);
+      const padX = getUiArg(ui, 'pad_x', null) ?? pad;
+      const padY = getUiArg(ui, 'pad_y', null) ?? pad;
+      div.style.padding = (padY !== undefined ? padY : 8) + 'px ' + (padX !== undefined ? padX : 10) + 'px';
+      div.style.background = getUiArg(ui, 'bg', null) ?? '#FFFFFF';
+      div.style.borderRadius = (getUiArg(ui, 'r', null) ?? 8) + 'px';
+      const bdr = getUiArg(ui, 'border', null);
+      if (bdr) applyBorderStyle(div, bdr); else div.style.border = '1px solid #E2E8F0';
       for (const ch of (ui.body?.body_kind === 'children' ? ui.body.value : [])) {{
         const c = renderDynamicNode(ch, nodeMap, signals, itemCtx);
         if (c) div.appendChild(c);
@@ -853,6 +941,17 @@ fn generate_wasm_index_html(
       }}
       initRouters();
 
+      const elMap = {{}};
+      const scrollContainers = new Set();
+      function findScrollAncestor(id) {{
+        let cur = parentMap[id];
+        while (cur) {{
+          if (scrollContainers.has(cur) && elMap[cur]) return cur;
+          cur = parentMap[cur];
+        }}
+        return null;
+      }}
+
       for (const id of layout.paint_order) {{
         const box = layout.boxes[id];
         const ui = nodeMap[id];
@@ -863,16 +962,17 @@ fn generate_wasm_index_html(
         if (ui.widget === 'BTN') {{
           el = document.createElement('button');
           el.className = 'aion-node aion-btn';
-          el.style.borderRadius = (ui.args[2]?.value ?? 6) + 'px';
-          el.style.background = ui.args[3]?.value ?? '#2563EB';
+          el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
+          el.style.background = getUiArg(ui, 'bg', 3) ?? '#2563EB';
+          applyBorderStyle(el, getUiArg(ui, 'border', null));
           el.onclick = () => handleNodeClick(ui);
         }} else if (ui.widget === 'INP') {{
           el = document.createElement('input');
           el.className = 'aion-node aion-inp';
           el.type = 'text';
-          const boundSig = ui.args[4]?.value;
-          el.style.borderRadius = (ui.args[2]?.value ?? 6) + 'px';
-          el.style.background = ui.args[3]?.value ?? '#FFFFFF';
+          const boundSig = getUiArg(ui, 'bind', 4);
+          el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
+          el.style.background = getUiArg(ui, 'bg', 3) ?? '#FFFFFF';
           if (ui.body?.body_kind === 'text') el.placeholder = ui.body.value.template;
           if (boundSig) {{
             el.value = signals[boundSig] ?? '';
@@ -885,9 +985,9 @@ fn generate_wasm_index_html(
         }} else if (ui.widget === 'SEL' || ui.widget === 'SELECT') {{
           el = document.createElement('select');
           el.className = 'aion-node aion-sel';
-          const boundSig = ui.args[4]?.value;
-          el.style.borderRadius = (ui.args[2]?.value ?? 6) + 'px';
-          el.style.background = ui.args[3]?.value ?? '#FFFFFF';
+          const boundSig = getUiArg(ui, 'bind', 4);
+          el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
+          el.style.background = getUiArg(ui, 'bg', 3) ?? '#FFFFFF';
           const opts = extractSelectOptions(ui, signals);
           const curVal = boundSig ? String(signals[boundSig] ?? '') : '';
           for (const o of opts) {{
@@ -907,9 +1007,9 @@ fn generate_wasm_index_html(
             renderStage();
           }});
         }} else if (ui.widget === 'SW' || ui.widget === 'SWITCH') {{
-          const boundSig = ui.args[4]?.value;
-          const offBg = ui.args[2]?.value ?? '#CBD5E1';
-          const onBg = ui.args[3]?.value ?? '#2563EB';
+          const boundSig = getUiArg(ui, 'bind', 4);
+          const offBg = getUiArg(ui, 'off', 2) ?? '#CBD5E1';
+          const onBg = getUiArg(ui, 'on', 3) ?? '#2563EB';
           const isOn = boundSig ? truthy(sigVal(boundSig)) : false;
           el = document.createElement('button');
           el.className = 'aion-node';
@@ -942,15 +1042,15 @@ fn generate_wasm_index_html(
           el = document.createElement('img');
           el.className = 'aion-node';
           el.style.pointerEvents = 'none';
-          el.style.borderRadius = (ui.args[2]?.value ?? 0) + 'px';
-          el.style.objectFit = ui.args[3]?.value === 'contain' ? 'contain' : 'cover';
+          el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 0) + 'px';
+          el.style.objectFit = getUiArg(ui, 'fit', 3) === 'contain' ? 'contain' : 'cover';
           el.style.background = '#E2E8F0';
           if (ui.body?.body_kind === 'text') {{
             el.src = (typeof wasmApp !== 'undefined' && wasmApp) ? resolveText(ui.body.value.template, currentSignals(), null) : resolveText(ui.body.value.template, null);
           }}
         }} else if (ui.widget === 'ICON') {{
-          const size = ui.args[0]?.value ?? 24;
-          const color = ui.args[1]?.value ?? '#0F172A';
+          const size = getUiArg(ui, 'size', 0) ?? 24;
+          const color = getUiArg(ui, 'color', 1) ?? '#0F172A';
           const name = ui.body?.body_kind === 'text'
             ? ((typeof wasmApp !== 'undefined' && wasmApp) ? resolveText(ui.body.value.template, currentSignals(), null) : resolveText(ui.body.value.template, null)).trim()
             : '';
@@ -976,8 +1076,8 @@ fn generate_wasm_index_html(
           }}
           el.appendChild(svg);
         }} else if (ui.widget === 'CANVAS') {{
-          const bgHex = ui.args[2]?.value ?? '#0F172A';
-          const cmdSig = ui.args[3]?.value;
+          const bgHex = getUiArg(ui, 'bg', 2) ?? '#0F172A';
+          const cmdSig = getUiArg(ui, 'bind', 3);
           const cmds = Array.isArray(sigVal(cmdSig)) ? sigVal(cmdSig) : [];
           el = document.createElement('canvas');
           el.className = 'aion-node';
@@ -1070,12 +1170,12 @@ fn generate_wasm_index_html(
           el.className = 'aion-node';
           el.style.pointerEvents = 'none';
           el.style.overflow = 'hidden';
-          el.style.borderRadius = (ui.args[2]?.value ?? 6) + 'px';
-          el.style.background = ui.args[3]?.value ?? '#E2E8F0';
+          el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
+          el.style.background = getUiArg(ui, 'track', 3) ?? '#E2E8F0';
           const fill = document.createElement('div');
           fill.style.height = '100%';
-          fill.style.width = clampPct(sigVal(ui.args[5]?.value)) + '%';
-          fill.style.background = ui.args[4]?.value ?? '#2563EB';
+          fill.style.width = clampPct(sigVal(getUiArg(ui, 'bind', 5))) + '%';
+          fill.style.background = getUiArg(ui, 'fill', 4) ?? '#2563EB';
           fill.style.transition = 'width .4s linear';
           el.appendChild(fill);
         }} else if (ui.widget === 'RING') {{
@@ -1083,10 +1183,10 @@ fn generate_wasm_index_html(
           el.className = 'aion-node';
           el.style.pointerEvents = 'none';
           el.style.borderRadius = '50%';
-          const thick = ui.args[1]?.value ?? 10;
-          const track = ui.args[2]?.value ?? '#E2E8F0';
-          const fillC = ui.args[3]?.value ?? '#2563EB';
-          const pct = clampPct(sigVal(ui.args[4]?.value));
+          const thick = getUiArg(ui, 'thickness', 1) ?? 10;
+          const track = getUiArg(ui, 'track', 2) ?? '#E2E8F0';
+          const fillC = getUiArg(ui, 'fill', 3) ?? '#2563EB';
+          const pct = clampPct(sigVal(getUiArg(ui, 'bind', 4)));
           el.style.background = 'conic-gradient(' + fillC + ' ' + (pct * 3.6) + 'deg, ' + track + ' 0)';
           const mask = 'radial-gradient(farthest-side, transparent calc(100% - ' + thick + 'px), #000 calc(100% - ' + thick + 'px))';
           el.style.webkitMask = mask;
@@ -1094,9 +1194,9 @@ fn generate_wasm_index_html(
         }} else if (ui.widget === 'TXT') {{
           el = document.createElement('span');
           el.className = 'aion-node aion-txt';
-          el.style.fontSize = (ui.args[0]?.value ?? 16) + 'px';
-          el.style.fontWeight = String(ui.args[1]?.value ?? 400);
-          el.style.color = ui.args[2]?.value ?? '#0F172A';
+          el.style.fontSize = (getUiArg(ui, 'size', 0) ?? 16) + 'px';
+          el.style.fontWeight = String(getUiArg(ui, 'weight', 1) ?? 400);
+          el.style.color = getUiArg(ui, 'color', 2) ?? '#0F172A';
           if (ui.body?.body_kind === 'text') {{
             el.dataset.template = ui.body.value.template;
             el.textContent = resolveText(ui.body.value.template, signals, null);
@@ -1104,20 +1204,35 @@ fn generate_wasm_index_html(
         }} else {{
           el = document.createElement('div');
           el.className = 'aion-node';
-          const isScrollFlex = ui.widget === 'FLEX' && (ui.args || []).some(a => a.value === 'scroll');
+          const isScrollFlex = ui.widget === 'FLEX' && hasUiFlag(ui, 'scroll');
+          const isStaticScrollList = ui.widget === 'LIST' && !hasUiFlag(ui, 'noscroll') && !getDynamicListSig(ui);
           el.style.pointerEvents = (ui.widget === 'LIST' || ui.widget === 'MODAL' || isScrollFlex) ? 'auto' : 'none';
           if (ui.widget === 'MODAL') el.style.background = 'rgba(15,23,42,.55)';
-          if (isScrollFlex) el.style.overflow = 'auto';
-          if (ui.widget === 'ROOT' && ui.args[4]?.value) el.style.background = ui.args[4].value;
-          if (ui.widget === 'NAV' && ui.args[2]?.value) el.style.background = ui.args[2].value;
+          if (ui.widget === 'FLEX') {{
+            const fBg = getUiArg(ui, 'bg', null);
+            const fR = getUiArg(ui, 'r', null);
+            const fBorder = getUiArg(ui, 'border', null);
+            if (fBg) el.style.background = fBg;
+            if (fR !== undefined) el.style.borderRadius = fR + 'px';
+            if (fBorder) applyBorderStyle(el, fBorder);
+            if (isScrollFlex) {{
+              el.style.overflow = 'auto';
+              scrollContainers.add(id);
+            }}
+          }}
+          const rootBg = ui.widget === 'ROOT' ? getUiArg(ui, 'bg', 4) : null;
+          if (rootBg) el.style.background = rootBg;
+          const navBg = ui.widget === 'NAV' ? getUiArg(ui, 'bg', 2) : null;
+          if (navBg) el.style.background = navBg;
           if (ui.widget === 'LIST') {{
-            el.style.overflow = 'auto';
-            el.style.display = 'flex';
-            el.style.flexDirection = ui.args[0]?.value === 'h' ? 'row' : 'column';
-            el.style.alignItems = 'stretch';
-            el.style.gap = (ui.args[1]?.value ?? 8) + 'px';
+            el.style.overflow = hasUiFlag(ui, 'noscroll') ? 'hidden' : 'auto';
             const listSig = getDynamicListSig(ui);
             if (listSig) {{
+              el.style.display = 'flex';
+              const lDir = getUiArg(ui, 'dir', 0);
+              el.style.flexDirection = (lDir === 'h' || lDir === 'row') ? 'row' : 'column';
+              el.style.alignItems = 'stretch';
+              el.style.gap = (getUiArg(ui, 'gap', 1) ?? 8) + 'px';
               const items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
               const tplId = ui.body?.body_kind === 'children' ? ui.body.value[0] : null;
               if (tplId) {{
@@ -1126,15 +1241,28 @@ fn generate_wasm_index_html(
                   if (rowEl) el.appendChild(rowEl);
                 }});
               }}
+            }} else if (isStaticScrollList) {{
+              scrollContainers.add(id);
             }}
           }}
         }}
 
-        el.style.left = box.x + 'px';
-        el.style.top = box.y + 'px';
-        el.style.width = box.width + 'px';
-        el.style.height = box.height + 'px';
-        stage.appendChild(el);
+        const scrollAnc = findScrollAncestor(id);
+        if (scrollAnc) {{
+          const sBox = layout.boxes[scrollAnc];
+          el.style.left = (box.x - sBox.x) + 'px';
+          el.style.top = (box.y - sBox.y) + 'px';
+          el.style.width = box.width + 'px';
+          el.style.height = box.height + 'px';
+          elMap[scrollAnc].appendChild(el);
+        }} else {{
+          el.style.left = box.x + 'px';
+          el.style.top = box.y + 'px';
+          el.style.width = box.width + 'px';
+          el.style.height = box.height + 'px';
+          stage.appendChild(el);
+        }}
+        elMap[id] = el;
       }}
     }}
 
@@ -1277,9 +1405,52 @@ fn generate_prod_index_html(
       }});
     }}
 
+    function getUiArg(ui, name, posIndex) {{
+      const args = ui?.args || [];
+      if (name) {{
+        const named = args.find(a => a?.arg_kind === 'named' && a.value?.key === name);
+        if (named) return named.value?.value?.value;
+      }}
+      if (posIndex !== undefined && posIndex !== null) {{
+        let pi = 0;
+        for (const a of args) {{
+          if (a?.arg_kind === 'named') continue;
+          if (pi === posIndex) return a?.value;
+          pi++;
+        }}
+      }}
+      return undefined;
+    }}
+
+    function hasUiFlag(ui, name) {{
+      const args = ui?.args || [];
+      for (const a of args) {{
+        if (a?.arg_kind === 'ident' && a.value === name) return true;
+        if (a?.arg_kind === 'named' && a.value?.key === name) {{
+          const inner = a.value?.value;
+          if (!inner) return true;
+          if (inner.arg_kind === 'bool') return Boolean(inner.value);
+          if (inner.arg_kind === 'ident') return inner.value === 'true' || inner.value === 'on';
+          if (inner.arg_kind === 'int') return inner.value !== 0;
+          return true;
+        }}
+      }}
+      return false;
+    }}
+
+    function applyBorderStyle(el, borderVal) {{
+      if (!borderVal) return;
+      const s = String(borderVal).trim();
+      if (!s) return;
+      el.style.border = s.startsWith('#') || s.startsWith('rgb') ? ('1px solid ' + s) : s;
+      el.style.boxSizing = 'border-box';
+    }}
+
     function getDynamicListSig(ui) {{
       if (!ui || ui.widget !== 'LIST') return null;
-      const ref = (ui.args || []).find(a => a.arg_kind === 'node_ref');
+      const named = (ui.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'bind' && a.value?.value?.arg_kind === 'node_ref');
+      if (named) return named.value.value.value;
+      const ref = (ui.args || []).find(a => a?.arg_kind === 'node_ref');
       return ref ? ref.value : null;
     }}
 
@@ -1299,7 +1470,7 @@ fn generate_prod_index_html(
         const ui = n.kind;
         if (ui?.node_type === 'ui' && ui.widget === 'ROUTER') {{
           const children = ui.body?.body_kind === 'children' ? ui.body.value : [];
-          const initial = ui.args?.[0]?.value || children[0];
+          const initial = getUiArg(ui, 'initial', 0) || children[0];
           if (initial && !(n.id in activeScreens)) activeScreens[n.id] = initial;
         }}
       }}
@@ -1310,7 +1481,7 @@ fn generate_prod_index_html(
       let mc = id;
       while (mc) {{
         const mu = nodeMap[mc];
-        if (mu?.widget === 'MODAL' && !truthy(sigVal(mu.args?.[0]?.value))) return false;
+        if (mu?.widget === 'MODAL' && !truthy(sigVal(getUiArg(mu, 'open', 0)))) return false;
         mc = parentMap[mc];
       }}
       let cur = id;
@@ -1567,12 +1738,50 @@ fn generate_prod_index_html(
           const apiNode = bundle.program.nodes.find(n => n.id === act.api)?.kind;
           if (!apiNode) continue;
           const payload = evalExpr(act.payload, null, itemCtx) || {{}};
-          const base = (bundle.apiBaseUrl || '').replace(/\/+$/, '');
+          const srvNode = bundle.program.nodes.find(n => n.id === apiNode.srv_ref)?.kind;
+          const isRemote = srvNode?.node_type === 'srv' && String(srvNode.protocol || '').toUpperCase() === 'REMOTE';
+          const headers = {{ 'Content-Type': 'application/json', 'Accept': 'application/json' }};
+          let base = (bundle.apiBaseUrl || '').replace(/\/+$/, '');
+          if (isRemote) {{
+            const urlProp = (srvNode.props || []).find(p => p.key === 'url')?.value;
+            if (urlProp) base = String(urlProp).replace(/\/+$/, '');
+            const authProp = (srvNode.props || []).find(p => p.key === 'auth')?.value;
+            if (typeof authProp === 'string' && authProp) {{
+              if (authProp.startsWith('#S') || authProp.startsWith('#C')) {{
+                const tok = sigVal(authProp);
+                if (tok) headers['Authorization'] = 'Bearer ' + String(tok);
+              }} else {{
+                const resolvedAuth = resolveText(authProp, itemCtx);
+                if (resolvedAuth) headers['Authorization'] = resolvedAuth;
+              }}
+            }}
+          }}
+          const remaining = {{ ...payload }};
+          let resolvedPath = String(apiNode.path || '');
+          resolvedPath = resolvedPath.replace(/:([A-Za-z_][A-Za-z0-9_]*)|\{{([A-Za-z_][A-Za-z0-9_]*)\}}/g, (m, k1, k2) => {{
+            const key = k1 || k2;
+            if (key in remaining) {{
+              const v = remaining[key];
+              delete remaining[key];
+              return encodeURIComponent(String(v ?? ''));
+            }}
+            return m;
+          }});
+          const method = apiNode.method.toUpperCase();
+          let finalUrl = base + resolvedPath;
+          if ((method === 'GET' || method === 'DELETE') && Object.keys(remaining).length > 0) {{
+            const qs = new URLSearchParams();
+            for (const [k, v] of Object.entries(remaining)) {{
+              if (v !== undefined && v !== null) qs.append(k, String(v));
+            }}
+            const qstr = qs.toString();
+            if (qstr) finalUrl += (finalUrl.includes('?') ? '&' : '?') + qstr;
+          }}
           try {{
-            const resp = await fetch(base + apiNode.path, {{
-              method: apiNode.method.toUpperCase(),
-              headers: {{ 'Content-Type': 'application/json', 'Accept': 'application/json' }},
-              body: apiNode.method.toUpperCase() === 'GET' ? undefined : JSON.stringify(payload)
+            const resp = await fetch(finalUrl, {{
+              method,
+              headers,
+              body: (method === 'GET' || method === 'DELETE') ? undefined : JSON.stringify(remaining)
             }});
             const data = await resp.json();
             if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
@@ -1604,9 +1813,9 @@ fn generate_prod_index_html(
       if (!ui || ui.node_type !== 'ui') return null;
       if (ui.widget === 'TXT') {{
         const span = document.createElement('span');
-        span.style.fontSize = (ui.args[0]?.value ?? 14) + 'px';
-        span.style.fontWeight = String(ui.args[1]?.value ?? 400);
-        span.style.color = ui.args[2]?.value ?? '#0F172A';
+        span.style.fontSize = (getUiArg(ui, 'size', 0) ?? 14) + 'px';
+        span.style.fontWeight = String(getUiArg(ui, 'weight', 1) ?? 400);
+        span.style.color = getUiArg(ui, 'color', 2) ?? '#0F172A';
         if (ui.body?.body_kind === 'text') span.textContent = resolveText(ui.body.value.template, itemCtx);
         return span;
       }}
@@ -1615,10 +1824,11 @@ fn generate_prod_index_html(
         btn.className = 'aion-btn';
         btn.style.display = 'inline-flex';
         btn.style.alignItems = 'center';
-        btn.style.width = (ui.args[0]?.value ?? 90) + 'px';
-        btn.style.height = (ui.args[1]?.value ?? 32) + 'px';
-        btn.style.borderRadius = (ui.args[2]?.value ?? 6) + 'px';
-        btn.style.background = ui.args[3]?.value ?? '#2563EB';
+        btn.style.width = (getUiArg(ui, 'w', 0) ?? 90) + 'px';
+        btn.style.height = (getUiArg(ui, 'h', 1) ?? 32) + 'px';
+        btn.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
+        btn.style.background = getUiArg(ui, 'bg', 3) ?? '#2563EB';
+        applyBorderStyle(btn, getUiArg(ui, 'border', null));
         btn.onclick = () => runNodeEvent(ui, 'tap', itemCtx);
         for (const ch of (ui.body?.body_kind === 'children' ? ui.body.value : [])) {{
           const c = renderDynamicNode(ch, nodeMap, itemCtx);
@@ -1628,15 +1838,21 @@ fn generate_prod_index_html(
       }}
       const div = document.createElement('div');
       div.style.display = 'flex';
-      div.style.flexDirection = ui.args[0]?.value === 'h' ? 'row' : 'column';
-      const j = ui.args[1]?.value;
-      div.style.justifyContent = j === 'sb' ? 'space-between' : j === 'c' ? 'center' : 'flex-start';
-      div.style.alignItems = 'center';
-      div.style.gap = (ui.args[3]?.value ?? 8) + 'px';
-      div.style.padding = '8px 10px';
-      div.style.background = '#FFFFFF';
-      div.style.borderRadius = '8px';
-      div.style.border = '1px solid #E2E8F0';
+      const dir = getUiArg(ui, 'dir', 0);
+      div.style.flexDirection = (dir === 'h' || dir === 'row') ? 'row' : 'column';
+      const j = getUiArg(ui, 'justify', 1);
+      div.style.justifyContent = (j === 'sb' || j === 'space_between') ? 'space-between' : (j === 'sa' || j === 'space_around') ? 'space-around' : (j === 'c' || j === 'center') ? 'center' : (j === 'e' || j === 'end') ? 'flex-end' : 'flex-start';
+      const al = getUiArg(ui, 'align', 2);
+      div.style.alignItems = (al === 's' || al === 'start') ? 'flex-start' : (al === 'e' || al === 'end') ? 'flex-end' : (al === 'st' || al === 'stretch') ? 'stretch' : 'center';
+      div.style.gap = (getUiArg(ui, 'gap', 3) ?? 8) + 'px';
+      const pad = getUiArg(ui, 'pad', null);
+      const padX = getUiArg(ui, 'pad_x', null) ?? pad;
+      const padY = getUiArg(ui, 'pad_y', null) ?? pad;
+      div.style.padding = (padY !== undefined ? padY : 8) + 'px ' + (padX !== undefined ? padX : 10) + 'px';
+      div.style.background = getUiArg(ui, 'bg', null) ?? '#FFFFFF';
+      div.style.borderRadius = (getUiArg(ui, 'r', null) ?? 8) + 'px';
+      const bdr = getUiArg(ui, 'border', null);
+      if (bdr) applyBorderStyle(div, bdr); else div.style.border = '1px solid #E2E8F0';
       for (const ch of (ui.body?.body_kind === 'children' ? ui.body.value : [])) {{
         const c = renderDynamicNode(ch, nodeMap, itemCtx);
         if (c) div.appendChild(c);
@@ -1666,6 +1882,17 @@ fn generate_prod_index_html(
       }}
       initRouters();
 
+      const elMap = {{}};
+      const scrollContainers = new Set();
+      function findScrollAncestor(id) {{
+        let cur = parentMap[id];
+        while (cur) {{
+          if (scrollContainers.has(cur) && elMap[cur]) return cur;
+          cur = parentMap[cur];
+        }}
+        return null;
+      }}
+
       for (const id of layout.paint_order) {{
         const box = layout.boxes[id];
         const ui = nodeMap[id];
@@ -1676,16 +1903,17 @@ fn generate_prod_index_html(
         if (ui.widget === 'BTN') {{
           el = document.createElement('button');
           el.className = 'aion-node aion-btn';
-          el.style.borderRadius = (ui.args[2]?.value ?? 6) + 'px';
-          el.style.background = ui.args[3]?.value ?? '#2563EB';
+          el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
+          el.style.background = getUiArg(ui, 'bg', 3) ?? '#2563EB';
+          applyBorderStyle(el, getUiArg(ui, 'border', null));
           el.onclick = () => handleNodeClick(ui);
         }} else if (ui.widget === 'INP') {{
           el = document.createElement('input');
           el.className = 'aion-node aion-inp';
           el.type = 'text';
-          const boundSig = ui.args[4]?.value;
-          el.style.borderRadius = (ui.args[2]?.value ?? 6) + 'px';
-          el.style.background = ui.args[3]?.value ?? '#FFFFFF';
+          const boundSig = getUiArg(ui, 'bind', 4);
+          el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
+          el.style.background = getUiArg(ui, 'bg', 3) ?? '#FFFFFF';
           if (ui.body?.body_kind === 'text') el.placeholder = ui.body.value.template;
           if (boundSig) {{
             el.value = signals[boundSig] ?? '';
@@ -1698,9 +1926,9 @@ fn generate_prod_index_html(
         }} else if (ui.widget === 'SEL' || ui.widget === 'SELECT') {{
           el = document.createElement('select');
           el.className = 'aion-node aion-sel';
-          const boundSig = ui.args[4]?.value;
-          el.style.borderRadius = (ui.args[2]?.value ?? 6) + 'px';
-          el.style.background = ui.args[3]?.value ?? '#FFFFFF';
+          const boundSig = getUiArg(ui, 'bind', 4);
+          el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
+          el.style.background = getUiArg(ui, 'bg', 3) ?? '#FFFFFF';
           const opts = extractSelectOptions(ui);
           const curVal = boundSig ? String(signals[boundSig] ?? '') : '';
           for (const o of opts) {{
@@ -1720,9 +1948,9 @@ fn generate_prod_index_html(
             renderStage();
           }});
         }} else if (ui.widget === 'SW' || ui.widget === 'SWITCH') {{
-          const boundSig = ui.args[4]?.value;
-          const offBg = ui.args[2]?.value ?? '#CBD5E1';
-          const onBg = ui.args[3]?.value ?? '#2563EB';
+          const boundSig = getUiArg(ui, 'bind', 4);
+          const offBg = getUiArg(ui, 'off', 2) ?? '#CBD5E1';
+          const onBg = getUiArg(ui, 'on', 3) ?? '#2563EB';
           const isOn = boundSig ? truthy(sigVal(boundSig)) : false;
           el = document.createElement('button');
           el.className = 'aion-node';
@@ -1755,15 +1983,15 @@ fn generate_prod_index_html(
           el = document.createElement('img');
           el.className = 'aion-node';
           el.style.pointerEvents = 'none';
-          el.style.borderRadius = (ui.args[2]?.value ?? 0) + 'px';
-          el.style.objectFit = ui.args[3]?.value === 'contain' ? 'contain' : 'cover';
+          el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 0) + 'px';
+          el.style.objectFit = getUiArg(ui, 'fit', 3) === 'contain' ? 'contain' : 'cover';
           el.style.background = '#E2E8F0';
           if (ui.body?.body_kind === 'text') {{
             el.src = (typeof wasmApp !== 'undefined' && wasmApp) ? resolveText(ui.body.value.template, currentSignals(), null) : resolveText(ui.body.value.template, null);
           }}
         }} else if (ui.widget === 'ICON') {{
-          const size = ui.args[0]?.value ?? 24;
-          const color = ui.args[1]?.value ?? '#0F172A';
+          const size = getUiArg(ui, 'size', 0) ?? 24;
+          const color = getUiArg(ui, 'color', 1) ?? '#0F172A';
           const name = ui.body?.body_kind === 'text'
             ? ((typeof wasmApp !== 'undefined' && wasmApp) ? resolveText(ui.body.value.template, currentSignals(), null) : resolveText(ui.body.value.template, null)).trim()
             : '';
@@ -1789,8 +2017,8 @@ fn generate_prod_index_html(
           }}
           el.appendChild(svg);
         }} else if (ui.widget === 'CANVAS') {{
-          const bgHex = ui.args[2]?.value ?? '#0F172A';
-          const cmdSig = ui.args[3]?.value;
+          const bgHex = getUiArg(ui, 'bg', 2) ?? '#0F172A';
+          const cmdSig = getUiArg(ui, 'bind', 3);
           const cmds = Array.isArray(sigVal(cmdSig)) ? sigVal(cmdSig) : [];
           el = document.createElement('canvas');
           el.className = 'aion-node';
@@ -1883,12 +2111,12 @@ fn generate_prod_index_html(
           el.className = 'aion-node';
           el.style.pointerEvents = 'none';
           el.style.overflow = 'hidden';
-          el.style.borderRadius = (ui.args[2]?.value ?? 6) + 'px';
-          el.style.background = ui.args[3]?.value ?? '#E2E8F0';
+          el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
+          el.style.background = getUiArg(ui, 'track', 3) ?? '#E2E8F0';
           const fill = document.createElement('div');
           fill.style.height = '100%';
-          fill.style.width = clampPct(sigVal(ui.args[5]?.value)) + '%';
-          fill.style.background = ui.args[4]?.value ?? '#2563EB';
+          fill.style.width = clampPct(sigVal(getUiArg(ui, 'bind', 5))) + '%';
+          fill.style.background = getUiArg(ui, 'fill', 4) ?? '#2563EB';
           fill.style.transition = 'width .4s linear';
           el.appendChild(fill);
         }} else if (ui.widget === 'RING') {{
@@ -1896,10 +2124,10 @@ fn generate_prod_index_html(
           el.className = 'aion-node';
           el.style.pointerEvents = 'none';
           el.style.borderRadius = '50%';
-          const thick = ui.args[1]?.value ?? 10;
-          const track = ui.args[2]?.value ?? '#E2E8F0';
-          const fillC = ui.args[3]?.value ?? '#2563EB';
-          const pct = clampPct(sigVal(ui.args[4]?.value));
+          const thick = getUiArg(ui, 'thickness', 1) ?? 10;
+          const track = getUiArg(ui, 'track', 2) ?? '#E2E8F0';
+          const fillC = getUiArg(ui, 'fill', 3) ?? '#2563EB';
+          const pct = clampPct(sigVal(getUiArg(ui, 'bind', 4)));
           el.style.background = 'conic-gradient(' + fillC + ' ' + (pct * 3.6) + 'deg, ' + track + ' 0)';
           const mask = 'radial-gradient(farthest-side, transparent calc(100% - ' + thick + 'px), #000 calc(100% - ' + thick + 'px))';
           el.style.webkitMask = mask;
@@ -1907,9 +2135,9 @@ fn generate_prod_index_html(
         }} else if (ui.widget === 'TXT') {{
           el = document.createElement('span');
           el.className = 'aion-node aion-txt';
-          el.style.fontSize = (ui.args[0]?.value ?? 16) + 'px';
-          el.style.fontWeight = String(ui.args[1]?.value ?? 400);
-          el.style.color = ui.args[2]?.value ?? '#0F172A';
+          el.style.fontSize = (getUiArg(ui, 'size', 0) ?? 16) + 'px';
+          el.style.fontWeight = String(getUiArg(ui, 'weight', 1) ?? 400);
+          el.style.color = getUiArg(ui, 'color', 2) ?? '#0F172A';
           if (ui.body?.body_kind === 'text') {{
             el.dataset.template = ui.body.value.template;
             el.textContent = resolveText(ui.body.value.template, null);
@@ -1917,20 +2145,35 @@ fn generate_prod_index_html(
         }} else {{
           el = document.createElement('div');
           el.className = 'aion-node';
-          const isScrollFlex = ui.widget === 'FLEX' && (ui.args || []).some(a => a.value === 'scroll');
+          const isScrollFlex = ui.widget === 'FLEX' && hasUiFlag(ui, 'scroll');
+          const isStaticScrollList = ui.widget === 'LIST' && !hasUiFlag(ui, 'noscroll') && !getDynamicListSig(ui);
           el.style.pointerEvents = (ui.widget === 'LIST' || ui.widget === 'MODAL' || isScrollFlex) ? 'auto' : 'none';
           if (ui.widget === 'MODAL') el.style.background = 'rgba(15,23,42,.55)';
-          if (isScrollFlex) el.style.overflow = 'auto';
-          if (ui.widget === 'ROOT' && ui.args[4]?.value) el.style.background = ui.args[4].value;
-          if (ui.widget === 'NAV' && ui.args[2]?.value) el.style.background = ui.args[2].value;
+          if (ui.widget === 'FLEX') {{
+            const fBg = getUiArg(ui, 'bg', null);
+            const fR = getUiArg(ui, 'r', null);
+            const fBorder = getUiArg(ui, 'border', null);
+            if (fBg) el.style.background = fBg;
+            if (fR !== undefined) el.style.borderRadius = fR + 'px';
+            if (fBorder) applyBorderStyle(el, fBorder);
+            if (isScrollFlex) {{
+              el.style.overflow = 'auto';
+              scrollContainers.add(id);
+            }}
+          }}
+          const rootBg = ui.widget === 'ROOT' ? getUiArg(ui, 'bg', 4) : null;
+          if (rootBg) el.style.background = rootBg;
+          const navBg = ui.widget === 'NAV' ? getUiArg(ui, 'bg', 2) : null;
+          if (navBg) el.style.background = navBg;
           if (ui.widget === 'LIST') {{
-            el.style.overflow = 'auto';
-            el.style.display = 'flex';
-            el.style.flexDirection = ui.args[0]?.value === 'h' ? 'row' : 'column';
-            el.style.alignItems = 'stretch';
-            el.style.gap = (ui.args[1]?.value ?? 8) + 'px';
+            el.style.overflow = hasUiFlag(ui, 'noscroll') ? 'hidden' : 'auto';
             const listSig = getDynamicListSig(ui);
             if (listSig) {{
+              el.style.display = 'flex';
+              const lDir = getUiArg(ui, 'dir', 0);
+              el.style.flexDirection = (lDir === 'h' || lDir === 'row') ? 'row' : 'column';
+              el.style.alignItems = 'stretch';
+              el.style.gap = (getUiArg(ui, 'gap', 1) ?? 8) + 'px';
               const items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
               const tplId = ui.body?.body_kind === 'children' ? ui.body.value[0] : null;
               if (tplId) {{
@@ -1939,15 +2182,28 @@ fn generate_prod_index_html(
                   if (rowEl) el.appendChild(rowEl);
                 }});
               }}
+            }} else if (isStaticScrollList) {{
+              scrollContainers.add(id);
             }}
           }}
         }}
 
-        el.style.left = box.x + 'px';
-        el.style.top = box.y + 'px';
-        el.style.width = box.width + 'px';
-        el.style.height = box.height + 'px';
-        stage.appendChild(el);
+        const scrollAnc = findScrollAncestor(id);
+        if (scrollAnc) {{
+          const sBox = layout.boxes[scrollAnc];
+          el.style.left = (box.x - sBox.x) + 'px';
+          el.style.top = (box.y - sBox.y) + 'px';
+          el.style.width = box.width + 'px';
+          el.style.height = box.height + 'px';
+          elMap[scrollAnc].appendChild(el);
+        }} else {{
+          el.style.left = box.x + 'px';
+          el.style.top = box.y + 'px';
+          el.style.width = box.width + 'px';
+          el.style.height = box.height + 'px';
+          stage.appendChild(el);
+        }}
+        elMap[id] = el;
       }}
       updateSignalsUI();
     }}

@@ -7,6 +7,7 @@ pub mod query;
 pub mod sim;
 pub mod web;
 pub mod web_build;
+pub mod windows;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -621,7 +622,8 @@ mod tests {
                 "aion_spec",
                 "aion_build_android",
                 "aion_build_web",
-                "aion_build_ios"
+                "aion_build_ios",
+                "aion_build_windows"
             ]
         );
 
@@ -1509,5 +1511,126 @@ entry = "app.aion"
         );
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn windows_generate_only_scaffolds_valid_webview2_project() {
+        let src = r#"
+#S_count:i32 = 0
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:v, justify:c, align:c, gap:12]{#N_title, #N_btn}
+#N_title:TXT[size:20, weight:700, color:#0F172A]{"Windows App: {#S_count}"}
+#N_btn:BTN[w:160, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->#S_count=#S_count+1
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Sumar +1"}
+"#;
+        let prog = parse_program(src).unwrap();
+        let reg = build_registry(None).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "unexpected diagnostics: {:?}", rep.diagnostics);
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "aion_win_gen_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out_dir);
+
+        let opts = crate::windows::WindowsBuildOptions {
+            app_name: "Demo Win".to_string(),
+            version_name: "1.2.3".to_string(),
+            build_number: 7,
+            width: 1024,
+            height: 700,
+            out_dir: out_dir.clone(),
+            generate_only: true,
+            ..Default::default()
+        };
+        let res = crate::windows::build_windows_exe(&prog, &opts).unwrap();
+        assert!(res.ok);
+        assert!(res.generate_only);
+        assert!(out_dir.join("Cargo.toml").is_file());
+        assert!(out_dir.join("src/main.rs").is_file());
+        assert!(out_dir.join("assets/index.html").is_file());
+        assert!(out_dir.join("assets/aion_bundle.json").is_file());
+
+        let cargo_toml = fs::read_to_string(out_dir.join("Cargo.toml")).unwrap();
+        assert!(cargo_toml.contains("name = \"demo_win\""));
+        assert!(cargo_toml.contains("version = \"1.2.3\""));
+        assert!(cargo_toml.contains("wry = \"0.47\""));
+
+        let main_rs = fs::read_to_string(out_dir.join("src/main.rs")).unwrap();
+        assert!(main_rs.contains("windows_subsystem = \"windows\""));
+        assert!(main_rs.contains("with_title(\"Demo Win\")"));
+        assert!(main_rs.contains("http://aion.localhost/index.html"));
+
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn p0_scrollable_flex_allows_tall_nested_cards_and_remote_srv_checks() {
+        let src = r#"
+#SRV_api:REMOTE[url:"https://api.example.com", auth:#S_token]
+#M_Dash:Dash{total:i32}
+#API_dash:#SRV_api.GET["/v1/dashboard"] OUT{#M_Dash}
+
+#S_token:str = "secret"
+#S_total:i32 = 0
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#0F172A]{#N_scroll}
+#N_scroll:FLEX[dir:v, justify:s, align:st, gap:16, scroll:true]{#N_c1, #N_c2, #N_c3, #N_c4}
+#N_c1:FLEX[dir:v, justify:c, align:c, gap:8, pad:16, bg:#1E293B, r:12, border:#334155, h:300]{#N_t1}
+#N_c2:FLEX[dir:v, justify:c, align:c, gap:8, pad:16, bg:#1E293B, r:12, border:#334155, h:300]{#N_t2}
+#N_c3:FLEX[dir:v, justify:c, align:c, gap:8, pad:16, bg:#1E293B, r:12, border:#334155, h:300]{#N_t3}
+#N_c4:FLEX[dir:v, justify:c, align:c, gap:8, pad:16, bg:#1E293B, r:12, border:#334155, h:300]{#N_btn}
+#N_t1:TXT[size:16, weight:600, color:#FFFFFF]{"Card 1 ↓ ↑ — áéíóú"}
+#N_t2:TXT[size:16, weight:600, color:#FFFFFF]{"Card 2"}
+#N_t3:TXT[size:16, weight:600, color:#FFFFFF]{"Total: {#S_total}"}
+#N_btn:BTN[w:180, h:44, r:8, bg:#2563EB, border:#60A5FA]{#N_blbl} @tap->CALL(#API_dash, {})=>#S_total=res.total @err->TOAST("Error")
+#N_blbl:TXT[size:14, weight:600, color:#FFFFFF]{"Cargar"}
+"#;
+        let prog = parse_program(src).unwrap();
+        let reg = build_registry(None).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(
+            rep.ok,
+            "expected zero errors for scrollable FLEX + REMOTE #SRV, got: {:?}",
+            rep.diagnostics
+        );
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "aion_p0_web_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out_dir);
+        let res = crate::web_build::build_web_bundle(
+            &prog,
+            &crate::web_build::WebBuildOptions {
+                out_dir: out_dir.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(res.ok);
+        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        assert!(html.contains("function getUiArg("));
+        assert!(html.contains("function hasUiFlag("));
+        assert!(html.contains("applyBorderStyle("));
+        assert!(html.contains("REMOTE"));
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn p0_remote_srv_rejects_missing_url_or_unknown_auth_signal() {
+        let src = r#"
+#SRV_api:REMOTE[auth:#S_missing]
+#N0:ROOT[0,0,100%,100%,#FFFFFF]{#N1}
+#N1:TXT[16,400,#000000]{"Hi"}
+"#;
+        let prog = parse_program(src).unwrap();
+        let reg = build_registry(None).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(!rep.ok);
+        let codes: Vec<&str> = rep.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        assert!(codes.contains(&"E_MISSING_PROP"), "codes: {codes:?}");
+        assert!(codes.contains(&"E_UNKNOWN_NODE"), "codes: {codes:?}");
     }
 }
