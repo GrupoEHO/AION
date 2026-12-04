@@ -709,6 +709,9 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         select! { Token::HexColor(c) => UiArg::HexColor(c) },
         string_parser().map(UiArg::Str),
         node_tag_parser().map(|t| UiArg::NodeRef(NodeId::new(t))),
+        ident_parser()
+            .delimited_by(just(Token::LBrace), just(Token::RBrace))
+            .map(UiArg::Ident),
         ident_parser().map(UiArg::Ident),
     ));
 

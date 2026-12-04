@@ -247,15 +247,63 @@ impl SignalStore {
         std::mem::take(&mut self.dirty_nodes)
     }
 
-    /// Resolves `{#S0}` and `{#C_pct}` interpolations inside a text template using current values.
+    /// Resolves `{#S0}`, `{#C_pct}`, and dotted `{#S_obj.field}` interpolations inside a text
+    /// template using current signal values.
     pub fn resolve_text(&self, template: &str) -> String {
-        let mut out = template.to_string();
-        for (sig_id, val) in &self.values {
-            let needle = format!("{{{sig_id}}}");
-            if out.contains(&needle) {
-                out = out.replace(&needle, &val.to_string());
+        let mut out = String::with_capacity(template.len());
+        let mut rest = template;
+        while let Some(open) = rest.find('{') {
+            out.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            if let Some(close) = after.find('}') {
+                let expr = &after[..close];
+                if let Some((sig_str, path)) = expr.split_once('.') {
+                    let sig_id = NodeId::new(sig_str);
+                    if let Some(mut cur) = self.values.get(&sig_id) {
+                        let mut found = true;
+                        for part in path.split('.') {
+                            if let SignalValue::Map(map) = cur {
+                                if let Some(next) = map.get(part) {
+                                    cur = next;
+                                } else {
+                                    found = false;
+                                    break;
+                                }
+                            } else {
+                                found = false;
+                                break;
+                            }
+                        }
+                        if found {
+                            out.push_str(&cur.to_string());
+                        } else {
+                            out.push('{');
+                            out.push_str(expr);
+                            out.push('}');
+                        }
+                    } else {
+                        out.push('{');
+                        out.push_str(expr);
+                        out.push('}');
+                    }
+                } else {
+                    let sig_id = NodeId::new(expr);
+                    if let Some(val) = self.values.get(&sig_id) {
+                        out.push_str(&val.to_string());
+                    } else {
+                        out.push('{');
+                        out.push_str(expr);
+                        out.push('}');
+                    }
+                }
+                rest = &after[close + 1..];
+            } else {
+                out.push_str(&rest[open..]);
+                rest = "";
+                break;
             }
         }
+        out.push_str(rest);
         out
     }
 }

@@ -1633,4 +1633,53 @@ entry = "app.aion"
         assert!(codes.contains(&"E_MISSING_PROP"), "codes: {codes:?}");
         assert!(codes.contains(&"E_UNKNOWN_NODE"), "codes: {codes:?}");
     }
+
+    #[test]
+    fn p1_responsive_flex_wrap_txt_ellipsis_and_cmp_dynamic_colors() {
+        let src = r##"
+#S_dash:map<str,any> = {}
+#S_badge_bg:str = "#16A34A"
+
+#CMP_StatusBadge(label:str, accent:str) {
+  #N_box:FLEX[dir:v, justify:c, align:c, gap:4, pad:12, bg:{accent}, r:10, w_mobile:100%, w_desktop:48%, h:72]{#N_lbl}
+  #N_lbl:TXT[size:14, weight:700, color:#FFFFFF, ellipsis:true]{"{label}"}
+}
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#0F172A]{#N_main}
+#N_main:FLEX[dir:v, justify:s, align:st, gap:12, scroll:true]{#N_grid, #N_desc, #N_metric}
+#N_grid:FLEX[dir_mobile:v, dir_desktop:h, justify:sb, align:st, gap:12, wrap:true, h:180]{#N_b1, #N_b2}
+#N_b1:CMP_StatusBadge[label:"Completado", accent:#16A34A]
+#N_b2:CMP_StatusBadge[label:"Dinámico", accent:#S_badge_bg]
+#N_desc:TXT[size:14, weight:400, color:#CBD5E1, wrap:true]{"Texto largo multilínea que debe envolverse limpiamente tanto en mobile como en desktop sin disparar overflow."}
+#N_metric:TXT[size:18, weight:700, color:#FFFFFF]{"Módulos: {#S_dash.total_active_modules}"}
+"##;
+        let prog = parse_program(src).unwrap();
+        let reg = build_registry(None).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(
+            rep.ok,
+            "expected zero P1 diagnostics, got: {:?}",
+            rep.diagnostics
+        );
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "aion_p1_web_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out_dir);
+        let res = crate::web_build::build_web_bundle(
+            &prog,
+            &crate::web_build::WebBuildOptions {
+                out_dir: out_dir.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(res.ok);
+        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        assert!(html.contains("function resolveColor("));
+        assert!(html.contains("function applyTxtStyle("));
+        assert!(html.contains("width: 100vw; height: 100vh;"));
+        let _ = fs::remove_dir_all(&out_dir);
+    }
 }

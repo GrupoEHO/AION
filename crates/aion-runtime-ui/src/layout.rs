@@ -209,6 +209,7 @@ pub fn compute_layout(
         node_id: &NodeId,
         ui_nodes: &HashMap<NodeId, &UiNode>,
         signals: Option<&SignalStore>,
+        viewport: Viewport,
         taffy: &mut TaffyTree<()>,
         id_to_taffy: &mut HashMap<NodeId, taffy::NodeId>,
         parent_map: &mut HashMap<NodeId, NodeId>,
@@ -235,6 +236,7 @@ pub fn compute_layout(
                     ch,
                     ui_nodes,
                     signals,
+                    viewport,
                     taffy,
                     id_to_taffy,
                     parent_map,
@@ -246,7 +248,7 @@ pub fn compute_layout(
             }
         }
 
-        let (mut style, scrollable) = ui_node_to_style(ui, signals);
+        let (mut style, scrollable) = ui_node_to_style(ui, signals, viewport);
         // Direct children of a ROUTER are overlaid full-size screens so all screens
         // are statically checked for overflow without stacking vertically.
         if let Some(pid) = parent_map.get(node_id) {
@@ -278,6 +280,7 @@ pub fn compute_layout(
             root,
             &ui_nodes,
             signals,
+            viewport,
             &mut taffy,
             &mut id_to_taffy,
             &mut parent_map,
@@ -384,8 +387,60 @@ pub fn compute_layout(
     })
 }
 
-fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool) {
+fn responsive_width(ui: &UiNode, pos_index: Option<usize>, viewport: Viewport) -> Option<Dimension> {
+    let vp_key = if viewport.width >= 900.0 {
+        "w_desktop"
+    } else {
+        "w_mobile"
+    };
+    if let Some(d) = arg_as_dim(ui.get_named(vp_key)) {
+        return Some(d);
+    }
+    match pos_index {
+        Some(idx) => arg_as_dim(ui.get_arg("w", idx)),
+        None => arg_as_dim(ui.get_named("w")),
+    }
+}
+
+/// Replaces unresolved `{#S_obj.field}` or `{item.field}` placeholders with a realistic short
+/// sample (6 chars) so `aion_check` does not overestimate `TXT` width from long template keys.
+fn estimate_display_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        if let Some(close) = after.find('}') {
+            let inner = &after[..close];
+            if inner.starts_with("#S")
+                || inner.starts_with("#C")
+                || inner == "item"
+                || inner.starts_with("item.")
+            {
+                out.push_str("000000");
+            } else {
+                out.push('{');
+                out.push_str(inner);
+                out.push('}');
+            }
+            rest = &after[close + 1..];
+        } else {
+            out.push_str(&rest[open..]);
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn ui_node_to_style(
+    ui: &UiNode,
+    signals: Option<&SignalStore>,
+    viewport: Viewport,
+) -> (Style, bool) {
     let mut scrollable = false;
+    let is_desktop = viewport.width >= 900.0;
     let opt_grow = arg_as_f32(ui.get_named("grow")).unwrap_or(0.0);
     let opt_max_w = arg_as_dim(ui.get_named("max_w")).unwrap_or_else(auto);
     match ui.widget.as_str() {
@@ -411,10 +466,18 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             (style, false)
         }
         "FLEX" => {
-            // FLEX[dir(v|h|col|row), justify(c|s|e|sb|sa), align(c|s|e|st), gap, scroll?, pad?, pad_x?, pad_y?, bg?, r?, w?, h?, max_w?, grow?]
-            let flex_direction = match arg_as_ident(ui.get_arg("dir", 0)) {
+            // FLEX[dir(v|h|col|row), justify(c|s|e|sb|sa), align(c|s|e|st), gap, scroll?, pad?, pad_x?, pad_y?, bg?, r?, border?, w?, h?, w_mobile?, w_desktop?, dir_mobile?, dir_desktop?, wrap?, max_w?, grow?]
+            let dir_arg = ui
+                .get_named(if is_desktop { "dir_desktop" } else { "dir_mobile" })
+                .or_else(|| ui.get_arg("dir", 0));
+            let flex_direction = match arg_as_ident(dir_arg) {
                 Some("h") | Some("row") => FlexDirection::Row,
                 _ => FlexDirection::Column,
+            };
+            let flex_wrap = if ui.has_flag("wrap") {
+                FlexWrap::Wrap
+            } else {
+                FlexWrap::NoWrap
             };
             let justify_content = Some(match arg_as_ident(ui.get_arg("justify", 1)) {
                 Some("c") | Some("center") => JustifyContent::Center,
@@ -436,7 +499,8 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             let pad_all = arg_as_f32(ui.get_named("pad")).unwrap_or(0.0);
             let pad_x = arg_as_f32(ui.get_named("pad_x")).unwrap_or(pad_all);
             let pad_y = arg_as_f32(ui.get_named("pad_y")).unwrap_or(pad_all);
-            let width = arg_as_dim(ui.get_named("w")).unwrap_or_else(|| percent(1.0_f32));
+            let explicit_w = responsive_width(ui, None, viewport);
+            let width = explicit_w.unwrap_or_else(|| percent(1.0_f32));
             let height = arg_as_dim(ui.get_named("h")).unwrap_or_else(|| percent(1.0_f32));
             let overflow = if scrollable {
                 match flex_direction {
@@ -452,7 +516,7 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             } else {
                 Point::default()
             };
-            let has_fixed_size = ui.get_named("h").is_some() || ui.get_named("w").is_some();
+            let has_fixed_size = ui.get_named("h").is_some() || explicit_w.is_some();
             let min_size = if scrollable {
                 Size {
                     width: length(0.0_f32),
@@ -464,6 +528,7 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             let style = Style {
                 display: Display::Flex,
                 flex_direction,
+                flex_wrap,
                 justify_content,
                 align_items,
                 flex_shrink: if has_fixed_size { 0.0 } else { 1.0 },
@@ -491,7 +556,8 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
         }
         "BTN" => {
             // BTN[w, h, r, bg]
-            let width = arg_as_dim(ui.get_arg("w", 0)).unwrap_or_else(|| length(120.0_f32));
+            let width =
+                responsive_width(ui, Some(0), viewport).unwrap_or_else(|| length(120.0_f32));
             let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(|| length(44.0_f32));
             let style = Style {
                 display: Display::Flex,
@@ -510,23 +576,67 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
             (style, false)
         }
         "TXT" => {
-            // TXT[size, weight, color]
+            // TXT[size, weight, color, wrap?, ellipsis?, w?, max_w?, w_mobile?, w_desktop?]
             let font_size = arg_as_f32(ui.get_arg("size", 0)).unwrap_or(16.0);
+            let is_wrap = ui.has_flag("wrap");
+            let is_ellipsis = ui.has_flag("ellipsis");
             let text = match &ui.body {
-                UiBody::Text { template, .. } => match signals {
-                    Some(store) => store.resolve_text(template),
-                    None => template.clone(),
-                },
+                UiBody::Text { template, .. } => {
+                    let resolved = match signals {
+                        Some(store) => store.resolve_text(template),
+                        None => template.clone(),
+                    };
+                    estimate_display_text(&resolved)
+                }
                 _ => String::new(),
             };
             let char_count = text.chars().count().max(1) as f32;
-            let est_width = char_count * font_size * 0.55;
-            let est_height = font_size * 1.25;
+            let raw_width = char_count * font_size * 0.55;
+            let line_height = font_size * 1.25;
+            let explicit_w = responsive_width(ui, None, viewport);
+            let max_w_px = arg_as_f32(ui.get_named("max_w"));
+            let explicit_w_px = arg_as_f32(ui.get_named(if is_desktop {
+                "w_desktop"
+            } else {
+                "w_mobile"
+            }))
+            .or_else(|| arg_as_f32(ui.get_named("w")));
+
+            let (width, est_height, shrink) = if is_wrap {
+                let bound_px = explicit_w_px
+                    .or(max_w_px)
+                    .unwrap_or_else(|| (viewport.width - 32.0).max(120.0));
+                let lines = (raw_width / bound_px).ceil().max(1.0);
+                let w_dim = explicit_w.unwrap_or_else(|| percent(1.0_f32));
+                (w_dim, lines * line_height, 1.0)
+            } else if is_ellipsis {
+                let w_dim = explicit_w.unwrap_or_else(|| {
+                    if let Some(mw) = max_w_px {
+                        length(raw_width.min(mw))
+                    } else {
+                        percent(1.0_f32)
+                    }
+                });
+                (w_dim, line_height, 1.0)
+            } else {
+                let w_dim = explicit_w.unwrap_or_else(|| {
+                    let capped = match max_w_px {
+                        Some(mw) => raw_width.min(mw),
+                        None => raw_width,
+                    };
+                    length(capped)
+                });
+                (w_dim, line_height, 0.0)
+            };
             let style = Style {
-                flex_shrink: 0.0,
+                flex_shrink: shrink,
                 size: Size {
-                    width: length(est_width),
+                    width,
                     height: length(est_height),
+                },
+                max_size: Size {
+                    width: opt_max_w,
+                    height: auto(),
                 },
                 ..Default::default()
             };
@@ -534,7 +644,8 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
         }
         "INP" | "SEL" | "SELECT" => {
             // INP/SEL[w, h, r, bg, bind?]{"placeholder" | "opt1","opt2"}
-            let width = arg_as_dim(ui.get_arg("w", 0)).unwrap_or_else(|| length(240.0_f32));
+            let width =
+                responsive_width(ui, Some(0), viewport).unwrap_or_else(|| length(240.0_f32));
             let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(|| length(44.0_f32));
             let style = Style {
                 display: Display::Flex,
@@ -615,7 +726,8 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
         }
         "IMG" => {
             // IMG[w, h, r, fit?]{"url"}
-            let width = arg_as_dim(ui.get_arg("w", 0)).unwrap_or_else(|| length(120.0_f32));
+            let width =
+                responsive_width(ui, Some(0), viewport).unwrap_or_else(|| length(120.0_f32));
             let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(|| length(120.0_f32));
             let style = Style {
                 flex_shrink: 0.0,
@@ -644,7 +756,8 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
         }
         "CANVAS" => {
             // CANVAS[w, h, bg, bind]
-            let width = arg_as_dim(ui.get_arg("w", 0)).unwrap_or_else(|| length(300.0_f32));
+            let width =
+                responsive_width(ui, Some(0), viewport).unwrap_or_else(|| length(300.0_f32));
             let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(|| length(200.0_f32));
             let style = Style {
                 flex_shrink: 0.0,
@@ -660,7 +773,8 @@ fn ui_node_to_style(ui: &UiNode, signals: Option<&SignalStore>) -> (Style, bool)
         }
         "PROG" => {
             // PROG[w, h, r, track, fill, bind]  (pct 0..100)
-            let width = arg_as_dim(ui.get_arg("w", 0)).unwrap_or_else(|| length(200.0_f32));
+            let width =
+                responsive_width(ui, Some(0), viewport).unwrap_or_else(|| length(200.0_f32));
             let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(|| length(10.0_f32));
             let style = Style {
                 flex_shrink: 0.0,

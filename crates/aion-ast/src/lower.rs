@@ -262,6 +262,21 @@ fn subst_ui_arg(
                 UiArg::Ident(name.clone())
             }
         }
+        UiArg::Str(s) => {
+            if let Some(inner) = s.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
+                if let Some(bound) = params.get(inner) {
+                    return bound.clone();
+                }
+            }
+            let mut out = s.clone();
+            for (k, v) in params {
+                let placeholder = format!("{{{k}}}");
+                if out.contains(&placeholder) {
+                    out = out.replace(&placeholder, &ui_arg_to_string(v));
+                }
+            }
+            UiArg::Str(out)
+        }
         UiArg::NodeRef(id) => UiArg::NodeRef(id_remap.get(id).cloned().unwrap_or_else(|| id.clone())),
         other => other.clone(),
     }

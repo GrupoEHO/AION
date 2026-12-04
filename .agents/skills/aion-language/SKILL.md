@@ -137,8 +137,9 @@ Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` rout
 - `#C_*` computed signals are read-only and auto-recomputed on source changes; assigning to them emits `E_READONLY_SIGNAL`.
 - `#ACT_*` actions are invoked with `RUN(#ACT_reset)`.
 - Atomic guard blocks run multiple actions under a single guard check: `@tick if #S_running && #S_left == 0 -> { BEEP(); NOTIFY("Done", "0s"); #S_running=false }`.
-- `#CMP_*` components are instantiated flat (`#N_b1:CMP_StatBadge[label:"Left", value:"{#S_left}s"]`) and expanded deterministically without ID collisions.
-- `FLEX` supports named container styling (`dir`, `justify`, `align`, `gap`, `pad`, `pad_x`, `pad_y`, `bg`, `r`, `border`, `w`, `h`, `max_w`, `grow`, `scroll`) — never use `ROOT` as a card/dialog container.
+- `#CMP_*` components are instantiated flat (`#N_b1:CMP_StatBadge[label:"Left", value:"{#S_left}s", accent:#22C55E]`) and expanded deterministically without ID collisions; color/style props accept both `color:accent` / `color:{accent}` inside `#CMP` and reactive signals (`bg:#S_badge_bg`, `color:#C_status_color`).
+- `FLEX` supports named container styling (`dir`, `dir_mobile`, `dir_desktop`, `justify`, `align`, `gap`, `pad`, `pad_x`, `pad_y`, `bg`, `r`, `border`, `w`, `h`, `w_mobile`, `w_desktop`, `wrap`, `max_w`, `grow`, `scroll`) — never use `ROOT` as a card/dialog container.
+- `TXT` supports `wrap:true` (multiline), `ellipsis:true` (single-line truncation), `w`, `max_w`, `w_mobile`, `w_desktop`, and dotted signal interpolations (`{#S_dash.total_active_modules}`).
 
 ### UI Nodes (`#N`) — 16 Frozen Base Primitives + External Libraries
 Any widget outside these 16 direct primitives **must** come from an external library:

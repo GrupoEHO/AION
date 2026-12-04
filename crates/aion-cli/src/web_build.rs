@@ -387,8 +387,8 @@ fn generate_wasm_index_html(
   <title>{safe_title}</title>
   <style>
     * {{ box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
-    html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; background: #F8FAFC; overflow: auto; }}
-    #stage {{ position: relative; margin: 0 auto; overflow: hidden; }}
+    html, body {{ margin: 0; padding: 0; width: 100vw; height: 100vh; background: #F8FAFC; overflow: hidden; }}
+    #stage {{ position: relative; width: 100vw; height: 100vh; margin: 0; overflow: hidden; }}
     .aion-node {{ position: absolute; display: flex; align-items: center; }}
     .aion-btn {{ border: 0; cursor: pointer; justify-content: center; transition: opacity .15s; }}
     .aion-btn:hover {{ opacity: .9; }}
@@ -495,11 +495,36 @@ fn generate_wasm_index_html(
     }}
 
     function applyBorderStyle(el, borderVal) {{
-      if (!borderVal) return;
-      const s = String(borderVal).trim();
+      const resolved = resolveColor(borderVal, null);
+      if (!resolved) return;
+      const s = String(resolved).trim();
       if (!s) return;
       el.style.border = s.startsWith('#') || s.startsWith('rgb') ? ('1px solid ' + s) : s;
       el.style.boxSizing = 'border-box';
+    }}
+
+    function resolveColor(val, fallback) {{
+      if (typeof val === 'string' && (val.startsWith('#S') || val.startsWith('#C'))) {{
+        const resolved = sigVal(val);
+        return (typeof resolved === 'string' && resolved.trim()) ? resolved.trim() : fallback;
+      }}
+      return (val !== undefined && val !== null && val !== '') ? val : fallback;
+    }}
+
+    function applyTxtStyle(el, ui) {{
+      const isWrap = hasUiFlag(ui, 'wrap');
+      const isEllipsis = hasUiFlag(ui, 'ellipsis');
+      if (isWrap) {{
+        el.style.whiteSpace = 'normal';
+        el.style.wordBreak = 'break-word';
+        el.style.lineHeight = '1.3';
+        el.style.alignItems = 'flex-start';
+      }} else if (isEllipsis) {{
+        el.style.display = 'block';
+        el.style.whiteSpace = 'nowrap';
+        el.style.overflow = 'hidden';
+        el.style.textOverflow = 'ellipsis';
+      }}
     }}
 
     function getDynamicListSig(ui) {{
@@ -963,7 +988,7 @@ fn generate_wasm_index_html(
           el = document.createElement('button');
           el.className = 'aion-node aion-btn';
           el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
-          el.style.background = getUiArg(ui, 'bg', 3) ?? '#2563EB';
+          el.style.background = resolveColor(getUiArg(ui, 'bg', 3), '#2563EB');
           applyBorderStyle(el, getUiArg(ui, 'border', null));
           el.onclick = () => handleNodeClick(ui);
         }} else if (ui.widget === 'INP') {{
@@ -1196,7 +1221,8 @@ fn generate_wasm_index_html(
           el.className = 'aion-node aion-txt';
           el.style.fontSize = (getUiArg(ui, 'size', 0) ?? 16) + 'px';
           el.style.fontWeight = String(getUiArg(ui, 'weight', 1) ?? 400);
-          el.style.color = getUiArg(ui, 'color', 2) ?? '#0F172A';
+          el.style.color = resolveColor(getUiArg(ui, 'color', 2), '#0F172A');
+          applyTxtStyle(el, ui);
           if (ui.body?.body_kind === 'text') {{
             el.dataset.template = ui.body.value.template;
             el.textContent = resolveText(ui.body.value.template, signals, null);
@@ -1209,7 +1235,7 @@ fn generate_wasm_index_html(
           el.style.pointerEvents = (ui.widget === 'LIST' || ui.widget === 'MODAL' || isScrollFlex) ? 'auto' : 'none';
           if (ui.widget === 'MODAL') el.style.background = 'rgba(15,23,42,.55)';
           if (ui.widget === 'FLEX') {{
-            const fBg = getUiArg(ui, 'bg', null);
+            const fBg = resolveColor(getUiArg(ui, 'bg', null), null);
             const fR = getUiArg(ui, 'r', null);
             const fBorder = getUiArg(ui, 'border', null);
             if (fBg) el.style.background = fBg;
@@ -1220,9 +1246,9 @@ fn generate_wasm_index_html(
               scrollContainers.add(id);
             }}
           }}
-          const rootBg = ui.widget === 'ROOT' ? getUiArg(ui, 'bg', 4) : null;
+          const rootBg = ui.widget === 'ROOT' ? resolveColor(getUiArg(ui, 'bg', 4), null) : null;
           if (rootBg) el.style.background = rootBg;
-          const navBg = ui.widget === 'NAV' ? getUiArg(ui, 'bg', 2) : null;
+          const navBg = ui.widget === 'NAV' ? resolveColor(getUiArg(ui, 'bg', 2), null) : null;
           if (navBg) el.style.background = navBg;
           if (ui.widget === 'LIST') {{
             el.style.overflow = hasUiFlag(ui, 'noscroll') ? 'hidden' : 'auto';
@@ -1339,8 +1365,8 @@ fn generate_prod_index_html(
   <title>{safe_title}</title>
   <style>
     * {{ box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
-    html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; background: #F8FAFC; overflow: auto; }}
-    #stage {{ position: relative; margin: 0 auto; overflow: hidden; }}
+    html, body {{ margin: 0; padding: 0; width: 100vw; height: 100vh; background: #F8FAFC; overflow: hidden; }}
+    #stage {{ position: relative; width: 100vw; height: 100vh; margin: 0; overflow: hidden; }}
     .aion-node {{ position: absolute; display: flex; align-items: center; }}
     .aion-btn {{ border: 0; cursor: pointer; justify-content: center; transition: opacity .15s; }}
     .aion-btn:hover {{ opacity: .9; }}
@@ -1439,11 +1465,36 @@ fn generate_prod_index_html(
     }}
 
     function applyBorderStyle(el, borderVal) {{
-      if (!borderVal) return;
-      const s = String(borderVal).trim();
+      const resolved = resolveColor(borderVal, null);
+      if (!resolved) return;
+      const s = String(resolved).trim();
       if (!s) return;
       el.style.border = s.startsWith('#') || s.startsWith('rgb') ? ('1px solid ' + s) : s;
       el.style.boxSizing = 'border-box';
+    }}
+
+    function resolveColor(val, fallback) {{
+      if (typeof val === 'string' && (val.startsWith('#S') || val.startsWith('#C'))) {{
+        const resolved = sigVal(val);
+        return (typeof resolved === 'string' && resolved.trim()) ? resolved.trim() : fallback;
+      }}
+      return (val !== undefined && val !== null && val !== '') ? val : fallback;
+    }}
+
+    function applyTxtStyle(el, ui) {{
+      const isWrap = hasUiFlag(ui, 'wrap');
+      const isEllipsis = hasUiFlag(ui, 'ellipsis');
+      if (isWrap) {{
+        el.style.whiteSpace = 'normal';
+        el.style.wordBreak = 'break-word';
+        el.style.lineHeight = '1.3';
+        el.style.alignItems = 'flex-start';
+      }} else if (isEllipsis) {{
+        el.style.display = 'block';
+        el.style.whiteSpace = 'nowrap';
+        el.style.overflow = 'hidden';
+        el.style.textOverflow = 'ellipsis';
+      }}
     }}
 
     function getDynamicListSig(ui) {{
@@ -1586,10 +1637,18 @@ fn generate_prod_index_html(
     }}
 
     function resolveText(tpl, itemCtx) {{
-      let out = tpl;
-      for (const [k, v] of Object.entries(signals)) {{
-        out = out.replaceAll('{{' + k + '}}', typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? ''));
-      }}
+      let out = String(tpl ?? '');
+      out = out.replace(/\{{(#(?:S|C)[A-Za-z0-9_]*)(?:\.([A-Za-z0-9_.]+))?\}}/g, (m, sigId, path) => {{
+        if (!(sigId in signals)) return m;
+        let cur = signals[sigId];
+        if (path) {{
+          for (const part of path.split('.')) {{
+            if (cur && typeof cur === 'object' && part in cur) cur = cur[part];
+            else return '';
+          }}
+        }}
+        return (typeof cur === 'object' && cur !== null) ? JSON.stringify(cur) : String(cur ?? '');
+      }});
       if (itemCtx && itemCtx.item !== undefined) {{
         if (itemCtx.item && typeof itemCtx.item === 'object') {{
           for (const [fk, fv] of Object.entries(itemCtx.item)) {{
@@ -1867,11 +1926,15 @@ fn generate_prod_index_html(
         return;
       }}
       const stage = document.getElementById('stage');
-      const isDesktop = window.innerWidth >= 900;
+      const vw = Math.max(320, window.innerWidth);
+      const vh = Math.max(480, window.innerHeight);
+      const isDesktop = vw >= 900;
       const layout = isDesktop ? bundle.layouts.desktop : bundle.layouts.mobile;
       const vp = layout.viewport;
-      stage.style.width = vp.width + 'px';
-      stage.style.height = vp.height + 'px';
+      const sx = vw / vp.width;
+      const sy = vh / vp.height;
+      stage.style.width = vw + 'px';
+      stage.style.height = vh + 'px';
       stage.innerHTML = '';
 
       const nodeMap = {{}};
@@ -1904,7 +1967,7 @@ fn generate_prod_index_html(
           el = document.createElement('button');
           el.className = 'aion-node aion-btn';
           el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
-          el.style.background = getUiArg(ui, 'bg', 3) ?? '#2563EB';
+          el.style.background = resolveColor(getUiArg(ui, 'bg', 3), '#2563EB');
           applyBorderStyle(el, getUiArg(ui, 'border', null));
           el.onclick = () => handleNodeClick(ui);
         }} else if (ui.widget === 'INP') {{
@@ -2137,7 +2200,8 @@ fn generate_prod_index_html(
           el.className = 'aion-node aion-txt';
           el.style.fontSize = (getUiArg(ui, 'size', 0) ?? 16) + 'px';
           el.style.fontWeight = String(getUiArg(ui, 'weight', 1) ?? 400);
-          el.style.color = getUiArg(ui, 'color', 2) ?? '#0F172A';
+          el.style.color = resolveColor(getUiArg(ui, 'color', 2), '#0F172A');
+          applyTxtStyle(el, ui);
           if (ui.body?.body_kind === 'text') {{
             el.dataset.template = ui.body.value.template;
             el.textContent = resolveText(ui.body.value.template, null);
@@ -2150,7 +2214,7 @@ fn generate_prod_index_html(
           el.style.pointerEvents = (ui.widget === 'LIST' || ui.widget === 'MODAL' || isScrollFlex) ? 'auto' : 'none';
           if (ui.widget === 'MODAL') el.style.background = 'rgba(15,23,42,.55)';
           if (ui.widget === 'FLEX') {{
-            const fBg = getUiArg(ui, 'bg', null);
+            const fBg = resolveColor(getUiArg(ui, 'bg', null), null);
             const fR = getUiArg(ui, 'r', null);
             const fBorder = getUiArg(ui, 'border', null);
             if (fBg) el.style.background = fBg;
@@ -2161,9 +2225,9 @@ fn generate_prod_index_html(
               scrollContainers.add(id);
             }}
           }}
-          const rootBg = ui.widget === 'ROOT' ? getUiArg(ui, 'bg', 4) : null;
+          const rootBg = ui.widget === 'ROOT' ? resolveColor(getUiArg(ui, 'bg', 4), null) : null;
           if (rootBg) el.style.background = rootBg;
-          const navBg = ui.widget === 'NAV' ? getUiArg(ui, 'bg', 2) : null;
+          const navBg = ui.widget === 'NAV' ? resolveColor(getUiArg(ui, 'bg', 2), null) : null;
           if (navBg) el.style.background = navBg;
           if (ui.widget === 'LIST') {{
             el.style.overflow = hasUiFlag(ui, 'noscroll') ? 'hidden' : 'auto';
@@ -2191,16 +2255,19 @@ fn generate_prod_index_html(
         const scrollAnc = findScrollAncestor(id);
         if (scrollAnc) {{
           const sBox = layout.boxes[scrollAnc];
-          el.style.left = (box.x - sBox.x) + 'px';
+          el.style.left = ((box.x - sBox.x) * sx) + 'px';
           el.style.top = (box.y - sBox.y) + 'px';
-          el.style.width = box.width + 'px';
+          el.style.width = (box.width * sx) + 'px';
           el.style.height = box.height + 'px';
           elMap[scrollAnc].appendChild(el);
         }} else {{
-          el.style.left = box.x + 'px';
-          el.style.top = box.y + 'px';
-          el.style.width = box.width + 'px';
-          el.style.height = box.height + 'px';
+          const fillH = box.height >= vp.height - 2 || ui.widget === 'ROOT' || ui.widget === 'ROUTER' || ui.widget === 'MODAL' || scrollContainers.has(id) || ui.widget === 'LIST';
+          const topPx = fillH ? (box.y * sy) : box.y;
+          const heightPx = fillH ? Math.max(0, box.height * sy) : box.height;
+          el.style.left = (box.x * sx) + 'px';
+          el.style.top = topPx + 'px';
+          el.style.width = (box.width * sx) + 'px';
+          el.style.height = heightPx + 'px';
           stage.appendChild(el);
         }}
         elMap[id] = el;

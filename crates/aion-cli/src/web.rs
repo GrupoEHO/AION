@@ -181,11 +181,36 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
     }
 
     function applyBorderStyle(el, borderVal) {
-      if (!borderVal) return;
-      const s = String(borderVal).trim();
+      const resolved = resolveColor(borderVal, null);
+      if (!resolved) return;
+      const s = String(resolved).trim();
       if (!s) return;
       el.style.border = s.startsWith('#') || s.startsWith('rgb') ? ('1px solid ' + s) : s;
       el.style.boxSizing = 'border-box';
+    }
+
+    function resolveColor(val, fallback) {
+      if (typeof val === 'string' && (val.startsWith('#S') || val.startsWith('#C'))) {
+        const resolved = signals[val];
+        return (typeof resolved === 'string' && resolved.trim()) ? resolved.trim() : fallback;
+      }
+      return (val !== undefined && val !== null && val !== '') ? val : fallback;
+    }
+
+    function applyTxtStyle(el, ui) {
+      const isWrap = hasUiFlag(ui, 'wrap');
+      const isEllipsis = hasUiFlag(ui, 'ellipsis');
+      if (isWrap) {
+        el.style.whiteSpace = 'normal';
+        el.style.wordBreak = 'break-word';
+        el.style.lineHeight = '1.3';
+        el.style.alignItems = 'flex-start';
+      } else if (isEllipsis) {
+        el.style.display = 'block';
+        el.style.whiteSpace = 'nowrap';
+        el.style.overflow = 'hidden';
+        el.style.textOverflow = 'ellipsis';
+      }
     }
 
     function initRouters() {
@@ -277,10 +302,18 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
     }
 
     function resolveText(tpl, itemCtx) {
-      let out = tpl;
-      for (const [k, v] of Object.entries(signals)) {
-        out = out.replaceAll('{' + k + '}', typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? ''));
-      }
+      let out = String(tpl ?? '');
+      out = out.replace(/\{(#(?:S|C)[A-Za-z0-9_]*)(?:\.([A-Za-z0-9_.]+))?\}/g, (m, sigId, path) => {
+        if (!(sigId in signals)) return m;
+        let cur = signals[sigId];
+        if (path) {
+          for (const part of path.split('.')) {
+            if (cur && typeof cur === 'object' && part in cur) cur = cur[part];
+            else return '';
+          }
+        }
+        return (typeof cur === 'object' && cur !== null) ? JSON.stringify(cur) : String(cur ?? '');
+      });
       if (itemCtx && itemCtx.item !== undefined) {
         if (itemCtx.item && typeof itemCtx.item === 'object') {
           for (const [fk, fv] of Object.entries(itemCtx.item)) {
@@ -602,7 +635,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           el = document.createElement('button');
           el.className = 'aion-node aion-btn';
           const radius = getUiArg(ui, 'r', 2) ?? 6;
-          const bg = getUiArg(ui, 'bg', 3) ?? '#2563EB';
+          const bg = resolveColor(getUiArg(ui, 'bg', 3), '#2563EB');
           el.style.borderRadius = radius + 'px';
           el.style.background = bg;
           applyBorderStyle(el, getUiArg(ui, 'border', null));
@@ -835,7 +868,8 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           el.className = 'aion-node aion-txt';
           el.style.fontSize = (getUiArg(ui, 'size', 0) ?? 16) + 'px';
           el.style.fontWeight = String(getUiArg(ui, 'weight', 1) ?? 400);
-          el.style.color = getUiArg(ui, 'color', 2) ?? '#0F172A';
+          el.style.color = resolveColor(getUiArg(ui, 'color', 2), '#0F172A');
+          applyTxtStyle(el, ui);
           if (ui.body?.body_kind === 'text') {
             el.dataset.template = ui.body.value.template;
             el.textContent = resolveText(ui.body.value.template, null);
@@ -848,7 +882,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           el.style.pointerEvents = (ui.widget === 'LIST' || ui.widget === 'MODAL' || isScrollFlex) ? 'auto' : 'none';
           if (ui.widget === 'MODAL') el.style.background = 'rgba(15,23,42,.55)';
           if (ui.widget === 'FLEX') {
-            const fBg = getUiArg(ui, 'bg', null);
+            const fBg = resolveColor(getUiArg(ui, 'bg', null), null);
             const fR = getUiArg(ui, 'r', null);
             const fBorder = getUiArg(ui, 'border', null);
             if (fBg) el.style.background = fBg;
@@ -859,9 +893,9 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
               scrollContainers.add(id);
             }
           }
-          const rootBg = ui.widget === 'ROOT' ? getUiArg(ui, 'bg', 4) : null;
+          const rootBg = ui.widget === 'ROOT' ? resolveColor(getUiArg(ui, 'bg', 4), null) : null;
           if (rootBg) el.style.background = rootBg;
-          const navBg = ui.widget === 'NAV' ? getUiArg(ui, 'bg', 2) : null;
+          const navBg = ui.widget === 'NAV' ? resolveColor(getUiArg(ui, 'bg', 2), null) : null;
           if (navBg) el.style.background = navBg;
           if (ui.widget === 'LIST') {
             el.style.overflow = hasUiFlag(ui, 'noscroll') ? 'hidden' : 'auto';
