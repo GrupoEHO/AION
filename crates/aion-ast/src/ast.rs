@@ -185,9 +185,19 @@ pub struct ActionNode {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComponentParam {
+    pub name: String,
+    pub ty: AionType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<UiArg>,
+    #[serde(default)]
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComponentNode {
     pub name: String,
-    pub params: Vec<FieldDef>,
+    pub params: Vec<ComponentParam>,
     pub nodes: Vec<FlatNode>,
 }
 

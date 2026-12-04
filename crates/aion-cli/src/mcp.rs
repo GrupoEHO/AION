@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use aion_ast::{DiagnosticReport, NodeId, NodeKind, PatchDelta, PatchOp, Program, UiArg};
 use aion_checker::check_program;
 use aion_ext::{manifest_to_wit, ExtRegistry};
-use aion_parser::{parse_file_with_includes, parse_program};
+use aion_parser::{
+    parse_file_with_includes, parse_program, parse_program_with_stdlib, resolve_program_includes,
+};
 use aion_runtime_ui::{compute_layout, SignalStore, Viewport};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -243,6 +245,7 @@ fn tool_definitions() -> Value {
                     "source": { "type": "string", "description": "Inline AION source code." },
                     "steps": {
                         "type": "array",
+                        "items": { "type": "object" },
                         "description": "Ordered simulation steps: {event:'init'}, {tap:'#N_btn'}, {change:'#N_inp', value:'hi'}, {tick:3}, {run:'#ACT_reset'}, {set:'#S_x', value:10}, {nav:'#N_scr2'}."
                     },
                     "assert": {
@@ -362,23 +365,9 @@ fn load_program_from_args(args: &Value) -> Result<Result<Program, Vec<aion_ast::
         return Ok(parse_file_with_includes(Path::new(fp)));
     }
     if let Some(source) = args.get("source").and_then(Value::as_str) {
-        return Ok(parse_program(source));
+        return Ok(parse_program_with_stdlib(source));
     }
     Err("missing required string argument `file_path` or `source`".to_string())
-}
-
-fn resolve_includes_for_program(prog: &Program, base_dir: &Path) -> Result<Program, Vec<aion_ast::Diagnostic>> {
-    let mut merged = Vec::new();
-    for node in &prog.nodes {
-        if let NodeKind::Use(u) = &node.kind {
-            let child_path = base_dir.join(&u.path);
-            let included = parse_file_with_includes(&child_path)?;
-            merged.extend(included.nodes);
-        } else {
-            merged.push(node.clone());
-        }
-    }
-    Ok(Program::new(merged))
 }
 
 fn call_tool(
@@ -432,18 +421,15 @@ fn call_tool(
 
             match prog.apply_patches(&ops) {
                 Ok(patch_report) => {
-                    let program_to_check = match &file_path_opt {
-                        Some(fp) => {
-                            let base_dir = fp.parent().unwrap_or_else(|| Path::new("."));
-                            match resolve_includes_for_program(&prog, base_dir) {
-                                Ok(expanded) => expanded,
-                                Err(diags) => {
-                                    let report = DiagnosticReport::from_diagnostics(diags);
-                                    return Ok((serde_json::to_value(report).unwrap(), true));
-                                }
-                            }
+                    let base_dir = file_path_opt
+                        .as_deref()
+                        .and_then(|fp| fp.parent());
+                    let program_to_check = match resolve_program_includes(&prog, base_dir) {
+                        Ok(expanded) => expanded,
+                        Err(diags) => {
+                            let report = DiagnosticReport::from_diagnostics(diags);
+                            return Ok((serde_json::to_value(report).unwrap(), true));
                         }
-                        None => prog.clone(),
                     };
                     let check_report = check_program(&program_to_check, registry);
                     let is_err = !check_report.ok;

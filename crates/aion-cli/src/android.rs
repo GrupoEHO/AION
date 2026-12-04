@@ -1753,9 +1753,64 @@ public class MainActivity extends Activity {{
                 }}
                 return sum;
             }}
+            if ("SUM_WHERE".equals(cn)) {{
+                Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                String sf = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : "");
+                String wf = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx) : "");
+                String mv = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(3), resObj, itemCtx, indexCtx) : "");
+                double sum = 0.0;
+                if (arrO instanceof JSONArray) {{
+                    JSONArray ja = (JSONArray) arrO;
+                    for (int i = 0; i < ja.length(); i++) {{
+                        Object el = ja.opt(i);
+                        if (el instanceof JSONObject) {{
+                            JSONObject jo = (JSONObject) el;
+                            if (mv.equals(String.valueOf(jo.opt(wf)))) sum += toNum(jo.opt(sf));
+                        }}
+                    }}
+                }}
+                return sum;
+            }}
             if ("COUNT".equals(cn)) {{
                 Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
                 return (arrO instanceof JSONArray) ? ((JSONArray) arrO).length() : 0;
+            }}
+            if ("COUNT_WHERE".equals(cn)) {{
+                Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                String wf = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : "");
+                String mv = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx) : "");
+                int count = 0;
+                if (arrO instanceof JSONArray) {{
+                    JSONArray ja = (JSONArray) arrO;
+                    for (int i = 0; i < ja.length(); i++) {{
+                        Object el = ja.opt(i);
+                        if (el instanceof JSONObject && mv.equals(String.valueOf(((JSONObject) el).opt(wf)))) count++;
+                    }}
+                }}
+                return count;
+            }}
+            if ("MIN".equals(cn)) {{
+                double a = toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0);
+                double b = toNum((cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : 0);
+                return Math.min(a, b);
+            }}
+            if ("MAX".equals(cn)) {{
+                double a = toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0);
+                double b = toNum((cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : 0);
+                return Math.max(a, b);
+            }}
+            if ("CLAMP".equals(cn)) {{
+                double v = toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0);
+                double lo = toNum((cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : 0);
+                double hi = toNum((cargs != null && cargs.length() > 2) ? evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx) : lo);
+                return Math.min(Math.max(v, Math.min(lo, hi)), Math.max(lo, hi));
+            }}
+            if ("MAP_GET".equals(cn)) {{
+                Object obj = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                String key = String.valueOf((cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : "");
+                Object def = (cargs != null && cargs.length() > 2) ? evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx) : null;
+                if (obj instanceof JSONObject && ((JSONObject) obj).has(key)) return ((JSONObject) obj).opt(key);
+                return def;
             }}
             if ("ROUND".equals(cn)) {{
                 double v = toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0);

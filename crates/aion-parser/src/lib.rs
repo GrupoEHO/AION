@@ -1,5 +1,8 @@
 pub mod lexer;
 pub mod parser;
+pub mod stdlib;
+
+pub use stdlib::{resolve_std_lib, std_lib_names};
 
 use aion_ast::{Diagnostic, DiagnosticReport, Phase, Program, Span};
 use chumsky::error::{Simple, SimpleReason};
@@ -21,20 +24,91 @@ pub fn parse_program(source: &str) -> Result<Program, Vec<Diagnostic>> {
         .map_err(|errs| errs.into_iter().map(|e| parse_err_to_diag(source, e)).collect())
 }
 
-/// Parses an `.aion` file on disk and recursively resolves `#USE "relative/path.aion"` includes
-/// into a single flat-graph [`Program`], rejecting missing files and cyclic includes.
+/// Parses an inline AION source string and resolves any embedded standard library `#USE`
+/// directives (such as `#USE "aion/material"`).
+pub fn parse_program_with_stdlib(source: &str) -> Result<Program, Vec<Diagnostic>> {
+    let prog = parse_program(source)?;
+    resolve_program_includes(&prog, None)
+}
+
+/// Resolves `#USE` directives in an already-parsed [`Program`].
+/// Embedded standard libraries (e.g. `"aion/material"`) are always resolved; relative file
+/// paths are resolved when `base_dir` is `Some(...)`.
+pub fn resolve_program_includes(
+    program: &Program,
+    base_dir: Option<&std::path::Path>,
+) -> Result<Program, Vec<Diagnostic>> {
+    let mut visited_files = std::collections::HashSet::new();
+    let mut stack_files = std::collections::HashSet::new();
+    let mut visited_std = std::collections::HashSet::new();
+    let mut merged = Vec::new();
+    for node in &program.nodes {
+        if let aion_ast::NodeKind::Use(u) = &node.kind {
+            if let Some(std_src) = resolve_std_lib(&u.path) {
+                load_std_recursive(
+                    &u.path,
+                    std_src,
+                    &mut visited_std,
+                    &mut merged,
+                )?;
+            } else if let Some(dir) = base_dir {
+                let child_path = dir.join(&u.path);
+                load_recursive(
+                    &child_path,
+                    &mut visited_files,
+                    &mut stack_files,
+                    &mut visited_std,
+                    &mut merged,
+                )?;
+            } else {
+                merged.push(node.clone());
+            }
+        } else {
+            merged.push(node.clone());
+        }
+    }
+    Ok(Program::new(merged))
+}
+
+/// Parses an `.aion` file on disk and recursively resolves `#USE "relative/path.aion"`
+/// and embedded standard libraries (`#USE "aion/material"`) into a single flat-graph [`Program`],
+/// rejecting missing files and cyclic includes.
 pub fn parse_file_with_includes(entry_path: &std::path::Path) -> Result<Program, Vec<Diagnostic>> {
     let mut visited = std::collections::HashSet::new();
     let mut stack = std::collections::HashSet::new();
+    let mut visited_std = std::collections::HashSet::new();
     let mut merged = Vec::new();
-    load_recursive(entry_path, &mut visited, &mut stack, &mut merged)?;
+    load_recursive(entry_path, &mut visited, &mut stack, &mut visited_std, &mut merged)?;
     Ok(Program::new(merged))
+}
+
+fn load_std_recursive(
+    lib_name: &str,
+    src: &str,
+    visited_std: &mut std::collections::HashSet<String>,
+    out: &mut Vec<aion_ast::FlatNode>,
+) -> Result<(), Vec<Diagnostic>> {
+    if !visited_std.insert(lib_name.to_string()) {
+        return Ok(());
+    }
+    let prog = parse_program(src)?;
+    for node in prog.nodes {
+        if let aion_ast::NodeKind::Use(u) = &node.kind {
+            if let Some(nested_src) = resolve_std_lib(&u.path) {
+                load_std_recursive(&u.path, nested_src, visited_std, out)?;
+            }
+        } else {
+            out.push(node);
+        }
+    }
+    Ok(())
 }
 
 fn load_recursive(
     path: &std::path::Path,
     visited: &mut std::collections::HashSet<std::path::PathBuf>,
     stack: &mut std::collections::HashSet<std::path::PathBuf>,
+    visited_std: &mut std::collections::HashSet<String>,
     out: &mut Vec<aion_ast::FlatNode>,
 ) -> Result<(), Vec<Diagnostic>> {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -62,8 +136,12 @@ fn load_recursive(
     let base_dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     for node in prog.nodes {
         if let aion_ast::NodeKind::Use(u) = &node.kind {
-            let child_path = base_dir.join(&u.path);
-            load_recursive(&child_path, visited, stack, out)?;
+            if let Some(std_src) = resolve_std_lib(&u.path) {
+                load_std_recursive(&u.path, std_src, visited_std, out)?;
+            } else {
+                let child_path = base_dir.join(&u.path);
+                load_recursive(&child_path, visited, stack, visited_std, out)?;
+            }
         } else {
             out.push(node);
         }
@@ -230,5 +308,69 @@ mod tests {
         assert_eq!(val["diagnostics"][0]["code"], "E_SYNTAX");
         assert_eq!(val["diagnostics"][0]["phase"], "parser");
         assert!(val["diagnostics"][0]["fix_hint"].as_str().is_some());
+    }
+
+    #[test]
+    fn parses_cmp_default_params_and_roundtrips() {
+        let src = r#"
+#CMP_CustomBtn(label:str, bg:str = #2563EB, w:i32 = 160) {
+  #N_b:BTN[w:w, h:44, r:8, bg:bg]{#N_t}
+  #N_t:TXT[size:14, weight:600, color:#FFFFFF]{"{label}"}
+}
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_ok}
+#N_ok:CustomBtn[label:"Guardar"]
+"#;
+        let prog = parse_program(src).expect("should parse #CMP with defaults");
+        let formatted = aion_ast::format_program(&prog);
+        assert!(formatted.contains("bg:str = #2563EB"), "got:\n{formatted}");
+        assert!(formatted.contains("w:i32 = 160"), "got:\n{formatted}");
+        let reparsed = parse_program(&formatted).expect("formatted output should reparse");
+        let expanded = aion_ast::expand_components(&reparsed).expect("should expand with defaults");
+        assert!(expanded.get(&NodeId::new("#N_ok")).is_some());
+    }
+
+    #[test]
+    fn resolves_embedded_aion_material_and_matches_spec_parity() {
+        let material_prog =
+            parse_program(crate::stdlib::MATERIAL_AION).expect("stdlib/material.aion must parse");
+        let mut defined_names: Vec<String> = material_prog
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                NodeKind::Component(c) => Some(
+                    c.name
+                        .strip_prefix("CMP_")
+                        .unwrap_or(&c.name)
+                        .to_string(),
+                ),
+                _ => None,
+            })
+            .collect();
+        defined_names.sort();
+
+        let mut spec_names: Vec<String> = aion_ast::spec::STD_MATERIAL_COMPONENTS
+            .iter()
+            .map(|c| c.name.to_string())
+            .collect();
+        spec_names.sort();
+        assert_eq!(
+            defined_names, spec_names,
+            "stdlib/material.aion components must match aion_spec STD_MATERIAL_COMPONENTS 1:1"
+        );
+
+        // Deduplicated inline resolution via parse_program_with_stdlib
+        let app_src = r#"
+#USE "aion/material"
+#USE "aion/material"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:MatBtn[label:"Hola"]
+"#;
+        let resolved = parse_program_with_stdlib(app_src).expect("should resolve aion/material");
+        let cmp_count = resolved
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, NodeKind::Component(_)))
+            .count();
+        assert_eq!(cmp_count, defined_names.len());
     }
 }

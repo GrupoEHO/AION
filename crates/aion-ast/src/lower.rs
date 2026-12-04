@@ -122,19 +122,23 @@ fn expand_single_instance(
 
     for p in &cmp.params {
         if !param_map.contains_key(&p.name) {
-            diagnostics.push(
-                Diagnostic::error(
-                    "E_ARG_COUNT",
-                    Phase::Checker,
-                    format!(
-                        "component `{}` instantiated at `{inst_id}` is missing required parameter `{}:{}`",
-                        cmp.name, p.name, p.ty
-                    ),
-                    inst_span,
-                )
-                .with_node_id(inst_id.as_str())
-                .with_expected(format!("{}:{}", p.name, p.ty)),
-            );
+            if let Some(default_val) = &p.default {
+                param_map.insert(p.name.clone(), default_val.clone());
+            } else {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E_ARG_COUNT",
+                        Phase::Checker,
+                        format!(
+                            "component `{}` instantiated at `{inst_id}` is missing required parameter `{}:{}`",
+                            cmp.name, p.name, p.ty
+                        ),
+                        inst_span,
+                    )
+                    .with_node_id(inst_id.as_str())
+                    .with_expected(format!("{}:{}", p.name, p.ty)),
+                );
+            }
         }
     }
 
@@ -170,6 +174,29 @@ fn expand_single_instance(
         }
     }
 
+    // If the root is a non-input container (e.g. FLEX) wrapping a single input widget
+    // (INP, SEL, or SW), route `@change` (and paired `@err`/`@loading`) to that input node.
+    let root_is_input = cmp.nodes.iter().any(|n| {
+        Some(&n.id) == root_inner_id.as_ref()
+            && matches!(&n.kind, NodeKind::Ui(u) if matches!(u.widget.as_str(), "INP" | "SEL" | "SW"))
+    });
+    let inner_inputs: Vec<NodeId> = cmp
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.kind {
+            NodeKind::Ui(u) if matches!(u.widget.as_str(), "INP" | "SEL" | "SW") => {
+                Some(n.id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let change_target_id = if !root_is_input && inner_inputs.len() == 1 {
+        Some(inner_inputs[0].clone())
+    } else {
+        None
+    };
+    let inst_has_change = inst_ui.events.iter().any(|e| e.event == "change");
+
     let mut result = Vec::new();
     for inner in &cmp.nodes {
         let new_id = id_remap
@@ -186,15 +213,29 @@ fn expand_single_instance(
                 .iter()
                 .map(|a| subst_ui_arg(a, &param_map, &id_remap))
                 .collect();
-            u.body = subst_ui_body(&u.body, &param_map, &id_remap);
+            u.body = subst_ui_body(&u.body, &param_map, &id_remap, &inst_ui.body);
             u.events = u
                 .events
                 .iter()
                 .map(|ev| subst_event_handler(ev, &param_map, &id_remap))
                 .collect();
+            if Some(&inner.id) == change_target_id.as_ref() && inst_has_change {
+                for ev in &inst_ui.events {
+                    if matches!(ev.event.as_str(), "change" | "err" | "loading") {
+                        u.events.push(ev.clone());
+                    }
+                }
+            }
             if Some(&inner.id) == root_inner_id.as_ref() {
-                // Attach any instance-level events (e.g. @tap) onto the component's root node.
-                u.events.extend(inst_ui.events.iter().cloned());
+                for ev in &inst_ui.events {
+                    if change_target_id.is_some()
+                        && inst_has_change
+                        && matches!(ev.event.as_str(), "change" | "err" | "loading")
+                    {
+                        continue;
+                    }
+                    u.events.push(ev.clone());
+                }
             }
 
             // Support nested component instantiations cleanly.
@@ -286,14 +327,34 @@ fn subst_ui_body(
     body: &UiBody,
     params: &HashMap<String, UiArg>,
     id_remap: &HashMap<NodeId, NodeId>,
+    inst_body: &UiBody,
 ) -> UiBody {
     match body {
         UiBody::Empty => UiBody::Empty,
-        UiBody::Children(ch) => UiBody::Children(
-            ch.iter()
-                .map(|c| id_remap.get(c).cloned().unwrap_or_else(|| c.clone()))
-                .collect(),
-        ),
+        UiBody::Children(ch) => {
+            if ch.len() == 1 && ch[0].as_str() == "#SLOT" {
+                match inst_body {
+                    UiBody::Options(_) | UiBody::Text { .. } => return inst_body.clone(),
+                    UiBody::Children(inst_ch) => return UiBody::Children(inst_ch.clone()),
+                    UiBody::Empty => return UiBody::Empty,
+                }
+            }
+            let mut expanded = Vec::with_capacity(ch.len());
+            for c in ch {
+                if c.as_str() == "#SLOT" {
+                    if let UiBody::Children(inst_ch) = inst_body {
+                        expanded.extend(inst_ch.iter().cloned());
+                    }
+                } else {
+                    expanded.push(id_remap.get(c).cloned().unwrap_or_else(|| c.clone()));
+                }
+            }
+            if expanded.is_empty() {
+                UiBody::Empty
+            } else {
+                UiBody::Children(expanded)
+            }
+        }
         UiBody::Text { template, .. } => {
             let mut out = template.clone();
             for (k, v) in params {

@@ -189,6 +189,15 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
       el.style.boxSizing = 'border-box';
     }
 
+    function applyShadowStyle(el, shadowVal) {
+      if (!shadowVal) return;
+      const s = String(shadowVal).trim().toLowerCase();
+      if (s === 'none') el.style.boxShadow = 'none';
+      else if (s === 'sm') el.style.boxShadow = '0 1px 3px rgba(15,23,42,.12), 0 1px 2px rgba(15,23,42,.06)';
+      else if (s === 'md') el.style.boxShadow = '0 4px 12px rgba(15,23,42,.12), 0 2px 4px rgba(15,23,42,.08)';
+      else if (s === 'lg') el.style.boxShadow = '0 12px 28px rgba(15,23,42,.18), 0 4px 10px rgba(15,23,42,.08)';
+    }
+
     function resolveColor(val, fallback) {
       if (typeof val === 'string' && (val.startsWith('#S') || val.startsWith('#C'))) {
         const resolved = signals[val];
@@ -364,7 +373,34 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
         if (cn === 'FMT_MONEY') return aionFmtMoney(evArgs[0], evArgs[1]);
         if (cn === 'FMT_DATE') return aionFmtDate(evArgs[0], evArgs[1]);
         if (cn === 'SUM') return aionSum(evArgs[0], evArgs[1]);
+        if (cn === 'SUM_WHERE') {
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const sf = String(evArgs[1] ?? '');
+          const wf = String(evArgs[2] ?? '');
+          const mv = evArgs[3];
+          return arr.reduce((acc, el) => (el && typeof el === 'object' && el[wf] == mv) ? acc + (Number(el[sf]) || 0) : acc, 0);
+        }
         if (cn === 'COUNT') return Array.isArray(evArgs[0]) ? evArgs[0].length : 0;
+        if (cn === 'COUNT_WHERE') {
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const wf = String(evArgs[1] ?? '');
+          const mv = evArgs[2];
+          return arr.filter(el => el && typeof el === 'object' && el[wf] == mv).length;
+        }
+        if (cn === 'MIN') return Math.min(Number(evArgs[0]) || 0, Number(evArgs[1]) || 0);
+        if (cn === 'MAX') return Math.max(Number(evArgs[0]) || 0, Number(evArgs[1]) || 0);
+        if (cn === 'CLAMP') {
+          const val = Number(evArgs[0]) || 0;
+          const lo = Number(evArgs[1]) || 0;
+          const hi = Number(evArgs[2]) || 0;
+          return Math.min(Math.max(val, Math.min(lo, hi)), Math.max(lo, hi));
+        }
+        if (cn === 'MAP_GET') {
+          const obj = evArgs[0];
+          const key = String(evArgs[1] ?? '');
+          const def = evArgs.length > 2 ? evArgs[2] : null;
+          return (obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key)) ? obj[key] : def;
+        }
         if (cn === 'ROUND') {
           const d = Math.pow(10, Number(evArgs[1]) || 0);
           return Math.round((Number(evArgs[0]) || 0) * d) / d;
@@ -570,6 +606,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
         btn.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
         btn.style.background = getUiArg(ui, 'bg', 3) ?? '#2563EB';
         applyBorderStyle(btn, getUiArg(ui, 'border', null));
+        applyShadowStyle(btn, getUiArg(ui, 'shadow', null));
         btn.onclick = () => runNodeEvent(ui, 'tap', itemCtx);
         for (const ch of (ui.body?.body_kind === 'children' ? ui.body.value : [])) {
           const c = renderDynamicNode(ch, nodeMap, itemCtx);
@@ -594,6 +631,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
       div.style.borderRadius = (getUiArg(ui, 'r', null) ?? 8) + 'px';
       const bdr = getUiArg(ui, 'border', null);
       if (bdr) applyBorderStyle(div, bdr); else div.style.border = '1px solid #E2E8F0';
+      applyShadowStyle(div, getUiArg(ui, 'shadow', null));
       for (const ch of (ui.body?.body_kind === 'children' ? ui.body.value : [])) {
         const c = renderDynamicNode(ch, nodeMap, itemCtx);
         if (c) div.appendChild(c);
@@ -653,6 +691,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           el.style.borderRadius = radius + 'px';
           el.style.background = bg;
           applyBorderStyle(el, getUiArg(ui, 'border', null));
+          applyShadowStyle(el, getUiArg(ui, 'shadow', null));
           el.onclick = () => handleNodeClick(ui);
         } else if (ui.widget === 'INP') {
           const isMultiline = hasUiFlag(ui, 'multiline');
@@ -668,6 +707,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           const inpColor = resolveColor(getUiArg(ui, 'color', null), null);
           if (inpColor) el.style.color = inpColor;
           applyBorderStyle(el, getUiArg(ui, 'border', null));
+          applyShadowStyle(el, getUiArg(ui, 'shadow', null));
           const phColor = resolveColor(getUiArg(ui, 'placeholder_color', null), null);
           if (phColor) el.style.setProperty('--aion-ph', phColor);
           if (ui.body?.body_kind === 'text') el.placeholder = ui.body.value.template;
@@ -690,6 +730,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           const selColor = resolveColor(getUiArg(ui, 'color', null), null);
           if (selColor) el.style.color = selColor;
           applyBorderStyle(el, getUiArg(ui, 'border', null));
+          applyShadowStyle(el, getUiArg(ui, 'shadow', null));
           const opts = extractSelectOptions(ui);
           const curVal = boundSig ? String(signals[boundSig] ?? '') : '';
           for (const o of opts) {
@@ -915,6 +956,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
             if (fBg) el.style.background = fBg;
             if (fR !== undefined) el.style.borderRadius = fR + 'px';
             if (fBorder) applyBorderStyle(el, fBorder);
+            applyShadowStyle(el, getUiArg(ui, 'shadow', null));
             if (isScrollFlex) {
               el.style.overflow = 'auto';
               scrollContainers.add(id);

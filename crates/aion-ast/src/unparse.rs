@@ -188,7 +188,10 @@ pub fn format_flat_node(node: &FlatNode, out: &mut String) {
             let params: Vec<String> = cmp
                 .params
                 .iter()
-                .map(|p| format!("{}:{}", p.name, p.ty))
+                .map(|p| match &p.default {
+                    Some(def) => format!("{}:{} = {}", p.name, p.ty, format_ui_arg(def)),
+                    None => format!("{}:{}", p.name, p.ty),
+                })
                 .collect();
             let _ = writeln!(out, "{}({}) {{", node.id, params.join(", "));
             for inner in &cmp.nodes {

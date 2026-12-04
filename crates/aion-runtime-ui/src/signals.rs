@@ -418,6 +418,66 @@ pub fn eval_signal_expr(
                         }
                         return SignalValue::F64(sum);
                     }
+                    "COUNT_WHERE" => {
+                        let where_field = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        let target_val = eval_args.get(2);
+                        let mut count = 0i32;
+                        if let (Some(SignalValue::List(items)), Some(tv)) =
+                            (eval_args.first(), target_val)
+                        {
+                            for item in items {
+                                if let SignalValue::Map(m) = item {
+                                    if m.get(&where_field).map(|v| signal_eq(v, tv)).unwrap_or(false) {
+                                        count += 1;
+                                    }
+                                }
+                            }
+                        }
+                        return SignalValue::I32(count);
+                    }
+                    "SUM_WHERE" => {
+                        let sum_field = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        let where_field = eval_args.get(2).map(|v| v.to_string()).unwrap_or_default();
+                        let target_val = eval_args.get(3);
+                        let mut sum = 0.0;
+                        if let (Some(SignalValue::List(items)), Some(tv)) =
+                            (eval_args.first(), target_val)
+                        {
+                            for item in items {
+                                if let SignalValue::Map(m) = item {
+                                    if m.get(&where_field).map(|v| signal_eq(v, tv)).unwrap_or(false) {
+                                        sum += m.get(&sum_field).and_then(SignalValue::as_f64).unwrap_or(0.0);
+                                    }
+                                }
+                            }
+                        }
+                        return SignalValue::F64(sum);
+                    }
+                    "MIN" => {
+                        let a = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        let b = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(a.min(b));
+                    }
+                    "MAX" => {
+                        let a = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        let b = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(a.max(b));
+                    }
+                    "CLAMP" => {
+                        let v = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        let lo = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        let hi = eval_args.get(2).and_then(SignalValue::as_f64).unwrap_or(lo);
+                        let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+                        return SignalValue::F64(v.clamp(lo, hi));
+                    }
+                    "MAP_GET" => {
+                        let key = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        let default_val = eval_args.get(2).cloned().unwrap_or(SignalValue::Null);
+                        if let Some(SignalValue::Map(m)) = eval_args.first() {
+                            return m.get(&key).cloned().unwrap_or(default_val);
+                        }
+                        return default_val;
+                    }
                     "ROUND" => {
                         let n = eval_args
                             .first()

@@ -20,7 +20,7 @@ use aion_ext_crypto::CryptoPlugin;
 use aion_ext_fs::FsPlugin;
 use aion_ext_http::HttpPlugin;
 use aion_ext_sqlite::SqlitePlugin;
-use aion_parser::{parse_program, parse_to_json_report};
+use aion_parser::{parse_program, parse_program_with_stdlib, parse_to_json_report};
 use serde_json::{json, Value};
 
 use crate::mcp::parse_patch_ops_value;
@@ -394,7 +394,7 @@ pub fn cmd_parse(source: &str) -> Result<String, String> {
 
 /// Executes `aion check`: parses and runs `aion-checker` (types + `#EXT` + `@err` + layout).
 pub fn cmd_check(source: &str, registry: &ExtRegistry) -> (bool, String) {
-    let report = match parse_program(source) {
+    let report = match parse_program_with_stdlib(source) {
         Ok(prog) => check_program(&prog, registry),
         Err(diags) => DiagnosticReport::from_diagnostics(diags),
     };
@@ -1747,5 +1747,161 @@ entry = "app.aion"
         assert!(html.contains("k === 'ternary'"));
         assert!(html.contains("firePt('hover', ev)"));
         let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn material_ui_stdlib_full_catalog_check_layout_and_sim() {
+        let src = r#"
+#USE "aion/material"
+
+#S_name:str = ""
+#S_country:str = "MX"
+#S_notif:bool = false
+#S_taps:i32 = 0
+#S_dialog_open:bool = false
+
+#N_root:ROOT[pad:0, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+#N_shell:FLEX[dir:v, justify:s, align:st, gap:12, scroll:true]{#N_bar, #N_body, #N_dlg}
+
+#N_bar:MatAppBar[title:"Material Demo"]{#N_badge}
+#N_badge:MatBadge[label:"v1"]
+
+#N_body:FLEX[dir:v, justify:s, align:st, gap:12, pad:16, scroll:true]{#N_stats, #N_form, #N_chips, #N_actions, #N_tile}
+
+#N_stats:FLEX[dir:h, justify:s, align:c, gap:12, h:88, wrap:true]{#N_stat1}
+#N_stat1:MatStatCard[label:"Taps", value:"{#S_taps}"]
+
+#N_form:MatCard[title:"Preferencias", h:290]{#N_tf, #N_dd, #N_sw}
+#N_tf:MatTextField[label:"Nombre", placeholder:"Tu nombre", bind:#S_name] @change->#S_taps=#S_taps+1
+#N_dd:MatDropdown[label:"País", bind:#S_country]{"MX|México", "CO|Colombia", "ES|España"} @change->#S_taps=#S_taps+1
+#N_sw:MatSwitchTile[title:"Notificaciones", subtitle:"Alertas push", bind:#S_notif] @change->#S_taps=#S_taps+1
+
+#N_chips:FLEX[dir:h, justify:s, align:c, gap:8, h:40, wrap:true]{#N_ch1, #N_ch2}
+#N_ch1:MatChip[label:"Filtro"] @tap->#S_taps=#S_taps+1
+#N_ch2:MatIconChip[icon:"star", label:"Pro"] @tap->#S_taps=#S_taps+1
+
+#N_actions:FLEX[dir:h, justify:s, align:c, gap:8, h:280, wrap:true]{#N_b1, #N_b2, #N_b3, #N_b4, #N_fab}
+#N_b1:MatBtn[label:"Guardar"] @tap->#S_taps=#S_taps+1
+#N_b2:MatBtnTonal[label:"Secundario"] @tap->#S_taps=#S_taps+1
+#N_b3:MatBtnOutlined[label:"Abrir diálogo"] @tap->#S_dialog_open=true
+#N_b4:MatIconBtn[icon:"check", label:"Confirmar"] @tap->#S_taps=#S_taps+1
+#N_fab:MatFab[] @tap->#S_taps=#S_taps+1
+
+#N_tile:MatListTile[title:"Cuenta", subtitle:"Configuración general"] @tap->#S_taps=#S_taps+1
+
+#N_dlg:MatDialog[open:#S_dialog_open, title:"Confirmación"]{#N_dlg_close}
+#N_dlg_close:MatBtn[label:"Cerrar"] @tap->#S_dialog_open=false
+"#;
+
+        // 1. Raw parse + format preserves `#USE "aion/material"` without inlining
+        let raw_prog = parse_program(src).expect("raw parse");
+        let formatted = aion_ast::format_program(&raw_prog);
+        assert!(formatted.contains("#USE \"aion/material\""));
+
+        // 2. Full stdlib resolution + static check (types + Taffy mobile/desktop layout)
+        let prog = parse_program_with_stdlib(src).expect("resolve aion/material");
+        let reg = build_registry(None).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(
+            rep.ok,
+            "expected zero diagnostics for full aion/material app, got: {:?}",
+            rep.diagnostics
+        );
+
+        // 3. Headless simulation verifies @tap and @change forwarding through #CMP wrappers
+        let sim_args = json!({
+            "steps": [
+                { "tap": "#N_b1" },
+                { "tap": "#N_ch1" },
+                { "tap": "#N_fab" },
+                { "tap": "#N_b3" },
+                { "change": "#N_N_dd__N_sel", "value": "CO" },
+                { "change": "#N_N_sw__N_sw", "value": true },
+                { "change": "#N_N_tf__N_inp", "value": "Ada" }
+            ],
+            "assert": {
+                "#S_taps": 6,
+                "#S_dialog_open": true,
+                "#S_country": "CO",
+                "#S_notif": true,
+                "#S_name": "Ada"
+            }
+        });
+        let (sim_res, is_err) = crate::sim::run_sim(&prog, &sim_args).expect("sim ok");
+        assert!(!is_err, "sim failed: {sim_res}");
+        assert_eq!(sim_res["ok"], json!(true), "sim result: {sim_res}");
+    }
+
+    #[test]
+    fn std_fns_sum_where_count_where_clamp_map_get_shadow_and_mcp_sim_schema() {
+        let src = r#"
+#M_Mov:Mov{id:str, cat:str, monto:f64}
+#S_movs:list<#M_Mov> = []
+#S_moneda:str = "EUR"
+#S_fijos_on:bool = true
+#S_fijos:f64 = 120.0
+
+#C_comida:f64 = SUM_WHERE(#S_movs, "monto", "cat", "Comida")
+#C_comida_n:i32 = COUNT_WHERE(#S_movs, "cat", "Comida")
+#C_simbolo:str = MAP_GET({MXN:"$", EUR:"€", USD:"$"}, #S_moneda, "$")
+#C_fijos_ef:f64 = #S_fijos_on ? #S_fijos : 0.0
+#C_pct:f64 = CLAMP(MAX(#C_comida, 0.0) / 100.0 * 100.0, 0.0, 100.0)
+#C_tope:f64 = MIN(#C_comida, 50.0)
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_card}
+#N_card:FLEX[dir:v, justify:s, align:st, gap:10, pad:16, bg:#FFFFFF, r:12, border:#E2E8F0, shadow:md]{#N_txt, #N_add}
+#N_txt:TXT[size:16, weight:700, color:#0F172A]{"{#C_simbolo}{#C_comida} ({#C_comida_n})"}
+#N_add:BTN[w:180, h:44, r:10, bg:#2563EB, shadow:sm]{#N_add_lbl} @tap->PUSH(#S_movs, {id:"1", cat:"Comida", monto:40.0}) @tap->PUSH(#S_movs, {id:"2", cat:"Ocio", monto:25.0}) @tap->PUSH(#S_movs, {id:"3", cat:"Comida", monto:35.0})
+#N_add_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Agregar"}
+"#;
+        let prog = parse_program(src).expect("parse");
+        let reg = build_registry(None).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "expected 0 diagnostics, got: {:?}", rep.diagnostics);
+
+        let sim_args = json!({
+            "steps": [
+                { "tap": "#N_add" }
+            ],
+            "assert": {
+                "#C_comida": 75.0,
+                "#C_comida_n": 2,
+                "#C_simbolo": "€",
+                "#C_fijos_ef": 120.0,
+                "#C_pct": 75.0,
+                "#C_tope": 50.0
+            }
+        });
+        let (sim_res, is_err) = crate::sim::run_sim(&prog, &sim_args).expect("sim ok");
+        assert!(!is_err, "sim failed: {sim_res}");
+        assert_eq!(sim_res["ok"], json!(true));
+
+        // Verify invalid shadow value is rejected statically
+        let bad_shadow = r#"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_card}
+#N_card:FLEX[dir:v, justify:s, align:st, gap:8, shadow:huge]{}
+"#;
+        let bad_prog = parse_program(bad_shadow).unwrap();
+        let bad_rep = check_program(&bad_prog, &reg);
+        assert!(!bad_rep.ok);
+        assert!(bad_rep.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"));
+
+        // Verify MCP `aion_sim` schema declares `steps.items`
+        let tools_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}\n";
+        let mut out_buf = Vec::new();
+        crate::mcp::serve_mcp_stdio(std::io::Cursor::new(tools_req.as_bytes()), &mut out_buf, &reg)
+            .unwrap();
+        let tools_resp = String::from_utf8(out_buf).unwrap();
+        let tools_val: Value = serde_json::from_str(tools_resp.trim()).unwrap();
+        let sim_tool = tools_val["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "aion_sim")
+            .unwrap();
+        assert_eq!(
+            sim_tool["inputSchema"]["properties"]["steps"]["items"]["type"],
+            json!("object")
+        );
     }
 }

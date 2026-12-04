@@ -52,6 +52,7 @@ pub const BASE_UI_WIDGETS: &[BaseWidgetSpec] = &[
             "bg",
             "r",
             "border",
+            "shadow",
             "w",
             "h",
             "w_mobile",
@@ -106,7 +107,7 @@ pub const BASE_UI_WIDGETS: &[BaseWidgetSpec] = &[
         name: "BTN",
         category: "input",
         positional_keys: &["w", "h", "r", "bg"],
-        extra_keys: &["border", "grow", "max_w", "w_mobile", "w_desktop"],
+        extra_keys: &["border", "shadow", "grow", "max_w", "w_mobile", "w_desktop"],
         canonical_syntax: "BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->...",
         legacy_syntax: "BTN[width, height, radius, #BG_HEX]{#N_lbl} @tap->...",
         description: "Interactive button.",
@@ -300,10 +301,24 @@ pub const STD_FUNCTIONS: &[StdFnSpec] = &[
         ret: "f64",
     },
     StdFnSpec {
+        name: "SUM_WHERE",
+        min_args: 4,
+        max_args: 4,
+        signature: "SUM_WHERE(#S_list, sum_field: str, where_field: str, match_val: any) -> f64",
+        ret: "f64",
+    },
+    StdFnSpec {
         name: "COUNT",
         min_args: 1,
         max_args: 1,
         signature: "COUNT(#S_list) -> i32",
+        ret: "i32",
+    },
+    StdFnSpec {
+        name: "COUNT_WHERE",
+        min_args: 3,
+        max_args: 3,
+        signature: "COUNT_WHERE(#S_list, where_field: str, match_val: any) -> i32",
         ret: "i32",
     },
     StdFnSpec {
@@ -312,6 +327,34 @@ pub const STD_FUNCTIONS: &[StdFnSpec] = &[
         max_args: 2,
         signature: "ROUND(num: f64, decimals?: i32) -> f64",
         ret: "f64",
+    },
+    StdFnSpec {
+        name: "MIN",
+        min_args: 2,
+        max_args: 2,
+        signature: "MIN(a: i32|f64, b: i32|f64) -> f64",
+        ret: "f64",
+    },
+    StdFnSpec {
+        name: "MAX",
+        min_args: 2,
+        max_args: 2,
+        signature: "MAX(a: i32|f64, b: i32|f64) -> f64",
+        ret: "f64",
+    },
+    StdFnSpec {
+        name: "CLAMP",
+        min_args: 3,
+        max_args: 3,
+        signature: "CLAMP(val: i32|f64, min: i32|f64, max: i32|f64) -> f64",
+        ret: "f64",
+    },
+    StdFnSpec {
+        name: "MAP_GET",
+        min_args: 2,
+        max_args: 3,
+        signature: "MAP_GET(map: map<str,any>, key: str, default?: any) -> any",
+        ret: "any",
     },
     StdFnSpec {
         name: "TRIM",
@@ -461,6 +504,132 @@ pub fn std_fn_spec(name: &str) -> Option<&'static StdFnSpec> {
     STD_FUNCTIONS.iter().find(|f| f.name == name)
 }
 
+/// Metadata for a built-in `aion/material` UI component (`#USE "aion/material"`).
+#[derive(Debug, Clone, Copy)]
+pub struct StdUiComponentSpec {
+    pub name: &'static str,
+    pub category: &'static str,
+    pub signature: &'static str,
+    pub accepts_slot: bool,
+    pub description: &'static str,
+}
+
+/// Official v1 catalog of `#USE "aion/material"` (16 pure-AION `#CMP_*` components).
+pub const STD_MATERIAL_COMPONENTS: &[StdUiComponentSpec] = &[
+    StdUiComponentSpec {
+        name: "MatBtn",
+        category: "buttons",
+        signature: "MatBtn[label:str, bg:#2563EB, color:#FFFFFF, w:180, h:44, r:10]",
+        accepts_slot: false,
+        description: "Filled primary Material button.",
+    },
+    StdUiComponentSpec {
+        name: "MatBtnTonal",
+        category: "buttons",
+        signature: "MatBtnTonal[label:str, bg:#DBEAFE, color:#1D4ED8, w:180, h:44, r:10]",
+        accepts_slot: false,
+        description: "Tonal secondary Material button.",
+    },
+    StdUiComponentSpec {
+        name: "MatBtnOutlined",
+        category: "buttons",
+        signature: "MatBtnOutlined[label:str, bg:#FFFFFF, color:#2563EB, border:#2563EB, w:180, h:44, r:10]",
+        accepts_slot: false,
+        description: "Outlined Material button with border.",
+    },
+    StdUiComponentSpec {
+        name: "MatIconBtn",
+        category: "buttons",
+        signature: "MatIconBtn[icon:str, label:str, bg:#2563EB, color:#FFFFFF, w:180, h:44, r:10]",
+        accepts_slot: false,
+        description: "Filled button with leading icon and label.",
+    },
+    StdUiComponentSpec {
+        name: "MatFab",
+        category: "buttons",
+        signature: "MatFab[icon:\"add\", bg:#2563EB, color:#FFFFFF, size:56]",
+        accepts_slot: false,
+        description: "Circular Floating Action Button.",
+    },
+    StdUiComponentSpec {
+        name: "MatTextField",
+        category: "inputs",
+        signature: "MatTextField[label:str, placeholder:\"\", bind:#S_val, w:100%, h:44, bg:#FFFFFF, border:#CBD5E1]",
+        accepts_slot: false,
+        description: "Labeled text input forwarding @change to inner INP.",
+    },
+    StdUiComponentSpec {
+        name: "MatDropdown",
+        category: "inputs",
+        signature: "MatDropdown[label:str, bind:#S_val, w:100%, h:44, bg:#FFFFFF, border:#CBD5E1]{\"val|Label\", ...}",
+        accepts_slot: true,
+        description: "Labeled native dropdown forwarding options via #SLOT and @change to inner SEL.",
+    },
+    StdUiComponentSpec {
+        name: "MatSwitchTile",
+        category: "inputs",
+        signature: "MatSwitchTile[title:str, subtitle:\"\", bind:#S_bool, off:#CBD5E1, on:#2563EB, bg:#FFFFFF]",
+        accepts_slot: false,
+        description: "Settings row with title, subtitle, and toggle switch forwarding @change.",
+    },
+    StdUiComponentSpec {
+        name: "MatChip",
+        category: "chips",
+        signature: "MatChip[label:str, bg:#E2E8F0, color:#0F172A, w:112, h:32, r:16]",
+        accepts_slot: false,
+        description: "Interactive pill chip supporting @tap.",
+    },
+    StdUiComponentSpec {
+        name: "MatIconChip",
+        category: "chips",
+        signature: "MatIconChip[icon:str, label:str, bg:#DBEAFE, color:#1D4ED8, w:136, h:32, r:16]",
+        accepts_slot: false,
+        description: "Interactive pill chip with leading icon.",
+    },
+    StdUiComponentSpec {
+        name: "MatBadge",
+        category: "chips",
+        signature: "MatBadge[label:str, bg:#DCFCE7, color:#166534, w:84, h:26, r:13]",
+        accepts_slot: false,
+        description: "Non-interactive status pill badge.",
+    },
+    StdUiComponentSpec {
+        name: "MatAppBar",
+        category: "surfaces",
+        signature: "MatAppBar[title:str, bg:#0F172A, color:#FFFFFF, h:56]{#N_action?}",
+        accepts_slot: true,
+        description: "Top navigation bar with title and optional #SLOT action nodes.",
+    },
+    StdUiComponentSpec {
+        name: "MatCard",
+        category: "surfaces",
+        signature: "MatCard[title:\"\", bg:#FFFFFF, border:#E2E8F0, pad:16, r:12, gap:12, h:280]{#N_child1, #N_child2}",
+        accepts_slot: true,
+        description: "Elevated-style bordered card container with optional title and #SLOT children.",
+    },
+    StdUiComponentSpec {
+        name: "MatStatCard",
+        category: "surfaces",
+        signature: "MatStatCard[label:str, value:str, accent:#2563EB, bg:#FFFFFF, border:#E2E8F0, w:160, h:84]",
+        accepts_slot: false,
+        description: "Compact KPI metric card.",
+    },
+    StdUiComponentSpec {
+        name: "MatListTile",
+        category: "surfaces",
+        signature: "MatListTile[icon:\"chevron_right\", title:str, subtitle:\"\", bg:#FFFFFF, border:#E2E8F0, icon_color:#2563EB, w:100%, h:64]",
+        accepts_slot: false,
+        description: "Interactive list row with title, subtitle, and trailing icon.",
+    },
+    StdUiComponentSpec {
+        name: "MatDialog",
+        category: "surfaces",
+        signature: "MatDialog[open:#S_open, title:str, bg:#FFFFFF, w:340, h:220]{#N_body...}",
+        accepts_slot: true,
+        description: "Modal dialog overlay with card surface, title, and #SLOT content.",
+    },
+];
+
 /// Builds the single-source-of-truth specification JSON served by MCP `aion_spec`.
 pub fn build_spec_json(version: &str) -> Value {
     let mut widgets_map = serde_json::Map::new();
@@ -491,6 +660,18 @@ pub fn build_spec_json(version: &str) -> Value {
 
     let std_fns: Vec<&str> = STD_FUNCTIONS.iter().map(|f| f.signature).collect();
     let base_names: Vec<&str> = BASE_UI_WIDGETS.iter().map(|w| w.name).collect();
+    let material_components: Vec<Value> = STD_MATERIAL_COMPONENTS
+        .iter()
+        .map(|c| {
+            json!({
+                "name": c.name,
+                "category": c.category,
+                "signature": c.signature,
+                "accepts_slot": c.accepts_slot,
+                "description": c.description
+            })
+        })
+        .collect();
 
     json!({
         "ok": true,
@@ -503,7 +684,7 @@ pub fn build_spec_json(version: &str) -> Value {
         "nodes": {
             "#CFG": "#CFG:ENV{VAR1, VAR2}",
             "#EXT": "#EXT:alias = \"org/pkg@ver\"",
-            "#USE": "#USE \"libs/components.aion\"",
+            "#USE": "#USE \"aion/material\" | #USE \"libs/components.aion\"",
             "#SRV": "#SRV0:HTTP[port:8080, proto:on, mode:debug] (mode: debug | prod; overridable via AION_MODE=prod or --prod)",
             "#MW": "#MW0:PIPE(ctx) { let tok = ctx.hdr(\"Authorization\") ... -> NEXT }",
             "#M": "#M_Item:Item{id:str, title:str, amount:f64}",
@@ -514,7 +695,7 @@ pub fn build_spec_json(version: &str) -> Value {
             "#S": "#S_items:list<#M_Item> = [] @persist",
             "#C": "#C_pct:f64 = #S_left * 100 / #S_total (read-only reactive computed signal)",
             "#ACT": "#ACT_reset { #S_running=false; #S_left=#S_total } (named reusable action invoked via RUN(#ACT_reset))",
-            "#CMP": "#CMP_Card(title:str, val:str) { #N_box:FLEX[dir:v,pad:12,bg:#FFFFFF,r:8]{#N_t,#N_v} ... } (parameterized flat component instantiated as #N_c1:CMP_Card[title:\"A\", val:\"1\"])",
+            "#CMP": "#CMP_Card(title:str, bg:str = #FFFFFF) { #N_box:FLEX[dir:v,pad:12,bg:bg,r:8]{#N_t,#SLOT} ... } (parameterized flat component with optional defaults & #SLOT, instantiated as #N_c1:Card[title:\"A\"]{#N_body})",
             "#N": "#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_main}"
         },
         "ctx_methods": [
@@ -536,6 +717,13 @@ pub fn build_spec_json(version: &str) -> Value {
             "!bool_expr (unary boolean negation)"
         ],
         "widgets": widgets_map,
+        "std_ui_libs": {
+            "aion/material": {
+                "use": "#USE \"aion/material\"",
+                "component_count": STD_MATERIAL_COMPONENTS.len(),
+                "components": material_components
+            }
+        },
         "canvas_ops": canvas_ops_map,
         "std_fns": std_fns,
         "events": [

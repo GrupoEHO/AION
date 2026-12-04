@@ -1406,8 +1406,58 @@ final class AionStore: ObservableObject {
                     }
                     return total
                 }
+                if cn == "SUM_WHERE" {
+                    let arr = (evArgs.first as? [Any]) ?? []
+                    let sf = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""
+                    let wf = evArgs.count > 2 ? stringifyValue(evArgs[2]) : ""
+                    let mv = evArgs.count > 3 ? stringifyValue(evArgs[3]) : ""
+                    var total = 0.0
+                    for el in arr {
+                        if let dict = el as? [String: Any], let wv = dict[wf], stringifyValue(wv) == mv {
+                            let v = dict[sf]
+                            total += (v as? NSNumber)?.doubleValue ?? Double("\(v ?? 0)") ?? 0
+                        }
+                    }
+                    return total
+                }
                 if cn == "COUNT" {
                     return (evArgs.first as? [Any])?.count ?? 0
+                }
+                if cn == "COUNT_WHERE" {
+                    let arr = (evArgs.first as? [Any]) ?? []
+                    let wf = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""
+                    let mv = evArgs.count > 2 ? stringifyValue(evArgs[2]) : ""
+                    var count = 0
+                    for el in arr {
+                        if let dict = el as? [String: Any], let wv = dict[wf], stringifyValue(wv) == mv {
+                            count += 1
+                        }
+                    }
+                    return count
+                }
+                if cn == "MIN" {
+                    let a = (evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0
+                    let b = evArgs.count > 1 ? ((evArgs[1] as? NSNumber)?.doubleValue ?? Double("\(evArgs[1])") ?? 0) : 0
+                    return min(a, b)
+                }
+                if cn == "MAX" {
+                    let a = (evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0
+                    let b = evArgs.count > 1 ? ((evArgs[1] as? NSNumber)?.doubleValue ?? Double("\(evArgs[1])") ?? 0) : 0
+                    return max(a, b)
+                }
+                if cn == "CLAMP" {
+                    let v = (evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0
+                    let lo = evArgs.count > 1 ? ((evArgs[1] as? NSNumber)?.doubleValue ?? Double("\(evArgs[1])") ?? 0) : 0
+                    let hi = evArgs.count > 2 ? ((evArgs[2] as? NSNumber)?.doubleValue ?? Double("\(evArgs[2])") ?? lo) : lo
+                    return min(max(v, min(lo, hi)), max(lo, hi))
+                }
+                if cn == "MAP_GET" {
+                    let key = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""
+                    let def: Any = evArgs.count > 2 ? evArgs[2] : ""
+                    if let dict = evArgs.first as? [String: Any], let found = dict[key] {
+                        return found
+                    }
+                    return def
                 }
                 if cn == "ROUND" {
                     let v = (evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0

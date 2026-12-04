@@ -1963,6 +1963,28 @@ impl<'a> Checker<'a> {
                                         allowed.join(", ")
                                     )),
                                 );
+                            } else if key == "shadow" {
+                                let sval = match value.as_ref() {
+                                    UiArg::Ident(s) | UiArg::Str(s) => Some(s.as_str()),
+                                    _ => None,
+                                };
+                                if !matches!(sval, Some("none" | "sm" | "md" | "lg")) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "invalid `shadow` value on `{}`: expected one of none, sm, md, lg",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("none | sm | md | lg")
+                                        .with_found(format!("{value:?}"))
+                                        .with_fix_hint("Use `shadow:none`, `shadow:sm`, `shadow:md`, or `shadow:lg`."),
+                                    );
+                                }
                             }
                         }
                     }
@@ -3302,17 +3324,80 @@ impl<'a> Checker<'a> {
                             }
                             return AionType::Any;
                         }
-                        "SUM" | "ROUND" => {
+                        "SUM" | "ROUND" | "SUM_WHERE" | "MIN" | "MAX" | "CLAMP" => {
+                            if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
+                                if args.len() < spec.min_args || args.len() > spec.max_args {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_ARG_COUNT",
+                                            Phase::Checker,
+                                            format!(
+                                                "`{fname}` expects {}..={} argument(s), found {}",
+                                                spec.min_args,
+                                                spec.max_args,
+                                                args.len()
+                                            ),
+                                            expr.span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected(spec.signature.to_string())
+                                        .with_found(format!("{} argument(s)", args.len())),
+                                    );
+                                }
+                            }
                             for arg in args {
                                 let _ = self.eval_expr(node_id, arg, locals, api_ctx);
                             }
                             return AionType::F64;
                         }
-                        "COUNT" | "LEN" => {
+                        "COUNT" | "LEN" | "COUNT_WHERE" => {
+                            if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
+                                if args.len() < spec.min_args || args.len() > spec.max_args {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_ARG_COUNT",
+                                            Phase::Checker,
+                                            format!(
+                                                "`{fname}` expects {}..={} argument(s), found {}",
+                                                spec.min_args,
+                                                spec.max_args,
+                                                args.len()
+                                            ),
+                                            expr.span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected(spec.signature.to_string())
+                                        .with_found(format!("{} argument(s)", args.len())),
+                                    );
+                                }
+                            }
                             for arg in args {
                                 let _ = self.eval_expr(node_id, arg, locals, api_ctx);
                             }
                             return AionType::I32;
+                        }
+                        "MAP_GET" => {
+                            if args.len() < 2 || args.len() > 3 {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_ARG_COUNT",
+                                        Phase::Checker,
+                                        format!("`MAP_GET` expects 2..=3 arguments, found {}", args.len()),
+                                        expr.span,
+                                    )
+                                    .with_node_id(node_id)
+                                    .with_expected("MAP_GET(map, key, default?)".to_string())
+                                    .with_found(format!("{} argument(s)", args.len())),
+                                );
+                            }
+                            let mut default_ty = AionType::Any;
+                            for (idx, arg) in args.iter().enumerate() {
+                                let ty = self.eval_expr(node_id, arg, locals, api_ctx);
+                                if idx == 2 && ty != AionType::Unknown {
+                                    default_ty = ty;
+                                }
+                            }
+                            return default_ty;
                         }
                         "REGEX_MATCH" | "REGEX_FIND" | "REGEX_REPLACE" => {
                             let expected_arity = if fname == "REGEX_REPLACE" { 3 } else { 2 };

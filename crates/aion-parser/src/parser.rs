@@ -2,10 +2,10 @@ use std::ops::Range;
 
 use aion_ast::{
     ActionNode, AionType, ApiNode, ApiOutput, BinaryOp, CfgNode, CfgVar, ComponentNode,
-    ComputedNode, ErrAction, EventAction, EventHandler, Expr, ExprKind, ExtNode, FieldDef,
-    FlatNode, FlowControl, FnNode, HttpMethod, JobNode, ModelNode, MwNode, NodeId, NodeKind,
-    Program, PropValue, SignalAssign, SignalNode, Span, SrvNode, SrvProp, Stmt, TaskNode, UiArg,
-    UiBody, UiNode, UseNode,
+    ComponentParam, ComputedNode, ErrAction, EventAction, EventHandler, Expr, ExprKind, ExtNode,
+    FieldDef, FlatNode, FlowControl, FnNode, HttpMethod, JobNode, ModelNode, MwNode, NodeId,
+    NodeKind, Program, PropValue, SignalAssign, SignalNode, Span, SrvNode, SrvProp, Stmt, TaskNode,
+    UiArg, UiBody, UiNode, UseNode,
 };
 use chumsky::prelude::*;
 
@@ -748,7 +748,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             value: Box::new(value),
         });
 
-    let ui_arg = named_ui_arg.or(ui_arg_val);
+    let ui_arg = named_ui_arg.or(ui_arg_val.clone());
 
     let ui_body = choice((
         string_parser()
@@ -919,9 +919,20 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             },
         );
 
+    let cmp_param = ident_parser()
+        .then_ignore(just(Token::Colon))
+        .then(type_parser())
+        .then(just(Token::Eq).ignore_then(ui_arg_val).or_not())
+        .map_with_span(move |((name, ty), default), range| ComponentParam {
+            name,
+            ty,
+            default,
+            span: to_span(src, range),
+        });
+
     let cmp_node = select! { Token::NodeTag(t) if t.starts_with("#CMP") => t }
         .then(
-            field_def_parser(src)
+            cmp_param
                 .separated_by(just(Token::Comma))
                 .allow_trailing()
                 .delimited_by(just(Token::LParen), just(Token::RParen)),
