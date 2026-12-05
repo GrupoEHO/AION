@@ -113,9 +113,10 @@ pub fn build_ios_app(
 
     let reg = crate::build_registry(None).unwrap_or_default();
     let icons = aion_ext::collect_program_icons(program, &reg);
+    let native_program = crate::native_args::native_program_json(program);
     let bundle_payload = json!({
         "apiBaseUrl": api_base_url,
-        "program": program,
+        "program": native_program,
         "signals": initial_signals,
         "icons": icons,
         "layout": layout,
@@ -851,6 +852,7 @@ import Foundation
 import UIKit
 import AudioToolbox
 import UserNotifications
+import SQLite3
 
 final class AionNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     static let shared = AionNotificationDelegate()
@@ -899,6 +901,7 @@ final class AionStore: ObservableObject {
     var boxes: [String: AionBox] = [:]
     var nodeMap: [String: [String: Any]] = [:]
     var parentMap: [String: String] = [:]
+    var sqliteDbs: [String: OpaquePointer] = [:]
     var rootBgHex: String = "#F8FAFC"
 
     init() {
@@ -1199,12 +1202,140 @@ final class AionStore: ObservableObject {
         }
     }
 
+    private func invokeSqlite(alias: String, method: String, evArgs: [Any]) -> Any {
+        let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        if method == "open" {
+            let rawPath = evArgs.first.map { stringifyValue($0) } ?? "aion.db"
+            let fullPath: String
+            if rawPath == ":memory:" || rawPath.hasPrefix("/") {
+                fullPath = rawPath
+            } else {
+                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+                fullPath = docs.appendingPathComponent(rawPath).path
+            }
+            if let prev = sqliteDbs[alias] {
+                sqlite3_close(prev)
+            }
+            var dbPtr: OpaquePointer? = nil
+            if sqlite3_open(fullPath, &dbPtr) == SQLITE_OK, let ptr = dbPtr {
+                sqliteDbs[alias] = ptr
+            } else {
+                showToast("SQLite open failed: \(rawPath)")
+            }
+            return ""
+        }
+        guard let db = sqliteDbs[alias] else { return method == "query" ? [Any]() : "" }
+        if method == "tx_begin" { sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil); return "" }
+        if method == "tx_commit" { sqlite3_exec(db, "COMMIT;", nil, nil, nil); return "" }
+        if method == "tx_rollback" { sqlite3_exec(db, "ROLLBACK;", nil, nil, nil); return "" }
+        if method == "raw_exec" {
+            let sql = evArgs.first.map { stringifyValue($0) } ?? ""
+            var errPtr: UnsafeMutablePointer<CChar>? = nil
+            if sqlite3_exec(db, sql, nil, nil, &errPtr) != SQLITE_OK, let ep = errPtr {
+                showToast("SQLite error: \(String(cString: ep))")
+                sqlite3_free(ep)
+            }
+            return ""
+        }
+        let sql = evArgs.first.map { stringifyValue($0) } ?? ""
+        let params = evArgs.count > 1 ? ((evArgs[1] as? [Any]) ?? []) : []
+        var stmt: OpaquePointer? = nil
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let st = stmt else {
+            let msg = String(cString: sqlite3_errmsg(db))
+            showToast("SQLite prepare error: \(msg)")
+            return method == "query" ? [Any]() : ""
+        }
+        defer { sqlite3_finalize(st) }
+        for (idx, pv) in params.enumerated() {
+            let bindIdx = Int32(idx + 1)
+            if pv is NSNull {
+                sqlite3_bind_null(st, bindIdx)
+            } else if let b = pv as? Bool {
+                sqlite3_bind_int64(st, bindIdx, b ? 1 : 0)
+            } else if let i = pv as? Int {
+                sqlite3_bind_int64(st, bindIdx, Int64(i))
+            } else if let d = pv as? Double {
+                sqlite3_bind_double(st, bindIdx, d)
+            } else if let n = pv as? NSNumber {
+                sqlite3_bind_double(st, bindIdx, n.doubleValue)
+            } else {
+                let s = stringifyValue(pv)
+                sqlite3_bind_text(st, bindIdx, s, -1, SQLITE_TRANSIENT)
+            }
+        }
+        if method == "exec" {
+            let rc = sqlite3_step(st)
+            if rc != SQLITE_DONE && rc != SQLITE_ROW {
+                showToast("SQLite exec error: \(String(cString: sqlite3_errmsg(db)))")
+                return 0
+            }
+            return Int(sqlite3_changes(db))
+        }
+        if method == "query" || method == "query_one" {
+            var rows: [[String: Any]] = []
+            let colCount = sqlite3_column_count(st)
+            while sqlite3_step(st) == SQLITE_ROW {
+                var row: [String: Any] = [:]
+                for c in 0..<colCount {
+                    guard let cnamePtr = sqlite3_column_name(st, c) else { continue }
+                    let cname = String(cString: cnamePtr)
+                    switch sqlite3_column_type(st, c) {
+                    case SQLITE_INTEGER:
+                        row[cname] = Int(sqlite3_column_int64(st, c))
+                    case SQLITE_FLOAT:
+                        row[cname] = sqlite3_column_double(st, c)
+                    case SQLITE_TEXT:
+                        if let tptr = sqlite3_column_text(st, c) {
+                            row[cname] = String(cString: tptr)
+                        } else {
+                            row[cname] = ""
+                        }
+                    default:
+                        row[cname] = NSNull()
+                    }
+                }
+                rows.append(row)
+            }
+            if method == "query_one" {
+                return rows.first ?? [String: Any]()
+            }
+            return rows
+        }
+        return ""
+    }
+
     private func runSingleAction(_ act: [String: Any], events: [[String: Any]], item: Any?, index: Int?) {
 
         let actKind = act["action_kind"] as? String ?? ""
+        if actKind == "block" {
+            if let acts = act["actions"] as? [[String: Any]] {
+                for sub in acts {
+                    runSingleAction(sub, events: events, item: item, index: index)
+                }
+            }
+            return
+        }
         if actKind == "generic" {
             let name = act["name"] as? String ?? ""
             let actArgs = act["args"] as? [[String: Any]] ?? []
+            if name == "RUN", let first = actArgs.first,
+               let kind = first["kind"] as? [String: Any],
+               let actId = kind["value"] as? String,
+               let actNode = nodeMap[actId],
+               (actNode["node_type"] as? String) == "action",
+               let acts = actNode["actions"] as? [[String: Any]] {
+                for sub in acts {
+                    runSingleAction(sub, events: events, item: item, index: index)
+                }
+                return
+            }
+            if let dot = name.firstIndex(of: ".") {
+                let alias = String(name[..<dot])
+                let method = String(name[name.index(after: dot)...])
+                let evArgs = actArgs.map { evalExpr($0, res: nil, item: item, index: index) }
+                _ = invokeSqlite(alias: alias, method: method, evArgs: evArgs)
+                return
+            }
             if name == "NAV", let first = actArgs.first,
                let kind = first["kind"] as? [String: Any],
                let target = kind["value"] as? String {
@@ -1381,9 +1512,17 @@ final class AionStore: ObservableObject {
             if let cv = kind["value"] as? [String: Any],
                let callee = cv["callee"] as? [String: Any],
                let ck = callee["kind"] as? [String: Any] {
-                let cn = ck["value"] as? String ?? ""
                 let rawArgs = (cv["args"] as? [[String: Any]]) ?? []
                 let evArgs = rawArgs.map { evalExpr($0, res: res, item: item, index: index) }
+                if (ck["expr_kind"] as? String) == "member",
+                   let mv = ck["value"] as? [String: Any],
+                   let obj = mv["object"] as? [String: Any],
+                   let ok = obj["kind"] as? [String: Any],
+                   let alias = ok["value"] as? String,
+                   let method = mv["field"] as? String {
+                    return invokeSqlite(alias: alias, method: method, evArgs: evArgs)
+                }
+                let cn = ck["value"] as? String ?? ""
                 if cn == "UID" { return UUID().uuidString }
                 if cn == "NOW" { return Date().timeIntervalSince1970 * 1000.0 }
                 if cn == "FMT_TIME" {

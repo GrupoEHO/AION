@@ -104,6 +104,26 @@ impl Diagnostic {
         }
     }
 
+    pub fn warning(
+        code: impl Into<String>,
+        phase: Phase,
+        message: impl Into<String>,
+        span: Span,
+    ) -> Self {
+        Self {
+            code: code.into(),
+            severity: Severity::Warning,
+            phase,
+            node_id: None,
+            message: message.into(),
+            span,
+            expected: None,
+            found: None,
+            fix_hint: None,
+            suggested_patch: None,
+        }
+    }
+
     pub fn with_node_id(mut self, node_id: impl Into<String>) -> Self {
         self.node_id = Some(node_id.into());
         self

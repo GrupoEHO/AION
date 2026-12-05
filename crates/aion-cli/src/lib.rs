@@ -3,6 +3,7 @@ pub mod android_dev;
 pub mod ext_pkg;
 pub mod ios;
 pub mod mcp;
+pub mod native_args;
 pub mod query;
 pub mod sim;
 pub mod web;
@@ -2009,5 +2010,109 @@ entry = "app.aion"
         let sorted_arr = u_res["signals"]["#C_sorted"].as_array().unwrap();
         assert_eq!(sorted_arr[0]["price"], json!(9.0));
         assert_eq!(sorted_arr[1]["price"], json!(4.5));
+    }
+
+    #[test]
+    fn client_sqlite_works_in_checker_sim_android_and_ios() {
+        let src = r#"
+#EXT:db = "aion/sqlite@1.0"
+#USE "aion/ui"
+
+#M_Mov:Mov{id:i32, cat:str, monto:f64}
+#S_movs:list<#M_Mov> = []
+#S_cat:str = "Comida"
+#S_monto:f64 = 45.5
+#C_total:f64 = SUM(#S_movs, "monto")
+#C_count:i32 = COUNT(#S_movs)
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col} @init->{ db.open("budget.db"); db.exec("CREATE TABLE IF NOT EXISTS movs (id INTEGER PRIMARY KEY AUTOINCREMENT, cat TEXT, monto REAL)", []); #S_movs = db.query("SELECT id, cat, monto FROM movs ORDER BY id DESC", []) }
+#N_col:FLEX[dir:v, justify:s, align:st, gap:12]{#N_lbl, #N_add, #N_del}
+#N_lbl:TXT[size:16, weight:700, color:#0F172A]{"Total: {#C_total} ({#C_count})"}
+#N_add:UiBtn[label:"Guardar"] @tap->{ db.exec("INSERT INTO movs (cat, monto) VALUES (?, ?)", [#S_cat, #S_monto]); #S_movs = db.query("SELECT id, cat, monto FROM movs ORDER BY id DESC", []) }
+#N_del:UiBtnOutlined[label:"Limpiar"] @tap->{ db.exec("DELETE FROM movs WHERE cat = ?", ["Comida"]); #S_movs = db.query("SELECT id, cat, monto FROM movs ORDER BY id DESC", []) }
+"#;
+        let prog = parse_program_with_stdlib(src).expect("parse client sqlite app");
+        let reg = build_registry(None).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "expected 0 diagnostics, got: {:?}", rep.diagnostics);
+
+        // 1. Live in-memory SQLite execution inside aion_sim
+        let sim_args = json!({
+            "steps": [
+                { "event": "init" },
+                { "tap": "#N_add" },
+                { "set": "#S_monto", "value": 54.5 },
+                { "tap": "#N_add" }
+            ],
+            "assert": {
+                "#C_count": 2,
+                "#C_total": 100.0
+            }
+        });
+        let (sim_res, is_err) = crate::sim::run_sim(&prog, &sim_args).expect("sim ok");
+        assert!(!is_err, "sim failed: {sim_res}");
+        assert_eq!(sim_res["ok"], json!(true));
+
+        // 2. Verify DELETE also updates queried rows
+        let sim_del = json!({
+            "steps": [
+                { "event": "init" },
+                { "tap": "#N_add" },
+                { "tap": "#N_del" }
+            ],
+            "assert": {
+                "#C_count": 0,
+                "#C_total": 0.0
+            }
+        });
+        let (del_res, del_err) = crate::sim::run_sim(&prog, &sim_del).expect("sim del ok");
+        assert!(!del_err, "sim del failed: {del_res}");
+        assert_eq!(del_res["ok"], json!(true));
+
+        // 3. Verify Android native SQLiteDatabase runtime generation
+        let android_dir = std::env::temp_dir().join(format!(
+            "aion_android_sqlite_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&android_dir);
+        let a_res = crate::android::build_android_aab(
+            &prog,
+            &crate::android::AndroidBuildOptions {
+                out_dir: android_dir.clone(),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(a_res.ok);
+        let main_java = fs::read_to_string(
+            android_dir.join("app/src/main/java/com/aion/app/MainActivity.java"),
+        )
+        .unwrap();
+        assert!(main_java.contains("import android.database.sqlite.SQLiteDatabase;"));
+        assert!(main_java.contains("private Object invokeSqlite("));
+        let _ = fs::remove_dir_all(&android_dir);
+
+        // 4. Verify iOS native SQLite3 SwiftUI runtime generation
+        let ios_dir = std::env::temp_dir().join(format!(
+            "aion_ios_sqlite_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&ios_dir);
+        let i_res = crate::ios::build_ios_app(
+            &prog,
+            &crate::ios::IosBuildOptions {
+                out_dir: ios_dir.clone(),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(i_res.ok);
+        let swift_app =
+            fs::read_to_string(ios_dir.join("AionApp/AionApp.swift")).unwrap();
+        assert!(swift_app.contains("import SQLite3"));
+        assert!(swift_app.contains("private func invokeSqlite("));
+        let _ = fs::remove_dir_all(&ios_dir);
     }
 }

@@ -237,9 +237,10 @@ fn build_android_bundle_payload_with_plugins(
         .map(|s| s.to_string())
         .unwrap_or_else(|| format!("http://10.0.2.2:{default_port}"));
     let icons = aion_ext::collect_program_icons(program, reg);
+    let native_program = crate::native_args::native_program_json(program);
     let mut obj = json!({
         "apiBaseUrl": api_base_url,
-        "program": program,
+        "program": native_program,
         "signals": initial_signals,
         "icons": icons,
         "extWidgets": plugin_bundle.widget_classes,
@@ -837,6 +838,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -867,6 +871,7 @@ public class MainActivity extends Activity {{
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final List<View> shapeViews = new ArrayList<>();
     private final Map<String, String> extWidgetClasses = new HashMap<>();
+    private final Map<String, SQLiteDatabase> sqliteDbs = new HashMap<>();
     private final List<Runnable> extSignalListeners = new ArrayList<>();
     private final Map<Integer, Runnable[]> pendingPerms = new HashMap<>();
     private int nextPermReqCode = 7000;
@@ -1532,9 +1537,42 @@ public class MainActivity extends Activity {{
 
     private void runSingleAction(JSONArray events, JSONObject act, Object itemCtx, int indexCtx) {{
         String actKind = act.optString("action_kind");
+        if ("block".equals(actKind)) {{
+            JSONArray acts = act.optJSONArray("actions");
+            if (acts != null) {{
+                for (int i = 0; i < acts.length(); i++) {{
+                    JSONObject sub = acts.optJSONObject(i);
+                    if (sub != null) runSingleAction(events, sub, itemCtx, indexCtx);
+                }}
+            }}
+            return;
+        }}
         if ("generic".equals(actKind)) {{
             String gName = act.optString("name");
             JSONArray gArgs = act.optJSONArray("args");
+            if ("RUN".equals(gName) && gArgs != null && gArgs.length() > 0) {{
+                JSONObject first = gArgs.optJSONObject(0);
+                JSONObject fk = first != null ? first.optJSONObject("kind") : null;
+                String actId = fk != null ? fk.optString("value", null) : null;
+                JSONObject actNode = actId != null ? nodeMap.get(actId) : null;
+                if (actNode != null && "action".equals(actNode.optString("node_type"))) {{
+                    JSONArray acts = actNode.optJSONArray("actions");
+                    if (acts != null) {{
+                        for (int i = 0; i < acts.length(); i++) {{
+                            JSONObject sub = acts.optJSONObject(i);
+                            if (sub != null) runSingleAction(events, sub, itemCtx, indexCtx);
+                        }}
+                    }}
+                }}
+                return;
+            }}
+            int dotIdx = gName.indexOf('.');
+            if (dotIdx > 0) {{
+                String alias = gName.substring(0, dotIdx);
+                String method = gName.substring(dotIdx + 1);
+                invokeSqlite(alias, method, gArgs, null, itemCtx, indexCtx);
+                return;
+            }}
             if ("NAV".equals(gName) && gArgs != null && gArgs.length() > 0) {{
                 JSONObject first = gArgs.optJSONObject(0);
                 JSONObject fk = first != null ? first.optJSONObject("kind") : null;
@@ -1684,6 +1722,90 @@ public class MainActivity extends Activity {{
         return null;
     }}
 
+    private Object invokeSqlite(String alias, String method, JSONArray argExprs, Object resObj, Object itemCtx, int indexCtx) {{
+        try {{
+            if ("open".equals(method)) {{
+                String rawPath = String.valueOf(argExprs != null && argExprs.length() > 0 ? evalExpr(argExprs.optJSONObject(0), resObj, itemCtx, indexCtx) : "aion.db");
+                SQLiteDatabase db = ":memory:".equals(rawPath)
+                    ? SQLiteDatabase.create(null)
+                    : SQLiteDatabase.openOrCreateDatabase(getDatabasePath(rawPath), null);
+                SQLiteDatabase prev = sqliteDbs.put(alias, db);
+                if (prev != null && prev != db && prev.isOpen()) prev.close();
+                return null;
+            }}
+            SQLiteDatabase db = sqliteDbs.get(alias);
+            if (db == null || !db.isOpen()) return null;
+            if ("tx_begin".equals(method)) {{ db.beginTransaction(); return null; }}
+            if ("tx_commit".equals(method)) {{ db.setTransactionSuccessful(); db.endTransaction(); return null; }}
+            if ("tx_rollback".equals(method)) {{ if (db.inTransaction()) db.endTransaction(); return null; }}
+            if ("raw_exec".equals(method)) {{
+                String sql = String.valueOf(argExprs != null && argExprs.length() > 0 ? evalExpr(argExprs.optJSONObject(0), resObj, itemCtx, indexCtx) : "");
+                for (String stmt : sql.split(";")) {{
+                    String trimmed = stmt.trim();
+                    if (!trimmed.isEmpty()) db.execSQL(trimmed);
+                }}
+                return null;
+            }}
+            if ("exec".equals(method)) {{
+                String sql = String.valueOf(argExprs != null && argExprs.length() > 0 ? evalExpr(argExprs.optJSONObject(0), resObj, itemCtx, indexCtx) : "");
+                Object paramsO = (argExprs != null && argExprs.length() > 1) ? evalExpr(argExprs.optJSONObject(1), resObj, itemCtx, indexCtx) : null;
+                SQLiteStatement st = db.compileStatement(sql);
+                try {{
+                    if (paramsO instanceof JSONArray) {{
+                        JSONArray pa = (JSONArray) paramsO;
+                        for (int i = 0; i < pa.length(); i++) {{
+                            Object pv = pa.opt(i);
+                            if (pv == null || pv == JSONObject.NULL) st.bindNull(i + 1);
+                            else if (pv instanceof Boolean) st.bindLong(i + 1, ((Boolean) pv) ? 1L : 0L);
+                            else if (pv instanceof Integer || pv instanceof Long) st.bindLong(i + 1, ((Number) pv).longValue());
+                            else if (pv instanceof Number) st.bindDouble(i + 1, ((Number) pv).doubleValue());
+                            else st.bindString(i + 1, String.valueOf(pv));
+                        }}
+                    }}
+                    return st.executeUpdateDelete();
+                }} finally {{
+                    st.close();
+                }}
+            }}
+            if ("query".equals(method) || "query_one".equals(method)) {{
+                String sql = String.valueOf(argExprs != null && argExprs.length() > 0 ? evalExpr(argExprs.optJSONObject(0), resObj, itemCtx, indexCtx) : "");
+                Object paramsO = (argExprs != null && argExprs.length() > 1) ? evalExpr(argExprs.optJSONObject(1), resObj, itemCtx, indexCtx) : null;
+                String[] bindArgs = null;
+                if (paramsO instanceof JSONArray) {{
+                    JSONArray pa = (JSONArray) paramsO;
+                    bindArgs = new String[pa.length()];
+                    for (int i = 0; i < pa.length(); i++) {{
+                        Object pv = pa.opt(i);
+                        bindArgs[i] = (pv == null || pv == JSONObject.NULL) ? "" : String.valueOf(pv);
+                    }}
+                }}
+                JSONArray rows = new JSONArray();
+                Cursor c = db.rawQuery(sql, bindArgs);
+                try {{
+                    String[] cols = c.getColumnNames();
+                    while (c.moveToNext()) {{
+                        JSONObject row = new JSONObject();
+                        for (int i = 0; i < cols.length; i++) {{
+                            int t = c.getType(i);
+                            if (t == Cursor.FIELD_TYPE_INTEGER) row.put(cols[i], c.getLong(i));
+                            else if (t == Cursor.FIELD_TYPE_FLOAT) row.put(cols[i], c.getDouble(i));
+                            else if (t == Cursor.FIELD_TYPE_STRING) row.put(cols[i], c.getString(i));
+                            else row.put(cols[i], JSONObject.NULL);
+                        }}
+                        rows.put(row);
+                    }}
+                }} finally {{
+                    c.close();
+                }}
+                if ("query_one".equals(method)) return rows.length() > 0 ? rows.opt(0) : null;
+                return rows;
+            }}
+        }} catch (Exception e) {{
+            Toast.makeText(this, "SQLite error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }}
+        return null;
+    }}
+
     private Object evalExpr(JSONObject expr, Object resObj, Object itemCtx, int indexCtx) {{
         if (expr == null) return null;
         JSONObject kind = expr.optJSONObject("kind");
@@ -1725,12 +1847,30 @@ public class MainActivity extends Activity {{
             }}
             return out;
         }}
+        if ("list".equals(k)) {{
+            JSONArray items = kind.optJSONArray("value");
+            JSONArray out = new JSONArray();
+            if (items != null) {{
+                for (int i = 0; i < items.length(); i++) {{
+                    out.put(evalExpr(items.optJSONObject(i), resObj, itemCtx, indexCtx));
+                }}
+            }}
+            return out;
+        }}
         if ("call".equals(k)) {{
             JSONObject cv = kind.optJSONObject("value");
             JSONObject callee = cv != null ? cv.optJSONObject("callee") : null;
             JSONObject ck = callee != null ? callee.optJSONObject("kind") : null;
-            String cn = ck != null ? ck.optString("value") : "";
             JSONArray cargs = cv != null ? cv.optJSONArray("args") : null;
+            if (ck != null && "member".equals(ck.optString("expr_kind"))) {{
+                JSONObject mv = ck.optJSONObject("value");
+                JSONObject obj = mv != null ? mv.optJSONObject("object") : null;
+                JSONObject ok = obj != null ? obj.optJSONObject("kind") : null;
+                String alias = ok != null ? ok.optString("value") : "";
+                String method = mv != null ? mv.optString("field") : "";
+                return invokeSqlite(alias, method, cargs, resObj, itemCtx, indexCtx);
+            }}
+            String cn = ck != null ? ck.optString("value") : "";
             if ("UID".equals(cn)) return UUID.randomUUID().toString();
             if ("NOW".equals(cn)) return (double) System.currentTimeMillis();
             if ("FMT_TIME".equals(cn)) {{

@@ -202,13 +202,16 @@ pub fn format_flat_node(node: &FlatNode, out: &mut String) {
             out.push('}');
         }
         NodeKind::Ui(ui) => {
-            let args: Vec<String> = ui.args.iter().map(format_ui_arg).collect();
-            let _ = write!(out, "{}:{}[{}]", node.id, ui.widget, args.join(","));
+            // Canonical form: base primitives always use explicit `key:value` arguments
+            // (DESIGN_GUIDELINES.md, Rule 1). Legacy positional args are converted here.
+            let canonical_args = crate::canonical::canonical_ui_args(ui);
+            let args: Vec<String> = canonical_args.iter().map(format_ui_arg).collect();
+            let _ = write!(out, "{}:{}[{}]", node.id, ui.widget, args.join(", "));
             match &ui.body {
                 UiBody::Empty => out.push_str("{}"),
                 UiBody::Children(ch) => {
                     let list: Vec<&str> = ch.iter().map(|c| c.as_str()).collect();
-                    let _ = write!(out, "{{{}}}", list.join(","));
+                    let _ = write!(out, "{{{}}}", list.join(", "));
                 }
                 UiBody::Text { template, .. } => {
                     let _ = write!(out, "{{{}}}", escape_str(template));

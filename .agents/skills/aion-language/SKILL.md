@@ -197,6 +197,7 @@ The 16 frozen base primitives (zero nesting):
 - Sequential `CALL(...)`: if `CALL` fails, `@err` runs and remaining chained actions in the same event (`NAV`, `TOAST`) are aborted.
 - Apps can be 100% local (no `#SRV`/`#API`): use `SEL`, `INP`, `#S_x=expr`, `PUSH`, `REMOVE`, `TOAST`, `NAV`.
 - Note: non-interactive containers (FLEX/ROOT/NAV) never intercept taps, so a BTN with FLEX/TXT children is always clickable.
+- **Local SQLite on Android, iOS, Backend & `aion_sim` (`#EXT:db = "aion/sqlite@1.0"`):** UI events (`@init`, `@tap`, `#ACT_*`) can call `db.open("app.db")`, `db.exec("CREATE TABLE IF NOT EXISTS ...", [])`, `db.exec("INSERT INTO ... VALUES (?, ?)", [#S_a, #S_b])`, `#S_rows = db.query("SELECT ...", [])` / `db.query_one(...)`, and `db.tx_begin()`/`db.tx_commit()`/`db.tx_rollback()`. Compiles 100% natively to Android `SQLiteDatabase`, iOS `SQLite3`, and executes in-memory inside `aion_sim`.
 - Local persistence across Web (`localStorage`), Android (`SharedPreferences`), and iOS (`UserDefaults`):
   `#S_gastos:list<#M_Gasto> = [] @persist`
 - Lifecycle initial load (on `ROOT` or `ROUTER` screens):

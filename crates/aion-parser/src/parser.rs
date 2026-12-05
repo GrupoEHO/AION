@@ -821,13 +821,20 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         });
 
     let generic_action = ident_parser()
+        .then(just(Token::Dot).ignore_then(ident_parser()).or_not())
         .then(
             expr_parser(src)
                 .separated_by(just(Token::Comma))
                 .allow_trailing()
                 .delimited_by(just(Token::LParen), just(Token::RParen)),
         )
-        .map(|(name, args)| EventAction::Generic { name, args });
+        .map(|((head, member), args)| {
+            let name = match member {
+                Some(m) => format!("{head}.{m}"),
+                None => head,
+            };
+            EventAction::Generic { name, args }
+        });
 
     let single_action = choice((call_action, toast_action, set_action, generic_action));
 

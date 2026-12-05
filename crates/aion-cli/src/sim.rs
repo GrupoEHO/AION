@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
 use aion_ast::{AionType, EventAction, Expr, ExprKind, NodeId, NodeKind, Program, UiArg};
+use aion_ext::{ExtPlugin, ExtValue};
+use aion_ext_sqlite::SqlitePlugin;
 use aion_runtime_ui::{SignalStore, SignalValue};
 use serde_json::{json, Value};
 
@@ -17,9 +19,13 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
     let mut signals = SignalStore::from_program(&expanded);
     let mut signal_types: BTreeMap<NodeId, AionType> = BTreeMap::new();
     let mut active_route: Option<NodeId> = None;
+    let mut sqlite_dbs: BTreeMap<String, SqlitePlugin> = BTreeMap::new();
 
     for node in &expanded.nodes {
         match &node.kind {
+            NodeKind::Ext(ext) if ext.module_id == "aion/sqlite" => {
+                sqlite_dbs.insert(ext.alias.clone(), SqlitePlugin::new());
+            }
             NodeKind::Signal(s) => {
                 signal_types.insert(node.id.clone(), s.ty.clone());
             }
@@ -38,6 +44,7 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
         program: &expanded,
         signals: &mut signals,
         signal_types: &signal_types,
+        sqlite_dbs,
         active_route,
         toasts: Vec::new(),
         beeps: 0,
@@ -114,6 +121,7 @@ struct SimContext<'a> {
     program: &'a Program,
     signals: &'a mut SignalStore,
     signal_types: &'a BTreeMap<NodeId, AionType>,
+    sqlite_dbs: BTreeMap<String, SqlitePlugin>,
     active_route: Option<NodeId>,
     toasts: Vec<String>,
     beeps: usize,
@@ -321,7 +329,23 @@ impl<'a> SimContext<'a> {
                 Ok(())
             }
             EventAction::Set { signal, value } => {
-                let raw = self.signals.eval_expr(value, locals);
+                let raw = if let ExprKind::Call { callee, args } = &value.kind {
+                    if let ExprKind::Member { object, field } = &callee.kind {
+                        if let ExprKind::Ident(alias) = &object.kind {
+                            if self.sqlite_dbs.contains_key(alias) {
+                                self.invoke_sqlite(alias, field, args, locals)?
+                            } else {
+                                self.signals.eval_expr(value, locals)
+                            }
+                        } else {
+                            self.signals.eval_expr(value, locals)
+                        }
+                    } else {
+                        self.signals.eval_expr(value, locals)
+                    }
+                } else {
+                    self.signals.eval_expr(value, locals)
+                };
                 let coerced = self.coerce_for_signal(signal, raw);
                 self.signals
                     .set(signal, coerced)
@@ -453,13 +477,79 @@ impl<'a> SimContext<'a> {
                     self.trace.push(format!("NOTIFY \"{title}\""));
                     Ok(())
                 }
-                _ => Ok(()),
+                other => {
+                    if let Some((alias, method)) = other.split_once('.') {
+                        if self.sqlite_dbs.contains_key(alias) {
+                            let _ = self.invoke_sqlite(alias, method, args, locals)?;
+                        }
+                    }
+                    Ok(())
+                }
             },
             EventAction::Call { api, .. } => {
                 self.trace.push(format!("CALL {api} (skipped in offline sim)"));
                 Ok(())
             }
         }
+    }
+
+    fn invoke_sqlite(
+        &mut self,
+        alias: &str,
+        method: &str,
+        args: &[Expr],
+        locals: &BTreeMap<String, SignalValue>,
+    ) -> Result<SignalValue, String> {
+        let mut ext_args: Vec<ExtValue> = args
+            .iter()
+            .map(|a| signal_to_ext_value(&self.signals.eval_expr(a, locals)))
+            .collect();
+        if method == "open" {
+            // Keep headless simulations hermetic using an in-memory SQLite database.
+            ext_args = vec![ExtValue::Str(":memory:".to_string())];
+        }
+        let plugin = self
+            .sqlite_dbs
+            .get(alias)
+            .ok_or_else(|| format!("unknown sqlite alias `{alias}`"))?;
+        let res = plugin
+            .invoke(method, ext_args)
+            .map_err(|e| format!("sqlite `{alias}.{method}` failed: {e}"))?;
+        self.trace.push(format!("SQLITE {alias}.{method}"));
+        Ok(ext_to_signal_value(&res))
+    }
+}
+
+fn signal_to_ext_value(v: &SignalValue) -> ExtValue {
+    match v {
+        SignalValue::I32(n) => ExtValue::I32(*n),
+        SignalValue::F64(f) => ExtValue::F64(*f),
+        SignalValue::Str(s) => ExtValue::Str(s.clone()),
+        SignalValue::Bool(b) => ExtValue::Bool(*b),
+        SignalValue::List(items) => ExtValue::List(items.iter().map(signal_to_ext_value).collect()),
+        SignalValue::Map(m) => ExtValue::Map(
+            m.iter()
+                .map(|(k, v)| (k.clone(), signal_to_ext_value(v)))
+                .collect(),
+        ),
+        SignalValue::Null => ExtValue::Void,
+    }
+}
+
+fn ext_to_signal_value(v: &ExtValue) -> SignalValue {
+    match v {
+        ExtValue::I32(n) => SignalValue::I32(*n),
+        ExtValue::F64(f) => SignalValue::F64(*f),
+        ExtValue::Str(s) => SignalValue::Str(s.clone()),
+        ExtValue::Bool(b) => SignalValue::Bool(*b),
+        ExtValue::List(items) => SignalValue::List(items.iter().map(ext_to_signal_value).collect()),
+        ExtValue::Map(m) => SignalValue::Map(
+            m.iter()
+                .map(|(k, v)| (k.clone(), ext_to_signal_value(v)))
+                .collect(),
+        ),
+        ExtValue::Ts(t) => SignalValue::I32(*t as i32),
+        ExtValue::Void | ExtValue::Bytes(_) => SignalValue::Null,
     }
 }
 

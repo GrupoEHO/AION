@@ -23,7 +23,95 @@ pub fn check_program(program: &Program, registry: &ExtRegistry) -> DiagnosticRep
     let mut checker = Checker::new(&expanded, registry);
     checker.diagnostics.extend(pre_diags);
     checker.run();
+    collect_positional_ui_warnings(program, &mut checker.diagnostics);
     DiagnosticReport::from_diagnostics(checker.diagnostics)
+}
+
+/// Emits `W_POSITIONAL_UI_ARGS` deprecation warnings (with deterministic `UPSERT` patches)
+/// on top-level UI nodes and `#CMP` definitions that still use legacy positional UI arguments.
+fn collect_positional_ui_warnings(program: &Program, diagnostics: &mut Vec<Diagnostic>) {
+    for node in &program.nodes {
+        match &node.kind {
+            NodeKind::Ui(ui) if aion_ast::has_positional_ui_args(ui) => {
+                let Some(spec) = aion_ast::base_widget_spec(&ui.widget) else {
+                    continue;
+                };
+                let mut canonical_code = String::new();
+                aion_ast::format_flat_node(node, &mut canonical_code);
+                let pos_count = ui
+                    .args
+                    .iter()
+                    .filter(|a| !matches!(a, UiArg::Named { .. }))
+                    .count();
+                diagnostics.push(
+                    Diagnostic::warning(
+                        "W_POSITIONAL_UI_ARGS",
+                        Phase::Checker,
+                        format!(
+                            "UI node `{}` uses deprecated positional arguments on `{}`; use canonical `key:value` properties",
+                            node.id, spec.name
+                        ),
+                        node.span,
+                    )
+                    .with_node_id(node.id.as_str())
+                    .with_expected(spec.canonical_syntax)
+                    .with_found(format!(
+                        "{pos_count} positional argument(s) on `{}`",
+                        ui.widget
+                    ))
+                    .with_fix_hint(format!(
+                        "Run `aion fmt --write` or apply `suggested_patch` to rewrite `{}` with explicit `key:value` properties ({}).",
+                        node.id,
+                        spec.positional_keys.join(", ")
+                    ))
+                    .with_suggested_patch(serde_json::json!({
+                        "op": "UPSERT",
+                        "code": canonical_code
+                    })),
+                );
+            }
+            NodeKind::Component(cmp) => {
+                let positional_inner: Vec<&str> = cmp
+                    .nodes
+                    .iter()
+                    .filter_map(|inner| match &inner.kind {
+                        NodeKind::Ui(ui) if aion_ast::has_positional_ui_args(ui) => {
+                            Some(inner.id.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if !positional_inner.is_empty() {
+                    let mut canonical_code = String::new();
+                    aion_ast::format_flat_node(node, &mut canonical_code);
+                    diagnostics.push(
+                        Diagnostic::warning(
+                            "W_POSITIONAL_UI_ARGS",
+                            Phase::Checker,
+                            format!(
+                                "component `{}` uses deprecated positional UI arguments in {}; use canonical `key:value` properties",
+                                node.id,
+                                positional_inner.join(", ")
+                            ),
+                            node.span,
+                        )
+                        .with_node_id(node.id.as_str())
+                        .with_expected("explicit key:value UI properties inside #CMP")
+                        .with_found(positional_inner.join(", "))
+                        .with_fix_hint(format!(
+                            "Run `aion fmt --write` or apply `suggested_patch` to rewrite `{}` with canonical `key:value` properties.",
+                            node.id
+                        ))
+                        .with_suggested_patch(serde_json::json!({
+                            "op": "UPSERT",
+                            "code": canonical_code
+                        })),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Checks a parsed [`Program`] and returns `Ok(())` or a JSON-formatted error report string.
@@ -2399,6 +2487,26 @@ impl<'a> Checker<'a> {
         span: Span,
         ui_locals: &HashMap<String, AionType>,
     ) {
+        if let Some((alias, method)) = name.split_once('.') {
+            let synthetic_call = Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Member {
+                            object: Box::new(Expr {
+                                kind: ExprKind::Ident(alias.to_string()),
+                                span,
+                            }),
+                            field: method.to_string(),
+                        },
+                        span,
+                    }),
+                    args: args.to_vec(),
+                },
+                span,
+            };
+            let _ = self.eval_expr(node_id, &synthetic_call, ui_locals, None);
+            return;
+        }
         match name {
             "NAV" => {
                 if let Some(first) = args.first() {
