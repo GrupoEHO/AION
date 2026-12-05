@@ -434,6 +434,38 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
       return null;
     }
 
+    function recomputeComputedSignals() {
+      if (!bundle?.program?.nodes) return;
+      const computed = bundle.program.nodes.filter(n => n.kind?.node_type === 'computed');
+      for (let pass = 0; pass < Math.min(computed.length + 1, 8); pass++) {
+        let changed = false;
+        for (const n of computed) {
+          const next = evalExpr(n.kind.expr, null, null);
+          if (signals[n.id] !== next) {
+            signals[n.id] = next;
+            changed = true;
+          }
+        }
+        if (!changed) break;
+      }
+    }
+
+    function expandActionList(act, depth) {
+      if (!act || (depth || 0) > 8) return [];
+      if (act.action_kind === 'block') {
+        return (act.actions || []).flatMap(a => expandActionList(a, (depth || 0) + 1));
+      }
+      if (act.action_kind === 'generic' && act.name === 'RUN') {
+        const actId = act.args?.[0]?.kind?.value;
+        const actNode = (bundle?.program?.nodes || []).find(n => n.id === actId && n.kind?.node_type === 'action');
+        if (actNode) {
+          return (actNode.kind.actions || []).flatMap(a => expandActionList(a, (depth || 0) + 1));
+        }
+        return [];
+      }
+      return [act];
+    }
+
     async function runNodeEvent(ui, evName, itemCtx) {
       const handlers = (ui.events || []).filter(e => e.event === evName);
       if (!handlers.length) return;
@@ -441,7 +473,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
 
       for (const handler of handlers) {
         if (handler.guard && !truthy(evalExpr(handler.guard, null, itemCtx))) continue;
-        const act = handler.action;
+        for (const act of expandActionList(handler.action, 0)) {
         if (act.action_kind === 'generic') {
           if (act.name === 'NAV') {
             const target = act.args?.[0]?.kind?.value;
@@ -503,6 +535,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
         }
         if (act.action_kind === 'set') {
           signals[act.signal] = evalExpr(act.value, null, itemCtx);
+          recomputeComputedSignals();
           needsRender = true;
           continue;
         }
@@ -573,9 +606,11 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
             break;
           }
         }
+        }
       }
 
       if (needsRender) {
+        recomputeComputedSignals();
         savePersistedSignals();
         renderStage();
       }
@@ -640,6 +675,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
     }
 
     function updateSignalsUI() {
+      recomputeComputedSignals();
       document.getElementById('signals-view').textContent = JSON.stringify(signals, null, 2);
       for (const el of document.querySelectorAll('[data-template]')) {
         el.textContent = resolveText(el.dataset.template);
@@ -647,6 +683,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
     }
 
     function renderStage() {
+      recomputeComputedSignals();
       if (window.__aionTicking && ['INPUT', 'SELECT'].includes(document.activeElement?.tagName)) {
         updateSignalsUI();
         return;
@@ -1557,10 +1594,11 @@ async fn serve_bundle(
         )
     };
 
+    let program = aion_ast::expand_components(&program).unwrap_or(program);
     let signal_store = SignalStore::from_program(&program);
     let mut initial_signals = serde_json::Map::new();
     for node in &program.nodes {
-        if let NodeKind::Signal(_) = &node.kind {
+        if matches!(node.kind, NodeKind::Signal(_) | NodeKind::Computed(_)) {
             if let Some(val) = signal_store.get(&node.id) {
                 initial_signals.insert(
                     node.id.as_str().to_string(),

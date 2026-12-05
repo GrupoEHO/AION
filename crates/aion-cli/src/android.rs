@@ -213,10 +213,14 @@ fn build_android_bundle_payload_with_plugins(
     reg: &ExtRegistry,
     plugin_bundle: &AndroidPluginBundle,
 ) -> Result<serde_json::Value, String> {
+    let expanded_program = aion_ast::expand_components(program)
+        .map_err(|diags| format!("component expansion error: {:?}", diags))?;
+    let program = &expanded_program;
+
     let signal_store = SignalStore::from_program(program);
     let mut initial_signals = serde_json::Map::new();
     for node in &program.nodes {
-        if let NodeKind::Signal(_) = &node.kind {
+        if matches!(node.kind, NodeKind::Signal(_) | NodeKind::Computed(_)) {
             if let Some(val) = signal_store.get(&node.id) {
                 initial_signals.insert(
                     node.id.as_str().to_string(),

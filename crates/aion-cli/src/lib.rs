@@ -1903,5 +1903,54 @@ entry = "app.aion"
             sim_tool["inputSchema"]["properties"]["steps"]["items"]["type"],
             json!("object")
         );
+
+        // Verify Web bundle expands #CMP / #USE "aion/material", initializes #C_* in signals,
+        // and emits recomputeComputedSignals + block/RUN action support in index.html
+        let mat_src = r#"
+#USE "aion/material"
+#S_count:i32 = 2
+#C_double:i32 = #S_count * 2
+#ACT_inc { #S_count = #S_count + 1; TOAST("OK") }
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:v, justify:s, align:st, gap:12]{#N_stat, #N_btn}
+#N_stat:MatStatCard[label:"Doble", value:"{#C_double}"]
+#N_btn:MatBtn[label:"Sumar"] @tap->RUN(#ACT_inc)
+"#;
+        let mat_prog = parse_program_with_stdlib(mat_src).unwrap();
+        let out_dir = std::env::temp_dir().join(format!(
+            "aion_web_cmp_c_act_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out_dir);
+        let res = crate::web_build::build_web_bundle(
+            &mat_prog,
+            &crate::web_build::WebBuildOptions {
+                out_dir: out_dir.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(res.ok);
+        let bundle_json: Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("aion_bundle.json")).unwrap())
+                .unwrap();
+        // #CMP nodes must be expanded (zero raw MatStatCard/MatBtn widgets in bundle)
+        let nodes = bundle_json["program"]["nodes"].as_array().unwrap();
+        assert!(
+            !nodes.iter().any(|n| n["kind"]["node_type"] == "component"),
+            "bundle must not contain unexpanded #CMP definitions"
+        );
+        assert!(
+            !nodes.iter().any(|n| n["kind"]["widget"] == "MatStatCard"),
+            "bundle must not contain unexpanded MatStatCard instance"
+        );
+        // Initial #C_double value must be populated in bundle.signals
+        assert_eq!(bundle_json["signals"]["#C_double"], json!(4));
+        // Generated index.html must support recomputeComputedSignals, block, and RUN
+        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        assert!(html.contains("function recomputeComputedSignals()"));
+        assert!(html.contains("act.action_kind === 'block'"));
+        assert!(html.contains("act.name === 'RUN'"));
+        let _ = fs::remove_dir_all(&out_dir);
     }
 }
