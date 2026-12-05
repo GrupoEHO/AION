@@ -504,7 +504,7 @@ pub fn std_fn_spec(name: &str) -> Option<&'static StdFnSpec> {
     STD_FUNCTIONS.iter().find(|f| f.name == name)
 }
 
-/// Metadata for a built-in `aion/material` UI component (`#USE "aion/material"`).
+/// Metadata for a built-in `aion/ui` standard UI component (`#USE "aion/ui"`).
 #[derive(Debug, Clone, Copy)]
 pub struct StdUiComponentSpec {
     pub name: &'static str,
@@ -514,119 +514,126 @@ pub struct StdUiComponentSpec {
     pub description: &'static str,
 }
 
-/// Official v1 catalog of `#USE "aion/material"` (16 pure-AION `#CMP_*` components).
-pub const STD_MATERIAL_COMPONENTS: &[StdUiComponentSpec] = &[
+/// Official v1 catalog of `#USE "aion/ui"` (17 pure-AION `#CMP_*` components).
+pub const STD_UI_COMPONENTS: &[StdUiComponentSpec] = &[
     StdUiComponentSpec {
-        name: "MatBtn",
+        name: "UiBtn",
         category: "buttons",
-        signature: "MatBtn[label:str, bg:#2563EB, color:#FFFFFF, w:180, h:44, r:10]",
+        signature: "UiBtn[label:str, bg:#2563EB, color:#FFFFFF, w:180, h:44, r:10]",
         accepts_slot: false,
-        description: "Filled primary Material button.",
+        description: "Filled primary button.",
     },
     StdUiComponentSpec {
-        name: "MatBtnTonal",
+        name: "UiBtnTonal",
         category: "buttons",
-        signature: "MatBtnTonal[label:str, bg:#DBEAFE, color:#1D4ED8, w:180, h:44, r:10]",
+        signature: "UiBtnTonal[label:str, bg:#DBEAFE, color:#1D4ED8, w:180, h:44, r:10]",
         accepts_slot: false,
-        description: "Tonal secondary Material button.",
+        description: "Tonal secondary button.",
     },
     StdUiComponentSpec {
-        name: "MatBtnOutlined",
+        name: "UiBtnOutlined",
         category: "buttons",
-        signature: "MatBtnOutlined[label:str, bg:#FFFFFF, color:#2563EB, border:#2563EB, w:180, h:44, r:10]",
+        signature: "UiBtnOutlined[label:str, bg:#FFFFFF, color:#2563EB, border:#2563EB, w:180, h:44, r:10]",
         accepts_slot: false,
-        description: "Outlined Material button with border.",
+        description: "Outlined button with border.",
     },
     StdUiComponentSpec {
-        name: "MatIconBtn",
+        name: "UiIconBtn",
         category: "buttons",
-        signature: "MatIconBtn[icon:str, label:str, bg:#2563EB, color:#FFFFFF, w:180, h:44, r:10]",
+        signature: "UiIconBtn[icon:str, label:str, bg:#2563EB, color:#FFFFFF, w:180, h:44, r:10]",
         accepts_slot: false,
         description: "Filled button with leading icon and label.",
     },
     StdUiComponentSpec {
-        name: "MatFab",
+        name: "UiFab",
         category: "buttons",
-        signature: "MatFab[icon:\"add\", bg:#2563EB, color:#FFFFFF, size:56]",
+        signature: "UiFab[icon:\"add\", bg:#2563EB, color:#FFFFFF, size:56]",
         accepts_slot: false,
-        description: "Circular Floating Action Button.",
+        description: "Circular Floating Action Button with shadow.",
     },
     StdUiComponentSpec {
-        name: "MatTextField",
+        name: "UiTextField",
         category: "inputs",
-        signature: "MatTextField[label:str, placeholder:\"\", bind:#S_val, w:100%, h:44, bg:#FFFFFF, border:#CBD5E1]",
+        signature: "UiTextField[label:str, placeholder:\"\", bind:#S_val, w:100%, h:44, bg:#FFFFFF, border:#CBD5E1]",
         accepts_slot: false,
         description: "Labeled text input forwarding @change to inner INP.",
     },
     StdUiComponentSpec {
-        name: "MatDropdown",
+        name: "UiDropdown",
         category: "inputs",
-        signature: "MatDropdown[label:str, bind:#S_val, w:100%, h:44, bg:#FFFFFF, border:#CBD5E1]{\"val|Label\", ...}",
+        signature: "UiDropdown[label:str, bind:#S_val, w:100%, h:44, bg:#FFFFFF, border:#CBD5E1]{\"val|Label\", ...}",
         accepts_slot: true,
         description: "Labeled native dropdown forwarding options via #SLOT and @change to inner SEL.",
     },
     StdUiComponentSpec {
-        name: "MatSwitchTile",
+        name: "UiSwitchTile",
         category: "inputs",
-        signature: "MatSwitchTile[title:str, subtitle:\"\", bind:#S_bool, off:#CBD5E1, on:#2563EB, bg:#FFFFFF]",
+        signature: "UiSwitchTile[title:str, subtitle:\"\", bind:#S_bool, off:#CBD5E1, on:#2563EB, bg:#FFFFFF]",
         accepts_slot: false,
         description: "Settings row with title, subtitle, and toggle switch forwarding @change.",
     },
     StdUiComponentSpec {
-        name: "MatChip",
+        name: "UiChip",
         category: "chips",
-        signature: "MatChip[label:str, bg:#E2E8F0, color:#0F172A, w:112, h:32, r:16]",
+        signature: "UiChip[label:str, bg:#E2E8F0, color:#0F172A, w:112, h:32, r:16]",
         accepts_slot: false,
         description: "Interactive pill chip supporting @tap.",
     },
     StdUiComponentSpec {
-        name: "MatIconChip",
+        name: "UiIconChip",
         category: "chips",
-        signature: "MatIconChip[icon:str, label:str, bg:#DBEAFE, color:#1D4ED8, w:136, h:32, r:16]",
+        signature: "UiIconChip[icon:str, label:str, bg:#DBEAFE, color:#1D4ED8, w:136, h:32, r:16]",
         accepts_slot: false,
         description: "Interactive pill chip with leading icon.",
     },
     StdUiComponentSpec {
-        name: "MatBadge",
+        name: "UiBadge",
         category: "chips",
-        signature: "MatBadge[label:str, bg:#DCFCE7, color:#166534, w:84, h:26, r:13]",
+        signature: "UiBadge[label:str, bg:#DCFCE7, color:#166534, w:84, h:26, r:13]",
         accepts_slot: false,
         description: "Non-interactive status pill badge.",
     },
     StdUiComponentSpec {
-        name: "MatAppBar",
+        name: "UiAppBar",
         category: "surfaces",
-        signature: "MatAppBar[title:str, bg:#0F172A, color:#FFFFFF, h:56]{#N_action?}",
+        signature: "UiAppBar[title:str, bg:#0F172A, color:#FFFFFF, h:56]{#N_action?}",
         accepts_slot: true,
         description: "Top navigation bar with title and optional #SLOT action nodes.",
     },
     StdUiComponentSpec {
-        name: "MatCard",
+        name: "UiCard",
         category: "surfaces",
-        signature: "MatCard[title:\"\", bg:#FFFFFF, border:#E2E8F0, pad:16, r:12, gap:12, h:280]{#N_child1, #N_child2}",
+        signature: "UiCard[title:\"\", bg:#FFFFFF, border:#E2E8F0, pad:16, r:12, gap:12, justify:s, align:st, h:280]{#N_child1, #N_child2}",
         accepts_slot: true,
-        description: "Elevated-style bordered card container with optional title and #SLOT children.",
+        description: "Bordered elevated card container with optional title, padding/alignment props, and #SLOT children.",
     },
     StdUiComponentSpec {
-        name: "MatStatCard",
+        name: "UiStatCard",
         category: "surfaces",
-        signature: "MatStatCard[label:str, value:str, accent:#2563EB, bg:#FFFFFF, border:#E2E8F0, w:160, h:84]",
+        signature: "UiStatCard[label:str, value:str, accent:#2563EB, bg:#FFFFFF, border:#E2E8F0, w:160, h:84]",
         accepts_slot: false,
         description: "Compact KPI metric card.",
     },
     StdUiComponentSpec {
-        name: "MatListTile",
+        name: "UiListTile",
         category: "surfaces",
-        signature: "MatListTile[icon:\"chevron_right\", title:str, subtitle:\"\", bg:#FFFFFF, border:#E2E8F0, icon_color:#2563EB, w:100%, h:64]",
+        signature: "UiListTile[icon:\"chevron_right\", title:str, subtitle:\"\", bg:#FFFFFF, border:#E2E8F0, icon_color:#2563EB, w:100%, h:64]",
         accepts_slot: false,
         description: "Interactive list row with title, subtitle, and trailing icon.",
     },
     StdUiComponentSpec {
-        name: "MatDialog",
+        name: "UiDialog",
         category: "surfaces",
-        signature: "MatDialog[open:#S_open, title:str, bg:#FFFFFF, w:340, h:220]{#N_body...}",
+        signature: "UiDialog[open:#S_open, title:str, bg:#FFFFFF, justify:s, align:st, w:340, h:220]{#N_body...}",
         accepts_slot: true,
-        description: "Modal dialog overlay with card surface, title, and #SLOT content.",
+        description: "Modal dialog overlay with elevated card surface, title, alignment props, and #SLOT content.",
+    },
+    StdUiComponentSpec {
+        name: "UiSpacer",
+        category: "layout",
+        signature: "UiSpacer[w:8, h:8]",
+        accepts_slot: false,
+        description: "Fixed-size empty spacer block for extra separation between sections.",
     },
 ];
 
@@ -660,7 +667,7 @@ pub fn build_spec_json(version: &str) -> Value {
 
     let std_fns: Vec<&str> = STD_FUNCTIONS.iter().map(|f| f.signature).collect();
     let base_names: Vec<&str> = BASE_UI_WIDGETS.iter().map(|w| w.name).collect();
-    let material_components: Vec<Value> = STD_MATERIAL_COMPONENTS
+    let ui_components: Vec<Value> = STD_UI_COMPONENTS
         .iter()
         .map(|c| {
             json!({
@@ -684,7 +691,7 @@ pub fn build_spec_json(version: &str) -> Value {
         "nodes": {
             "#CFG": "#CFG:ENV{VAR1, VAR2}",
             "#EXT": "#EXT:alias = \"org/pkg@ver\"",
-            "#USE": "#USE \"aion/material\" | #USE \"libs/components.aion\"",
+            "#USE": "#USE \"aion/ui\" | #USE \"libs/components.aion\"",
             "#SRV": "#SRV0:HTTP[port:8080, proto:on, mode:debug] (mode: debug | prod; overridable via AION_MODE=prod or --prod)",
             "#MW": "#MW0:PIPE(ctx) { let tok = ctx.hdr(\"Authorization\") ... -> NEXT }",
             "#M": "#M_Item:Item{id:str, title:str, amount:f64}",
@@ -718,10 +725,10 @@ pub fn build_spec_json(version: &str) -> Value {
         ],
         "widgets": widgets_map,
         "std_ui_libs": {
-            "aion/material": {
-                "use": "#USE \"aion/material\"",
-                "component_count": STD_MATERIAL_COMPONENTS.len(),
-                "components": material_components
+            "aion/ui": {
+                "use": "#USE \"aion/ui\"",
+                "component_count": STD_UI_COMPONENTS.len(),
+                "components": ui_components
             }
         },
         "canvas_ops": canvas_ops_map,

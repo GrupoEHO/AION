@@ -25,14 +25,14 @@ pub fn parse_program(source: &str) -> Result<Program, Vec<Diagnostic>> {
 }
 
 /// Parses an inline AION source string and resolves any embedded standard library `#USE`
-/// directives (such as `#USE "aion/material"`).
+/// directives (such as `#USE "aion/ui"`).
 pub fn parse_program_with_stdlib(source: &str) -> Result<Program, Vec<Diagnostic>> {
     let prog = parse_program(source)?;
     resolve_program_includes(&prog, None)
 }
 
 /// Resolves `#USE` directives in an already-parsed [`Program`].
-/// Embedded standard libraries (e.g. `"aion/material"`) are always resolved; relative file
+/// Embedded standard libraries (e.g. `"aion/ui"`) are always resolved; relative file
 /// paths are resolved when `base_dir` is `Some(...)`.
 pub fn resolve_program_includes(
     program: &Program,
@@ -71,7 +71,7 @@ pub fn resolve_program_includes(
 }
 
 /// Parses an `.aion` file on disk and recursively resolves `#USE "relative/path.aion"`
-/// and embedded standard libraries (`#USE "aion/material"`) into a single flat-graph [`Program`],
+/// and embedded standard libraries (`#USE "aion/ui"`) into a single flat-graph [`Program`],
 /// rejecting missing files and cyclic includes.
 pub fn parse_file_with_includes(entry_path: &std::path::Path) -> Result<Program, Vec<Diagnostic>> {
     let mut visited = std::collections::HashSet::new();
@@ -330,10 +330,9 @@ mod tests {
     }
 
     #[test]
-    fn resolves_embedded_aion_material_and_matches_spec_parity() {
-        let material_prog =
-            parse_program(crate::stdlib::MATERIAL_AION).expect("stdlib/material.aion must parse");
-        let mut defined_names: Vec<String> = material_prog
+    fn resolves_embedded_aion_ui_and_matches_spec_parity() {
+        let ui_prog = parse_program(crate::stdlib::UI_AION).expect("stdlib/ui.aion must parse");
+        let mut defined_names: Vec<String> = ui_prog
             .nodes
             .iter()
             .filter_map(|n| match &n.kind {
@@ -348,24 +347,24 @@ mod tests {
             .collect();
         defined_names.sort();
 
-        let mut spec_names: Vec<String> = aion_ast::spec::STD_MATERIAL_COMPONENTS
+        let mut spec_names: Vec<String> = aion_ast::spec::STD_UI_COMPONENTS
             .iter()
             .map(|c| c.name.to_string())
             .collect();
         spec_names.sort();
         assert_eq!(
             defined_names, spec_names,
-            "stdlib/material.aion components must match aion_spec STD_MATERIAL_COMPONENTS 1:1"
+            "stdlib/ui.aion components must match aion_spec STD_UI_COMPONENTS 1:1"
         );
 
         // Deduplicated inline resolution via parse_program_with_stdlib
         let app_src = r#"
-#USE "aion/material"
-#USE "aion/material"
+#USE "aion/ui"
+#USE "aion/ui"
 #N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
-#N_btn:MatBtn[label:"Hola"]
+#N_btn:UiBtn[label:"Hola"]
 "#;
-        let resolved = parse_program_with_stdlib(app_src).expect("should resolve aion/material");
+        let resolved = parse_program_with_stdlib(app_src).expect("should resolve aion/ui");
         let cmp_count = resolved
             .nodes
             .iter()

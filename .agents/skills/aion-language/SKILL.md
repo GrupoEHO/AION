@@ -138,11 +138,11 @@ Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` rout
 - `#ACT_*` actions are invoked with `RUN(#ACT_reset)`.
 - Atomic guard blocks run multiple actions under a single guard check: `@tick if #S_running && #S_left == 0 -> { BEEP(); NOTIFY("Done", "0s"); #S_running=false }`.
 - `#CMP_*` components support optional default parameter values (`bg:str = #2563EB`), `#SLOT` for forwarding instance children `{#N_a, #N_b}` or `SEL` options `{"val|Label", ...}`, and automatic `@change` forwarding to single inner `INP`/`SEL`/`SW` widgets. They are instantiated flat (`#N_b1:CMP_StatBadge[label:"Left", value:"{#S_left}s", accent:#22C55E]`) and expanded deterministically without ID collisions; color/style props accept both `color:accent` / `color:{accent}` inside `#CMP` and reactive signals (`bg:#S_badge_bg`, `color:#C_status_color`).
-- **Built-in Material UI standard library (`#USE "aion/material"`):** Opt-in, zero-download UI kit shipped inside the `aion` binary (100% pure AION `#CMP_*` over the 16 frozen base primitives, portable across Web/Android/iOS):
-  - Buttons: `MatBtn`, `MatBtnTonal`, `MatBtnOutlined`, `MatIconBtn`, `MatFab`
-  - Inputs & Selectors: `MatTextField`, `MatDropdown` (options via `{...}`), `MatSwitchTile`
-  - Chips & Badges: `MatChip`, `MatIconChip`, `MatBadge`
-  - Surfaces & Dialogs: `MatAppBar`, `MatCard`, `MatStatCard`, `MatListTile`, `MatDialog`
+- **Built-in Standard UI library (`#USE "aion/ui"`):** Opt-in, zero-download frontend component kit shipped inside the `aion` binary (100% pure AION `#CMP_*` over the 16 frozen base primitives, portable across Web/Android/iOS; omitted in backend-only/CLI projects):
+  - Buttons: `UiBtn`, `UiBtnTonal`, `UiBtnOutlined`, `UiIconBtn`, `UiFab`
+  - Inputs & Selectors: `UiTextField`, `UiDropdown` (options via `{...}`), `UiSwitchTile`
+  - Chips & Badges: `UiChip`, `UiIconChip`, `UiBadge`
+  - Surfaces, Layout & Dialogs: `UiAppBar`, `UiCard` (`pad`, `gap`, `justify`, `align`), `UiStatCard`, `UiListTile`, `UiDialog` (`justify`, `align`), `UiSpacer`
 - `FLEX` supports named container styling (`dir`, `dir_mobile`, `dir_desktop`, `justify`, `align`, `gap`, `pad`, `pad_x`, `pad_y`, `bg`, `r`, `border`, `shadow:none|sm|md|lg`, `w`, `h`, `w_mobile`, `w_desktop`, `wrap`, `max_w`, `grow`, `scroll`) — never use `ROOT` as a card/dialog container.
 - `BTN` supports `border` and `shadow:none|sm|md|lg` as well as reactive colors (`bg:#C_tab_bg`).
 - **Computed signals (`#C_*`) & UI `aion/std` helpers:** ternary `cond ? a : b`, `SUM(#S_list, "field"?)`, `SUM_WHERE(#S_list, "sum_field", "where_field", val)`, `COUNT(#S_list)`, `COUNT_WHERE(#S_list, "where_field", val)`, `MIN(a, b)`, `MAX(a, b)`, `CLAMP(val, lo, hi)`, `ROUND(n, dec?)`, `MAP_GET(map, key, default?)`, `FMT_TIME(secs)`, `FMT_MONEY(amt, sym?)`, `FMT_DATE(iso_or_ts, fmt?)`, `CLIPBOARD(text)`.

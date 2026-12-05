@@ -1750,9 +1750,9 @@ entry = "app.aion"
     }
 
     #[test]
-    fn material_ui_stdlib_full_catalog_check_layout_and_sim() {
+    fn std_ui_stdlib_full_catalog_check_layout_and_sim() {
         let src = r#"
-#USE "aion/material"
+#USE "aion/ui"
 
 #S_name:str = ""
 #S_country:str = "MX"
@@ -1763,48 +1763,49 @@ entry = "app.aion"
 #N_root:ROOT[pad:0, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
 #N_shell:FLEX[dir:v, justify:s, align:st, gap:12, scroll:true]{#N_bar, #N_body, #N_dlg}
 
-#N_bar:MatAppBar[title:"Material Demo"]{#N_badge}
-#N_badge:MatBadge[label:"v1"]
+#N_bar:UiAppBar[title:"UI Kit Demo"]{#N_badge}
+#N_badge:UiBadge[label:"v1"]
 
-#N_body:FLEX[dir:v, justify:s, align:st, gap:12, pad:16, scroll:true]{#N_stats, #N_form, #N_chips, #N_actions, #N_tile}
+#N_body:FLEX[dir:v, justify:s, align:st, gap:12, pad:16, scroll:true]{#N_stats, #N_sp, #N_form, #N_chips, #N_actions, #N_tile}
+#N_sp:UiSpacer[h:8]
 
 #N_stats:FLEX[dir:h, justify:s, align:c, gap:12, h:88, wrap:true]{#N_stat1}
-#N_stat1:MatStatCard[label:"Taps", value:"{#S_taps}"]
+#N_stat1:UiStatCard[label:"Taps", value:"{#S_taps}"]
 
-#N_form:MatCard[title:"Preferencias", h:290]{#N_tf, #N_dd, #N_sw}
-#N_tf:MatTextField[label:"Nombre", placeholder:"Tu nombre", bind:#S_name] @change->#S_taps=#S_taps+1
-#N_dd:MatDropdown[label:"País", bind:#S_country]{"MX|México", "CO|Colombia", "ES|España"} @change->#S_taps=#S_taps+1
-#N_sw:MatSwitchTile[title:"Notificaciones", subtitle:"Alertas push", bind:#S_notif] @change->#S_taps=#S_taps+1
+#N_form:UiCard[title:"Preferencias", h:290]{#N_tf, #N_dd, #N_sw}
+#N_tf:UiTextField[label:"Nombre", placeholder:"Tu nombre", bind:#S_name] @change->#S_taps=#S_taps+1
+#N_dd:UiDropdown[label:"País", bind:#S_country]{"MX|México", "CO|Colombia", "ES|España"} @change->#S_taps=#S_taps+1
+#N_sw:UiSwitchTile[title:"Notificaciones", subtitle:"Alertas push", bind:#S_notif] @change->#S_taps=#S_taps+1
 
 #N_chips:FLEX[dir:h, justify:s, align:c, gap:8, h:40, wrap:true]{#N_ch1, #N_ch2}
-#N_ch1:MatChip[label:"Filtro"] @tap->#S_taps=#S_taps+1
-#N_ch2:MatIconChip[icon:"star", label:"Pro"] @tap->#S_taps=#S_taps+1
+#N_ch1:UiChip[label:"Filtro"] @tap->#S_taps=#S_taps+1
+#N_ch2:UiIconChip[icon:"star", label:"Pro"] @tap->#S_taps=#S_taps+1
 
 #N_actions:FLEX[dir:h, justify:s, align:c, gap:8, h:280, wrap:true]{#N_b1, #N_b2, #N_b3, #N_b4, #N_fab}
-#N_b1:MatBtn[label:"Guardar"] @tap->#S_taps=#S_taps+1
-#N_b2:MatBtnTonal[label:"Secundario"] @tap->#S_taps=#S_taps+1
-#N_b3:MatBtnOutlined[label:"Abrir diálogo"] @tap->#S_dialog_open=true
-#N_b4:MatIconBtn[icon:"check", label:"Confirmar"] @tap->#S_taps=#S_taps+1
-#N_fab:MatFab[] @tap->#S_taps=#S_taps+1
+#N_b1:UiBtn[label:"Guardar"] @tap->#S_taps=#S_taps+1
+#N_b2:UiBtnTonal[label:"Secundario"] @tap->#S_taps=#S_taps+1
+#N_b3:UiBtnOutlined[label:"Abrir diálogo"] @tap->#S_dialog_open=true
+#N_b4:UiIconBtn[icon:"check", label:"Confirmar"] @tap->#S_taps=#S_taps+1
+#N_fab:UiFab[] @tap->#S_taps=#S_taps+1
 
-#N_tile:MatListTile[title:"Cuenta", subtitle:"Configuración general"] @tap->#S_taps=#S_taps+1
+#N_tile:UiListTile[title:"Cuenta", subtitle:"Configuración general"] @tap->#S_taps=#S_taps+1
 
-#N_dlg:MatDialog[open:#S_dialog_open, title:"Confirmación"]{#N_dlg_close}
-#N_dlg_close:MatBtn[label:"Cerrar"] @tap->#S_dialog_open=false
+#N_dlg:UiDialog[open:#S_dialog_open, title:"Confirmación"]{#N_dlg_close}
+#N_dlg_close:UiBtn[label:"Cerrar"] @tap->#S_dialog_open=false
 "#;
 
-        // 1. Raw parse + format preserves `#USE "aion/material"` without inlining
+        // 1. Raw parse + format preserves `#USE "aion/ui"` without inlining
         let raw_prog = parse_program(src).expect("raw parse");
         let formatted = aion_ast::format_program(&raw_prog);
-        assert!(formatted.contains("#USE \"aion/material\""));
+        assert!(formatted.contains("#USE \"aion/ui\""));
 
         // 2. Full stdlib resolution + static check (types + Taffy mobile/desktop layout)
-        let prog = parse_program_with_stdlib(src).expect("resolve aion/material");
+        let prog = parse_program_with_stdlib(src).expect("resolve aion/ui");
         let reg = build_registry(None).unwrap();
         let rep = check_program(&prog, &reg);
         assert!(
             rep.ok,
-            "expected zero diagnostics for full aion/material app, got: {:?}",
+            "expected zero diagnostics for full aion/ui app, got: {:?}",
             rep.diagnostics
         );
 
@@ -1904,26 +1905,26 @@ entry = "app.aion"
             json!("object")
         );
 
-        // Verify Web bundle expands #CMP / #USE "aion/material", initializes #C_* in signals,
+        // Verify Web bundle expands #CMP / #USE "aion/ui", initializes #C_* in signals,
         // and emits recomputeComputedSignals + block/RUN action support in index.html
-        let mat_src = r#"
-#USE "aion/material"
+        let ui_src = r#"
+#USE "aion/ui"
 #S_count:i32 = 2
 #C_double:i32 = #S_count * 2
 #ACT_inc { #S_count = #S_count + 1; TOAST("OK") }
 #N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
 #N_col:FLEX[dir:v, justify:s, align:st, gap:12]{#N_stat, #N_btn}
-#N_stat:MatStatCard[label:"Doble", value:"{#C_double}"]
-#N_btn:MatBtn[label:"Sumar"] @tap->RUN(#ACT_inc)
+#N_stat:UiStatCard[label:"Doble", value:"{#C_double}"]
+#N_btn:UiBtn[label:"Sumar"] @tap->RUN(#ACT_inc)
 "#;
-        let mat_prog = parse_program_with_stdlib(mat_src).unwrap();
+        let ui_prog = parse_program_with_stdlib(ui_src).unwrap();
         let out_dir = std::env::temp_dir().join(format!(
             "aion_web_cmp_c_act_test_{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&out_dir);
         let res = crate::web_build::build_web_bundle(
-            &mat_prog,
+            &ui_prog,
             &crate::web_build::WebBuildOptions {
                 out_dir: out_dir.clone(),
                 ..Default::default()
@@ -1934,15 +1935,15 @@ entry = "app.aion"
         let bundle_json: Value =
             serde_json::from_str(&fs::read_to_string(out_dir.join("aion_bundle.json")).unwrap())
                 .unwrap();
-        // #CMP nodes must be expanded (zero raw MatStatCard/MatBtn widgets in bundle)
+        // #CMP nodes must be expanded (zero raw UiStatCard/UiBtn widgets in bundle)
         let nodes = bundle_json["program"]["nodes"].as_array().unwrap();
         assert!(
             !nodes.iter().any(|n| n["kind"]["node_type"] == "component"),
             "bundle must not contain unexpanded #CMP definitions"
         );
         assert!(
-            !nodes.iter().any(|n| n["kind"]["widget"] == "MatStatCard"),
-            "bundle must not contain unexpanded MatStatCard instance"
+            !nodes.iter().any(|n| n["kind"]["widget"] == "UiStatCard"),
+            "bundle must not contain unexpanded UiStatCard instance"
         );
         // Initial #C_double value must be populated in bundle.signals
         assert_eq!(bundle_json["signals"]["#C_double"], json!(4));
