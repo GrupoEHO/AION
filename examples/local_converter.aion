@@ -1,16 +1,19 @@
-// 100% local app (no backend): SEL dropdown, multiple @tap handlers, local math, auto-persisted state.
-#S_moneda:str = "MXN"
+// 100% local app (no backend): SEL dropdown, #C computed signal, multiple @tap handlers, opt-in @persist state.
+#S_moneda:str = "MXN" @persist
 #S_monto:f64 = 100.0
 #S_tasa:f64 = 1.0
-#S_resultado:f64 = 100.0
-#S_historial:list<str> = []
+#S_historial:list<str> = [] @persist
+#C_resultado:f64 = ROUND(#S_monto * #S_tasa, 2)
 
-#N_root:ROOT[16,16,100%,100%,#F8FAFC]{#N_main}
-#N_main:FLEX[v,s,st,12]{#N_titulo,#N_sel,#N_btn_usd,#N_total,#N_btn_log}
-#N_titulo:TXT[22,700,#0F172A]{"Conversor local ({#S_moneda})"}
-#N_sel:SEL[320,44,8,#FFFFFF,#S_moneda]{"MXN|Peso MXN", "USD|Dolar USD", "EUR|Euro EUR"} @change->#S_resultado=#S_monto*#S_tasa
-#N_btn_usd:BTN[320,44,8,#2563EB]{#N_btn_usd_txt} @tap->#S_tasa=0.055 @tap->#S_resultado=#S_monto*0.055 @tap->TOAST("Tasa USD aplicada")
-#N_btn_usd_txt:TXT[15,600,#FFFFFF]{"Usar tasa USD"}
-#N_total:TXT[18,600,#0F172A]{"Total: {#S_resultado}"}
-#N_btn_log:BTN[320,44,8,#16A34A]{#N_btn_log_txt} @tap->PUSH(#S_historial,"Total " + #S_resultado)
-#N_btn_log_txt:TXT[15,600,#FFFFFF]{"Guardar en historial"}
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_main}
+#N_main:FLEX[dir:col, justify:start, align:stretch, gap:12]{#N_titulo, #N_sel, #N_btn_usd, #N_total, #N_btn_log}
+#N_titulo:TXT[size:22, weight:700, color:#0F172A]{"Conversor local ({#S_moneda})"}
+#N_sel:SEL[w:320, h:44, r:8, bg:#FFFFFF, bind:#S_moneda]{"MXN|Peso MXN", "USD|Dolar USD", "EUR|Euro EUR"}
+  @change if #S_moneda == "MXN" -> #S_tasa = 1.0
+  @change if #S_moneda == "USD" -> #S_tasa = 0.055
+  @change if #S_moneda == "EUR" -> #S_tasa = 0.051
+#N_btn_usd:BTN[w:320, h:44, r:8, bg:#2563EB]{#N_btn_usd_txt} @tap->#S_moneda="USD" @tap->#S_tasa=0.055 @tap->TOAST("Tasa USD aplicada")
+#N_btn_usd_txt:TXT[size:15, weight:600, color:#FFFFFF]{"Usar tasa USD"}
+#N_total:TXT[size:18, weight:600, color:#0F172A]{"Total: {#C_resultado}"}
+#N_btn_log:BTN[w:320, h:44, r:8, bg:#16A34A]{#N_btn_log_txt} @tap->PUSH(#S_historial, "Total " + #C_resultado)
+#N_btn_log_txt:TXT[size:15, weight:600, color:#FFFFFF]{"Guardar en historial"}

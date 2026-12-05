@@ -890,8 +890,13 @@ final class AionStore: ObservableObject {
     @Published var activeScreens: [String: String] = [:]
     @Published var toastMessage: String? = nil
     @Published var loadError: String? = nil
+    var toastHistory: [String] = []
+    var beepCount: Int = 0
+    var notificationCount: Int = 0
+    var persistenceEnabled: Bool = true
 
     var signalTypes: [String: String] = [:]
+    var computedNodes: [(id: String, expr: [String: Any])] = []
     var icons: [String: String] = [:]
     var persistedSignals: Set<String> = []
     var apiBaseUrl: String = "http://127.0.0.1:8080"
@@ -904,15 +909,31 @@ final class AionStore: ObservableObject {
     var sqliteDbs: [String: OpaquePointer] = [:]
     var rootBgHex: String = "#F8FAFC"
 
+    private static let interpRegex = try! NSRegularExpression(
+        pattern: "\\{(#(?:S|C)[A-Za-z0-9_]*)(?:\\.([A-Za-z0-9_.]+))?\\}"
+    )
+
     init() {
         loadBundle()
     }
 
+    init(bundleData: Data) {
+        loadBundleData(bundleData, usePersistence: false, startTimers: false)
+    }
+
     private func loadBundle() {
         guard let url = Bundle.main.url(forResource: "aion_bundle", withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              let data = try? Data(contentsOf: url) else {
             loadError = "Failed to load aion_bundle.json from app bundle."
+            return
+        }
+        loadBundleData(data, usePersistence: true, startTimers: true)
+    }
+
+    func loadBundleData(_ data: Data, usePersistence: Bool, startTimers: Bool) {
+        persistenceEnabled = usePersistence
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            loadError = "Failed to parse aion_bundle.json."
             return
         }
 
@@ -937,19 +958,26 @@ final class AionStore: ObservableObject {
                     if let tyStr = kind["ty"] as? String {
                         signalTypes[nid] = tyStr
                     }
-                    persistedSignals.insert(nid)
-                    if let savedStr = UserDefaults.standard.string(forKey: "aion_persist:" + nid),
-                       let savedData = savedStr.data(using: .utf8),
-                       let savedVal = try? JSONSerialization.jsonObject(with: savedData, options: .fragmentsAllowed) {
-                        signals[nid] = savedVal
+                    let isSensitive = (kind["sensitive"] as? Bool) ?? false
+                    let isPersisted = ((kind["persist"] as? Bool) ?? false) && !isSensitive
+                    if isPersisted {
+                        persistedSignals.insert(nid)
+                        if usePersistence,
+                           let savedStr = UserDefaults.standard.string(forKey: "aion_persist:" + nid),
+                           let savedData = savedStr.data(using: .utf8),
+                           let savedVal = try? JSONSerialization.jsonObject(with: savedData, options: .fragmentsAllowed) {
+                            signals[nid] = savedVal
+                        }
                     }
+                } else if nt == "computed", let expr = kind["expr"] as? [String: Any] {
+                    computedNodes.append((id: nid, expr: expr))
                 } else if nt == "ui" {
                     let widget = kind["widget"] as? String ?? ""
                     let args = kind["args"] as? [[String: Any]] ?? []
                     if widget == "ROOT" {
-                        rootBgHex = argString(args, 4, "#F8FAFC")
+                        rootBgHex = uiString(args, "bg", 4, "#F8FAFC")
                     } else if widget == "ROUTER" {
-                        var initial = argStringOpt(args, 0)
+                        var initial = uiStringOpt(args, "initial", 0)
                         if initial == nil,
                            let body = kind["body"] as? [String: Any],
                            (body["body_kind"] as? String) == "children",
@@ -964,6 +992,8 @@ final class AionStore: ObservableObject {
                 }
             }
         }
+
+        recomputeComputedSignals()
 
         if let layout = root["layout"] as? [String: Any] {
             if let vp = layout["viewport"] as? [String: Any] {
@@ -991,11 +1021,39 @@ final class AionStore: ObservableObject {
             }
         }
 
-        for (_, kind) in nodeMap where (kind["node_type"] as? String) == "ui" {
-            runNodeEvent(kind, eventName: "init", item: nil, index: nil)
+        if let program = root["program"] as? [String: Any],
+           let nodes = program["nodes"] as? [[String: Any]] {
+            var inactiveScreens = Set<String>()
+            for n in nodes {
+                if let nid = n["id"] as? String,
+                   let kind = n["kind"] as? [String: Any],
+                   (kind["node_type"] as? String) == "ui",
+                   (kind["widget"] as? String) == "ROUTER",
+                   let active = activeScreens[nid],
+                   let body = kind["body"] as? [String: Any],
+                   (body["body_kind"] as? String) == "children",
+                   let ch = body["value"] as? [String] {
+                    for cid in ch where cid != active {
+                        inactiveScreens.insert(cid)
+                    }
+                }
+            }
+            for n in nodes {
+                if let nid = n["id"] as? String,
+                   !inactiveScreens.contains(nid),
+                   let kind = n["kind"] as? [String: Any],
+                   (kind["node_type"] as? String) == "ui" {
+                    runNodeEvent(kind, eventName: "init", item: nil, index: nil)
+                }
+            }
         }
-        UNUserNotificationCenter.current().delegate = AionNotificationDelegate.shared
-        startTicks()
+        recomputeComputedSignals()
+        if startTimers {
+            if Bundle.main.bundleIdentifier != nil {
+                UNUserNotificationCenter.current().delegate = AionNotificationDelegate.shared
+            }
+            startTicks()
+        }
     }
 
     var timers: [Timer] = []
@@ -1013,10 +1071,58 @@ final class AionStore: ObservableObject {
 
     func truthy(_ v: Any?) -> Bool {
         guard let v = v else { return false }
+        if v is NSNull { return false }
+        if let n = v as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return n.boolValue }
+            return n.doubleValue != 0
+        }
         if let b = v as? Bool { return b }
-        if let n = v as? NSNumber { return n.doubleValue != 0 }
-        if let s = v as? String { return !(s.isEmpty || s == "false") }
+        if let s = v as? String { return !(s.isEmpty || s == "false" || s == "null") }
         return true
+    }
+
+    func recomputeComputedSignals() {
+        guard !computedNodes.isEmpty else { return }
+        let maxPasses = min(computedNodes.count + 1, 8)
+        for _ in 0..<maxPasses {
+            var changed = false
+            for item in computedNodes {
+                let nextVal = evalExpr(item.expr, res: nil, item: nil, index: nil)
+                if !valuesEqual(signals[item.id], nextVal) {
+                    signals[item.id] = nextVal
+                    changed = true
+                }
+            }
+            if !changed { break }
+        }
+    }
+
+    private func isStrictBool(_ v: Any) -> Bool? {
+        if let n = v as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() {
+            return n.boolValue
+        }
+        if type(of: v) == Bool.self, let b = v as? Bool {
+            return b
+        }
+        return nil
+    }
+
+    private func valuesEqual(_ a: Any?, _ b: Any?) -> Bool {
+        if a == nil && b == nil { return true }
+        guard let a = a, let b = b else { return false }
+        if a is NSNull && b is NSNull { return true }
+        if let ab = isStrictBool(a), let bb = isStrictBool(b) { return ab == bb }
+        if isStrictBool(a) == nil, isStrictBool(b) == nil,
+           let an = (a as? NSNumber)?.doubleValue, let bn = (b as? NSNumber)?.doubleValue {
+            return an == bn
+        }
+        if let sa = a as? String, let sb = b as? String { return sa == sb }
+        if (a is [Any] && b is [Any]) || (a is [String: Any] && b is [String: Any]) {
+            let da = try? JSONSerialization.data(withJSONObject: a, options: [.sortedKeys])
+            let db = try? JSONSerialization.data(withJSONObject: b, options: [.sortedKeys])
+            return da != nil && da == db
+        }
+        return stringifyValue(a) == stringifyValue(b)
     }
 
     func pct(_ id: String?) -> Double {
@@ -1046,6 +1152,8 @@ final class AionStore: ObservableObject {
     }
 
     func aionBeep() {
+        beepCount += 1
+        guard Bundle.main.bundleIdentifier != nil else { return }
         for i in 0..<3 {
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.45) {
                 AudioServicesPlayAlertSound(SystemSoundID(1005))
@@ -1055,6 +1163,8 @@ final class AionStore: ObservableObject {
     }
 
     func aionNotify(_ title: String, _ body: String) {
+        notificationCount += 1
+        guard Bundle.main.bundleIdentifier != nil else { return }
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
             DispatchQueue.main.async {
@@ -1073,6 +1183,7 @@ final class AionStore: ObservableObject {
     }
 
     func savePersistedSignals() {
+        guard persistenceEnabled else { return }
         for id in persistedSignals {
             guard let val = signals[id] else { continue }
             if let data = try? JSONSerialization.data(withJSONObject: val, options: .fragmentsAllowed),
@@ -1085,18 +1196,42 @@ final class AionStore: ObservableObject {
     func dynamicListSignal(_ ui: [String: Any]) -> String? {
         guard (ui["widget"] as? String) == "LIST",
               let args = ui["args"] as? [[String: Any]] else { return nil }
+        if let namedBind = uiArgObj(args, "bind", -1),
+           (namedBind["arg_kind"] as? String) == "node_ref" {
+            return namedBind["value"] as? String
+        }
         for a in args where (a["arg_kind"] as? String) == "node_ref" {
             return a["value"] as? String
         }
         return nil
     }
 
+    func isSingleNodeVisibleProp(_ mu: [String: Any]) -> Bool {
+        let margs = mu["args"] as? [[String: Any]] ?? []
+        guard let visObj = uiArgObj(margs, "visible", -1) else { return true }
+        let ak = visObj["arg_kind"] as? String ?? ""
+        if ak == "bool" { return truthy(visObj["value"]) }
+        if ak == "node_ref", let sigId = visObj["value"] as? String {
+            return truthy(signals[sigId])
+        }
+        if let sv = visObj["value"] as? String, (sv.hasPrefix("#S") || sv.hasPrefix("#C")) {
+            return truthy(signals[sv])
+        }
+        return truthy(visObj["value"])
+    }
+
     func isNodeVisible(_ id: String) -> Bool {
         var mc: String? = id
         while let m = mc {
-            if let mu = nodeMap[m], (mu["widget"] as? String) == "MODAL" {
-                let margs = mu["args"] as? [[String: Any]] ?? []
-                if let ms = argStringOpt(margs, 0), !truthy(signals[ms]) { return false }
+            if let mu = nodeMap[m] {
+                if (mu["widget"] as? String) == "MODAL" {
+                    let margs = mu["args"] as? [[String: Any]] ?? []
+                    if let ms = uiStringOpt(margs, "open", 0) {
+                        let mv: Any? = (ms.hasPrefix("#S") || ms.hasPrefix("#C")) ? signals[ms] : ms
+                        if !truthy(mv) { return false }
+                    }
+                }
+                if !isSingleNodeVisibleProp(mu) { return false }
             }
             mc = parentMap[m]
         }
@@ -1134,13 +1269,35 @@ final class AionStore: ObservableObject {
     }
 
     func resolveText(_ template: String, item: Any? = nil) -> String {
-        var out = template
-        for (k, v) in signals {
-            let token = "{\(k)}"
-            if out.contains(token) {
-                out = out.replacingOccurrences(of: token, with: stringifyValue(v))
+        guard !template.isEmpty else { return "" }
+        let ns = template as NSString
+        let matches = Self.interpRegex.matches(in: template, range: NSRange(location: 0, length: ns.length))
+        var out = ""
+        var lastIdx = 0
+        for m in matches {
+            out += ns.substring(with: NSRange(location: lastIdx, length: m.range.location - lastIdx))
+            let sigId = ns.substring(with: m.range(at: 1))
+            if let rootVal = signals[sigId] {
+                var cur: Any? = rootVal
+                if m.range(at: 2).location != NSNotFound {
+                    let path = ns.substring(with: m.range(at: 2))
+                    for part in path.split(separator: ".").map(String.init) {
+                        if let dict = cur as? [String: Any], let next = dict[part] {
+                            cur = next
+                        } else {
+                            cur = nil
+                            break
+                        }
+                    }
+                }
+                out += cur.map { stringifyValue($0) } ?? ""
+            } else {
+                out += ns.substring(with: m.range)
             }
+            lastIdx = m.range.location + m.range.length
         }
+        out += ns.substring(from: lastIdx)
+
         if let dict = item as? [String: Any] {
             for (fk, fv) in dict {
                 out = out.replacingOccurrences(of: "{item.\(fk)}", with: stringifyValue(fv))
@@ -1151,20 +1308,47 @@ final class AionStore: ObservableObject {
         return out
     }
 
+    func resolveColor(_ raw: String?, _ fallback: String) -> String {
+        guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else {
+            return fallback
+        }
+        if s.hasPrefix("#S") || s.hasPrefix("#C") {
+            if let v = signals[s] {
+                let rs = stringifyValue(v).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rs.isEmpty { return rs }
+            }
+            return fallback
+        }
+        return s
+    }
+
     func signalString(_ id: String) -> String {
         guard let v = signals[id] else { return "" }
         return stringifyValue(v)
     }
 
-    func setSignal(_ id: String, value: Any) {
-        if let s = value as? String {
-            let ty = signalTypes[id] ?? ""
-            if ty == "I32" { signals[id] = Int(s) ?? 0 }
-            else if ty == "F64" { signals[id] = Double(s) ?? 0.0 }
-            else { signals[id] = s }
-        } else {
-            signals[id] = value
+    private func coerceSignalValue(_ id: String, _ value: Any) -> Any {
+        let ty = signalTypes[id] ?? ""
+        if ty == "I32" {
+            if let b = isStrictBool(value) { return b ? 1 : 0 }
+            if let n = value as? NSNumber { return Int(n.doubleValue.rounded()) }
+            if let s = value as? String { return Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 }
+            return 0
         }
+        if ty == "F64" {
+            if let b = isStrictBool(value) { return b ? 1.0 : 0.0 }
+            if let n = value as? NSNumber { return n.doubleValue }
+            if let s = value as? String { return Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0.0 }
+            return 0.0
+        }
+        if ty == "Bool" { return truthy(value) }
+        if ty == "Str" { return stringifyValue(value) }
+        return value
+    }
+
+    func setSignal(_ id: String, value: Any) {
+        signals[id] = coerceSignalValue(id, value)
+        recomputeComputedSignals()
         savePersistedSignals()
     }
 
@@ -1192,13 +1376,48 @@ final class AionStore: ObservableObject {
         runNodeEvent(ui, eventName: "tap", item: nil, index: nil)
     }
 
+    private func expandActionList(_ act: [String: Any], depth: Int) -> [[String: Any]] {
+        guard depth <= 8 else { return [] }
+        let actKind = act["action_kind"] as? String ?? ""
+        if actKind == "block" {
+            let acts = (act["actions"] as? [[String: Any]]) ?? []
+            return acts.flatMap { expandActionList($0, depth: depth + 1) }
+        }
+        if actKind == "run" {
+            let actId = (act["action"] as? String) ?? (act["id"] as? String) ?? (act["target"] as? String) ?? ""
+            if let actNode = nodeMap[actId],
+               (actNode["node_type"] as? String) == "action",
+               let acts = actNode["actions"] as? [[String: Any]] {
+                return acts.flatMap { expandActionList($0, depth: depth + 1) }
+            }
+            return []
+        }
+        if actKind == "generic", (act["name"] as? String) == "RUN" {
+            let actArgs = (act["args"] as? [[String: Any]]) ?? []
+            if let first = actArgs.first,
+               let kind = first["kind"] as? [String: Any],
+               let actId = kind["value"] as? String,
+               let actNode = nodeMap[actId],
+               (actNode["node_type"] as? String) == "action",
+               let acts = actNode["actions"] as? [[String: Any]] {
+                return acts.flatMap { expandActionList($0, depth: depth + 1) }
+            }
+            return []
+        }
+        return [act]
+    }
+
     func runNodeEvent(_ ui: [String: Any], eventName: String, item: Any?, index: Int?) {
         guard let events = ui["events"] as? [[String: Any]] else { return }
+        var chain: [[String: Any]] = []
         for handler in events where (handler["event"] as? String) == eventName {
             guard let act = handler["action"] as? [String: Any] else { continue }
             if let g = handler["guard"] as? [String: Any],
                !truthy(evalExpr(g, res: nil, item: item, index: index)) { continue }
-            runSingleAction(act, events: events, item: item, index: index)
+            chain.append(contentsOf: expandActionList(act, depth: 0))
+        }
+        if !chain.isEmpty {
+            runActionChain(ui: ui, events: events, chain: chain, startIdx: 0, item: item, index: index, allowLoading: eventName != "err" && eventName != "loading")
         }
     }
 
@@ -1304,159 +1523,236 @@ final class AionStore: ObservableObject {
         return ""
     }
 
-    private func runSingleAction(_ act: [String: Any], events: [[String: Any]], item: Any?, index: Int?) {
-
-        let actKind = act["action_kind"] as? String ?? ""
-        if actKind == "block" {
-            if let acts = act["actions"] as? [[String: Any]] {
-                for sub in acts {
-                    runSingleAction(sub, events: events, item: item, index: index)
+    private func runActionChain(ui: [String: Any], events: [[String: Any]], chain: [[String: Any]], startIdx: Int, item: Any?, index: Int?, allowLoading: Bool) {
+        var idx = startIdx
+        while idx < chain.count {
+            let act = chain[idx]
+            let actKind = act["action_kind"] as? String ?? ""
+            if actKind == "generic" {
+                let name = act["name"] as? String ?? ""
+                let actArgs = act["args"] as? [[String: Any]] ?? []
+                if let dot = name.firstIndex(of: ".") {
+                    let alias = String(name[..<dot])
+                    let method = String(name[name.index(after: dot)...])
+                    let evArgs = actArgs.map { evalExpr($0, res: nil, item: item, index: index) }
+                    _ = invokeSqlite(alias: alias, method: method, evArgs: evArgs)
+                    idx += 1
+                    continue
                 }
-            }
-            return
-        }
-        if actKind == "generic" {
-            let name = act["name"] as? String ?? ""
-            let actArgs = act["args"] as? [[String: Any]] ?? []
-            if name == "RUN", let first = actArgs.first,
-               let kind = first["kind"] as? [String: Any],
-               let actId = kind["value"] as? String,
-               let actNode = nodeMap[actId],
-               (actNode["node_type"] as? String) == "action",
-               let acts = actNode["actions"] as? [[String: Any]] {
-                for sub in acts {
-                    runSingleAction(sub, events: events, item: item, index: index)
+                if name == "NAV", let first = actArgs.first,
+                   let kind = first["kind"] as? [String: Any],
+                   let target = kind["value"] as? String {
+                    navigateTo(target)
+                    idx += 1
+                    continue
                 }
-                return
-            }
-            if let dot = name.firstIndex(of: ".") {
-                let alias = String(name[..<dot])
-                let method = String(name[name.index(after: dot)...])
-                let evArgs = actArgs.map { evalExpr($0, res: nil, item: item, index: index) }
-                _ = invokeSqlite(alias: alias, method: method, evArgs: evArgs)
-                return
-            }
-            if name == "NAV", let first = actArgs.first,
-               let kind = first["kind"] as? [String: Any],
-               let target = kind["value"] as? String {
-                navigateTo(target)
-                return
-            }
-            if name == "BEEP" {
-                aionBeep()
-                return
-            }
-            if name == "NOTIFY", actArgs.count >= 2 {
-                let t = stringifyValue(evalExpr(actArgs[0], res: nil, item: item, index: index))
-                let b = stringifyValue(evalExpr(actArgs[1], res: nil, item: item, index: index))
-                aionNotify(t, b)
-                return
-            }
-            if name == "SETAT", actArgs.count >= 3,
-               let firstKind = actArgs[0]["kind"] as? [String: Any],
-               let sigId = firstKind["value"] as? String {
-                var cur = (signals[sigId] as? [Any]) ?? []
-                let atVal = evalExpr(actArgs[1], res: nil, item: item, index: index)
-                let at = Int((atVal as? NSNumber)?.doubleValue ?? Double("\(atVal)") ?? -1)
-                if at >= 0 && at < cur.count {
-                    cur[at] = evalExpr(actArgs[2], res: nil, item: item, index: index)
+                if name == "BEEP" {
+                    aionBeep()
+                    idx += 1
+                    continue
+                }
+                if name == "CLIPBOARD", let first = actArgs.first {
+                    UIPasteboard.general.string = stringifyValue(evalExpr(first, res: nil, item: item, index: index))
+                    idx += 1
+                    continue
+                }
+                if name == "NOTIFY", actArgs.count >= 2 {
+                    let t = resolveText(stringifyValue(evalExpr(actArgs[0], res: nil, item: item, index: index)), item: item)
+                    let b = resolveText(stringifyValue(evalExpr(actArgs[1], res: nil, item: item, index: index)), item: item)
+                    aionNotify(t, b)
+                    idx += 1
+                    continue
+                }
+                if name == "SETAT", actArgs.count >= 3,
+                   let firstKind = actArgs[0]["kind"] as? [String: Any],
+                   let sigId = firstKind["value"] as? String {
+                    var cur = (signals[sigId] as? [Any]) ?? []
+                    let atVal = evalExpr(actArgs[1], res: nil, item: item, index: index)
+                    let at = Int((atVal as? NSNumber)?.doubleValue ?? Double("\(atVal)") ?? -1)
+                    if at >= 0 && at < cur.count {
+                        cur[at] = evalExpr(actArgs[2], res: nil, item: item, index: index)
+                        signals[sigId] = cur
+                        recomputeComputedSignals()
+                        savePersistedSignals()
+                    }
+                    idx += 1
+                    continue
+                }
+                if name == "PUSH", actArgs.count >= 2,
+                   let firstKind = actArgs[0]["kind"] as? [String: Any],
+                   let sigId = firstKind["value"] as? String {
+                    var cur = (signals[sigId] as? [Any]) ?? []
+                    cur.append(evalExpr(actArgs[1], res: nil, item: item, index: index))
                     signals[sigId] = cur
+                    recomputeComputedSignals()
                     savePersistedSignals()
+                    idx += 1
+                    continue
                 }
-                return
+                if name == "REMOVE", actArgs.count >= 2,
+                   let firstKind = actArgs[0]["kind"] as? [String: Any],
+                   let sigId = firstKind["value"] as? String {
+                    var cur = (signals[sigId] as? [Any]) ?? []
+                    let targetVal = evalExpr(actArgs[1], res: nil, item: item, index: index)
+                    if isStrictBool(targetVal) == nil, let rmIdx = (targetVal as? NSNumber)?.intValue, rmIdx >= 0, rmIdx < cur.count {
+                        cur.remove(at: rmIdx)
+                    } else if let i = index, i >= 0, i < cur.count {
+                        cur.remove(at: i)
+                    } else {
+                        let match = stringifyValue(targetVal)
+                        if let foundIdx = cur.firstIndex(where: { stringifyValue($0) == match }) {
+                            cur.remove(at: foundIdx)
+                        }
+                    }
+                    signals[sigId] = cur
+                    recomputeComputedSignals()
+                    savePersistedSignals()
+                    idx += 1
+                    continue
+                }
+                idx += 1
+                continue
             }
-            if name == "PUSH", actArgs.count >= 2,
-               let firstKind = actArgs[0]["kind"] as? [String: Any],
-               let sigId = firstKind["value"] as? String {
-                var cur = (signals[sigId] as? [Any]) ?? []
-                cur.append(evalExpr(actArgs[1], res: nil, item: item, index: index))
-                signals[sigId] = cur
+            if actKind == "set", let sigId = act["signal"] as? String {
+                signals[sigId] = coerceSignalValue(sigId, evalExpr(act["value"] as? [String: Any], res: nil, item: item, index: index))
+                recomputeComputedSignals()
                 savePersistedSignals()
+                idx += 1
+                continue
+            }
+            if actKind == "toast" {
+                let rawMsg = stringifyValue(evalExpr(act["message"] as? [String: Any], res: nil, item: item, index: index))
+                showToast(resolveText(rawMsg, item: item))
+                idx += 1
+                continue
+            }
+            guard actKind == "call",
+                  let apiId = act["api"] as? String,
+                  let apiNode = nodeMap[apiId] else {
+                idx += 1
+                continue
+            }
+
+            if allowLoading && events.contains(where: { ($0["event"] as? String) == "loading" }) {
+                runNodeEvent(ui, eventName: "loading", item: item, index: index)
+            }
+
+            let method = (apiNode["method"] as? String ?? "POST").uppercased()
+            let rawPath = apiNode["path"] as? String ?? "/"
+            var base = apiBaseUrl.hasSuffix("/") ? String(apiBaseUrl.dropLast()) : apiBaseUrl
+            var authHeader: String? = nil
+            if let srvRef = apiNode["srv_ref"] as? String,
+               let srvNode = nodeMap[srvRef],
+               (srvNode["node_type"] as? String) == "srv",
+               (srvNode["protocol"] as? String)?.uppercased() == "REMOTE" {
+                if let remoteUrl = getSrvProp(srvNode, "url"), !remoteUrl.isEmpty {
+                    base = remoteUrl.hasSuffix("/") ? String(remoteUrl.dropLast()) : remoteUrl
+                }
+                if let authProp = getSrvProp(srvNode, "auth"), !authProp.isEmpty {
+                    if authProp.hasPrefix("#S") || authProp.hasPrefix("#C") {
+                        let tok = signalString(authProp)
+                        if !tok.isEmpty { authHeader = "Bearer " + tok }
+                    } else {
+                        let resolved = resolveText(authProp, item: item)
+                        if !resolved.isEmpty { authHeader = resolved }
+                    }
+                }
+            }
+
+            let payloadVal = evalExpr(act["payload"] as? [String: Any], res: nil, item: item, index: index)
+            var remaining = (payloadVal as? [String: Any]) ?? [:]
+            var resolvedPath = rawPath
+            for (k, v) in remaining {
+                let tokColon = ":" + k
+                let tokBrace = "{\(k)}"
+                if resolvedPath.contains(tokColon) || resolvedPath.contains(tokBrace) {
+                    let enc = stringifyValue(v).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? stringifyValue(v)
+                    resolvedPath = resolvedPath.replacingOccurrences(of: tokColon, with: enc)
+                        .replacingOccurrences(of: tokBrace, with: enc)
+                    remaining.removeValue(forKey: k)
+                }
+            }
+
+            var finalUrlStr = base + resolvedPath
+            if (method == "GET" || method == "DELETE") && !remaining.isEmpty {
+                var comps = URLComponents()
+                comps.queryItems = remaining.compactMap { k, v in
+                    if v is NSNull { return nil }
+                    return URLQueryItem(name: k, value: stringifyValue(v))
+                }
+                if let q = comps.percentEncodedQuery, !q.isEmpty {
+                    finalUrlStr += (finalUrlStr.contains("?") ? "&" : "?") + q
+                }
+            }
+
+            guard let url = URL(string: finalUrlStr) else {
+                triggerErr(ui: ui, events: events, item: item, index: index, fallback: "Invalid URL")
                 return
             }
-            if name == "REMOVE", actArgs.count >= 2,
-               let firstKind = actArgs[0]["kind"] as? [String: Any],
-               let sigId = firstKind["value"] as? String {
-                var cur = (signals[sigId] as? [Any]) ?? []
-                let targetVal = evalExpr(actArgs[1], res: nil, item: item, index: index)
-                if let idx = (targetVal as? NSNumber)?.intValue, idx >= 0, idx < cur.count {
-                    cur.remove(at: idx)
-                } else if let i = index, i >= 0, i < cur.count {
-                    cur.remove(at: i)
-                }
-                signals[sigId] = cur
-                savePersistedSignals()
-                return
+
+            var req = URLRequest(url: url)
+            req.httpMethod = method
+            req.timeoutInterval = 8
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let auth = authHeader {
+                req.setValue(auth, forHTTPHeaderField: "Authorization")
             }
-            return
-        }
-        if actKind == "set", let sigId = act["signal"] as? String {
-            signals[sigId] = evalExpr(act["value"] as? [String: Any], res: nil, item: item, index: index)
-            savePersistedSignals()
-            return
-        }
-        if actKind == "toast" {
-            showToast(stringifyValue(evalExpr(act["message"] as? [String: Any], res: nil, item: item, index: index)))
-            return
-        }
-
-        guard actKind == "call",
-              let apiId = act["api"] as? String,
-              let apiNode = nodeMap[apiId] else { return }
-
-        let method = (apiNode["method"] as? String ?? "POST").uppercased()
-        let path = apiNode["path"] as? String ?? "/"
-        let payloadVal = evalExpr(act["payload"] as? [String: Any], res: nil, item: item, index: index)
-        let base = apiBaseUrl.hasSuffix("/") ? String(apiBaseUrl.dropLast()) : apiBaseUrl
-        guard let url = URL(string: base + path) else {
-            triggerErr(events: events, fallback: "Invalid URL")
-            return
-        }
-
-        var req = URLRequest(url: url)
-        req.httpMethod = method
-        req.timeoutInterval = 8
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if method != "GET",
-           let dict = payloadVal as? [String: Any],
-           let bodyData = try? JSONSerialization.data(withJSONObject: dict) {
-            req.httpBody = bodyData
-        }
-
-        let bindDict = act["bind"] as? [String: Any]
-        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                if let error = error {
-                    self.triggerErr(events: events, fallback: error.localizedDescription)
-                    return
-                }
-                let status = (response as? HTTPURLResponse)?.statusCode ?? 500
-                if status < 200 || status >= 300 {
-                    self.triggerErr(events: events, fallback: "HTTP \(status)")
-                    return
-                }
-                var parsedRes: Any = [:]
-                if let data = data, let json = try? JSONSerialization.jsonObject(with: data) {
-                    parsedRes = json
-                }
-                if let bind = bindDict,
-                   let target = bind["signal"] as? String,
-                   let expr = bind["value"] as? [String: Any] {
-                    self.signals[target] = self.evalExpr(expr, res: parsedRes, item: item, index: index)
-                    self.savePersistedSignals()
-                }
+            if method != "GET" && method != "DELETE",
+               let bodyData = try? JSONSerialization.data(withJSONObject: remaining) {
+                req.httpBody = bodyData
             }
-        }.resume()
+
+            let bindDict = act["bind"] as? [String: Any]
+            let nextIdx = idx + 1
+            URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if let error = error {
+                        self.triggerErr(ui: ui, events: events, item: item, index: index, fallback: error.localizedDescription)
+                        return
+                    }
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? 500
+                    if status < 200 || status >= 300 {
+                        self.triggerErr(ui: ui, events: events, item: item, index: index, fallback: "HTTP \(status)")
+                        return
+                    }
+                    var parsedRes: Any = [:]
+                    if let data = data, let json = try? JSONSerialization.jsonObject(with: data) {
+                        parsedRes = json
+                    }
+                    if let bind = bindDict,
+                       let target = bind["signal"] as? String,
+                       let expr = bind["value"] as? [String: Any] {
+                        self.signals[target] = self.evalExpr(expr, res: parsedRes, item: item, index: index)
+                        self.recomputeComputedSignals()
+                        self.savePersistedSignals()
+                    }
+                    if nextIdx < chain.count {
+                        self.runActionChain(ui: ui, events: events, chain: chain, startIdx: nextIdx, item: item, index: index, allowLoading: allowLoading)
+                    }
+                }
+            }.resume()
+            return
+        }
     }
 
-    private func triggerErr(events: [[String: Any]], fallback: String) {
-        if let errEv = events.first(where: { ($0["event"] as? String) == "err" }),
-           let act = errEv["action"] as? [String: Any],
-           (act["action_kind"] as? String) == "toast",
-           let msgExpr = act["message"] as? [String: Any] {
-            showToast(stringifyValue(evalExpr(msgExpr, res: nil, item: nil, index: nil)))
+    private func getSrvProp(_ srvNode: [String: Any], _ key: String) -> String? {
+        guard let props = srvNode["props"] as? [[String: Any]] else { return nil }
+        for p in props where (p["key"] as? String) == key {
+            if let vo = p["value"] as? [String: Any], let v = vo["value"] {
+                return stringifyValue(v)
+            }
+            if let v = p["value"] {
+                return stringifyValue(v)
+            }
+        }
+        return nil
+    }
+
+    private func triggerErr(ui: [String: Any], events: [[String: Any]], item: Any?, index: Int?, fallback: String) {
+        if events.contains(where: { ($0["event"] as? String) == "err" }) {
+            runNodeEvent(ui, eventName: "err", item: item, index: index)
         } else {
             showToast(fallback)
         }
@@ -1464,6 +1760,8 @@ final class AionStore: ObservableObject {
 
     private func showToast(_ msg: String) {
         toastMessage = msg
+        toastHistory.append(msg)
+        guard Bundle.main.bundleIdentifier != nil else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
             if self?.toastMessage == msg {
                 self?.toastMessage = nil
@@ -1534,6 +1832,7 @@ final class AionStore: ObservableObject {
                     let amt = (evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0
                     let sym = evArgs.count > 1 ? stringifyValue(evArgs[1]) : "$"
                     let nf = NumberFormatter()
+                    nf.locale = Locale(identifier: "en_US")
                     nf.numberStyle = .decimal
                     nf.minimumFractionDigits = 2
                     nf.maximumFractionDigits = 2
@@ -1664,6 +1963,28 @@ final class AionStore: ObservableObject {
                     let f = pow(10.0, Double(dec))
                     return (v * f).rounded() / f
                 }
+                if cn == "FMT_DATE" {
+                    let raw = evArgs.first.map { stringifyValue($0) } ?? ""
+                    let fmt = evArgs.count > 1 ? stringifyValue(evArgs[1]) : "YYYY-MM-DD HH:mm"
+                    return aionFmtDate(raw, fmt)
+                }
+                if cn == "CLIPBOARD" {
+                    UIPasteboard.general.string = evArgs.first.map { stringifyValue($0) } ?? ""
+                    return ""
+                }
+            }
+            return ""
+        case "null":
+            return NSNull()
+        case "not":
+            return !truthy(evalExpr(kind["value"] as? [String: Any], res: res, item: item, index: index))
+        case "ternary":
+            if let tv = kind["value"] as? [String: Any] {
+                if truthy(evalExpr(tv["cond"] as? [String: Any], res: res, item: item, index: index)) {
+                    return evalExpr(tv["then_expr"] as? [String: Any], res: res, item: item, index: index)
+                } else {
+                    return evalExpr(tv["else_expr"] as? [String: Any], res: res, item: item, index: index)
+                }
             }
             return ""
         case "binary":
@@ -1681,10 +2002,12 @@ final class AionStore: ObservableObject {
                 case "Mul": return numOut(ln * rn, l, r)
                 case "Div": return rn != 0 ? numOut(ln / rn, l, r) : 0
                 case "Eq":
-                    if l is NSNumber && r is NSNumber { return ln == rn }
+                    if let lb = isStrictBool(l), let rb = isStrictBool(r) { return lb == rb }
+                    if isStrictBool(l) == nil, isStrictBool(r) == nil, l is NSNumber, r is NSNumber { return ln == rn }
                     return stringifyValue(l) == stringifyValue(r)
                 case "Ne":
-                    if l is NSNumber && r is NSNumber { return ln != rn }
+                    if let lb = isStrictBool(l), let rb = isStrictBool(r) { return lb != rb }
+                    if isStrictBool(l) == nil, isStrictBool(r) == nil, l is NSNumber, r is NSNumber { return ln != rn }
                     return stringifyValue(l) != stringifyValue(r)
                 case "Lt": return ln < rn
                 case "Le": return ln <= rn
@@ -1701,26 +2024,117 @@ final class AionStore: ObservableObject {
         }
     }
 
+    private func aionFmtDate(_ raw: String, _ fmt: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return "" }
+        let pattern = fmt.isEmpty ? "YYYY-MM-DD HH:mm" : fmt
+        if let rx = try? NSRegularExpression(pattern: "^(\\d{4})-(\\d{2})-(\\d{2})(?:[T ](\\d{2}):(\\d{2})(?::(\\d{2}))?)?") {
+            let ns = s as NSString
+            if let m = rx.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)) {
+                let g = { (i: Int, def: String) -> String in
+                    let r = m.range(at: i)
+                    return r.location != NSNotFound ? ns.substring(with: r) : def
+                }
+                return pattern
+                    .replacingOccurrences(of: "YYYY", with: g(1, "0000"))
+                    .replacingOccurrences(of: "MM", with: g(2, "01"))
+                    .replacingOccurrences(of: "DD", with: g(3, "01"))
+                    .replacingOccurrences(of: "HH", with: g(4, "00"))
+                    .replacingOccurrences(of: "mm", with: g(5, "00"))
+                    .replacingOccurrences(of: "ss", with: g(6, "00"))
+            }
+        }
+        guard let ms = Double(s) else { return s }
+        let d = Date(timeIntervalSince1970: ms / 1000.0)
+        let outFmt = DateFormatter()
+        outFmt.locale = Locale(identifier: "en_US_POSIX")
+        outFmt.timeZone = TimeZone(secondsFromGMT: 0)
+        outFmt.dateFormat = pattern.replacingOccurrences(of: "YYYY", with: "yyyy").replacingOccurrences(of: "DD", with: "dd")
+        return outFmt.string(from: d)
+    }
+
+    func uiArgObj(_ args: [[String: Any]], _ key: String?, _ posIdx: Int) -> [String: Any]? {
+        if let key = key, !key.isEmpty {
+            for a in args where (a["arg_kind"] as? String) == "named" {
+                if let nv = a["value"] as? [String: Any],
+                   (nv["key"] as? String) == key,
+                   let inner = nv["value"] as? [String: Any] {
+                    return inner
+                }
+            }
+        }
+        if posIdx >= 0 {
+            var pi = 0
+            for a in args {
+                if (a["arg_kind"] as? String) == "named" { continue }
+                if pi == posIdx {
+                    if (a["arg_kind"] as? String) == "default" { return nil }
+                    return a
+                }
+                pi += 1
+            }
+        }
+        return nil
+    }
+
+    func uiFloat(_ args: [[String: Any]], _ key: String?, _ posIdx: Int, _ def: CGFloat) -> CGFloat {
+        guard let a = uiArgObj(args, key, posIdx), let n = a["value"] as? NSNumber else { return def }
+        return CGFloat(n.doubleValue)
+    }
+
+    func uiStringOpt(_ args: [[String: Any]], _ key: String?, _ posIdx: Int) -> String? {
+        guard let a = uiArgObj(args, key, posIdx), let v = a["value"], !(v is NSNull) else { return nil }
+        return stringifyValue(v)
+    }
+
+    func uiString(_ args: [[String: Any]], _ key: String?, _ posIdx: Int, _ def: String) -> String {
+        uiStringOpt(args, key, posIdx) ?? def
+    }
+
+    func hasUiFlag(_ args: [[String: Any]], _ name: String) -> Bool {
+        for a in args {
+            let ak = a["arg_kind"] as? String ?? ""
+            if ak == "ident", (a["value"] as? String) == name { return true }
+            if ak == "named",
+               let nv = a["value"] as? [String: Any],
+               (nv["key"] as? String) == name {
+                guard let inner = nv["value"] as? [String: Any] else { return true }
+                let iak = inner["arg_kind"] as? String ?? ""
+                if iak == "bool" { return truthy(inner["value"]) }
+                if iak == "ident" {
+                    let s = inner["value"] as? String ?? ""
+                    return s == "true" || s == "on"
+                }
+                if iak == "int" { return ((inner["value"] as? NSNumber)?.intValue ?? 0) != 0 }
+                return true
+            }
+        }
+        return false
+    }
+
     func argFloat(_ args: [[String: Any]], _ idx: Int, _ def: CGFloat) -> CGFloat {
-        guard idx < args.count else { return def }
-        let a = args[idx]
-        if let n = a["value"] as? NSNumber { return CGFloat(n.doubleValue) }
-        return def
+        uiFloat(args, nil, idx, def)
     }
 
     func argString(_ args: [[String: Any]], _ idx: Int, _ def: String) -> String {
-        argStringOpt(args, idx) ?? def
+        uiString(args, nil, idx, def)
     }
 
     func argStringOpt(_ args: [[String: Any]], _ idx: Int) -> String? {
-        guard idx < args.count else { return nil }
-        return args[idx]["value"] as? String
+        uiStringOpt(args, nil, idx)
     }
 
     private func stringifyValue(_ v: Any) -> String {
+        if v is NSNull { return "" }
         if let s = v as? String { return s }
-        if let b = v as? Bool { return b ? "true" : "false" }
-        if let n = v as? NSNumber { return n.stringValue }
+        if let b = isStrictBool(v) { return b ? "true" : "false" }
+        if let n = v as? NSNumber {
+            let d = n.doubleValue
+            if CFNumberIsFloatType(n), d == d.rounded(), !d.isInfinite, abs(d) < 9e15 {
+                return String(Int64(d))
+            }
+            return n.stringValue
+        }
         return "\(v)"
     }
 }
@@ -1730,7 +2144,7 @@ struct AionStageView: View {
 
     var body: some View {
         ZStack {
-            Color(aionHex: store.rootBgHex)
+            Color(aionHex: store.resolveColor(store.rootBgHex, "#F8FAFC"))
                 .ignoresSafeArea()
 
             if let err = store.loadError {
@@ -1793,14 +2207,35 @@ struct AionNodeView: View {
 
         switch widget {
         case "ROOT":
-            Color(aionHex: store.argString(args, 4, "#F8FAFC"))
+            Color(aionHex: store.resolveColor(store.uiString(args, "bg", 4, "#F8FAFC"), "#F8FAFC"))
                 .allowsHitTesting(false)
         case "NAV":
-            Color(aionHex: store.argString(args, 2, "#0F172A"))
+            Color(aionHex: store.resolveColor(store.uiString(args, "bg", 2, "#0F172A"), "#0F172A"))
                 .allowsHitTesting(false)
+        case "FLEX":
+            let bgRaw = store.uiStringOpt(args, "bg", -1)
+            let borderRaw = store.uiStringOpt(args, "border", -1)
+            let radius = store.uiFloat(args, "r", -1, 0) * scale
+            let shadow = store.uiStringOpt(args, "shadow", -1)
+            let hasTap = ((ui["events"] as? [[String: Any]]) ?? []).contains { ($0["event"] as? String) == "tap" }
+            RoundedRectangle(cornerRadius: radius)
+                .fill(bgRaw != nil ? Color(aionHex: store.resolveColor(bgRaw, "#FFFFFF")) : Color.clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius)
+                        .stroke(
+                            borderRaw != nil ? Color(aionHex: store.resolveColor(borderRaw, "#E2E8F0")) : Color.clear,
+                            lineWidth: borderRaw != nil ? max(1, 1.5 * scale) : 0
+                        )
+                )
+                .aionShadow(shadow, scale: scale)
+                .contentShape(RoundedRectangle(cornerRadius: radius))
+                .allowsHitTesting(hasTap)
+                .onTapGesture {
+                    if hasTap { store.handleNodeClick(ui) }
+                }
         case "SW", "SWITCH":
-            let onHex = store.argString(args, 3, "#2563EB")
-            let boundSig = store.argStringOpt(args, 4)
+            let onHex = store.resolveColor(store.uiString(args, "on", 3, "#2563EB"), "#2563EB")
+            let boundSig = store.uiStringOpt(args, "bind", 4)
             Toggle("", isOn: Binding(
                 get: { boundSig.map { store.truthy(store.signals[$0]) } ?? false },
                 set: { newVal in
@@ -1812,8 +2247,8 @@ struct AionNodeView: View {
             .labelsHidden()
             .tint(Color(aionHex: onHex))
         case "IMG":
-            let radius = store.argFloat(args, 2, 0) * scale
-            let isContain = store.argString(args, 3, "cover") == "contain"
+            let radius = store.uiFloat(args, "r", 2, 0) * scale
+            let isContain = store.uiString(args, "fit", 3, "cover") == "contain"
             let rawUrl = ((bodyDict?["value"] as? [String: Any])?["template"] as? String).map { store.resolveText($0) } ?? ""
             AsyncImage(url: URL(string: rawUrl)) { img in
                 if isContain {
@@ -1827,8 +2262,8 @@ struct AionNodeView: View {
             .clipShape(RoundedRectangle(cornerRadius: radius))
             .allowsHitTesting(false)
         case "ICON":
-            let size = store.argFloat(args, 0, 24) * scale
-            let colorHex = store.argString(args, 1, "#0F172A")
+            let size = store.uiFloat(args, "size", 0, 24) * scale
+            let colorHex = store.resolveColor(store.uiString(args, "color", 1, "#0F172A"), "#0F172A")
             let name = (((bodyDict?["value"] as? [String: Any])?["template"] as? String).map { store.resolveText($0) } ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let d = store.icons[name] ?? ""
@@ -1839,8 +2274,8 @@ struct AionNodeView: View {
                 )
                 .allowsHitTesting(false)
         case "CANVAS":
-            let bgHex = store.argString(args, 2, "#0F172A")
-            let cmdSig = store.argStringOpt(args, 3)
+            let bgHex = store.resolveColor(store.uiString(args, "bg", 2, "#0F172A"), "#0F172A")
+            let cmdSig = store.uiStringOpt(args, "bind", 3)
             let cmds = (cmdSig.flatMap { store.signals[$0] as? [[String: Any]] }) ?? []
             let hasEvents = !((ui["events"] as? [[String: Any]]) ?? []).isEmpty
             Canvas { ctx, size in
@@ -1857,57 +2292,57 @@ struct AionNodeView: View {
                         let rect = CGRect(x: num("x") * scale, y: num("y") * scale, width: num("w") * scale, height: num("h") * scale)
                         let r = num("r") * scale
                         let p = Path(roundedRect: rect, cornerRadius: r)
-                        if let f = c["fill"] as? String, !f.isEmpty { ctx.fill(p, with: .color(Color(aionHex: f))) }
-                        if let st = c["stroke"] as? String, !st.isEmpty { ctx.stroke(p, with: .color(Color(aionHex: st)), lineWidth: num("sw", 2) * scale) }
+                        if let f = c["fill"] as? String, !f.isEmpty { ctx.fill(p, with: .color(Color(aionHex: store.resolveColor(f, f)))) }
+                        if let st = c["stroke"] as? String, !st.isEmpty { ctx.stroke(p, with: .color(Color(aionHex: store.resolveColor(st, st))), lineWidth: num("sw", 2) * scale) }
                     case "circle":
                         let r = max(0, num("r") * scale)
                         let rect = CGRect(x: num("cx") * scale - r, y: num("cy") * scale - r, width: r * 2, height: r * 2)
                         let p = Path(ellipseIn: rect)
-                        if let f = c["fill"] as? String, !f.isEmpty { ctx.fill(p, with: .color(Color(aionHex: f))) }
-                        if let st = c["stroke"] as? String, !st.isEmpty { ctx.stroke(p, with: .color(Color(aionHex: st)), lineWidth: num("sw", 2) * scale) }
+                        if let f = c["fill"] as? String, !f.isEmpty { ctx.fill(p, with: .color(Color(aionHex: store.resolveColor(f, f)))) }
+                        if let st = c["stroke"] as? String, !st.isEmpty { ctx.stroke(p, with: .color(Color(aionHex: store.resolveColor(st, st))), lineWidth: num("sw", 2) * scale) }
                     case "arc":
                         let r = max(0, num("r") * scale)
                         let stDeg = Double(num("start"))
                         let swDeg = Double(num("sweep", 90))
                         var p = Path()
                         p.addArc(center: CGPoint(x: num("cx") * scale, y: num("cy") * scale), radius: r, startAngle: .degrees(stDeg), endAngle: .degrees(stDeg + swDeg), clockwise: swDeg < 0)
-                        let st = c["stroke"] as? String ?? "#2563EB"
+                        let st = store.resolveColor(c["stroke"] as? String, "#2563EB")
                         ctx.stroke(p, with: .color(Color(aionHex: st)), style: StrokeStyle(lineWidth: num("sw", 2) * scale, lineCap: .round))
                     case "line":
                         var p = Path()
                         p.move(to: CGPoint(x: num("x1") * scale, y: num("y1") * scale))
                         p.addLine(to: CGPoint(x: num("x2") * scale, y: num("y2") * scale))
-                        let st = c["stroke"] as? String ?? "#FFFFFF"
+                        let st = store.resolveColor(c["stroke"] as? String, "#FFFFFF")
                         ctx.stroke(p, with: .color(Color(aionHex: st)), style: StrokeStyle(lineWidth: num("sw", 2) * scale, lineCap: .round))
                     case "path":
                         if let d = c["d"] as? String, !d.isEmpty {
                             let p = AionIconShape(pathData: d).path(in: CGRect(x: 0, y: 0, width: 24 * scale, height: 24 * scale))
-                            if let f = c["fill"] as? String, !f.isEmpty { ctx.fill(p, with: .color(Color(aionHex: f))) }
-                            if let st = c["stroke"] as? String, !st.isEmpty { ctx.stroke(p, with: .color(Color(aionHex: st)), style: StrokeStyle(lineWidth: num("sw", 2) * scale, lineCap: .round, lineJoin: .round)) }
+                            if let f = c["fill"] as? String, !f.isEmpty { ctx.fill(p, with: .color(Color(aionHex: store.resolveColor(f, f)))) }
+                            if let st = c["stroke"] as? String, !st.isEmpty { ctx.stroke(p, with: .color(Color(aionHex: store.resolveColor(st, st))), style: StrokeStyle(lineWidth: num("sw", 2) * scale, lineCap: .round, lineJoin: .round)) }
                         }
                     case "text":
                         let txt = c["text"] as? String ?? ""
                         let sz = num("size", 14) * scale
-                        let col = c["color"] as? String ?? "#FFFFFF"
+                        let col = store.resolveColor(c["color"] as? String, "#FFFFFF")
                         ctx.draw(Text(txt).font(.system(size: sz)).foregroundColor(Color(aionHex: col)), at: CGPoint(x: num("x") * scale, y: num("y") * scale), anchor: .bottomLeading)
                     case "pixel":
                         let sz = max(1, num("size", 1)) * scale
-                        let col = c["color"] as? String ?? "#FFFFFF"
+                        let col = store.resolveColor(c["color"] as? String, "#FFFFFF")
                         ctx.fill(Path(CGRect(x: num("x") * scale, y: num("y") * scale, width: sz, height: sz)), with: .color(Color(aionHex: col)))
                     case "pixels":
                         let sz = max(1, num("size", 1)) * scale
-                        let defC = c["color"] as? String ?? "#FFFFFF"
+                        let defC = store.resolveColor(c["color"] as? String, "#FFFFFF")
                         if let pts = c["pts"] as? [Any] {
                             for rawPt in pts {
                                 if let pa = rawPt as? [Any], pa.count >= 2 {
                                     let px = CGFloat((pa[0] as? Double) ?? Double((pa[0] as? Int) ?? 0)) * scale
                                     let py = CGFloat((pa[1] as? Double) ?? Double((pa[1] as? Int) ?? 0)) * scale
-                                    let pc = (pa.count >= 3 ? (pa[2] as? String) : nil) ?? defC
+                                    let pc = store.resolveColor(pa.count >= 3 ? (pa[2] as? String) : nil, defC)
                                     ctx.fill(Path(CGRect(x: px, y: py, width: sz, height: sz)), with: .color(Color(aionHex: pc)))
                                 } else if let po = rawPt as? [String: Any] {
                                     let px = CGFloat((po["x"] as? Double) ?? Double((po["x"] as? Int) ?? 0)) * scale
                                     let py = CGFloat((po["y"] as? Double) ?? Double((po["y"] as? Int) ?? 0)) * scale
-                                    let pc = (po["color"] as? String) ?? defC
+                                    let pc = store.resolveColor(po["color"] as? String, defC)
                                     ctx.fill(Path(CGRect(x: px, y: py, width: sz, height: sz)), with: .color(Color(aionHex: pc)))
                                 }
                             }
@@ -1928,10 +2363,10 @@ struct AionNodeView: View {
                     }
             )
         case "PROG":
-            let radius = store.argFloat(args, 2, 6) * scale
-            let trackHex = store.argString(args, 3, "#E2E8F0")
-            let fillHex = store.argString(args, 4, "#2563EB")
-            let pctVal = store.pct(store.argStringOpt(args, 5))
+            let radius = store.uiFloat(args, "r", 2, 6) * scale
+            let trackHex = store.resolveColor(store.uiString(args, "track", 3, "#E2E8F0"), "#E2E8F0")
+            let fillHex = store.resolveColor(store.uiString(args, "fill", 4, "#2563EB"), "#2563EB")
+            let pctVal = store.pct(store.uiStringOpt(args, "bind", 5))
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: radius).fill(Color(aionHex: trackHex))
@@ -1942,10 +2377,10 @@ struct AionNodeView: View {
             }
             .allowsHitTesting(false)
         case "RING":
-            let thick = store.argFloat(args, 1, 10) * scale
-            let trackHex = store.argString(args, 2, "#E2E8F0")
-            let fillHex = store.argString(args, 3, "#2563EB")
-            let pctVal = store.pct(store.argStringOpt(args, 4))
+            let thick = store.uiFloat(args, "thickness", 1, 10) * scale
+            let trackHex = store.resolveColor(store.uiString(args, "track", 2, "#E2E8F0"), "#E2E8F0")
+            let fillHex = store.resolveColor(store.uiString(args, "fill", 3, "#2563EB"), "#2563EB")
+            let pctVal = store.pct(store.uiStringOpt(args, "bind", 4))
             ZStack {
                 Circle().stroke(Color(aionHex: trackHex), lineWidth: thick)
                 Circle()
@@ -1960,9 +2395,11 @@ struct AionNodeView: View {
                 .contentShape(Rectangle())
                 .onTapGesture {}
         case "SEL", "SELECT":
-            let radius = store.argFloat(args, 2, 8) * scale
-            let bg = store.argString(args, 3, "#FFFFFF")
-            let boundSig = store.argStringOpt(args, 4)
+            let radius = store.uiFloat(args, "r", 2, 8) * scale
+            let bg = store.resolveColor(store.uiString(args, "bg", 3, "#FFFFFF"), "#FFFFFF")
+            let borderHex = store.resolveColor(store.uiString(args, "border", -1, "#CBD5E1"), "#CBD5E1")
+            let textCol = store.resolveColor(store.uiString(args, "color", -1, "#0F172A"), "#0F172A")
+            let boundSig = store.uiStringOpt(args, "bind", 4)
             let options = store.extractSelectOptions(ui)
             let curVal = boundSig.map { store.signalString($0) } ?? ""
             let curLabel = options.first(where: { $0.value == curVal })?.label ?? curVal
@@ -1980,7 +2417,7 @@ struct AionNodeView: View {
                 HStack {
                     Text(store.resolveText(curLabel))
                         .font(.system(size: 14 * scale))
-                        .foregroundColor(Color(aionHex: "#0F172A"))
+                        .foregroundColor(Color(aionHex: textCol))
                     Spacer()
                     Text("▾")
                         .font(.system(size: 13 * scale))
@@ -1993,65 +2430,108 @@ struct AionNodeView: View {
                         .fill(Color(aionHex: bg))
                         .overlay(
                             RoundedRectangle(cornerRadius: radius)
-                                .stroke(Color(aionHex: "#CBD5E1"), lineWidth: 1)
+                                .stroke(Color(aionHex: borderHex), lineWidth: max(1, 1.5 * scale))
                         )
                 )
             }
         case "BTN":
-            let radius = store.argFloat(args, 2, 8) * scale
-            let bg = store.argString(args, 3, "#2563EB")
+            let radius = store.uiFloat(args, "r", 2, 8) * scale
+            let bg = store.resolveColor(store.uiString(args, "bg", 3, "#2563EB"), "#2563EB")
+            let borderRaw = store.uiStringOpt(args, "border", -1)
+            let shadow = store.uiStringOpt(args, "shadow", -1)
             Button(action: { store.handleNodeClick(ui) }) {
                 RoundedRectangle(cornerRadius: radius)
                     .fill(Color(aionHex: bg))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: radius)
+                            .stroke(
+                                borderRaw != nil ? Color(aionHex: store.resolveColor(borderRaw, "#2563EB")) : Color.clear,
+                                lineWidth: borderRaw != nil ? max(1, 1.5 * scale) : 0
+                            )
+                    )
+                    .aionShadow(shadow, scale: scale)
             }
             .buttonStyle(.plain)
         case "INP":
-            let radius = store.argFloat(args, 2, 8) * scale
-            let bg = store.argString(args, 3, "#FFFFFF")
-            let boundSig = store.argStringOpt(args, 4)
-            let placeholder = ((bodyDict?["value"] as? [String: Any])?["template"] as? String) ?? ""
-            TextField(
-                placeholder,
-                text: Binding(
-                    get: { boundSig.map { store.signalString($0) } ?? "" },
-                    set: { newVal in
-                        if let sig = boundSig {
-                            store.setSignal(sig, value: newVal)
-                        }
+            let radius = store.uiFloat(args, "r", 2, 8) * scale
+            let bg = store.resolveColor(store.uiString(args, "bg", 3, "#FFFFFF"), "#FFFFFF")
+            let borderHex = store.resolveColor(store.uiString(args, "border", -1, "#CBD5E1"), "#CBD5E1")
+            let textCol = store.resolveColor(store.uiString(args, "color", -1, "#0F172A"), "#0F172A")
+            let boundSig = store.uiStringOpt(args, "bind", 4)
+            let inpType = store.uiString(args, "type", -1, "text").lowercased()
+            let multiline = store.hasUiFlag(args, "multiline")
+            let placeholder = store.resolveText(((bodyDict?["value"] as? [String: Any])?["template"] as? String) ?? "")
+            let binding = Binding(
+                get: { boundSig.map { store.signalString($0) } ?? "" },
+                set: { newVal in
+                    if let sig = boundSig {
+                        store.setSignal(sig, value: newVal)
                     }
-                )
+                }
             )
+            Group {
+                if multiline {
+                    TextField(placeholder, text: binding, axis: .vertical)
+                        .lineLimit(1...6)
+                } else if inpType == "password" {
+                    SecureField(placeholder, text: binding)
+                } else if inpType == "email" {
+                    TextField(placeholder, text: binding)
+                        .keyboardType(.emailAddress)
+                        .textInputAutocapitalization(.never)
+                } else if inpType == "number" {
+                    TextField(placeholder, text: binding)
+                        .keyboardType(.decimalPad)
+                } else {
+                    TextField(placeholder, text: binding)
+                }
+            }
             .font(.system(size: 14 * scale))
-            .foregroundColor(Color(aionHex: "#0F172A"))
+            .foregroundColor(Color(aionHex: textCol))
             .padding(.horizontal, 12 * scale)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.vertical, multiline ? 10 * scale : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: multiline ? .topLeading : .leading)
             .background(
                 RoundedRectangle(cornerRadius: radius)
                     .fill(Color(aionHex: bg))
                     .overlay(
                         RoundedRectangle(cornerRadius: radius)
-                            .stroke(Color(aionHex: "#CBD5E1"), lineWidth: 1)
+                            .stroke(Color(aionHex: borderHex), lineWidth: max(1, 1.5 * scale))
                     )
             )
         case "TXT":
-            let fontSize = store.argFloat(args, 0, 16) * scale
-            let weightVal = Int(store.argFloat(args, 1, 400))
-            let colorHex = store.argString(args, 2, "#0F172A")
+            let fontSize = store.uiFloat(args, "size", 0, 16) * scale
+            let weightVal = Int(store.uiFloat(args, "weight", 1, 400))
+            let colorHex = store.resolveColor(store.uiString(args, "color", 2, "#0F172A"), "#0F172A")
+            let isWrap = store.hasUiFlag(args, "wrap")
             let tpl = ((bodyDict?["value"] as? [String: Any])?["template"] as? String) ?? ""
             Text(store.resolveText(tpl))
                 .font(.system(size: fontSize, weight: weightVal >= 600 ? .bold : .regular))
                 .foregroundColor(Color(aionHex: colorHex))
-                .lineLimit(1)
+                .lineLimit(isWrap ? nil : 1)
+                .truncationMode(.tail)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isWrap ? .topLeading : .leading)
                 .allowsHitTesting(false)
         case "LIST":
             if let sigId = store.dynamicListSignal(ui),
                let items = store.signals[sigId] as? [Any],
                let children = bodyDict?["value"] as? [String],
                let tplId = children.first {
-                ScrollView {
-                    VStack(spacing: store.argFloat(args, 1, 8) * scale) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { idx, elem in
-                            AionDynamicRowView(store: store, tplId: tplId, item: elem, index: idx, scale: scale)
+                let dir = store.uiString(args, "dir", 0, "col")
+                let isHoriz = (dir == "h" || dir == "row")
+                ScrollView(isHoriz ? .horizontal : .vertical) {
+                    if isHoriz {
+                        HStack(spacing: store.uiFloat(args, "gap", 1, 8) * scale) {
+                            ForEach(Array(items.enumerated()), id: \.offset) { idx, elem in
+                                AionDynamicRowView(store: store, tplId: tplId, item: elem, index: idx, scale: scale)
+                            }
+                        }
+                    } else {
+                        VStack(spacing: store.uiFloat(args, "gap", 1, 8) * scale) {
+                            ForEach(Array(items.enumerated()), id: \.offset) { idx, elem in
+                                AionDynamicRowView(store: store, tplId: tplId, item: elem, index: idx, scale: scale)
+                            }
                         }
                     }
                 }
@@ -2079,22 +2559,45 @@ struct AionDynamicRowView: View {
         let bodyDict = ui["body"] as? [String: Any]
         let children = (bodyDict?["value"] as? [String]) ?? []
 
-        if widget == "TXT" {
-            let fs = store.argFloat(args, 0, 14) * scale
-            let w = Int(store.argFloat(args, 1, 400))
-            let hex = store.argString(args, 2, "#0F172A")
+        if !store.isSingleNodeVisibleProp(ui) {
+            EmptyView()
+        } else if widget == "TXT" {
+            let fs = store.uiFloat(args, "size", 0, 14) * scale
+            let w = Int(store.uiFloat(args, "weight", 1, 400))
+            let hex = store.resolveColor(store.uiString(args, "color", 2, "#0F172A"), "#0F172A")
             let tpl = ((bodyDict?["value"] as? [String: Any])?["template"] as? String) ?? ""
             Text(store.resolveText(tpl, item: item))
                 .font(.system(size: fs, weight: w >= 600 ? .bold : .regular))
                 .foregroundColor(Color(aionHex: hex))
+        } else if widget == "ICON" {
+            let sz = store.uiFloat(args, "size", 0, 18) * scale
+            let hex = store.resolveColor(store.uiString(args, "color", 1, "#0F172A"), "#0F172A")
+            let name = (((bodyDict?["value"] as? [String: Any])?["template"] as? String).map { store.resolveText($0, item: item) } ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let d = store.icons[name] ?? ""
+            AionIconShape(pathData: d)
+                .stroke(
+                    Color(aionHex: hex),
+                    style: StrokeStyle(lineWidth: max(1.5, 2.0 * (sz / 24.0)), lineCap: .round, lineJoin: .round)
+                )
+                .frame(width: sz, height: sz)
         } else if widget == "BTN" {
-            let bw = store.argFloat(args, 0, 80) * scale
-            let bh = store.argFloat(args, 1, 32) * scale
-            let r = store.argFloat(args, 2, 6) * scale
-            let bg = store.argString(args, 3, "#2563EB")
+            let bw = store.uiFloat(args, "w", 0, 80) * scale
+            let bh = store.uiFloat(args, "h", 1, 32) * scale
+            let r = store.uiFloat(args, "r", 2, 6) * scale
+            let bg = store.resolveColor(store.uiString(args, "bg", 3, "#2563EB"), "#2563EB")
+            let borderRaw = store.uiStringOpt(args, "border", -1)
             Button(action: { store.runNodeEvent(ui, eventName: "tap", item: item, index: index) }) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: r).fill(Color(aionHex: bg))
+                    RoundedRectangle(cornerRadius: r)
+                        .fill(Color(aionHex: bg))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: r)
+                                .stroke(
+                                    borderRaw != nil ? Color(aionHex: store.resolveColor(borderRaw, "#2563EB")) : Color.clear,
+                                    lineWidth: borderRaw != nil ? max(1, 1.5 * scale) : 0
+                                )
+                        )
                     if let first = children.first {
                         AionDynamicRowView(store: store, tplId: first, item: item, index: index, scale: scale)
                     }
@@ -2103,15 +2606,56 @@ struct AionDynamicRowView: View {
             }
             .buttonStyle(.plain)
         } else {
-            HStack {
-                ForEach(Array(children.enumerated()), id: \.offset) { idx, chId in
-                    AionDynamicRowView(store: store, tplId: chId, item: item, index: index, scale: scale)
-                    if idx == 0 && children.count > 1 { Spacer() }
+            let dir = store.uiString(args, "dir", 0, "row")
+            let isCol = (dir == "v" || dir == "col")
+            let bgRaw = store.uiStringOpt(args, "bg", -1)
+            let borderRaw = store.uiStringOpt(args, "border", -1)
+            let r = store.uiFloat(args, "r", -1, 8) * scale
+            let pad = store.uiFloat(args, "pad", -1, 8) * scale
+            Group {
+                if isCol {
+                    VStack(alignment: .leading, spacing: store.uiFloat(args, "gap", 3, 6) * scale) {
+                        ForEach(Array(children.enumerated()), id: \.offset) { _, chId in
+                            AionDynamicRowView(store: store, tplId: chId, item: item, index: index, scale: scale)
+                        }
+                    }
+                } else {
+                    HStack(spacing: store.uiFloat(args, "gap", 3, 8) * scale) {
+                        ForEach(Array(children.enumerated()), id: \.offset) { idx, chId in
+                            AionDynamicRowView(store: store, tplId: chId, item: item, index: index, scale: scale)
+                            if idx == 0 && children.count > 1 { Spacer() }
+                        }
+                    }
                 }
             }
-            .padding(.horizontal, 10 * scale)
-            .padding(.vertical, 8 * scale)
-            .background(RoundedRectangle(cornerRadius: 8 * scale).fill(Color.white))
+            .padding(pad)
+            .background(
+                RoundedRectangle(cornerRadius: r)
+                    .fill(Color(aionHex: store.resolveColor(bgRaw, "#FFFFFF")))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: r)
+                            .stroke(
+                                borderRaw != nil ? Color(aionHex: store.resolveColor(borderRaw, "#E2E8F0")) : Color.clear,
+                                lineWidth: borderRaw != nil ? max(1, 1.5 * scale) : 0
+                            )
+                    )
+            )
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func aionShadow(_ shadow: String?, scale: CGFloat) -> some View {
+        switch (shadow ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "sm":
+            self.shadow(color: Color.black.opacity(0.10), radius: 2 * scale, x: 0, y: 1 * scale)
+        case "md":
+            self.shadow(color: Color.black.opacity(0.14), radius: 6 * scale, x: 0, y: 3 * scale)
+        case "lg":
+            self.shadow(color: Color.black.opacity(0.20), radius: 14 * scale, x: 0, y: 6 * scale)
+        default:
+            self
         }
     }
 }
@@ -2230,6 +2774,9 @@ extension Color {
         Scanner(string: cleaned).scanHexInt64(&int)
         let r, g, b, a: UInt64
         switch cleaned.count {
+        case 3:
+            let r4 = (int >> 8) & 0xF, g4 = (int >> 4) & 0xF, b4 = int & 0xF
+            (r, g, b, a) = (r4 * 17, g4 * 17, b4 * 17, 255)
         case 6:
             (r, g, b, a) = ((int >> 16) & 0xFF, (int >> 8) & 0xFF, int & 0xFF, 255)
         case 8:

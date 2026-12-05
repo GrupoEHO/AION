@@ -95,6 +95,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
     let signals = {};
     let signalTypes = {};
     let persistedSet = new Set();
+    let sensitiveSet = new Set();
     let activeScreens = {};
     let didInitRoot = false;
     let currentViewport = 'mobile';
@@ -102,14 +103,18 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
 
     function syncPersistedSignals(loadFromStorage, clearStorage) {
       persistedSet.clear();
+      sensitiveSet.clear();
       signalTypes = {};
       for (const n of bundle.program.nodes) {
         if (n.kind?.node_type === 'signal') {
           signalTypes[n.id] = n.kind.ty;
-          persistedSet.add(n.id);
+          const isSensitive = Boolean(n.kind.sensitive);
+          const isPersisted = Boolean(n.kind.persist) && !isSensitive;
+          if (isSensitive) sensitiveSet.add(n.id);
+          if (isPersisted) persistedSet.add(n.id);
           if (clearStorage) {
             try { localStorage.removeItem(STORAGE_PREFIX + n.id); } catch (_) {}
-          } else if (loadFromStorage) {
+          } else if (loadFromStorage && isPersisted) {
             try {
               const raw = localStorage.getItem(STORAGE_PREFIX + n.id);
               if (raw !== null) signals[n.id] = JSON.parse(raw);
@@ -129,9 +134,18 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
 
     function coerceSignalValue(sigId, rawVal) {
       const ty = signalTypes[sigId];
-      if (ty === 'I32') { const n = parseInt(rawVal, 10); return Number.isNaN(n) ? 0 : n; }
-      if (ty === 'F64') { const n = parseFloat(rawVal); return Number.isNaN(n) ? 0 : n; }
-      if (ty === 'Bool') return Boolean(rawVal);
+      if (ty === 'I32') {
+        if (typeof rawVal === 'number') return Math.round(rawVal);
+        const n = parseInt(rawVal, 10);
+        return Number.isNaN(n) ? 0 : n;
+      }
+      if (ty === 'F64') {
+        if (typeof rawVal === 'number') return rawVal;
+        const n = parseFloat(rawVal);
+        return Number.isNaN(n) ? 0 : n;
+      }
+      if (ty === 'Bool') return truthy(rawVal);
+      if (ty === 'Str') return String(rawVal ?? '');
       return rawVal;
     }
 
@@ -478,8 +492,8 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           case 'Le': return Number(l) <= Number(r);
           case 'Gt': return Number(l) > Number(r);
           case 'Ge': return Number(l) >= Number(r);
-          case 'And': return Boolean(l) && Boolean(r);
-          case 'Or': return Boolean(l) || Boolean(r);
+          case 'And': return truthy(l) && truthy(r);
+          case 'Or': return truthy(l) || truthy(r);
         }
       }
       if (k === 'not') return !truthy(evalExpr(v, resObj, itemCtx));
@@ -544,7 +558,10 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           if (act.name === 'BEEP') { aionBeep(); continue; }
           if (act.name === 'CLIPBOARD') { aionClipboard(evalExpr(act.args?.[0], null, itemCtx)); continue; }
           if (act.name === 'NOTIFY') {
-            aionNotify(String(evalExpr(act.args?.[0], null, itemCtx) ?? ''), String(evalExpr(act.args?.[1], null, itemCtx) ?? ''));
+            aionNotify(
+              resolveText(String(evalExpr(act.args?.[0], null, itemCtx) ?? ''), itemCtx),
+              resolveText(String(evalExpr(act.args?.[1], null, itemCtx) ?? ''), itemCtx)
+            );
             continue;
           }
           if (act.name === 'SETAT') {
@@ -555,6 +572,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
               const cur = [...signals[sigId]];
               cur[idx] = val;
               signals[sigId] = cur;
+              recomputeComputedSignals();
               needsRender = true;
             }
             continue;
@@ -566,6 +584,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
               const cur = Array.isArray(signals[sigId]) ? [...signals[sigId]] : [];
               cur.push(elem);
               signals[sigId] = cur;
+              recomputeComputedSignals();
               needsRender = true;
             }
             continue;
@@ -581,17 +600,18 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
                 if (idx >= 0) cur.splice(idx, 1);
               }
               signals[sigId] = cur;
+              recomputeComputedSignals();
               needsRender = true;
             }
             continue;
           }
         }
         if (act.action_kind === 'toast') {
-          showToast(String(evalExpr(act.message, null, itemCtx) ?? ''));
+          showToast(resolveText(String(evalExpr(act.message, null, itemCtx) ?? ''), itemCtx));
           continue;
         }
         if (act.action_kind === 'set') {
-          signals[act.signal] = evalExpr(act.value, null, itemCtx);
+          signals[act.signal] = coerceSignalValue(act.signal, evalExpr(act.value, null, itemCtx));
           recomputeComputedSignals();
           needsRender = true;
           continue;
@@ -733,7 +753,11 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
 
     function updateSignalsUI() {
       recomputeComputedSignals();
-      document.getElementById('signals-view').textContent = JSON.stringify(signals, null, 2);
+      const displaySignals = {};
+      for (const [k, v] of Object.entries(signals)) {
+        displaySignals[k] = (sensitiveSet.has(k) && v !== '' && v !== null && v !== undefined) ? '••••••••' : v;
+      }
+      document.getElementById('signals-view').textContent = JSON.stringify(displaySignals, null, 2);
       for (const el of document.querySelectorAll('[data-template]')) {
         el.textContent = resolveText(el.dataset.template);
       }
@@ -1129,8 +1153,16 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
       renderStage();
       if (!didInitRoot || resetSignals) {
         didInitRoot = true;
+        const inactiveScreens = new Set();
         for (const n of bundle.program.nodes) {
-          if (n.kind?.node_type === 'ui') runNodeEvent(n.kind, 'init', null);
+          if (n.kind?.node_type === 'ui' && n.kind.widget === 'ROUTER' && n.kind.body?.body_kind === 'children') {
+            for (const cid of (n.kind.body.value || [])) {
+              if (activeScreens[n.id] && activeScreens[n.id] !== cid) inactiveScreens.add(cid);
+            }
+          }
+        }
+        for (const n of bundle.program.nodes) {
+          if (n.kind?.node_type === 'ui' && !inactiveScreens.has(n.id)) runNodeEvent(n.kind, 'init', null);
         }
       }
     }
@@ -1152,16 +1184,26 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
       const s = String(raw ?? '').trim();
       if (!s) return '';
       const f = (fmt !== undefined && fmt !== null && String(fmt)) ? String(fmt) : 'YYYY-MM-DD HH:mm';
+      const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(s);
+      if (iso) {
+        return f
+          .replaceAll('YYYY', iso[1])
+          .replaceAll('MM', iso[2])
+          .replaceAll('DD', iso[3])
+          .replaceAll('HH', iso[4] || '00')
+          .replaceAll('mm', iso[5] || '00')
+          .replaceAll('ss', iso[6] || '00');
+      }
       const d = new Date(isNaN(Number(s)) ? s : Number(s));
       if (isNaN(d.getTime())) return s;
       const p = n => String(n).padStart(2, '0');
       return f
-        .replaceAll('YYYY', String(d.getFullYear()))
-        .replaceAll('MM', p(d.getMonth() + 1))
-        .replaceAll('DD', p(d.getDate()))
-        .replaceAll('HH', p(d.getHours()))
-        .replaceAll('mm', p(d.getMinutes()))
-        .replaceAll('ss', p(d.getSeconds()));
+        .replaceAll('YYYY', String(d.getUTCFullYear()))
+        .replaceAll('MM', p(d.getUTCMonth() + 1))
+        .replaceAll('DD', p(d.getUTCDate()))
+        .replaceAll('HH', p(d.getUTCHours()))
+        .replaceAll('mm', p(d.getUTCMinutes()))
+        .replaceAll('ss', p(d.getUTCSeconds()));
     }
     function aionClipboard(text) {
       const s = String(text ?? '');

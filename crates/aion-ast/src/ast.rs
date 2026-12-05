@@ -341,6 +341,8 @@ pub struct SignalNode {
     pub init: Expr,
     #[serde(default)]
     pub persist: bool,
+    #[serde(default)]
+    pub sensitive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

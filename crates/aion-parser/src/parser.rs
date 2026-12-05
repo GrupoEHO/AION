@@ -693,14 +693,22 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             .then(type_then_eq_parser())
             .then(expr_parser(src))
             .then(
-                select! { Token::AtIdent(a) if a == "persist" => () }
-                    .or_not()
-                    .map(|o| o.is_some()),
+                select! { Token::AtIdent(a) if a == "persist" || a == "sensitive" => a }
+                    .repeated(),
             )
-            .map_with_span(move |(((id, ty), init), persist), range| FlatNode {
-                id: NodeId::new(id),
-                span: to_span(src, range),
-                kind: NodeKind::Signal(SignalNode { ty, init, persist }),
+            .map_with_span(move |(((id, ty), init), attrs), range| {
+                let persist = attrs.iter().any(|a| a == "persist");
+                let sensitive = attrs.iter().any(|a| a == "sensitive");
+                FlatNode {
+                    id: NodeId::new(id),
+                    span: to_span(src, range),
+                    kind: NodeKind::Signal(SignalNode {
+                        ty,
+                        init,
+                        persist,
+                        sensitive,
+                    }),
+                }
             });
 
     let neg_ui_num = just(Token::Minus).ignore_then(choice((

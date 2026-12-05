@@ -33,9 +33,9 @@ Widgets compuestos (tarjetas, calendarios, gráficas, firmas, selectores complej
 > 1. **Librería externa de UI compuesta (100% AION)** importada con `#USE "ruta/componente.aion"`, o
 > 2. **Librería externa nativa (`#EXT`)** declarando widgets en su manifiesto ABI (`widgets`) e invocada como `#N_id:alias.WidgetName[w, h, ...]{}` (verificada estáticamente por `aion_check` y medida por Taffy).
 >
-> Para **iconos**, `ICON[size, color]{"nombre"}` incluye un catálogo base curado en `aion/std` (~65 iconos generales vectoriales 24×24, estilo Flutter `Icons.*`), y además permite importar o exportar packs externos/propios mediante `#EXT:pack = "org/icons@1.0"` (campo `icons` en el manifiesto ABI) usando `"pack:nombre"`.
+> Para **iconos**, `ICON[size:24, color:#0F172A]{"nombre"}` incluye un catálogo base curado en `aion/std` (~65 iconos generales vectoriales 24×24, estilo Flutter `Icons.*`), y además permite importar o exportar packs externos/propios mediante `#EXT:pack = "org/icons@1.0"` (campo `icons` en el manifiesto ABI) usando `"pack:nombre"`.
 >
-> Para **gráficos personalizados y dibujo píxel por píxel**, `CANVAS[width, height, bg_hex, #S_cmds]` renderiza comandos declarativos (`rect`, `circle`, `arc`, `line`, `path`, `text`, `pixel`, `pixels`) sobre `<canvas>` 2D HiDPI (Web/WASM), `android.graphics.Canvas` (Android) y SwiftUI `Canvas` / Metal (iOS), con eventos `@tap` y `@drag` exponiendo coordenadas locales `item.x` y `item.y`.
+> Para **gráficos personalizados y dibujo píxel por píxel**, `CANVAS[w:350, h:360, bg:#0F172A, bind:#S_cmds]` renderiza comandos declarativos (`rect`, `circle`, `arc`, `line`, `path`, `text`, `pixel`, `pixels`) sobre `<canvas>` 2D HiDPI (Web/WASM), `android.graphics.Canvas` (Android) y SwiftUI `Canvas` / Metal (iOS), con eventos `@tap` y `@drag` exponiendo coordenadas locales `item.x` y `item.y`.
 
 ---
 

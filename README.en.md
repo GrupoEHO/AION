@@ -6,7 +6,7 @@
 
 **AION** is a native full-stack programming language — with its compiler, static checker, backend/UI runtimes, and MCP server written in **Rust** — designed **exclusively to be written, patched, and maintained by AI agents (LLMs)**.
 
-In AION, a single `.aion` file describes both the backend (HTTP/Protobuf server, middlewares, data models, endpoints, and external integrations) and the reactive frontend (`Signals` state and UI layout tree) using a **flat node graph** (`#CFG`, `#EXT`, `#SRV`, `#MW`, `#M`, `#API`, `#S`, `#N`).
+In AION, a single `.aion` file describes both the backend (HTTP/Protobuf server, middlewares, functions, scheduled jobs, data models, endpoints, and external integrations) and the reactive frontend (`#S` state, `#C` computed signals, `#ACT` actions, `#CMP` flat components, and the 16 frozen `aion-ui` primitives in canonical `key:value` syntax) using a **flat node graph** (`#CFG`, `#EXT`, `#USE`, `#SRV`, `#MW`, `#M`, `#API`, `#FN`, `#JOB`, `#TASK`, `#S`, `#C`, `#ACT`, `#CMP`, `#N`).
 
 ---
 
@@ -168,10 +168,10 @@ aion check examples/promg_web_demo.aion
 # Output the flat AST as JSON
 aion parse examples/promg_web_demo.aion
 
-# Canonically format an .aion file from the AST
+# Canonically format an .aion file from the AST (rewrites legacy positional UI args to key:value)
 aion fmt app.aion --write
 
-# Apply transactional differential patches (ADD/PATCH/DEL), validate, and write back
+# Apply transactional patches (UPSERT/SET_PROP/APPEND_EVENT or ADD/PATCH/DEL), validate, and write back
 aion patch app.aion patch.json --write
 
 # Launch live interactive Web Preview + HTTP/Protobuf backend on http://127.0.0.1:8080

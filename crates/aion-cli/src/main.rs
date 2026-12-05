@@ -9,6 +9,7 @@ use aion_ast::DiagnosticReport;
 use aion_checker::check_program;
 use aion_cli::android::{build_android_aab, AndroidBuildOptions};
 use aion_cli::android_dev::{list_android_devices, run_android_dev, AndroidDevOptions};
+use aion_cli::conformance::run_conformance_suite;
 use aion_cli::ios::{build_ios_app, IosBuildOptions};
 use aion_cli::mcp::serve_mcp_stdio;
 use aion_cli::web::serve_web;
@@ -878,6 +879,21 @@ fn main() {
                 other => {
                     eprintln!("Unknown `aion ext` subcommand `{other}`. Expected: list | install | remove | inspect");
                     process::exit(2);
+                }
+            }
+        }
+        "conformance" => {
+            let filter = find_flag(&args, "--filter");
+            match run_conformance_suite(filter.as_deref()) {
+                Ok(report) => {
+                    println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                    if report.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                        process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                    process::exit(1);
                 }
             }
         }

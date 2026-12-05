@@ -21,12 +21,12 @@ Un lenguaje que ahorra 3 tokens por línea pero obliga al agente a adivinar posi
 ## Las 8 Reglas Obligatorias de Diseño
 
 ### 1. Semántica Explícita sobre Posiciones Crípticas (`clave:valor` canónico)
-- **Requerido:** Las propiedades de nodos UI y configuración deben preferir claves cortas, fijas y sin ambigüedad (`w`, `h`, `r`, `bg`, `pad`, `pad_x`, `pad_y`, `gap`, `dir`, `justify`, `align`, `scroll`, `grow`, `max_w`, `color`, `size`, `weight`, `bind`, `track`, `fill`, `off`, `on`, `fit`).
-- **Compatibilidad:** Si se mantiene soporte legacy de argumentos posicionales para archivos existentes, el formateador canónico (`aion fmt`) y el generador de ejemplos/documentación deben converger hacia la forma explícita clave-valor.
+- **Requerido:** Las propiedades de nodos UI y configuración deben preferir claves cortas, fijas y sin ambigüedad (`w`, `h`, `r`, `bg`, `pad`, `pad_x`, `pad_y`, `gap`, `dir`, `justify`, `align`, `scroll`, `grow`, `max_w`, `color`, `size`, `weight`, `bind`, `open`, `initial`, `track`, `fill`, `off`, `on`, `fit`) y valores explícitos (`dir:col|row`, `justify:start|center|end|space_between|space_around`, `align:start|center|end|stretch`).
+- **Compatibilidad:** El parser acepta argumentos posicionales legacy por retrocompatibilidad, pero `aion check` emite la advertencia de deprecación `W_POSITIONAL_UI_ARGS` (con `suggested_patch` `UPSERT` determinista) y el formateador canónico (`aion fmt --write` / `aion_patch`) los convierte automáticamente a `clave:valor`.
 - **Prohibido:** Introducir nuevas primitivas o propiedades con abreviaturas ambiguas (como `s` para `start` vs `st` para `stretch`) o listas largas de números/hexadecimales sin nombre.
 - **Ejemplo canónico objetivo:**
   ```aion
-  #N_card:FLEX[dir:v, gap:12, pad:16, bg:#FFFFFF, r:12]{#N_title,#N_btn}
+  #N_card:FLEX[dir:col, gap:12, pad:16, bg:#FFFFFF, r:12]{#N_title, #N_btn}
   #N_btn:BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->RUN(#ACT_save)
   ```
 

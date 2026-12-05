@@ -18,7 +18,7 @@
 }
 
 #CMP_StatBadge(label:str, value:str) {
-  #N_box:FLEX[dir:v, justify:c, align:c, gap:4, pad:10, bg:#FFFFFF, r:10, w:150, h:64]{#N_lbl, #N_val}
+  #N_box:FLEX[dir:col, justify:center, align:center, gap:4, pad:10, bg:#FFFFFF, r:10, w:150, h:64]{#N_lbl, #N_val}
   #N_lbl:TXT[size:12, weight:600, color:#64748B]{"{label}"}
   #N_val:TXT[size:18, weight:700, color:#0F172A]{"{value}"}
 }
@@ -27,15 +27,15 @@
   @tick if #S_running && #S_left > 0 -> #S_left = #S_left - 1
   @tick if #S_running && #S_left == 0 -> { BEEP(); NOTIFY("Temporizador", "Tiempo terminado"); #S_alarm = true; #S_running = false }
 
-#N_main:FLEX[dir:v, justify:s, align:c, gap:14]{#N_title, #N_ring, #N_badges, #N_controls}
+#N_main:FLEX[dir:col, justify:start, align:center, gap:14]{#N_title, #N_ring, #N_badges, #N_controls}
 #N_title:TXT[size:22, weight:700, color:#0F172A]{"Temporizador AI-First"}
 #N_ring:RING[size:160, thickness:14, track:#E2E8F0, fill:#2563EB, bind:#C_pct]
 
-#N_badges:FLEX[dir:h, justify:c, align:c, gap:12, h:72]{#N_badge_left, #N_badge_pct}
+#N_badges:FLEX[dir:row, justify:center, align:center, gap:12, h:72]{#N_badge_left, #N_badge_pct}
 #N_badge_left:CMP_StatBadge[label:"Restante", value:"{#S_left} s"]
 #N_badge_pct:CMP_StatBadge[label:"Progreso", value:"{#C_pct}%"]
 
-#N_controls:FLEX[dir:h, justify:c, align:c, gap:10, h:50]{#N_btn_start, #N_btn_pause, #N_btn_reset}
+#N_controls:FLEX[dir:row, justify:center, align:center, gap:10, h:50]{#N_btn_start, #N_btn_pause, #N_btn_reset}
 #N_btn_start:BTN[w:105, h:44, r:8, bg:#16A34A]{#N_lbl_start}
   @tap if #S_left == 0 -> #S_left = #S_total
   @tap -> #S_running = true
@@ -46,7 +46,7 @@
 #N_lbl_reset:TXT[size:14, weight:600, color:#FFFFFF]{"Reiniciar"}
 
 #N_modal:MODAL[open:#S_alarm]{#N_dialog}
-#N_dialog:FLEX[dir:v, justify:c, align:c, gap:12, pad:20, bg:#FFFFFF, r:12, w:300, h:170]{#N_dlg_title, #N_dlg_msg, #N_dlg_btn}
+#N_dialog:FLEX[dir:col, justify:center, align:center, gap:12, pad:20, bg:#FFFFFF, r:12, w:300, h:170]{#N_dlg_title, #N_dlg_msg, #N_dlg_btn}
 #N_dlg_title:TXT[size:20, weight:700, color:#0F172A]{"Tiempo terminado"}
 #N_dlg_msg:TXT[size:14, weight:400, color:#475569]{"El temporizador llego a 0."}
 #N_dlg_btn:BTN[w:120, h:40, r:8, bg:#2563EB]{#N_dlg_ok} @tap -> RUN(#ACT_reset)

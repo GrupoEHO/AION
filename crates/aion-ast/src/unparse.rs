@@ -169,6 +169,9 @@ pub fn format_flat_node(node: &FlatNode, out: &mut String) {
             if sig.persist {
                 out.push_str(" @persist");
             }
+            if sig.sensitive {
+                out.push_str(" @sensitive");
+            }
         }
         NodeKind::Computed(comp) => {
             let _ = write!(out, "{}:{} = ", node.id, comp.ty);

@@ -125,6 +125,7 @@ mod tests {
                         span: aion_ast::Span::default(),
                     },
                     persist: false,
+                    sensitive: false,
                 }),
             },
             aion_ast::FlatNode {

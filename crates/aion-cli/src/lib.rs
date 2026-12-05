@@ -1,5 +1,6 @@
 pub mod android;
 pub mod android_dev;
+pub mod conformance;
 pub mod ext_pkg;
 pub mod ios;
 pub mod mcp;
@@ -335,29 +336,29 @@ targets = ["web", "android", "ios"]
         r#"// {trimmed} — Canonical AION Full-Stack Starter
 #SRV0:HTTP[port:8080, proto:on]
 
-#M0:StatusRes{{message:str, count:i32}}
+#M_StatusRes:StatusRes{{message:str, count:i32}}
 
-#API0:#SRV0.POST["/v1/ping"] IN{{current:i32}} OUT{{#M0}} {{
+#API_ping:#SRV0.POST["/v1/ping"] IN{{current:i32}} OUT{{#M_StatusRes}} {{
   {{message: "ok", count: in.current + 1}} -> RET
 }}
 
-#S0:i32=0
-#N0:ROOT[0,0,100%,100%,#F8FAFC]{{#N1}}
-#N1:FLEX[v,c,c,16]{{#N2,#N3,#N4}}
-#N2:TXT[22,700,#0F172A]{{"{trimmed} · AION"}}
-#N3:TXT[16,500,#334155]{{"Contador: {{#S0}}"}}
-#N4:BTN[180,46,8,#2563EB]{{#N5}} @tap->CALL(#API0,{{current:#S0}})=>#S0=res.count @err->TOAST("Error")
-#N5:TXT[15,600,#FFFFFF]{{"Incrementar (+1)"}}
+#S_count:i32 = 0
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{{#N_main}}
+#N_main:FLEX[dir:col, justify:center, align:center, gap:16]{{#N_title, #N_count, #N_btn_inc}}
+#N_title:TXT[size:22, weight:700, color:#0F172A]{{"{trimmed} · AION"}}
+#N_count:TXT[size:16, weight:500, color:#334155]{{"Contador: {{#S_count}}"}}
+#N_btn_inc:BTN[w:180, h:46, r:8, bg:#2563EB]{{#N_lbl_inc}} @tap->CALL(#API_ping, {{current:#S_count}})=>#S_count=res.count @err->TOAST("Error")
+#N_lbl_inc:TXT[size:15, weight:600, color:#FFFFFF]{{"Incrementar (+1)"}}
 "#
     );
 
     let agents_md = format!(
         r#"# {trimmed} — AION Agent Guidelines
 
-1. **Zero Nesting:** Keep `app.aion` strictly flat (`#CFG`, `#EXT`, `#SRV`, `#MW`, `#M`, `#API`, `#S`, `#N`).
+1. **Zero Nesting & Canonical Props:** Keep `app.aion` strictly flat with semantic IDs (`#M_Item`, `#API_save`, `#S_count`, `#C_total`, `#ACT_reset`, `#N_root`) and explicit `key:value` UI properties (`w:`, `h:`, `r:`, `bg:`, `dir:col|row`, `justify:`, `align:`).
 2. **Verify External Modules First:** Always call MCP tool `aion_inspect_ext` before invoking any `#EXT` method.
 3. **Mandatory Validation Loop:** After every edit or `aion_patch`, run:
-   - `aion_check` (must return `ok: true` with `0` type, `#EXT`, `@err`, and `E_UI_OVERFLOW` errors).
+   - `aion_check` (must return `ok: true` with `0` errors and `0` `W_POSITIONAL_UI_ARGS` warnings).
    - `aion_layout_tree` for both `mobile` (`390x844`) and `desktop` (`1440x900`).
 4. **Live Web Preview:** Run `aion web app.aion` to test the UI + `#API` endpoints in the browser.
 "#
@@ -664,6 +665,11 @@ mod tests {
         let app_src = fs::read_to_string(tmp.join("xion/app.aion")).unwrap();
         let (ok, report_json) = cmd_check(&app_src, &reg);
         assert!(ok, "starter app.aion must pass aion check: {report_json}");
+        let report_val: Value = serde_json::from_str(&report_json).unwrap();
+        assert_eq!(
+            report_val["warning_count"], 0,
+            "starter app.aion must emit zero deprecation warnings: {report_json}"
+        );
         assert!(tmp.join("xion/aion.toml").is_file());
         assert!(tmp.join("xion/AGENTS.md").is_file());
 
@@ -2113,6 +2119,164 @@ entry = "app.aion"
             fs::read_to_string(ios_dir.join("AionApp/AionApp.swift")).unwrap();
         assert!(swift_app.contains("import SQLite3"));
         assert!(swift_app.contains("private func invokeSqlite("));
+        let _ = fs::remove_dir_all(&ios_dir);
+    }
+
+    #[test]
+    fn android_and_ios_parity_with_web_and_aion_ui_stdlib() {
+        let src = r##"
+#USE "aion/ui"
+#M_Gasto:Gasto{id:str, cat:str, monto:f64}
+
+#S_presupuesto:f64 = 1000.0
+#S_moneda:str = "MXN"
+#S_bloqueado:bool = false
+#S_modal_open:bool = false
+#S_gastos:list<#M_Gasto> = [{id:"g1", cat:"comida", monto:250.0}]
+
+#C_gastado:f64 = SUM(#S_gastos, "monto")
+#C_disponible:f64 = #S_presupuesto - #C_gastado
+#C_simbolo:str = #S_moneda == "MXN" ? "$" : "US$"
+#C_alerta:bool = !#S_bloqueado && #C_disponible < 300.0
+#C_status_color:str = #C_alerta ? "#DC2626" : "#16A34A"
+
+#ACT_reset {
+  #S_gastos = [];
+  #S_modal_open = false;
+  #S_bloqueado = false
+}
+
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+#N_shell:FLEX[dir:col, justify:start, align:stretch, gap:12, scroll:true]{#N_bar, #N_body, #N_dlg}
+#N_bar:UiAppBar[title:"Finanzas {#C_simbolo}"]{#N_badge}
+#N_badge:UiBadge[label:"Activo", bg:#C_status_color, color:#FFFFFF]
+#N_body:FLEX[dir:col, justify:start, align:stretch, gap:12, pad:16, scroll:true]{#N_stats, #N_warn_box, #N_card}
+#N_stats:FLEX[dir:row, justify:start, align:center, gap:12, h:88, wrap:true]{#N_stat_disp}
+#N_stat_disp:UiStatCard[label:"Disponible", value:"{#C_simbolo}{#C_disponible}", accent:#C_status_color]
+#N_warn_box:FLEX[dir:row, justify:center, align:center, gap:8, pad:10, bg:#FEE2E2, border:#C_status_color, r:10, h:44, visible:#C_alerta]{#N_warn_txt}
+#N_warn_txt:TXT[size:13, weight:600, color:#C_status_color]{"Saldo bajo"}
+#N_card:UiCard[title:"Acciones", h:220]{#N_btn_add, #N_btn_reset}
+#N_btn_add:UiBtn[label:"Gastar 600", bg:#C_status_color] @tap if !#S_bloqueado -> { PUSH(#S_gastos, {id:"g2", cat:"comida", monto:600.0}); #S_modal_open = true }
+#N_btn_reset:UiBtnOutlined[label:"Reiniciar"] @tap -> RUN(#ACT_reset)
+#N_dlg:UiDialog[open:#S_modal_open, title:"Confirmado"]{#N_dlg_ok}
+#N_dlg_ok:UiBtn[label:"Cerrar"] @tap -> #S_modal_open = false
+"##;
+        let prog = parse_program_with_stdlib(src).expect("parse aion/ui parity app");
+        let reg = build_registry(None).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "check failed: {}", rep.to_json_pretty().unwrap());
+        assert_eq!(rep.warning_count, 0, "expected 0 warnings: {}", rep.to_json_pretty().unwrap());
+
+        // Verify headless simulation of all 6 features
+        let sim_args = json!({
+            "steps": [
+                { "tap": "#N_btn_add" }
+            ],
+            "assert": {
+                "#C_gastado": 850.0,
+                "#C_disponible": 150.0,
+                "#C_alerta": true,
+                "#C_status_color": "#DC2626",
+                "#S_modal_open": true
+            }
+        });
+        let (sim_res, sim_err) = crate::sim::run_sim(&prog, &sim_args).expect("sim add");
+        assert!(!sim_err, "sim add failed: {sim_res}");
+
+        let sim_reset = json!({
+            "steps": [
+                { "tap": "#N_btn_add" },
+                { "tap": "#N_btn_reset" }
+            ],
+            "assert": {
+                "#C_gastado": 0.0,
+                "#C_disponible": 1000.0,
+                "#C_alerta": false,
+                "#C_status_color": "#16A34A",
+                "#S_modal_open": false
+            }
+        });
+        let (rst_res, rst_err) = crate::sim::run_sim(&prog, &sim_reset).expect("sim reset");
+        assert!(!rst_err, "sim reset failed: {rst_res}");
+
+        // Generate Android project and verify all 6 parity mechanisms in bundle + MainActivity.java
+        let android_dir = std::env::temp_dir().join(format!(
+            "aion_android_parity_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&android_dir);
+        let a_res = crate::android::build_android_aab(
+            &prog,
+            &crate::android::AndroidBuildOptions {
+                out_dir: android_dir.clone(),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(a_res.ok);
+        let a_bundle: Value = serde_json::from_str(
+            &fs::read_to_string(&a_res.bundle_json_path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(a_bundle["signals"]["#C_disponible"], json!(750.0));
+        assert_eq!(a_bundle["signals"]["#C_status_color"], json!("#16A34A"));
+        let main_java = fs::read_to_string(
+            android_dir.join("app/src/main/java/com/aion/app/MainActivity.java"),
+        )
+        .unwrap();
+        for needle in [
+            "private void recomputeComputedSignals()",
+            "private void expandActionList(",
+            "private void runActionChain(",
+            "if (\"ternary\".equals(k))",
+            "if (\"not\".equals(k))",
+            "private boolean isSingleNodeVisibleProp(",
+            "private String resolveColor(",
+            "private static JSONObject getUiArgObj(",
+            "private float effectiveElevationDp(",
+        ] {
+            assert!(main_java.contains(needle), "MainActivity.java missing `{needle}`");
+        }
+        let _ = fs::remove_dir_all(&android_dir);
+
+        // Generate iOS project and verify all 6 parity mechanisms in bundle + AionApp.swift
+        let ios_dir = std::env::temp_dir().join(format!(
+            "aion_ios_parity_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&ios_dir);
+        let i_res = crate::ios::build_ios_app(
+            &prog,
+            &crate::ios::IosBuildOptions {
+                out_dir: ios_dir.clone(),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(i_res.ok);
+        let i_bundle: Value = serde_json::from_str(
+            &fs::read_to_string(&i_res.bundle_json_path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(i_bundle["signals"]["#C_disponible"], json!(750.0));
+        assert_eq!(i_bundle["signals"]["#C_status_color"], json!("#16A34A"));
+        let swift_app = fs::read_to_string(ios_dir.join("AionApp/AionApp.swift")).unwrap();
+        for needle in [
+            "func recomputeComputedSignals()",
+            "private func expandActionList(",
+            "private func runActionChain(",
+            "case \"ternary\":",
+            "case \"not\":",
+            "func isSingleNodeVisibleProp(",
+            "func resolveColor(",
+            "func uiArgObj(",
+            "case \"FLEX\":",
+            "func aionShadow(",
+        ] {
+            assert!(swift_app.contains(needle), "AionApp.swift missing `{needle}`");
+        }
         let _ = fs::remove_dir_all(&ios_dir);
     }
 }

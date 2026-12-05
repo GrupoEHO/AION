@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 
 use aion_ext::{ExtManifest, ExtPlugin, ExtRuntimeError, ExtValue};
 use mongodb::bson::spec::BinarySubtype;
@@ -17,7 +17,7 @@ struct ConnectedMongo {
 /// Real `ExtPlugin` implementation for `aion/mongo@1.2.0` backed by the official `mongodb` driver.
 pub struct MongoPlugin {
     manifest: ExtManifest,
-    rt: tokio::runtime::Runtime,
+    rt: OnceLock<tokio::runtime::Runtime>,
     conn: RwLock<Option<ConnectedMongo>>,
 }
 
@@ -25,16 +25,21 @@ impl MongoPlugin {
     pub fn new() -> Self {
         let manifest =
             ExtManifest::from_json_str(MANIFEST_JSON).expect("embedded mongo manifest is valid");
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("create mongo tokio runtime");
         Self {
             manifest,
-            rt,
+            rt: OnceLock::new(),
             conn: RwLock::new(None),
         }
+    }
+
+    fn runtime(&self) -> &tokio::runtime::Runtime {
+        self.rt.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("create mongo tokio runtime")
+        })
     }
 
     fn run_async<F, T>(&self, fut: F) -> T
@@ -42,14 +47,15 @@ impl MongoPlugin {
         F: std::future::Future<Output = T> + Send,
         T: Send,
     {
+        let rt = self.runtime();
         if tokio::runtime::Handle::try_current().is_ok() {
             std::thread::scope(|s| {
-                s.spawn(|| self.rt.block_on(fut))
+                s.spawn(|| rt.block_on(fut))
                     .join()
                     .expect("mongo async worker panicked")
             })
         } else {
-            self.rt.block_on(fut)
+            rt.block_on(fut)
         }
     }
 
@@ -342,6 +348,21 @@ pub fn bson_to_ext_value(val: &Bson) -> ExtValue {
     }
 }
 
+impl Drop for MongoPlugin {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.conn.write() {
+            *guard = None;
+        }
+        if let Some(rt) = self.rt.take() {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                std::thread::spawn(move || drop(rt));
+            } else {
+                drop(rt);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,5 +455,18 @@ mod tests {
             decoded_map.get("ts"),
             Some(&ExtValue::Ts(1_700_000_000_000))
         );
+    }
+
+    #[test]
+    fn dropping_mongo_plugin_inside_tokio_runtime_does_not_panic() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let unused = MongoPlugin::new();
+            drop(unused);
+
+            let used = MongoPlugin::new();
+            let _ = used.run_async(async { 1 + 1 });
+            drop(used);
+        });
     }
 }

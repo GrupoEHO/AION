@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use aion_ext::{ExtManifest, ExtPlugin, ExtRuntimeError, ExtValue};
@@ -10,7 +11,7 @@ const MANIFEST_JSON: &str = include_str!("../../../manifests/aion-http-1.0.0.jso
 /// `ExtPlugin` implementation for `aion/http@1.0.0` backed by `reqwest` (rustls).
 pub struct HttpPlugin {
     manifest: ExtManifest,
-    rt: tokio::runtime::Runtime,
+    rt: OnceLock<tokio::runtime::Runtime>,
     client: Client,
 }
 
@@ -18,19 +19,24 @@ impl HttpPlugin {
     pub fn new() -> Self {
         let manifest =
             ExtManifest::from_json_str(MANIFEST_JSON).expect("embedded http manifest is valid");
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("create http tokio runtime");
         let client = Client::builder()
             .build()
             .expect("create reqwest client");
         Self {
             manifest,
-            rt,
+            rt: OnceLock::new(),
             client,
         }
+    }
+
+    fn runtime(&self) -> &tokio::runtime::Runtime {
+        self.rt.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("create http tokio runtime")
+        })
     }
 
     fn run_async<F, T>(&self, fut: F) -> T
@@ -38,14 +44,15 @@ impl HttpPlugin {
         F: std::future::Future<Output = T> + Send,
         T: Send,
     {
+        let rt = self.runtime();
         if tokio::runtime::Handle::try_current().is_ok() {
             std::thread::scope(|s| {
-                s.spawn(|| self.rt.block_on(fut))
+                s.spawn(|| rt.block_on(fut))
                     .join()
                     .expect("http async worker panicked")
             })
         } else {
-            self.rt.block_on(fut)
+            rt.block_on(fut)
         }
     }
 
@@ -291,6 +298,18 @@ fn json_to_ext(v: &serde_json::Value) -> ExtValue {
     }
 }
 
+impl Drop for HttpPlugin {
+    fn drop(&mut self) {
+        if let Some(rt) = self.rt.take() {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                std::thread::spawn(move || drop(rt));
+            } else {
+                drop(rt);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,6 +386,19 @@ mod tests {
 
         rt.block_on(async {
             let _ = handle.await;
+        });
+    }
+
+    #[test]
+    fn dropping_http_plugin_inside_tokio_runtime_does_not_panic() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let unused = HttpPlugin::new();
+            drop(unused);
+
+            let used = HttpPlugin::new();
+            let _ = used.run_async(async { 1 + 1 });
+            drop(used);
         });
     }
 }

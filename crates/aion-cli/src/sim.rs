@@ -21,6 +21,9 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
     let mut active_route: Option<NodeId> = None;
     let mut sqlite_dbs: BTreeMap<String, SqlitePlugin> = BTreeMap::new();
 
+    let mut persisted_signals: Vec<String> = Vec::new();
+    let mut sensitive_signals: Vec<String> = Vec::new();
+
     for node in &expanded.nodes {
         match &node.kind {
             NodeKind::Ext(ext) if ext.module_id == "aion/sqlite" => {
@@ -28,6 +31,11 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
             }
             NodeKind::Signal(s) => {
                 signal_types.insert(node.id.clone(), s.ty.clone());
+                if s.sensitive {
+                    sensitive_signals.push(node.id.as_str().to_string());
+                } else if s.persist {
+                    persisted_signals.push(node.id.as_str().to_string());
+                }
             }
             NodeKind::Ui(u) if u.widget == "ROUTER" && active_route.is_none() => {
                 if let Some(UiArg::NodeRef(init_screen)) = u.get_arg("initial", 0) {
@@ -106,6 +114,8 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
     let payload = json!({
         "ok": ok,
         "signals": all_signals,
+        "persisted_signals": persisted_signals,
+        "sensitive_signals": sensitive_signals,
         "active_route": ctx.active_route.as_ref().map(|r| r.as_str()),
         "toasts": ctx.toasts,
         "beeps": ctx.beeps,
@@ -192,8 +202,12 @@ impl<'a> SimContext<'a> {
         }
 
         if let Some(screen_id) = step.get("nav").and_then(Value::as_str) {
-            self.active_route = Some(NodeId::new(screen_id));
+            let target = NodeId::new(screen_id);
+            self.active_route = Some(target.clone());
             self.trace.push(format!("NAV {screen_id}"));
+            if self.program.get(&target).is_some() {
+                self.dispatch_node_event(&target, "init", &BTreeMap::new())?;
+            }
             return Ok(());
         }
 
@@ -353,10 +367,8 @@ impl<'a> SimContext<'a> {
                 Ok(())
             }
             EventAction::Toast { message } => {
-                let text = match &message.kind {
-                    ExprKind::Str(s) => self.signals.resolve_text(s),
-                    _ => self.signals.eval_expr(message, locals).to_string(),
-                };
+                let raw = self.signals.eval_expr(message, locals).to_string();
+                let text = self.signals.resolve_text_with_locals(&raw, locals);
                 self.toasts.push(text.clone());
                 self.trace.push(format!("TOAST \"{text}\""));
                 Ok(())
@@ -370,6 +382,9 @@ impl<'a> SimContext<'a> {
                     {
                         self.active_route = Some(target.clone());
                         self.trace.push(format!("NAV {target}"));
+                        if self.program.get(target).is_some() {
+                            self.dispatch_node_event(target, "init", &BTreeMap::new())?;
+                        }
                     }
                     Ok(())
                 }
@@ -464,15 +479,25 @@ impl<'a> SimContext<'a> {
                     self.trace.push("BEEP".to_string());
                     Ok(())
                 }
-                "NOTIFY" => {
-                    let title = args
+                "CLIPBOARD" => {
+                    let text = args
                         .first()
                         .map(|e| self.signals.eval_expr(e, locals).to_string())
                         .unwrap_or_default();
-                    let body = args
+                    self.trace.push(format!("CLIPBOARD \"{text}\""));
+                    Ok(())
+                }
+                "NOTIFY" => {
+                    let raw_title = args
+                        .first()
+                        .map(|e| self.signals.eval_expr(e, locals).to_string())
+                        .unwrap_or_default();
+                    let raw_body = args
                         .get(1)
                         .map(|e| self.signals.eval_expr(e, locals).to_string())
                         .unwrap_or_default();
+                    let title = self.signals.resolve_text_with_locals(&raw_title, locals);
+                    let body = self.signals.resolve_text_with_locals(&raw_body, locals);
                     self.notifications.push(json!({ "title": title, "body": body }));
                     self.trace.push(format!("NOTIFY \"{title}\""));
                     Ok(())

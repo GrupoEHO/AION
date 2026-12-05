@@ -12,12 +12,12 @@ description: >-
 **AION** is a flat-graph, full-stack programming language compiled by a Rust toolchain (`aion` CLI + `aion` MCP server) installed globally on this machine.
 
 ## 1. Core Architectural Rules
-0. **Mandatory AI-First Guidelines:** Always respect `DESIGN_GUIDELINES.md` and `ARCHITECTURE.md`. Prefer explicit `key:value` UI props (`w:`, `h:`, `r:`, `bg:`, `pad:`, `gap:`, `dir:`, `bind:`), semantic IDs, `#C` computed signals, `#ACT` named actions, atomic guard blocks, and `#CMP` flat components.
-1. **Zero Nesting (Flat Graph):** Never nest widget trees or top-level declarations. Every declaration is a top-level flat node identified by `#PREFIX+ID` (`#CFG`, `#EXT`, `#USE`, `#SRV0`, `#MW0`, `#M0`, `#API0`, `#FN_id`, `#JOB_id`, `#TASK_id`, `#S_id`, `#C_id`, `#ACT_id`, `#CMP_Name`, `#N_id`).
+0. **Mandatory AI-First Guidelines:** Always respect `DESIGN_GUIDELINES.md` and `ARCHITECTURE.md`. Always use explicit canonical `key:value` UI props (`w:`, `h:`, `r:`, `bg:`, `pad:`, `pad_x:`, `pad_y:`, `gap:`, `dir:col|row`, `justify:start|center|end|space_between|space_around`, `align:start|center|end|stretch`, `bind:`, `open:`, `initial:`), semantic IDs (`#M_User`, `#API_save`, `#S_total`, `#C_pct`, `#ACT_reset`, `#N_root` — never `#M0`, `#S0`, `#N0`), `#C` computed signals, `#ACT` named actions, atomic guard blocks, and `#CMP` flat components. Legacy positional UI arguments are deprecated (`W_POSITIONAL_UI_ARGS` with deterministic `UPSERT` `suggested_patch`; auto-rewritten by `aion fmt --write`).
+1. **Zero Nesting (Flat Graph):** Never nest widget trees or top-level declarations. Every declaration is a top-level flat node identified by `#PREFIX_id` (`#CFG`, `#EXT`, `#USE`, `#SRV0`, `#MW0`, `#M_Name`, `#API_id`, `#FN_id`, `#JOB_id`, `#TASK_id`, `#S_id`, `#C_id`, `#ACT_id`, `#CMP_Name`, `#N_id`).
 2. **Single Contract (`#M`):** Data models generate Protobuf + typed backend/frontend contracts simultaneously.
 3. **External Modules (`#EXT`):** Databases and third-party services are NEVER hardcoded in the language. Always call MCP tool `aion_inspect_ext` first to inspect exact available `#EXT` functions, argument types, and error codes.
 4. **Mandatory `@err` Handler:** Every UI node (`#N`) that invokes `CALL(#API..., ...)` (directly, inside a block, or via `RUN(#ACT_...)`) MUST also declare `@err->...` (e.g. `@err->TOAST("Error")`), otherwise `aion_check` rejects it with `E_MISSING_ERR_HANDLER` (including a ready-to-apply `suggested_patch`).
-5. **Layout Safety & Strict Types:** Every UI tree is statically laid out with Taffy for `mobile` (`390x844`) and `desktop` (`1440x900`). Any child exceeding its non-scrollable container emits `E_UI_OVERFLOW` with `suggested_patch`. `MODAL`, `SW`, and `if` guards require strict `bool`, and `CANVAS` commands are statically schema-checked (`E_CANVAS_*`).
+5. **Layout Safety & Strict Types:** Every UI tree is statically laid out with Taffy for `mobile` (`390x844`) and `desktop` (`1440x900`). Any child exceeding its non-scrollable container emits `E_UI_OVERFLOW` with `suggested_patch`. `MODAL`, `SW`, `visible`, and `if` guards require strict `bool` (never `0`/`1`), and `CANVAS` commands are statically schema-checked (`E_CANVAS_*`).
 
 ## 2. Installed CLI & MCP Tools
 - **CLI (on `$PATH`):**
@@ -26,7 +26,8 @@ description: >-
   - Note on `aion.toml` versioning: Flutter-style `version = "1.2.3+14"` automatically sets Android `versionName`/`versionCode`, iOS `MARKETING_VERSION`/`CURRENT_PROJECT_VERSION`, and Web cache-busting (`?v=1.2.3-14` + `version.json` auto-reload).
   - `aion check <file.aion>` — Validates syntax, types, cycles, `#EXT` calls, `@err`, and layout (`mobile` + `desktop`) as JSON.
   - `aion parse <file.aion>` — Outputs flat AST JSON.
-  - `aion fmt <file.aion> [--write]` — Formats `.aion` source canonically from the AST.
+  - `aion fmt <file.aion> [--write]` — Formats `.aion` source canonically from the AST (converting any legacy positional UI arguments to explicit `key:value` syntax).
+  - `aion conformance [--filter <name>]` — Runs the 10-scenario cross-platform conformance suite identically against `aion_sim` (Rust), Web (JS), Android (Java `MainActivity`), and iOS (Swift `AionStore`) and outputs a JSON parity report.
   - `aion patch <file.aion> <patch.json> [--write]` — Applies transactional `ADD`/`PATCH`/`DEL` AST patches, validates, and (with `--write`) writes canonical `.aion` back to disk.
   - `aion web <file.aion>` — Runs live HTTP/Protobuf backend + interactive Web Preview (with Hot Reload & Hot Restart) at `http://127.0.0.1:8080`.
   - `aion devices` — Lists connected Android devices (`adb devices`) and available Android Studio emulators (`emulator -list-avds`) as structured JSON.
@@ -55,7 +56,7 @@ description: >-
 ## 3. Primitive & Composite Types
 - Primitives: `i32`, `f64`, `str`, `bool`, `bytes`, `ts`, `void`, `any`
 - Composites: `list<T>`, `map<K,V>`
-- Model reference: `#M0`, `#M1`, ...
+- Model reference: `#M_User`, `#M_Budget`, ...
 - External ABI struct: `@AuthUser`, `@MongoDoc` (defined in `#EXT` manifest `types`)
 
 ## 4. Node Syntax Reference
@@ -98,19 +99,19 @@ Built-in SDK `#EXT` modules (4 core local primitives): `aion/http@1.0`, `aion/fs
 
 ### Data Models (`#M`)
 ```aion
-#M0:User{id:str, uid:str, pts:i32}
-#M1:Budget{id:str, category:str, limit:f64, spent:f64, tags:list<str>}
+#M_User:User{id:str, uid:str, pts:i32}
+#M_Budget:Budget{id:str, category:str, limit:f64, spent:f64, tags:list<str>}
 ```
 
 ### API Endpoints (`#API`)
-Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` route params, optional middlewares, `IN{...}`, and `OUT{#M0}` (or `OUT{field:type}` / `OUT{list<#M0>}`). Return with `-> RET`. Access input fields via `in.<field>`. MongoDB `$`-prefixed keys like `$inc`, `$set` are valid object keys.
+Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` route params, optional middlewares, `IN{...}`, and `OUT{#M_User}` (or `OUT{field:type}` / `OUT{list<#M_Budget>}`). Return with `-> RET`. Access input fields via `in.<field>`. MongoDB `$`-prefixed keys like `$inc`, `$set` are valid object keys.
 ```aion
-#API0:#SRV0.POST["/v1/pts", #MW0] IN{delta:i32} OUT{#M0} {
+#API_add_pts:#SRV0.POST["/v1/pts", #MW0] IN{delta:i32} OUT{#M_User} {
   db.connect(CFG.MONGO_URI)
   db.upd("users", {uid:ctx.get("uid")}, {$inc:{pts:in.delta}}) -> RET
 }
 
-#API1:#SRV0.GET["/v1/budgets/:id", #MW0] OUT{#M1} {
+#API_get_budget:#SRV0.GET["/v1/budgets/:id", #MW0] OUT{#M_Budget} {
   db.connect(CFG.MONGO_URI)
   db.find_one("budgets", {id:ctx.param("id"), uid:ctx.get("uid")}) -> RET
 }
@@ -129,7 +130,7 @@ Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` rout
 }
 
 #CMP_StatBadge(label:str, value:str) {
-  #N_box:FLEX[dir:v, justify:c, align:c, gap:4, pad:10, bg:#FFFFFF, r:10, w:150, h:64]{#N_lbl, #N_val}
+  #N_box:FLEX[dir:col, justify:center, align:center, gap:4, pad:10, bg:#FFFFFF, r:10, w:150, h:64]{#N_lbl, #N_val}
   #N_lbl:TXT[size:12, weight:600, color:#64748B]{"{label}"}
   #N_val:TXT[size:18, weight:700, color:#0F172A]{"{value}"}
 }
@@ -153,57 +154,60 @@ Any widget outside these 16 direct primitives **must** come from an external lib
 - **Pure-AION UI library:** `#USE "libs/my_components.aion"` (flat-graph include, resolved recursively by `aion`).
 - **Native `#EXT` UI widget:** `#EXT:maps = "aion/maps@1.0"` then `#N_map:maps.MapView[320,240,19.43,-99.13]{}` (verified against the `#EXT` manifest `widgets` section).
 
-The 16 frozen base primitives (zero nesting):
-- `ROOT[pad_x, pad_y, width, height, bg_hex]{#N1}` — Root container (`100%, 100%`).
-- `FLEX[dir(v|h), justify(c|s|e|sb|sa), align(c|s|e|st), gap, scroll?]{#N2,#N3}` — Flexbox container.
-- `NAV[width, height, bg_hex]{#N_tab1,#N_tab2}` — Horizontal navigation bar.
-- `ROUTER[#N_initial_screen]{#N_screen1,#N_screen2,...}` — Multi-screen container (shows ONLY the active screen; switches live via `@tap->NAV(#N_screen2)` without restarting or creating extra servers).
-- `LIST[dir(v|h), gap, #S_list?, noscroll?]{#N_row}` — Scrollable list container. When bound to a `list<#M>` signal `#S_list`, dynamically repeats `#N_row` for every element exposing `{item.field}` and `index`.
-- `TXT[font_size, weight, color_hex]{"Text with {#S0} or {item.field}"}` — Text label.
-- `INP[width, height, radius, bg_hex, #S_bound]{"Placeholder..."}` — Text input bound to signal `#S_bound` (value coerced to the signal type `i32`/`f64`/`str`). Supports named props `type:password|email|number`, `multiline:true` (`<textarea>`), `color:`, `placeholder_color:`, `border:`, and `visible:#S_bool`.
-- `SEL[width, height, radius, bg_hex, #S_bound]{"MXN|Peso MXN", "USD|Dolar USD"}` — Native dropdown (Web `<select>`, Android `Spinner`, iOS `Menu`). Supports `color:`, `border:`, and `visible:#S_bool`. Each option is `"value"` or `"value|label"`; selecting writes `value` into `#S_bound` and fires `@change` (and `@tap`) handlers. **Use `SEL` instead of faking dropdowns with BTN + ROUTER.**
-- `SW[width, height, off_hex, on_hex, #S_bool] @change->...` — Native boolean toggle switch (Web toggle, Android `Switch`, iOS `Toggle`).
-- `IMG[width, height, radius, cover|contain]{"https://..." | "{#S_url}"}` — Image widget with rounded corners and fit mode.
-- `ICON[size, color_hex]{"home" | "pack:name" | "{#S_icon}"}` — Vector icon widget (24×24 stroke SVG rendered natively on Web/WASM, Android `Path`, and SwiftUI `Shape`). Includes ~65 built-in `aion/std` icons (`home`, `menu`, `back`, `add`, `edit`, `trash`, `search`, `settings`, `play`, `pause`, `stop`, `clock`, `timer`, `user`, `bell`, `star`, `heart`, `wallet`, `chart`, etc.) plus custom/third-party icon packs via `#EXT` manifests (`"icons": { ... }`) referenced as `"alias:name"`.
-- `CANVAS[width, height, bg_hex, #S_cmds] @tap->... @drag->... @hover->...` — Hardware-accelerated vector & pixel-by-pixel drawing canvas (Web `<canvas>` HiDPI, Android `Canvas`, iOS SwiftUI `Canvas`/Metal). Bound to `#S_cmds:list<map<str,any>>` supporting `rect`, `circle`, `arc`, `line`, `path`, `text`, `pixel`, `pixels`. `@tap`, `@drag`, and `@hover` expose local coordinates `item.x` and `item.y`.
-- `PROG[width, height, radius, track_hex, fill_hex, #S_pct]` — Linear progress bar (`0..100`).
-- `RING[size, thickness, track_hex, fill_hex, #S_pct]` — Circular progress ring (`0..100`, animated on Web/Android/iOS).
-- `MODAL[#S_open]{#N_dialog}` — Full-screen modal overlay shown while `#S_open` is truthy (`true`/`1`).
-- `BTN[width, height, radius, bg_hex]{#N_label} @tap->... @err->...` — Interactive button.
+The 16 frozen base primitives (zero nesting, canonical `key:value` syntax — legacy positional tuples emit `W_POSITIONAL_UI_ARGS`):
+- `ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_main}` — Top-level root container (`100%, 100%`; also supports `pad:16`). Never nest `ROOT` inside `MODAL` or cards.
+- `FLEX[dir:col|row, justify:start|center|end|space_between|space_around, align:start|center|end|stretch, gap:12, scroll:true?]{#N_a, #N_b}` — Flexbox container with optional card & responsive props (`pad`, `pad_x`, `pad_y`, `bg`, `r`, `border`, `shadow:none|sm|md|lg`, `w`, `h`, `w_mobile`, `w_desktop`, `dir_mobile`, `dir_desktop`, `wrap`, `max_w`, `grow`).
+- `NAV[w:100%, h:56, bg:#0F172A, pad_x:16?]{#N_tab1, #N_tab2}` — Horizontal navigation bar.
+- `ROUTER[initial:#N_screen1]{#N_screen1, #N_screen2, ...}` — Multi-screen container (shows ONLY the active screen; switches live via `@tap->NAV(#N_screen2)` without restarting or creating extra servers).
+- `LIST[dir:col|row, gap:8, bind:#S_list?, noscroll:true?]{#N_row}` — Scrollable list container. When bound to a `list<#M>` signal `#S_list`, dynamically repeats `#N_row` for every element exposing `{item.field}` and `index`.
+- `TXT[size:16, weight:600, color:#0F172A]{"Text with {#S_val}, {#C_pct}, or {item.field}"}` — Reactive text label.
+- `INP[w:240, h:44, r:8, bg:#FFFFFF, bind:#S_bound]{"Placeholder..."}` — Text input bound to mutable signal `#S_bound` (value coerced to `i32`/`f64`/`str`). Supports `type:password|email|number`, `multiline:true` (`<textarea>`), `color:`, `placeholder_color:`, `border:`, and `visible:#S_bool`.
+- `SEL[w:240, h:44, r:8, bg:#FFFFFF, bind:#S_bound]{"MXN|Peso MXN", "USD|Dolar USD"}` — Native dropdown (Web `<select>`, Android `Spinner`, iOS `Menu`). Supports `color:`, `border:`, and `visible:#S_bool`. Each option is `"value"` or `"value|label"`; selecting writes `value` into `#S_bound` and fires `@change` (and `@tap`) handlers. **Use `SEL` instead of faking dropdowns with BTN + ROUTER.**
+- `SW[w:52, h:30, off:#CBD5E1, on:#2563EB, bind:#S_enabled] @change->...` — Native boolean toggle switch (`#S_enabled:bool`).
+- `IMG[w:120, h:120, r:12, fit:cover|contain]{"https://..." | "{#S_url}"}` — Image widget with rounded corners and fit mode.
+- `ICON[size:24, color:#0F172A]{"home" | "pack:name" | "{#S_icon}"}` — Vector icon widget (24×24 stroke SVG rendered natively on Web/WASM, Android `Path`, and SwiftUI `Shape`). Includes ~65 built-in `aion/std` icons (`home`, `menu`, `back`, `add`, `edit`, `trash`, `search`, `settings`, `play`, `pause`, `stop`, `clock`, `timer`, `user`, `bell`, `star`, `heart`, `wallet`, `chart`, etc.) plus custom/third-party icon packs via `#EXT` manifests (`"icons": { ... }`) referenced as `"alias:name"`.
+- `CANVAS[w:350, h:360, bg:#0F172A, bind:#S_cmds] @tap->... @drag->... @hover->...` — Hardware-accelerated vector & pixel-by-pixel drawing canvas (Web `<canvas>` HiDPI, Android `Canvas`, iOS SwiftUI `Canvas`/Metal). Bound to `#S_cmds:list<map<str,any>>` supporting `rect`, `circle`, `arc`, `line`, `path`, `text`, `pixel`, `pixels`. `@tap`, `@drag`, and `@hover` expose local coordinates `item.x` and `item.y`.
+- `PROG[w:240, h:10, r:5, track:#E2E8F0, fill:#2563EB, bind:#C_pct]` — Linear progress bar (`0..100`).
+- `RING[size:160, thickness:14, track:#E2E8F0, fill:#2563EB, bind:#C_pct]` — Circular progress ring (`0..100`, animated on Web/Android/iOS).
+- `MODAL[open:#S_open]{#N_dialog}` — Full-screen modal overlay shown while `#S_open` (`bool`) is `true`. Style `#N_dialog` as a `FLEX[dir:col, pad:20, bg:#FFFFFF, r:12, w:300, h:170]{...}` card.
+- `BTN[w:140, h:44, r:8, bg:#2563EB]{#N_label} @tap->... @err->...` — Interactive button.
 
 ### Multi-Screen Navigation Rule (IMPORTANT)
-**NEVER** create multiple `#SRV` servers or multiple `.aion` apps for separate screens. Always use **ONE `#SRV0`** and **ONE `#N_router:ROUTER[#N_screen1]{#N_screen1,#N_screen2}`** switched from `NAV` buttons via `@tap->NAV(#N_screen2)`:
+**NEVER** create multiple `#SRV` servers or multiple `.aion` apps for separate screens. Always use **ONE `#SRV0`** and **ONE `#N_router:ROUTER[initial:#N_scr_budget]{#N_scr_budget, #N_scr_cards}`** switched from `NAV` buttons via `@tap->NAV(#N_scr_cards)`:
 ```aion
-#N0:ROOT[0,0,100%,100%,#F8FAFC]{#N1}
-#N1:FLEX[v,s,s,0]{#N2,#N3}
-#N2:NAV[100%,56,#0F172A]{#N10,#N11}
-#N3:ROUTER[#N20]{#N20,#N30}
-#N10:BTN[120,36,6,#2563EB]{#N12} @tap->NAV(#N20)
-#N11:BTN[120,36,6,#334155]{#N13} @tap->NAV(#N30)
-#N12:TXT[14,600,#FFFFFF]{"Presupuesto"}
-#N13:TXT[14,600,#FFFFFF]{"Tarjetas"}
-#N20:FLEX[v,s,c,16]{#N21}
-#N21:TXT[20,700,#0F172A]{"Pantalla Presupuesto"}
-#N30:FLEX[v,s,c,16]{#N31}
-#N31:TXT[20,700,#0F172A]{"Pantalla Tarjetas"}
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+#N_shell:FLEX[dir:col, justify:start, align:stretch, gap:0]{#N_nav, #N_router}
+#N_nav:NAV[w:100%, h:56, bg:#0F172A]{#N_tab_budget, #N_tab_cards}
+#N_router:ROUTER[initial:#N_scr_budget]{#N_scr_budget, #N_scr_cards}
+#N_tab_budget:BTN[w:120, h:36, r:6, bg:#2563EB]{#N_lbl_budget} @tap->NAV(#N_scr_budget)
+#N_tab_cards:BTN[w:120, h:36, r:6, bg:#334155]{#N_lbl_cards} @tap->NAV(#N_scr_cards)
+#N_lbl_budget:TXT[size:14, weight:600, color:#FFFFFF]{"Presupuesto"}
+#N_lbl_cards:TXT[size:14, weight:600, color:#FFFFFF]{"Tarjetas"}
+#N_scr_budget:FLEX[dir:col, justify:start, align:center, gap:16, pad:16]{#N_title_budget}
+#N_title_budget:TXT[size:20, weight:700, color:#0F172A]{"Pantalla Presupuesto"}
+#N_scr_cards:FLEX[dir:col, justify:start, align:center, gap:16, pad:16]{#N_title_cards}
+#N_title_cards:TXT[size:20, weight:700, color:#0F172A]{"Pantalla Tarjetas"}
 ```
 
-### UI Event Handlers & Signal Persistence
-- **Every `#S` signal is automatically persisted** on-device (Web `localStorage`, Android `SharedPreferences`, iOS `UserDefaults`) — `@persist` is accepted but no longer required. `aion web` Hot Restart clears it.
+### UI Event Handlers, Opt-in Persistence & Sensitive Data
+- **Persistence is strictly opt-in (`@persist`)** across Web (`localStorage`), Android (`SharedPreferences`), and iOS (`UserDefaults`): only `#S_*` signals marked `@persist` are stored on-device (`aion web` Hot Restart clears them). Unmarked `#S_*` signals stay in-memory only.
+- **Sensitive signals (`@sensitive`):** Mark credentials, tokens, passwords, PINs, or secrets with `@sensitive` (`#S_token:str = "" @sensitive`). Combining `@sensitive` with `@persist` is a compiler error (`E_SENSITIVE_PERSIST`); unmarked password/auth/secret signals emit `W_UNMARKED_SENSITIVE_SIGNAL`; interpolating `@sensitive` in `TOAST`/`NOTIFY` emits `W_SENSITIVE_EXPOSURE`. Live debug tools (`aion web`) mask `@sensitive` values (`••••••••`).
 - **Multiple handlers per event are all executed in order**, so a node may chain several actions:
   `@tap->#S_tasa=0.055 @tap->#S_total=#S_monto*#S_tasa @tap->TOAST("Listo")`
 - Local expressions run on the client without a backend: `+ - * /`, comparisons, ternary (`cond ? a : b` with strict `bool` condition), string concatenation (`"Total " + #S_total`).
 - Conditional rendering on any UI node via `visible:#S_bool` (or `visible:#C_bool`, strict `bool`).
 - Sequential `CALL(...)`: if `CALL` fails, `@err` runs and remaining chained actions in the same event (`NAV`, `TOAST`) are aborted.
-- Apps can be 100% local (no `#SRV`/`#API`): use `SEL`, `INP`, `#S_x=expr`, `PUSH`, `REMOVE`, `TOAST`, `NAV`.
-- Note: non-interactive containers (FLEX/ROOT/NAV) never intercept taps, so a BTN with FLEX/TXT children is always clickable.
+- Apps can be 100% local (no `#SRV`/`#API`): use `SEL`, `INP`, `#S_x=expr`, `#C_y=expr`, `#ACT_z`, `PUSH`, `REMOVE`, `TOAST`, `NAV`.
+- Note: non-interactive containers (`FLEX`/`ROOT`/`NAV`) never intercept taps, so a `BTN` with `FLEX`/`TXT` children is always clickable.
 - **Local SQLite on Android, iOS, Backend & `aion_sim` (`#EXT:db = "aion/sqlite@1.0"`):** UI events (`@init`, `@tap`, `#ACT_*`) can call `db.open("app.db")`, `db.exec("CREATE TABLE IF NOT EXISTS ...", [])`, `db.exec("INSERT INTO ... VALUES (?, ?)", [#S_a, #S_b])`, `#S_rows = db.query("SELECT ...", [])` / `db.query_one(...)`, and `db.tx_begin()`/`db.tx_commit()`/`db.tx_rollback()`. Compiles 100% natively to Android `SQLiteDatabase`, iOS `SQLite3`, and executes in-memory inside `aion_sim`.
-- Local persistence across Web (`localStorage`), Android (`SharedPreferences`), and iOS (`UserDefaults`):
+- Opt-in local persistence across Web (`localStorage`), Android (`SharedPreferences`), and iOS (`UserDefaults`):
   `#S_gastos:list<#M_Gasto> = [] @persist`
+- Sensitive in-memory-only credentials:
+  `#S_token:str = "" @sensitive`
 - Lifecycle initial load (on `ROOT` or `ROUTER` screens):
-  `@init->CALL(#API_list,{})=>#S_gastos=res @err->TOAST("Error")`
+  `@init->CALL(#API_list, {})=>#S_gastos=res @err->TOAST("Error")`
 - API Call with signal binding (requires `@err` on the same node!):
-  `@tap->CALL(#API0,{delta:10})=>#S0=res.pts @err->TOAST("Error")`
+  `@tap->CALL(#API_add_pts, {delta:10})=>#S_pts=res.pts @err->TOAST("Error")`
 - Optional loading handler:
   `@loading->TOAST("Cargando...")`
 - Navigation:
@@ -213,12 +217,11 @@ The 16 frozen base primitives (zero nesting):
   `@tap->SETAT(#S_presets, index, {id:item.id, name:#S_name, secs:#S_secs})`
   `@tap->REMOVE(#S_presets, index)`
   `@tap->#S_total_fmt = FMT_MONEY(SUM(#S_gastos, "monto"), "$")`
-- Periodic timers (`@tick` = 1000ms, `@tick500` = 500ms) & conditional event guards (`@event if <expr> -> <action>`):
-  `@tick if #S_running == 1 && #S_left > 0 -> #S_left = #S_left - 1`
-  `@tick if #S_running == 1 && #S_left == 0 -> BEEP()`
-  `@tick if #S_running == 1 && #S_left == 0 -> NOTIFY("Temporizador", "Tiempo terminado")`
-- Direct signal mutation (semantic IDs like `#N_home`, `#S_total`, `#M_Gasto`, `#API_save` are recommended):
-  `@tap->#S0=0`
+- Periodic timers (`@tick` = 1000ms, `@tick500` = 500ms), strict `bool` event guards (`@event if <bool_expr> -> <action>`), and atomic blocks:
+  `@tick if #S_running && #S_left > 0 -> #S_left = #S_left - 1`
+  `@tick if #S_running && #S_left == 0 -> { BEEP(); NOTIFY("Temporizador", "Tiempo terminado"); #S_running = false }`
+- Direct signal mutation (always use semantic IDs like `#N_home`, `#S_pts`, `#C_pct`, `#ACT_reset`, `#M_Gasto`, `#API_save`):
+  `@tap->#S_pts = 0`
 
 ## 5. Complete Valid Example
 ```aion
@@ -234,24 +237,24 @@ The 16 frozen base primitives (zero nesting):
   ctx.set("uid", usr.uid) -> NEXT
 }
 
-#M0:User{id:str, uid:str, pts:i32}
+#M_User:User{id:str, uid:str, pts:i32}
 
-#API0:#SRV0.POST["/v1/pts", #MW0] IN{delta:i32} OUT{#M0} {
+#API_add_pts:#SRV0.POST["/v1/pts", #MW0] IN{delta:i32} OUT{#M_User} {
   db.connect(CFG.MONGO_URI)
   db.upd("users", {uid:ctx.get("uid")}, {$inc:{pts:in.delta}}) -> RET
 }
 
-#S0:i32=0
-#N0:ROOT[0,0,100%,100%,#F8FAFC]{#N1}
-#N1:FLEX[v,c,c,16]{#N2,#N3}
-#N2:TXT[24,700,#0F172A]{"Puntos: {#S0}"}
-#N3:BTN[160,48,8,#2563EB]{#N4} @tap->CALL(#API0,{delta:10})=>#S0=res.pts @err->TOAST("Error")
-#N4:TXT[16,600,#FFFFFF]{"Sumar +10"}
+#S_pts:i32 = 0
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_main}
+#N_main:FLEX[dir:col, justify:center, align:center, gap:16]{#N_lbl_pts, #N_btn_add}
+#N_lbl_pts:TXT[size:24, weight:700, color:#0F172A]{"Puntos: {#S_pts}"}
+#N_btn_add:BTN[w:160, h:48, r:8, bg:#2563EB]{#N_lbl_add} @tap->CALL(#API_add_pts, {delta:10})=>#S_pts=res.pts @err->TOAST("Error")
+#N_lbl_add:TXT[size:16, weight:600, color:#FFFFFF]{"Sumar +10"}
 ```
 
 ## 6. Mandatory Agent Workflow
 1. If starting a new project, call `aion_create` (or `aion create <name>`).
 2. Call `aion_inspect_ext` before writing any `#EXT` calls.
-3. Write or patch `.aion` files and **always** run `aion_check` until `ok: true` (`0` errors).
+3. Write or patch `.aion` files in canonical `key:value` syntax and **always** run `aion_check` until `ok: true` with `0` errors and `0` `W_POSITIONAL_UI_ARGS` warnings (or run `aion fmt --write` to auto-canonicalize).
 4. Run `aion_layout_tree` for both `mobile` and `desktop` viewports to confirm zero overflows.
 5. To preview live in a browser, run `aion web <file.aion>`.

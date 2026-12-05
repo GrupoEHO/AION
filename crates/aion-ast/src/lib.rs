@@ -54,6 +54,7 @@ mod tests {
                     span: Span::default(),
                 },
                 persist: false,
+                sensitive: false,
             }),
         };
         let n0 = FlatNode {

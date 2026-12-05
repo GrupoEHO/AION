@@ -1,27 +1,27 @@
-// PROMG Web Demo en AION — Backend (#SRV/#M/#API) + Frontend Web (#S/#N) en un solo grafo plano
+// PROMG Web Demo en AION — Backend (#SRV/#M/#API) + Frontend Web (#S/#N) en un solo grafo plano canónico
 #SRV0:HTTP[port:8080, proto:on]
 
 // Contrato único compartido entre Backend y Frontend
-#M0:FeedbackRes{id:str, title:str, total:i32, status:str}
+#M_FeedbackRes:FeedbackRes{id:str, title:str, total:i32, status:str}
 
 // Endpoint REST/Protobuf que procesa el feedback y devuelve el nuevo contador
-#API0:#SRV0.POST["/v1/feedback"] IN{title:str, current:i32} OUT{#M0} {
+#API_feedback:#SRV0.POST["/v1/feedback"] IN{title:str, current:i32} OUT{#M_FeedbackRes} {
   {id: "FB-101", title: in.title, total: in.current + 1, status: "recibido"} -> RET
 }
 
 // Estado Reactivo (Signals)
-#S0:str=""
-#S1:i32=0
-#S2:str="Conectado a AION Runtime"
+#S_draft:str = ""
+#S_total:i32 = 0
+#S_status:str = "Conectado a AION Runtime"
 
 // Interfaz Gráfica Plana (Zero Nesting) — validada para móvil (390x844) y desktop (1440x900)
-#N0:ROOT[0,0,100%,100%,#F8FAFC]{#N1}
-#N1:FLEX[v,s,c,16]{#N2,#N3,#N4,#N5,#N6,#N7}
-#N2:NAV[100%,56,#0F172A]{#N8}
-#N3:TXT[22,700,#0F172A]{"PROMG · Demo Web AION"}
-#N4:TXT[16,600,#2563EB]{"Feedbacks enviados: {#S1}"}
-#N5:INP[340,44,8,#FFFFFF,#S0]{"Escribe una sugerencia..."}
-#N6:BTN[220,46,8,#2563EB]{#N9} @tap->CALL(#API0,{title:#S0,current:#S1})=>#S1=res.total @err->TOAST("Error al enviar")
-#N7:TXT[14,400,#475569]{"{#S2} · Borrador: {#S0}"}
-#N8:TXT[15,700,#FFFFFF]{"AION Web · Taffy + Signals"}
-#N9:TXT[15,600,#FFFFFF]{"Enviar Feedback (+1)"}
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_main}
+#N_main:FLEX[dir:col, justify:start, align:center, gap:16]{#N_nav, #N_title, #N_counter, #N_inp_draft, #N_btn_send, #N_footer}
+#N_nav:NAV[w:100%, h:56, bg:#0F172A]{#N_nav_title}
+#N_title:TXT[size:22, weight:700, color:#0F172A]{"PROMG · Demo Web AION"}
+#N_counter:TXT[size:16, weight:600, color:#2563EB]{"Feedbacks enviados: {#S_total}"}
+#N_inp_draft:INP[w:340, h:44, r:8, bg:#FFFFFF, bind:#S_draft]{"Escribe una sugerencia..."}
+#N_btn_send:BTN[w:220, h:46, r:8, bg:#2563EB]{#N_btn_lbl} @tap->CALL(#API_feedback, {title:#S_draft, current:#S_total})=>#S_total=res.total @err->TOAST("Error al enviar")
+#N_footer:TXT[size:14, weight:400, color:#475569]{"{#S_status} · Borrador: {#S_draft}"}
+#N_nav_title:TXT[size:15, weight:700, color:#FFFFFF]{"AION Web · Taffy + Signals"}
+#N_btn_lbl:TXT[size:15, weight:600, color:#FFFFFF]{"Enviar Feedback (+1)"}

@@ -732,4 +732,48 @@ Medium_Phone_API_34
         assert!(main_java.contains("applyBundle("));
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn android_dev_build_and_bundle_inside_tokio_runtime_do_not_panic() {
+        let src = r#"
+#S_count:i32 = 0
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:v, justify:c, align:c, gap:12]{#N_txt}
+#N_txt:TXT[size:18, weight:700, color:#0F172A]{"Count: {#S_count}"}
+"#;
+        let prog = aion_parser::parse_program(src).expect("parse program");
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_android_dev_tokio_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let opts = AndroidBuildOptions {
+            app_id: "com.aion.tokiotest".to_string(),
+            app_name: "TokioTest".to_string(),
+            out_dir: tmp.clone(),
+            debug: true,
+            apk: true,
+            dev_server_url: Some("http://127.0.0.1:8081".to_string()),
+            generate_only: true,
+            ..AndroidBuildOptions::default()
+        };
+
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        rt.block_on(async {
+            let res = build_android_aab(&prog, &opts).expect("build_android_aab inside tokio");
+            assert!(res.ok);
+            let bundle = build_android_bundle_payload(
+                &prog,
+                None,
+                Some("http://127.0.0.1:8081"),
+                None,
+            )
+            .expect("build_android_bundle_payload inside tokio");
+            assert_eq!(
+                bundle.get("devServerUrl").and_then(|v| v.as_str()),
+                Some("http://127.0.0.1:8081")
+            );
+        });
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

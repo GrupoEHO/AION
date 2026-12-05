@@ -375,24 +375,27 @@ mod tests {
         let reg = mock_registry();
         let report = check_program(&prog, &reg);
         assert!(report.ok, "{}", report.to_json_pretty().unwrap());
+        assert_eq!(report.warning_count, 0, "{}", report.to_json_pretty().unwrap());
 
         let root = prog.get(&aion_ast::NodeId::new("#N_root")).unwrap();
         match &root.kind {
             aion_ast::NodeKind::Ui(ui) => {
-                assert_eq!(ui.events.len(), 6);
+                assert_eq!(ui.events.len(), 2);
                 assert!(ui.events.iter().all(|e| e.event == "tick" && e.guard.is_some()));
             }
             _ => panic!("expected ui"),
         }
 
-        // Canonical formatter must preserve guards and re-check cleanly.
+        // Canonical formatter must preserve guards and re-check cleanly with zero warnings.
         let formatted = aion_ast::format_program(&prog);
         assert!(formatted.contains("@tick if "));
         let again = parse_program(&formatted).expect("formatted countdown must re-parse");
-        assert!(check_program(&again, &reg).ok);
+        let again_rep = check_program(&again, &reg);
+        assert!(again_rep.ok);
+        assert_eq!(again_rep.warning_count, 0);
 
         // Guards are type-checked: unknown identifier inside a guard must fail.
-        let bad = src.replacen("@tick if #S_running == 1 &&", "@tick if nope == 1 &&", 1);
+        let bad = src.replacen("@tick if #S_running &&", "@tick if nope &&", 1);
         let bad_prog = parse_program(&bad).unwrap();
         assert!(!check_program(&bad_prog, &reg).ok);
     }
@@ -766,5 +769,129 @@ mod tests {
             bad_rep.diagnostics.iter().any(|d| d.message.contains("invalid_mode")),
             "expected invalid #SRV mode diagnostic"
         );
+    }
+
+    #[test]
+    fn positional_ui_args_emit_deprecation_warning_and_fmt_canonicalizes_to_zero_warnings() {
+        let reg = mock_registry();
+        let legacy_src = r#"
+#S_val:i32 = 10
+#CMP_Badge(label:str) {
+  #N_box:FLEX[h,c,c,6]{#N_txt}
+  #N_txt:TXT[12,600,#0F172A]{"{label}"}
+}
+#N_root:ROOT[16,16,100%,100%,#F8FAFC]{#N_col}
+#N_col:FLEX[v,s,c,12]{#N_badge,#N_btn}
+#N_badge:CMP_Badge[label:"OK"]
+#N_btn:BTN[140,44,8,#2563EB]{#N_lbl} @tap->#S_val=#S_val+1
+#N_lbl:TXT[14,600,#FFFFFF]{"Sumar ({#S_val})"}
+"#;
+        let prog = parse_program(legacy_src).expect("legacy source must still parse");
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "warnings must not fail check: {:?}", rep.diagnostics);
+        assert_eq!(rep.error_count, 0);
+        // #CMP_Badge + #N_root + #N_col + #N_btn + #N_lbl = 5 warnings (not #N_badge)
+        assert_eq!(rep.warning_count, 5, "got: {:?}", rep.diagnostics);
+        assert!(rep
+            .diagnostics
+            .iter()
+            .all(|d| d.code == "W_POSITIONAL_UI_ARGS" && d.suggested_patch.is_some()));
+
+        let canonical_src = aion_ast::format_program(&prog);
+        assert!(canonical_src.contains("BTN[w:140, h:44, r:8, bg:#2563EB]"), "got:\n{canonical_src}");
+        assert!(canonical_src.contains("ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]"));
+        let rep2 = check_program(&parse_program(&canonical_src).expect("reparse"), &reg);
+        assert!(rep2.ok);
+        assert_eq!(rep2.warning_count, 0, "got: {:?}", rep2.diagnostics);
+
+        // Every repository example and stdlib/ui.aion must be 100% canonical (0 errors, 0 warnings).
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for rel in [
+            "stdlib/ui.aion",
+            "examples/canvas_paint.aion",
+            "examples/countdown_ai_first.aion",
+            "examples/countdown_timer.aion",
+            "examples/local_converter.aion",
+            "examples/promg_web_demo.aion",
+        ] {
+            let content = std::fs::read_to_string(base.join(rel)).expect(rel);
+            let p = parse_program(&content).unwrap_or_else(|e| panic!("{rel} parse failed: {e:?}"));
+            let r = check_program(&p, &reg);
+            assert!(r.ok, "{rel} check failed: {}", r.to_json_pretty().unwrap());
+            assert_eq!(
+                r.warning_count,
+                0,
+                "{rel} must have 0 deprecation warnings: {}",
+                r.to_json_pretty().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn opt_in_persist_and_sensitive_signal_diagnostics() {
+        let reg = ExtRegistry::default();
+
+        // 1. Combining @sensitive and @persist is a hard error with deterministic UPSERT patch
+        let bad_combo = r##"
+#S_token:str = "" @sensitive @persist
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{}
+"##;
+        let rep = check_program(&parse_program(bad_combo).expect("parse"), &reg);
+        assert!(!rep.ok);
+        let err = rep
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_SENSITIVE_PERSIST")
+            .expect("expected E_SENSITIVE_PERSIST");
+        assert!(err.suggested_patch.is_some());
+        let patch_code = err.suggested_patch.as_ref().unwrap()["code"].as_str().unwrap();
+        assert!(patch_code.contains("@sensitive") && !patch_code.contains("@persist"), "got: {patch_code}");
+
+        // 2. Unmarked password / auth signals emit W_UNMARKED_SENSITIVE_SIGNAL; with @persist emit E_SENSITIVE_PERSIST
+        let unmarked = r##"
+#SRV_ext:REMOTE[url:"https://api.example.com", auth:#S_bearer]
+#S_bearer:str = ""
+#S_pass:str = ""
+#S_api_key:str = "" @persist
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_pw}
+#N_pw:INP[w:200, h:40, r:8, bg:#FFFFFF, bind:#S_pass, type:"password"]{"Password"}
+"##;
+        let rep2 = check_program(&parse_program(unmarked).expect("parse"), &reg);
+        assert!(!rep2.ok, "persisting #S_api_key must fail");
+        assert!(rep2.diagnostics.iter().any(|d| d.code == "E_SENSITIVE_PERSIST" && d.node_id.as_deref() == Some("#S_api_key")));
+        let unmarked_ids: Vec<_> = rep2
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "W_UNMARKED_SENSITIVE_SIGNAL")
+            .filter_map(|d| d.node_id.as_deref())
+            .collect();
+        assert!(unmarked_ids.contains(&"#S_bearer"), "got: {unmarked_ids:?}");
+        assert!(unmarked_ids.contains(&"#S_pass"), "got: {unmarked_ids:?}");
+
+        // 3. Interpolating @sensitive in TOAST emits W_SENSITIVE_EXPOSURE
+        let leak = r##"
+#S_secret:str = "xyz" @sensitive
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->TOAST("Secret: {#S_secret}")
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Leak"}
+"##;
+        let rep3 = check_program(&parse_program(leak).expect("parse"), &reg);
+        assert!(rep3.ok);
+        assert!(rep3.diagnostics.iter().any(|d| d.code == "W_SENSITIVE_EXPOSURE"));
+
+        // 4. Clean opt-in @persist + @sensitive passes with 0 errors, 0 warnings, and roundtrips
+        let clean = r##"
+#S_theme:str = "dark" @persist
+#S_token:str = "" @sensitive
+#S_draft:str = ""
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{}
+"##;
+        let prog = parse_program(clean).expect("parse clean");
+        let rep4 = check_program(&prog, &reg);
+        assert!(rep4.ok && rep4.warning_count == 0, "got: {:?}", rep4.diagnostics);
+        let formatted = aion_ast::format_program(&prog);
+        assert!(formatted.contains("#S_theme:str = \"dark\" @persist"));
+        assert!(formatted.contains("#S_token:str = \"\" @sensitive"));
+        assert!(formatted.contains("#S_draft:str = \"\"\n"));
     }
 }

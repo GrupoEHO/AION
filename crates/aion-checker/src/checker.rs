@@ -459,6 +459,38 @@ impl<'a> Checker<'a> {
     }
 
     fn check_signals(&mut self) {
+        // Collect signals used in sensitive contexts (password inputs or #SRV:REMOTE auth).
+        let mut password_bound: HashSet<String> = HashSet::new();
+        let mut auth_bound: HashSet<String> = HashSet::new();
+        for node in &self.program.nodes {
+            match &node.kind {
+                NodeKind::Ui(ui) if ui.widget == "INP" => {
+                    let is_pw = matches!(
+                        ui.get_named("type"),
+                        Some(UiArg::Str(s)) if s.eq_ignore_ascii_case("password")
+                    );
+                    if is_pw {
+                        if let Some(UiArg::NodeRef(sig_id)) = ui.get_arg("bind", 4) {
+                            password_bound.insert(sig_id.as_str().to_string());
+                        }
+                    }
+                }
+                NodeKind::Srv(srv) if srv.protocol.eq_ignore_ascii_case("REMOTE") => {
+                    for p in &srv.props {
+                        if p.key == "auth" {
+                            match &p.value {
+                                PropValue::Str(s) | PropValue::Ident(s) if s.starts_with("#S") => {
+                                    auth_bound.insert(s.clone());
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
         for node in &self.program.nodes {
             if let NodeKind::Signal(sig) = &node.kind {
                 let locals = HashMap::new();
@@ -482,6 +514,77 @@ impl<'a> Checker<'a> {
                                 "Change `{}` initializer to match `{}` or update the signal type.",
                                 node.id, sig.ty
                             )),
+                        );
+                    }
+                }
+
+                let id_str = node.id.as_str();
+                let inferred_reason = if password_bound.contains(id_str) {
+                    Some("bound to `INP[type:\"password\"]`")
+                } else if auth_bound.contains(id_str) {
+                    Some("used as `#SRV:REMOTE[auth:...]` credential")
+                } else if is_sensitive_signal_name(id_str) {
+                    Some("has a sensitive credential/secret name")
+                } else {
+                    None
+                };
+
+                if sig.persist && (sig.sensitive || inferred_reason.is_some()) {
+                    let mut fixed_node = node.clone();
+                    if let NodeKind::Signal(ref mut fs) = fixed_node.kind {
+                        fs.persist = false;
+                        fs.sensitive = true;
+                    }
+                    let mut fixed_code = String::new();
+                    aion_ast::format_flat_node(&fixed_node, &mut fixed_code);
+                    let why = inferred_reason.unwrap_or("marked `@sensitive`");
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_SENSITIVE_PERSIST",
+                            Phase::Checker,
+                            format!(
+                                "signal `{id_str}` ({why}) cannot use `@persist` because `@persist` stores plaintext in localStorage/SharedPreferences/UserDefaults"
+                            ),
+                            node.span,
+                        )
+                        .with_node_id(id_str)
+                        .with_expected("@sensitive (in-memory only, without @persist)")
+                        .with_found("@persist")
+                        .with_fix_hint(format!(
+                            "Remove `@persist` and mark `{id_str}` with `@sensitive`."
+                        ))
+                        .with_suggested_patch(serde_json::json!({
+                            "op": "UPSERT",
+                            "code": fixed_code.trim()
+                        })),
+                    );
+                } else if !sig.sensitive {
+                    if let Some(why) = inferred_reason {
+                        let mut fixed_node = node.clone();
+                        if let NodeKind::Signal(ref mut fs) = fixed_node.kind {
+                            fs.sensitive = true;
+                        }
+                        let mut fixed_code = String::new();
+                        aion_ast::format_flat_node(&fixed_node, &mut fixed_code);
+                        self.diagnostics.push(
+                            Diagnostic::warning(
+                                "W_UNMARKED_SENSITIVE_SIGNAL",
+                                Phase::Checker,
+                                format!(
+                                    "signal `{id_str}` {why} but is not marked `@sensitive`"
+                                ),
+                                node.span,
+                            )
+                            .with_node_id(id_str)
+                            .with_expected("@sensitive")
+                            .with_found("unmarked #S signal")
+                            .with_fix_hint(format!(
+                                "Append `@sensitive` to `{id_str}` so runtimes mask it in debug tools and block plaintext `@persist`."
+                            ))
+                            .with_suggested_patch(serde_json::json!({
+                                "op": "UPSERT",
+                                "code": fixed_code.trim()
+                            })),
                         );
                     }
                 }
@@ -2447,6 +2550,7 @@ impl<'a> Checker<'a> {
                         .with_found(msg_ty.to_string()),
                     );
                 }
+                self.warn_if_sensitive_exposure(node_id, "TOAST", message);
             }
             EventAction::Generic { name, args } => {
                 if name == "RUN" && !has_err_handler {
@@ -2472,6 +2576,11 @@ impl<'a> Checker<'a> {
                                 "code": "@err->TOAST(\"Error\")"
                             })),
                         );
+                    }
+                }
+                if name == "NOTIFY" {
+                    for arg in args {
+                        self.warn_if_sensitive_exposure(node_id, "NOTIFY", arg);
                     }
                 }
                 self.check_generic_ui_action(node_id, name, args, span, ui_locals);
@@ -4135,6 +4244,125 @@ impl<'a> Checker<'a> {
             }
         }
     }
+
+    fn warn_if_sensitive_exposure(&mut self, node_id: &str, sink: &str, expr: &Expr) {
+        let mut exposed: Vec<String> = Vec::new();
+        self.collect_sensitive_refs_in_expr(expr, &mut exposed);
+        for sig_id in exposed {
+            self.diagnostics.push(
+                Diagnostic::warning(
+                    "W_SENSITIVE_EXPOSURE",
+                    Phase::Checker,
+                    format!(
+                        "sensitive signal `{sig_id}` is exposed in `{sink}` on node `{node_id}`"
+                    ),
+                    expr.span,
+                )
+                .with_node_id(node_id)
+                .with_expected("non-sensitive display message")
+                .with_found(sig_id)
+                .with_fix_hint(format!(
+                    "Avoid interpolating or passing `@sensitive` signals into `{sink}` messages."
+                )),
+            );
+        }
+    }
+
+    fn collect_sensitive_refs_in_expr(&self, expr: &Expr, out: &mut Vec<String>) {
+        match &expr.kind {
+            ExprKind::NodeRef(id) => {
+                if let Some((sig, _)) = self.signals.get(id) {
+                    if sig.sensitive && !out.contains(&id.as_str().to_string()) {
+                        out.push(id.as_str().to_string());
+                    }
+                }
+            }
+            ExprKind::Str(s) => {
+                let mut rest = s.as_str();
+                while let Some(open) = rest.find('{') {
+                    let after = &rest[open + 1..];
+                    if let Some(close) = after.find('}') {
+                        let inner = &after[..close];
+                        let sig_name = inner.split('.').next().unwrap_or(inner);
+                        if sig_name.starts_with("#S") {
+                            let nid = NodeId::new(sig_name);
+                            if let Some((sig, _)) = self.signals.get(&nid) {
+                                if sig.sensitive && !out.contains(&sig_name.to_string()) {
+                                    out.push(sig_name.to_string());
+                                }
+                            }
+                        }
+                        rest = &after[close + 1..];
+                    } else {
+                        break;
+                    }
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.collect_sensitive_refs_in_expr(left, out);
+                self.collect_sensitive_refs_in_expr(right, out);
+            }
+            ExprKind::Not(inner) => self.collect_sensitive_refs_in_expr(inner, out),
+            ExprKind::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.collect_sensitive_refs_in_expr(cond, out);
+                self.collect_sensitive_refs_in_expr(then_expr, out);
+                self.collect_sensitive_refs_in_expr(else_expr, out);
+            }
+            ExprKind::Call { args, .. } => {
+                for a in args {
+                    self.collect_sensitive_refs_in_expr(a, out);
+                }
+            }
+            ExprKind::Member { object, .. } => self.collect_sensitive_refs_in_expr(object, out),
+            ExprKind::List(items) => {
+                for it in items {
+                    self.collect_sensitive_refs_in_expr(it, out);
+                }
+            }
+            ExprKind::Object(entries) => {
+                for (_, v) in entries {
+                    self.collect_sensitive_refs_in_expr(v, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_sensitive_signal_name(sig_id: &str) -> bool {
+    let raw = sig_id
+        .strip_prefix("#S_")
+        .or_else(|| sig_id.strip_prefix("#S"))
+        .unwrap_or(sig_id)
+        .to_ascii_lowercase();
+    if raw.is_empty() {
+        return false;
+    }
+    const SENSITIVE_TOKENS: &[&str] = &[
+        "password",
+        "passwd",
+        "pwd",
+        "passphrase",
+        "secret",
+        "token",
+        "jwt",
+        "apikey",
+        "pin",
+        "cvv",
+        "ssn",
+        "privatekey",
+    ];
+    if matches!(
+        raw.as_str(),
+        "api_key" | "private_key" | "auth_token" | "access_token" | "refresh_token"
+    ) {
+        return true;
+    }
+    raw.split('_').any(|tok| SENSITIVE_TOKENS.contains(&tok))
 }
 
 fn attach_ext_alias(ty: &mut AionType, alias: &str) {

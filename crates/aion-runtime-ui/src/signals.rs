@@ -247,9 +247,17 @@ impl SignalStore {
         std::mem::take(&mut self.dirty_nodes)
     }
 
-    /// Resolves `{#S0}`, `{#C_pct}`, and dotted `{#S_obj.field}` interpolations inside a text
-    /// template using current signal values.
+    /// Resolves `{#S0}`, `{#C_pct}`, dotted `{#S_obj.field}`, `{item}`, and `{item.field}`
+    /// interpolations inside a text template using current signal values and optional locals.
     pub fn resolve_text(&self, template: &str) -> String {
+        self.resolve_text_with_locals(template, &BTreeMap::new())
+    }
+
+    pub fn resolve_text_with_locals(
+        &self,
+        template: &str,
+        locals: &BTreeMap<String, SignalValue>,
+    ) -> String {
         let mut out = String::with_capacity(template.len());
         let mut rest = template;
         while let Some(open) = rest.find('{') {
@@ -258,8 +266,12 @@ impl SignalStore {
             if let Some(close) = after.find('}') {
                 let expr = &after[..close];
                 if let Some((sig_str, path)) = expr.split_once('.') {
-                    let sig_id = NodeId::new(sig_str);
-                    if let Some(mut cur) = self.values.get(&sig_id) {
+                    let root_val = if sig_str.starts_with('#') {
+                        self.values.get(&NodeId::new(sig_str))
+                    } else {
+                        locals.get(sig_str)
+                    };
+                    if let Some(mut cur) = root_val {
                         let mut found = true;
                         for part in path.split('.') {
                             if let SignalValue::Map(map) = cur {
@@ -287,8 +299,12 @@ impl SignalStore {
                         out.push('}');
                     }
                 } else {
-                    let sig_id = NodeId::new(expr);
-                    if let Some(val) = self.values.get(&sig_id) {
+                    let val_opt = if expr.starts_with('#') {
+                        self.values.get(&NodeId::new(expr))
+                    } else {
+                        locals.get(expr)
+                    };
+                    if let Some(val) = val_opt {
                         out.push_str(&val.to_string());
                     } else {
                         out.push('{');
@@ -377,7 +393,7 @@ pub fn eval_signal_expr(
                             .get(1)
                             .map(|v| v.to_string())
                             .unwrap_or_else(|| "$".to_string());
-                        return SignalValue::Str(format!("{sym}{amt:.2}"));
+                        return SignalValue::Str(format_money_us(amt, &sym));
                     }
                     "FMT_DATE" => {
                         let raw = eval_args
@@ -689,10 +705,59 @@ pub fn eval_signal_expr(
     }
 }
 
+fn format_money_us(amt: f64, sym: &str) -> String {
+    let neg = amt.is_sign_negative() && amt != 0.0;
+    let abs_str = format!("{:.2}", amt.abs());
+    let (int_part, frac_part) = abs_str.split_once('.').unwrap_or((&abs_str, "00"));
+    let mut grouped = String::with_capacity(int_part.len() + int_part.len() / 3);
+    for (i, ch) in int_part.chars().enumerate() {
+        let rem = int_part.len() - i;
+        if i > 0 && rem % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    if neg {
+        format!("{sym}-{grouped}.{frac_part}")
+    } else {
+        format!("{sym}{grouped}.{frac_part}")
+    }
+}
+
 fn format_iso_date(raw: &str, fmt: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
+    }
+    if !trimmed.contains('-') {
+        if let Ok(ms) = trimmed.parse::<f64>() {
+            if ms.is_finite() {
+                let secs = (ms / 1000.0).floor() as i64;
+                let days = secs.div_euclid(86_400);
+                let rem = secs.rem_euclid(86_400);
+                let hh = rem / 3600;
+                let min = (rem % 3600) / 60;
+                let ss = rem % 60;
+                // Howard Hinnant civil-from-days algorithm (UTC)
+                let z = days + 719_468;
+                let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+                let doe = (z - era * 146_097) as u64;
+                let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+                let y = yoe as i64 + era * 400;
+                let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+                let mp = (5 * doy + 2) / 153;
+                let dd = doy - (153 * mp + 2) / 5 + 1;
+                let mm = if mp < 10 { mp + 3 } else { mp - 9 };
+                let yyyy = y + if mm <= 2 { 1 } else { 0 };
+                return fmt
+                    .replace("YYYY", &format!("{yyyy:04}"))
+                    .replace("MM", &format!("{mm:02}"))
+                    .replace("DD", &format!("{dd:02}"))
+                    .replace("HH", &format!("{hh:02}"))
+                    .replace("mm", &format!("{min:02}"))
+                    .replace("ss", &format!("{ss:02}"));
+            }
+        }
     }
     let (date_part, time_part) = trimmed
         .split_once('T')
