@@ -1952,6 +1952,62 @@ entry = "app.aion"
         assert!(html.contains("function recomputeComputedSignals()"));
         assert!(html.contains("act.action_kind === 'block'"));
         assert!(html.contains("act.name === 'RUN'"));
+        assert!(html.contains("cn === 'FILTER_CONTAINS'"));
+        assert!(html.contains("cn === 'SORT_BY'"));
         let _ = fs::remove_dir_all(&out_dir);
+
+        // Verify FILTER, FILTER_CONTAINS, SORT_BY, ABS/FLOOR/CEIL, TO_*, and UI text parity (TRIM/LOWER/UPPER/LEN/CONTAINS)
+        let util_src = r#"
+#M_Item:Item{title:str, cat:str, price:f64}
+#S_items:list<#M_Item> = []
+#S_query:str = "  café  "
+#S_num_str:str = "42.7"
+#C_clean_q:str = LOWER(TRIM(#S_query))
+#C_upper_q:str = UPPER(TRIM(#S_query))
+#C_has_q:bool = LEN(TRIM(#S_query)) > 0 && CONTAINS(#C_clean_q, "caf")
+#C_filtered:list<#M_Item> = FILTER(#S_items, "cat", "Food")
+#C_searched:list<#M_Item> = FILTER_CONTAINS(#S_items, "title", #S_query)
+#C_sorted:list<#M_Item> = SORT_BY(#C_filtered, "price", "desc")
+#C_filtered_n:i32 = COUNT(#C_filtered)
+#C_searched_n:i32 = COUNT(#C_searched)
+#C_abs:f64 = ABS(-15.5)
+#C_floor:f64 = FLOOR(42.7)
+#C_ceil:f64 = CEIL(42.1)
+#C_int:i32 = TO_INT(#S_num_str)
+#C_flt:f64 = TO_FLOAT(#S_num_str)
+#C_str:str = TO_STR(#C_int)
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:v, justify:s, align:st, gap:8]{#N_lbl, #N_add}
+#N_lbl:TXT[size:14, weight:600, color:#0F172A]{"{#C_upper_q} {#C_str}"}
+#N_add:BTN[w:160, h:44, r:8, bg:#2563EB]{#N_add_t} @tap->PUSH(#S_items, {title:"Café Latte", cat:"Food", price:4.5}) @tap->PUSH(#S_items, {title:"Libro", cat:"Books", price:20.0}) @tap->PUSH(#S_items, {title:"Té Verde", cat:"Food", price:9.0})
+#N_add_t:TXT[size:14, weight:600, color:#FFFFFF]{"Cargar"}
+"#;
+        let util_prog = parse_program(util_src).expect("parse util_src");
+        let util_rep = check_program(&util_prog, &reg);
+        assert!(util_rep.ok, "expected 0 diagnostics, got: {:?}", util_rep.diagnostics);
+        let util_sim = json!({
+            "steps": [{ "tap": "#N_add" }],
+            "assert": {
+                "#C_clean_q": "café",
+                "#C_upper_q": "CAFÉ",
+                "#C_has_q": true,
+                "#C_filtered_n": 2,
+                "#C_searched_n": 1,
+                "#C_abs": 15.5,
+                "#C_floor": 42.0,
+                "#C_ceil": 43.0,
+                "#C_int": 42,
+                "#C_flt": 42.7,
+                "#C_str": "42"
+            }
+        });
+        let (u_res, u_err) = crate::sim::run_sim(&util_prog, &util_sim).expect("sim ok");
+        assert!(!u_err, "util sim failed: {u_res}");
+        assert_eq!(u_res["ok"], json!(true));
+        // Verify SORT_BY desc put 9.0 before 4.5
+        let sorted_arr = u_res["signals"]["#C_sorted"].as_array().unwrap();
+        assert_eq!(sorted_arr[0]["price"], json!(9.0));
+        assert_eq!(sorted_arr[1]["price"], json!(4.5));
     }
 }

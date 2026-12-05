@@ -3290,7 +3290,7 @@ impl<'a> Checker<'a> {
                         "UID" => return AionType::Str,
                         "NOW" => return AionType::F64,
                         "FMT_TIME" | "FMT_MONEY" | "FMT_DATE" | "TRIM" | "LOWER" | "UPPER" | "REPLACE"
-                        | "JOIN" | "JSON_STRINGIFY" => {
+                        | "JOIN" | "JSON_STRINGIFY" | "TO_STR" => {
                             for arg in args {
                                 let _ = self.eval_expr(node_id, arg, locals, api_ctx);
                             }
@@ -3308,7 +3308,27 @@ impl<'a> Checker<'a> {
                             }
                             return AionType::Bool;
                         }
-                        "LIST_PUSH" => {
+                        "LIST_PUSH" | "FILTER" | "FILTER_CONTAINS" | "SORT_BY" => {
+                            if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
+                                if args.len() < spec.min_args || args.len() > spec.max_args {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_ARG_COUNT",
+                                            Phase::Checker,
+                                            format!(
+                                                "`{fname}` expects {}..={} argument(s), found {}",
+                                                spec.min_args,
+                                                spec.max_args,
+                                                args.len()
+                                            ),
+                                            expr.span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected(spec.signature.to_string())
+                                        .with_found(format!("{} argument(s)", args.len())),
+                                    );
+                                }
+                            }
                             let mut list_ty = AionType::List(Box::new(AionType::Any));
                             if let Some(first) = args.first() {
                                 list_ty = self.eval_expr(node_id, first, locals, api_ctx);
@@ -3324,7 +3344,8 @@ impl<'a> Checker<'a> {
                             }
                             return AionType::Any;
                         }
-                        "SUM" | "ROUND" | "SUM_WHERE" | "MIN" | "MAX" | "CLAMP" => {
+                        "SUM" | "ROUND" | "SUM_WHERE" | "MIN" | "MAX" | "CLAMP" | "ABS" | "FLOOR"
+                        | "CEIL" | "TO_FLOAT" => {
                             if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
                                 if args.len() < spec.min_args || args.len() > spec.max_args {
                                     self.diagnostics.push(
@@ -3350,7 +3371,7 @@ impl<'a> Checker<'a> {
                             }
                             return AionType::F64;
                         }
-                        "COUNT" | "LEN" | "COUNT_WHERE" => {
+                        "COUNT" | "LEN" | "COUNT_WHERE" | "TO_INT" => {
                             if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
                                 if args.len() < spec.min_args || args.len() > spec.max_args {
                                     self.diagnostics.push(

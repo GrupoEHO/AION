@@ -478,6 +478,140 @@ pub fn eval_signal_expr(
                         }
                         return default_val;
                     }
+                    "FILTER" => {
+                        let where_field = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        let target_val = eval_args.get(2);
+                        let mut out = Vec::new();
+                        if let (Some(SignalValue::List(items)), Some(tv)) =
+                            (eval_args.first(), target_val)
+                        {
+                            for item in items {
+                                if let SignalValue::Map(m) = item {
+                                    if m.get(&where_field).map(|v| signal_eq(v, tv)).unwrap_or(false) {
+                                        out.push(item.clone());
+                                    }
+                                }
+                            }
+                        }
+                        return SignalValue::List(out);
+                    }
+                    "FILTER_CONTAINS" => {
+                        let field = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        let query = eval_args
+                            .get(2)
+                            .map(|v| v.to_string().trim().to_lowercase())
+                            .unwrap_or_default();
+                        if let Some(SignalValue::List(items)) = eval_args.first() {
+                            if query.is_empty() {
+                                return SignalValue::List(items.clone());
+                            }
+                            let out = items
+                                .iter()
+                                .filter(|item| match item {
+                                    SignalValue::Map(m) => m
+                                        .get(&field)
+                                        .map(|v| v.to_string().to_lowercase().contains(&query))
+                                        .unwrap_or(false),
+                                    other => other.to_string().to_lowercase().contains(&query),
+                                })
+                                .cloned()
+                                .collect();
+                            return SignalValue::List(out);
+                        }
+                        return SignalValue::List(Vec::new());
+                    }
+                    "SORT_BY" => {
+                        let field = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        let desc = eval_args
+                            .get(2)
+                            .map(|v| v.to_string().eq_ignore_ascii_case("desc"))
+                            .unwrap_or(false);
+                        if let Some(SignalValue::List(items)) = eval_args.first() {
+                            let mut out = items.clone();
+                            out.sort_by(|a, b| {
+                                let av = match a {
+                                    SignalValue::Map(m) => m.get(&field),
+                                    other => Some(other),
+                                };
+                                let bv = match b {
+                                    SignalValue::Map(m) => m.get(&field),
+                                    other => Some(other),
+                                };
+                                let ord = match (
+                                    av.and_then(SignalValue::as_f64),
+                                    bv.and_then(SignalValue::as_f64),
+                                ) {
+                                    (Some(an), Some(bn)) => {
+                                        an.partial_cmp(&bn).unwrap_or(std::cmp::Ordering::Equal)
+                                    }
+                                    _ => {
+                                        let as_ = av.map(|v| v.to_string()).unwrap_or_default();
+                                        let bs_ = bv.map(|v| v.to_string()).unwrap_or_default();
+                                        as_.cmp(&bs_)
+                                    }
+                                };
+                                if desc { ord.reverse() } else { ord }
+                            });
+                            return SignalValue::List(out);
+                        }
+                        return SignalValue::List(Vec::new());
+                    }
+                    "ABS" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.abs());
+                    }
+                    "FLOOR" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.floor());
+                    }
+                    "CEIL" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.ceil());
+                    }
+                    "TO_INT" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::I32(n.trunc() as i32);
+                    }
+                    "TO_FLOAT" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n);
+                    }
+                    "TO_STR" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        return SignalValue::Str(s);
+                    }
+                    "TRIM" => {
+                        let s = eval_args.first().map(|v| v.to_string().trim().to_string()).unwrap_or_default();
+                        return SignalValue::Str(s);
+                    }
+                    "LOWER" => {
+                        let s = eval_args.first().map(|v| v.to_string().to_lowercase()).unwrap_or_default();
+                        return SignalValue::Str(s);
+                    }
+                    "UPPER" => {
+                        let s = eval_args.first().map(|v| v.to_string().to_uppercase()).unwrap_or_default();
+                        return SignalValue::Str(s);
+                    }
+                    "LEN" => {
+                        let len = match eval_args.first() {
+                            Some(SignalValue::List(items)) => items.len() as i32,
+                            Some(SignalValue::Map(m)) => m.len() as i32,
+                            Some(SignalValue::Str(s)) => s.chars().count() as i32,
+                            _ => 0,
+                        };
+                        return SignalValue::I32(len);
+                    }
+                    "CONTAINS" => {
+                        let found = match (eval_args.first(), eval_args.get(1)) {
+                            (Some(SignalValue::Str(h)), Some(n)) => h.contains(&n.to_string()),
+                            (Some(SignalValue::List(items)), Some(n)) => {
+                                items.iter().any(|x| signal_eq(x, n))
+                            }
+                            (Some(SignalValue::Map(m)), Some(n)) => m.contains_key(&n.to_string()),
+                            _ => false,
+                        };
+                        return SignalValue::Bool(found);
+                    }
                     "ROUND" => {
                         let n = eval_args
                             .first()

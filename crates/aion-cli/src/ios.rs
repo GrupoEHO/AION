@@ -1463,6 +1463,62 @@ final class AionStore: ObservableObject {
                     }
                     return def
                 }
+                if cn == "FILTER" {
+                    let arr = (evArgs.first as? [Any]) ?? []
+                    let wf = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""
+                    let mv = evArgs.count > 2 ? stringifyValue(evArgs[2]) : ""
+                    return arr.filter { el in
+                        if let dict = el as? [String: Any], let wv = dict[wf] { return stringifyValue(wv) == mv }
+                        return false
+                    }
+                }
+                if cn == "FILTER_CONTAINS" {
+                    let arr = (evArgs.first as? [Any]) ?? []
+                    let fld = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""
+                    let q = (evArgs.count > 2 ? stringifyValue(evArgs[2]) : "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if q.isEmpty { return arr }
+                    return arr.filter { el in
+                        let val: Any = (el as? [String: Any])?[fld] ?? el
+                        return stringifyValue(val).lowercased().contains(q)
+                    }
+                }
+                if cn == "SORT_BY" {
+                    let arr = (evArgs.first as? [Any]) ?? []
+                    let fld = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""
+                    let desc = (evArgs.count > 2 ? stringifyValue(evArgs[2]) : "asc").lowercased() == "desc"
+                    return arr.sorted { a, b in
+                        let av: Any = (a as? [String: Any])?[fld] ?? a
+                        let bv: Any = (b as? [String: Any])?[fld] ?? b
+                        let ord: Bool
+                        if let an = (av as? NSNumber)?.doubleValue, let bn = (bv as? NSNumber)?.doubleValue {
+                            ord = desc ? (an > bn) : (an < bn)
+                        } else {
+                            let as_ = stringifyValue(av), bs_ = stringifyValue(bv)
+                            ord = desc ? (as_ > bs_) : (as_ < bs_)
+                        }
+                        return ord
+                    }
+                }
+                if cn == "ABS" { return abs((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "FLOOR" { return floor((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "CEIL" { return ceil((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "TO_INT" { return Int((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "TO_FLOAT" { return (evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0 }
+                if cn == "TO_STR" { return evArgs.first.map { stringifyValue($0) } ?? "" }
+                if cn == "TRIM" { return (evArgs.first.map { stringifyValue($0) } ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                if cn == "LOWER" { return (evArgs.first.map { stringifyValue($0) } ?? "").lowercased() }
+                if cn == "UPPER" { return (evArgs.first.map { stringifyValue($0) } ?? "").uppercased() }
+                if cn == "LEN" {
+                    if let arr = evArgs.first as? [Any] { return arr.count }
+                    if let dict = evArgs.first as? [String: Any] { return dict.count }
+                    return (evArgs.first.map { stringifyValue($0) } ?? "").count
+                }
+                if cn == "CONTAINS" {
+                    let n = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""
+                    if let arr = evArgs.first as? [Any] { return arr.contains { stringifyValue($0) == n } }
+                    if let dict = evArgs.first as? [String: Any] { return dict[n] != nil }
+                    return (evArgs.first.map { stringifyValue($0) } ?? "").contains(n)
+                }
                 if cn == "ROUND" {
                     let v = (evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0
                     let dec = evArgs.count > 1 ? Int((evArgs[1] as? NSNumber)?.doubleValue ?? 0) : 0

@@ -1816,6 +1816,83 @@ public class MainActivity extends Activity {{
                 if (obj instanceof JSONObject && ((JSONObject) obj).has(key)) return ((JSONObject) obj).opt(key);
                 return def;
             }}
+            if ("FILTER".equals(cn)) {{
+                Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                String wf = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : "");
+                String mv = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx) : "");
+                JSONArray out = new JSONArray();
+                if (arrO instanceof JSONArray) {{
+                    JSONArray ja = (JSONArray) arrO;
+                    for (int i = 0; i < ja.length(); i++) {{
+                        Object el = ja.opt(i);
+                        if (el instanceof JSONObject && mv.equals(String.valueOf(((JSONObject) el).opt(wf)))) out.put(el);
+                    }}
+                }}
+                return out;
+            }}
+            if ("FILTER_CONTAINS".equals(cn)) {{
+                Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                String fld = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : "");
+                String q = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx) : "").trim().toLowerCase(Locale.US);
+                JSONArray out = new JSONArray();
+                if (arrO instanceof JSONArray) {{
+                    JSONArray ja = (JSONArray) arrO;
+                    for (int i = 0; i < ja.length(); i++) {{
+                        Object el = ja.opt(i);
+                        if (q.isEmpty()) {{ out.put(el); continue; }}
+                        Object val = (el instanceof JSONObject) ? ((JSONObject) el).opt(fld) : el;
+                        if (String.valueOf(val == null ? "" : val).toLowerCase(Locale.US).contains(q)) out.put(el);
+                    }}
+                }}
+                return out;
+            }}
+            if ("SORT_BY".equals(cn)) {{
+                Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                final String fld = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : "");
+                final boolean desc = "desc".equalsIgnoreCase(String.valueOf((cargs != null && cargs.length() > 2) ? evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx) : "asc"));
+                List<Object> list = new ArrayList<>();
+                if (arrO instanceof JSONArray) {{
+                    JSONArray ja = (JSONArray) arrO;
+                    for (int i = 0; i < ja.length(); i++) list.add(ja.opt(i));
+                }}
+                java.util.Collections.sort(list, (a, b) -> {{
+                    Object av = (a instanceof JSONObject) ? ((JSONObject) a).opt(fld) : a;
+                    Object bv = (b instanceof JSONObject) ? ((JSONObject) b).opt(fld) : b;
+                    int cmp = (av instanceof Number && bv instanceof Number)
+                        ? Double.compare(((Number) av).doubleValue(), ((Number) bv).doubleValue())
+                        : String.valueOf(av == null ? "" : av).compareTo(String.valueOf(bv == null ? "" : bv));
+                    return desc ? -cmp : cmp;
+                }});
+                JSONArray out = new JSONArray();
+                for (Object el : list) out.put(el);
+                return out;
+            }}
+            if ("ABS".equals(cn)) return Math.abs(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("FLOOR".equals(cn)) return Math.floor(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("CEIL".equals(cn)) return Math.ceil(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("TO_INT".equals(cn)) return (int) toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0);
+            if ("TO_FLOAT".equals(cn)) return toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0);
+            if ("TO_STR".equals(cn)) {{ Object v = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : ""; return v == null ? "" : String.valueOf(v); }}
+            if ("TRIM".equals(cn)) {{ Object v = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : ""; return v == null ? "" : String.valueOf(v).trim(); }}
+            if ("LOWER".equals(cn)) {{ Object v = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : ""; return v == null ? "" : String.valueOf(v).toLowerCase(Locale.US); }}
+            if ("UPPER".equals(cn)) {{ Object v = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : ""; return v == null ? "" : String.valueOf(v).toUpperCase(Locale.US); }}
+            if ("LEN".equals(cn)) {{
+                Object v = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                if (v instanceof JSONArray) return ((JSONArray) v).length();
+                if (v instanceof JSONObject) return ((JSONObject) v).length();
+                return v == null ? 0 : String.valueOf(v).length();
+            }}
+            if ("CONTAINS".equals(cn)) {{
+                Object h = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                String n = String.valueOf((cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : "");
+                if (h instanceof JSONObject) return ((JSONObject) h).has(n);
+                if (h instanceof JSONArray) {{
+                    JSONArray ja = (JSONArray) h;
+                    for (int i = 0; i < ja.length(); i++) if (n.equals(String.valueOf(ja.opt(i)))) return true;
+                    return false;
+                }}
+                return h != null && String.valueOf(h).contains(n);
+            }}
             if ("ROUND".equals(cn)) {{
                 double v = toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0);
                 int dec = (int) toNum((cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : 0);

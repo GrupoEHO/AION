@@ -796,6 +796,59 @@ fn generate_wasm_index_html(
           const def = evArgs.length > 2 ? evArgs[2] : null;
           return (obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key)) ? obj[key] : def;
         }}
+        if (cn === 'FILTER') {{
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const wf = String(evArgs[1] ?? '');
+          const mv = evArgs[2];
+          return arr.filter(el => el && typeof el === 'object' && el[wf] == mv);
+        }}
+        if (cn === 'FILTER_CONTAINS') {{
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const fld = String(evArgs[1] ?? '');
+          const q = String(evArgs[2] ?? '').trim().toLowerCase();
+          if (!q) return [...arr];
+          return arr.filter(el => {{
+            const val = (el && typeof el === 'object') ? el[fld] : el;
+            return String(val ?? '').toLowerCase().includes(q);
+          }});
+        }}
+        if (cn === 'SORT_BY') {{
+          const arr = Array.isArray(evArgs[0]) ? [...evArgs[0]] : [];
+          const fld = String(evArgs[1] ?? '');
+          const desc = String(evArgs[2] ?? 'asc').toLowerCase() === 'desc';
+          arr.sort((a, b) => {{
+            const av = (a && typeof a === 'object') ? a[fld] : a;
+            const bv = (b && typeof b === 'object') ? b[fld] : b;
+            const an = Number(av), bn = Number(bv);
+            let cmp = (!Number.isNaN(an) && !Number.isNaN(bn) && av !== '' && bv !== '')
+              ? (an - bn)
+              : String(av ?? '').localeCompare(String(bv ?? ''));
+            return desc ? -cmp : cmp;
+          }});
+          return arr;
+        }}
+        if (cn === 'ABS') return Math.abs(Number(evArgs[0]) || 0);
+        if (cn === 'FLOOR') return Math.floor(Number(evArgs[0]) || 0);
+        if (cn === 'CEIL') return Math.ceil(Number(evArgs[0]) || 0);
+        if (cn === 'TO_INT') return Math.trunc(Number(evArgs[0]) || 0);
+        if (cn === 'TO_FLOAT') return Number(evArgs[0]) || 0;
+        if (cn === 'TO_STR') return String(evArgs[0] ?? '');
+        if (cn === 'TRIM') return String(evArgs[0] ?? '').trim();
+        if (cn === 'LOWER') return String(evArgs[0] ?? '').toLowerCase();
+        if (cn === 'UPPER') return String(evArgs[0] ?? '').toUpperCase();
+        if (cn === 'LEN') {{
+          const x = evArgs[0];
+          if (Array.isArray(x) || typeof x === 'string') return x.length;
+          if (x && typeof x === 'object') return Object.keys(x).length;
+          return 0;
+        }}
+        if (cn === 'CONTAINS') {{
+          const h = evArgs[0], n = evArgs[1];
+          if (Array.isArray(h)) return h.includes(n);
+          if (typeof h === 'string') return h.includes(String(n ?? ''));
+          if (h && typeof h === 'object') return Object.prototype.hasOwnProperty.call(h, String(n ?? ''));
+          return false;
+        }}
         if (cn === 'ROUND') {{
           const d = Math.pow(10, Number(evArgs[1]) || 0);
           return Math.round((Number(evArgs[0]) || 0) * d) / d;
@@ -1906,6 +1959,59 @@ fn generate_prod_index_html(
           const key = String(evArgs[1] ?? '');
           const def = evArgs.length > 2 ? evArgs[2] : null;
           return (obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key)) ? obj[key] : def;
+        }}
+        if (cn === 'FILTER') {{
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const wf = String(evArgs[1] ?? '');
+          const mv = evArgs[2];
+          return arr.filter(el => el && typeof el === 'object' && el[wf] == mv);
+        }}
+        if (cn === 'FILTER_CONTAINS') {{
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const fld = String(evArgs[1] ?? '');
+          const q = String(evArgs[2] ?? '').trim().toLowerCase();
+          if (!q) return [...arr];
+          return arr.filter(el => {{
+            const val = (el && typeof el === 'object') ? el[fld] : el;
+            return String(val ?? '').toLowerCase().includes(q);
+          }});
+        }}
+        if (cn === 'SORT_BY') {{
+          const arr = Array.isArray(evArgs[0]) ? [...evArgs[0]] : [];
+          const fld = String(evArgs[1] ?? '');
+          const desc = String(evArgs[2] ?? 'asc').toLowerCase() === 'desc';
+          arr.sort((a, b) => {{
+            const av = (a && typeof a === 'object') ? a[fld] : a;
+            const bv = (b && typeof b === 'object') ? b[fld] : b;
+            const an = Number(av), bn = Number(bv);
+            let cmp = (!Number.isNaN(an) && !Number.isNaN(bn) && av !== '' && bv !== '')
+              ? (an - bn)
+              : String(av ?? '').localeCompare(String(bv ?? ''));
+            return desc ? -cmp : cmp;
+          }});
+          return arr;
+        }}
+        if (cn === 'ABS') return Math.abs(Number(evArgs[0]) || 0);
+        if (cn === 'FLOOR') return Math.floor(Number(evArgs[0]) || 0);
+        if (cn === 'CEIL') return Math.ceil(Number(evArgs[0]) || 0);
+        if (cn === 'TO_INT') return Math.trunc(Number(evArgs[0]) || 0);
+        if (cn === 'TO_FLOAT') return Number(evArgs[0]) || 0;
+        if (cn === 'TO_STR') return String(evArgs[0] ?? '');
+        if (cn === 'TRIM') return String(evArgs[0] ?? '').trim();
+        if (cn === 'LOWER') return String(evArgs[0] ?? '').toLowerCase();
+        if (cn === 'UPPER') return String(evArgs[0] ?? '').toUpperCase();
+        if (cn === 'LEN') {{
+          const x = evArgs[0];
+          if (Array.isArray(x) || typeof x === 'string') return x.length;
+          if (x && typeof x === 'object') return Object.keys(x).length;
+          return 0;
+        }}
+        if (cn === 'CONTAINS') {{
+          const h = evArgs[0], n = evArgs[1];
+          if (Array.isArray(h)) return h.includes(n);
+          if (typeof h === 'string') return h.includes(String(n ?? ''));
+          if (h && typeof h === 'object') return Object.prototype.hasOwnProperty.call(h, String(n ?? ''));
+          return false;
         }}
         if (cn === 'ROUND') {{
           const d = Math.pow(10, Number(evArgs[1]) || 0);

@@ -668,6 +668,130 @@ fn eval_std_fn(
             let factor = 10f64.powi(decimals);
             ExtValue::F64((n * factor).round() / factor)
         }
+        "ABS" => {
+            let n = args.first().map(ext_as_f64).unwrap_or(0.0);
+            ExtValue::F64(n.abs())
+        }
+        "FLOOR" => {
+            let n = args.first().map(ext_as_f64).unwrap_or(0.0);
+            ExtValue::F64(n.floor())
+        }
+        "CEIL" => {
+            let n = args.first().map(ext_as_f64).unwrap_or(0.0);
+            ExtValue::F64(n.ceil())
+        }
+        "MIN" => {
+            let a = args.first().map(ext_as_f64).unwrap_or(0.0);
+            let b = args.get(1).map(ext_as_f64).unwrap_or(0.0);
+            ExtValue::F64(a.min(b))
+        }
+        "MAX" => {
+            let a = args.first().map(ext_as_f64).unwrap_or(0.0);
+            let b = args.get(1).map(ext_as_f64).unwrap_or(0.0);
+            ExtValue::F64(a.max(b))
+        }
+        "CLAMP" => {
+            let v = args.first().map(ext_as_f64).unwrap_or(0.0);
+            let lo = args.get(1).map(ext_as_f64).unwrap_or(0.0);
+            let hi = args.get(2).map(ext_as_f64).unwrap_or(lo);
+            let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+            ExtValue::F64(v.clamp(lo, hi))
+        }
+        "TO_INT" => {
+            let n = args.first().map(ext_as_f64).unwrap_or(0.0);
+            ExtValue::I32(n.trunc() as i32)
+        }
+        "TO_FLOAT" => {
+            let n = args.first().map(ext_as_f64).unwrap_or(0.0);
+            ExtValue::F64(n)
+        }
+        "TO_STR" => ExtValue::Str(args.first().map(ext_value_to_string).unwrap_or_default()),
+        "MAP_GET" => {
+            let key = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            let def = args.get(2).cloned().unwrap_or(ExtValue::Void);
+            match args.first() {
+                Some(ExtValue::Map(m)) => m.get(&key).cloned().unwrap_or(def),
+                _ => def,
+            }
+        }
+        "FILTER" => {
+            let wf = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            let mv = args.get(2).map(ext_value_to_string).unwrap_or_default();
+            let out = match args.first() {
+                Some(ExtValue::List(items)) => items
+                    .iter()
+                    .filter(|el| match el {
+                        ExtValue::Map(m) => m.get(&wf).map(ext_value_to_string).as_deref() == Some(mv.as_str()),
+                        _ => false,
+                    })
+                    .cloned()
+                    .collect(),
+                _ => Vec::new(),
+            };
+            ExtValue::List(out)
+        }
+        "FILTER_CONTAINS" => {
+            let field = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            let q = args
+                .get(2)
+                .map(|v| ext_value_to_string(v).trim().to_lowercase())
+                .unwrap_or_default();
+            let out = match args.first() {
+                Some(ExtValue::List(items)) if q.is_empty() => items.clone(),
+                Some(ExtValue::List(items)) => items
+                    .iter()
+                    .filter(|el| match el {
+                        ExtValue::Map(m) => m
+                            .get(&field)
+                            .map(|v| ext_value_to_string(v).to_lowercase().contains(&q))
+                            .unwrap_or(false),
+                        other => ext_value_to_string(other).to_lowercase().contains(&q),
+                    })
+                    .cloned()
+                    .collect(),
+                _ => Vec::new(),
+            };
+            ExtValue::List(out)
+        }
+        "SORT_BY" => {
+            let field = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            let desc = args
+                .get(2)
+                .map(|v| ext_value_to_string(v).eq_ignore_ascii_case("desc"))
+                .unwrap_or(false);
+            let mut out = match args.first() {
+                Some(ExtValue::List(items)) => items.clone(),
+                _ => Vec::new(),
+            };
+            out.sort_by(|a, b| {
+                let av = match a {
+                    ExtValue::Map(m) => m.get(&field),
+                    other => Some(other),
+                };
+                let bv = match b {
+                    ExtValue::Map(m) => m.get(&field),
+                    other => Some(other),
+                };
+                let ord = match (av, bv) {
+                    (Some(ExtValue::I32(x)), Some(ExtValue::I32(y))) => x.cmp(y),
+                    (Some(x), Some(y))
+                        if matches!(x, ExtValue::I32(_) | ExtValue::F64(_))
+                            && matches!(y, ExtValue::I32(_) | ExtValue::F64(_)) =>
+                    {
+                        ext_as_f64(x)
+                            .partial_cmp(&ext_as_f64(y))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    }
+                    _ => {
+                        let as_ = av.map(ext_value_to_string).unwrap_or_default();
+                        let bs_ = bv.map(ext_value_to_string).unwrap_or_default();
+                        as_.cmp(&bs_)
+                    }
+                };
+                if desc { ord.reverse() } else { ord }
+            });
+            ExtValue::List(out)
+        }
         "JSON_PARSE" => {
             let raw = args.first().map(ext_value_to_string).unwrap_or_default();
             let val: serde_json::Value = serde_json::from_str(&raw)
@@ -891,6 +1015,16 @@ fn ext_value_to_string(v: &ExtValue) -> String {
         ExtValue::Ts(t) => t.to_string(),
         ExtValue::Void => String::new(),
         other => format!("{other:?}"),
+    }
+}
+
+fn ext_as_f64(v: &ExtValue) -> f64 {
+    match v {
+        ExtValue::F64(f) => *f,
+        ExtValue::I32(i) => *i as f64,
+        ExtValue::Str(s) => s.trim().parse::<f64>().unwrap_or(0.0),
+        ExtValue::Bool(b) => if *b { 1.0 } else { 0.0 },
+        _ => 0.0,
     }
 }
 
