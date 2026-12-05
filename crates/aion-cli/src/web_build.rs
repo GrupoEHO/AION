@@ -390,7 +390,11 @@ fn generate_wasm_index_html(
   <meta name="aion-sdk" content="{aion_version}" />
   <title>{safe_title}</title>
   <style>
-    * {{ box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
+    * {{ box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; scrollbar-width: thin; scrollbar-color: rgba(100,116,139,.35) transparent; }}
+    ::-webkit-scrollbar {{ width: 5px; height: 5px; }}
+    ::-webkit-scrollbar-track {{ background: transparent; }}
+    ::-webkit-scrollbar-thumb {{ background: rgba(100,116,139,.35); border-radius: 999px; }}
+    ::-webkit-scrollbar-thumb:hover {{ background: rgba(100,116,139,.55); }}
     html, body {{ margin: 0; padding: 0; width: 100vw; height: 100vh; background: #F8FAFC; overflow: hidden; }}
     #stage {{ position: relative; width: 100vw; height: 100vh; margin: 0; overflow: hidden; }}
     .aion-node {{ position: absolute; display: flex; align-items: center; }}
@@ -1494,7 +1498,11 @@ fn generate_prod_index_html(
   <meta name="aion-sdk" content="{aion_version}" />
   <title>{safe_title}</title>
   <style>
-    * {{ box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
+    * {{ box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; scrollbar-width: thin; scrollbar-color: rgba(100,116,139,.35) transparent; }}
+    ::-webkit-scrollbar {{ width: 5px; height: 5px; }}
+    ::-webkit-scrollbar-track {{ background: transparent; }}
+    ::-webkit-scrollbar-thumb {{ background: rgba(100,116,139,.35); border-radius: 999px; }}
+    ::-webkit-scrollbar-thumb:hover {{ background: rgba(100,116,139,.55); }}
     html, body {{ margin: 0; padding: 0; width: 100vw; height: 100vh; background: #F8FAFC; overflow: hidden; }}
     #stage {{ position: relative; width: 100vw; height: 100vh; margin: 0; overflow: hidden; }}
     .aion-node {{ position: absolute; display: flex; align-items: center; }}

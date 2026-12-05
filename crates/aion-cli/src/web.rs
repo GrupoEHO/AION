@@ -28,7 +28,11 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
   <title>AION Web Runtime · Hot Reload</title>
   <style>
     :root { color-scheme: dark; }
-    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; scrollbar-width: thin; scrollbar-color: rgba(100,116,139,.35) transparent; }
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(100,116,139,.35); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(100,116,139,.55); }
     body { margin: 0; background: #0B1120; color: #E2E8F0; display: grid; grid-template-columns: 1fr 380px; min-height: 100vh; }
     @media (max-width: 960px) { body { grid-template-columns: 1fr; } }
     main { display: flex; flex-direction: column; align-items: center; padding: 20px; gap: 16px; }
