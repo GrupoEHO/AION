@@ -1,0 +1,10 @@
+{
+  "steps": [
+    { "change": "#N_inp_tok", "value": "secret-jwt" },
+    { "change": "#N_sel_reg", "value": "us" }
+  ],
+  "assert": {
+    "#S_region": "us",
+    "#C_has_token": true
+  }
+}

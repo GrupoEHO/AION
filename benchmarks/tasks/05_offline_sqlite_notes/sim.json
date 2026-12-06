@@ -1,0 +1,13 @@
+{
+  "steps": [
+    { "event": "init" },
+    { "change": "#N_inp_note", "value": "Comprar leche" },
+    { "tap": "#N_btn_add" },
+    { "change": "#N_inp_note", "value": "Revisar PR" },
+    { "tap": "#N_btn_add" }
+  ],
+  "assert": {
+    "#C_note_count": 2,
+    "#S_draft": ""
+  }
+}

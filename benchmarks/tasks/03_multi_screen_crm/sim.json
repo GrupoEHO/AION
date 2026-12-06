@@ -1,0 +1,14 @@
+{
+  "steps": [
+    { "tap": "#N_tab_add" },
+    { "change": "#N_inp_name", "value": "Acme Corp" },
+    { "change": "#N_inp_val", "value": "5000" },
+    { "tap": "#N_btn_save" },
+    { "change": "#N_inp_q", "value": "Acme" }
+  ],
+  "assert": {
+    "#C_total_leads": 3,
+    "#C_won_leads": 1,
+    "#C_filtered_count": 1
+  }
+}

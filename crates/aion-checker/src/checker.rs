@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use aion_ast::{
-    ActionNode, AionType, ApiNode, ApiOutput, BinaryOp, ComputedNode, Diagnostic, DiagnosticReport,
-    EventAction, Expr, ExprKind, ExtNode, FlowControl, FnNode, JobNode, ModelNode, MwNode, NodeId,
-    NodeKind, NodePrefix, Phase, Program, PropValue, SignalNode, Span, SrvNode, Stmt, TaskNode,
-    UiArg, UiBody, UiNode,
+    ActionNode, AionType, ApiNode, ApiOutput, BinaryOp, CfgVar, ComputedNode, Diagnostic,
+    DiagnosticReport, EventAction, Expr, ExprKind, ExtNode, FlowControl, FnNode, JobNode,
+    ModelNode, MwNode, NodeId, NodeKind, NodePrefix, Phase, Program, PropValue, SignalNode, Span,
+    SrvNode, Stmt, TaskNode, UiArg, UiBody, UiNode,
 };
 use aion_ext::{ExtManifest, ExtRegistry};
 
@@ -24,6 +24,7 @@ pub fn check_program(program: &Program, registry: &ExtRegistry) -> DiagnosticRep
     checker.diagnostics.extend(pre_diags);
     checker.run();
     collect_positional_ui_warnings(program, &mut checker.diagnostics);
+    collect_orphan_ui_warnings(program, &mut checker.diagnostics);
     DiagnosticReport::from_diagnostics(checker.diagnostics)
 }
 
@@ -110,6 +111,104 @@ fn collect_positional_ui_warnings(program: &Program, diagnostics: &mut Vec<Diagn
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// Emits `W_ORPHAN_UI_NODE` warnings (with deterministic `DEL` patches) for top-level UI nodes
+/// that are never referenced by any container, `ROUTER`, or `NAV(...)` action when a `ROOT` exists.
+fn collect_orphan_ui_warnings(program: &Program, diagnostics: &mut Vec<Diagnostic>) {
+    let has_root = program
+        .nodes
+        .iter()
+        .any(|n| matches!(&n.kind, NodeKind::Ui(ui) if ui.widget == "ROOT"));
+    if !has_root {
+        return;
+    }
+
+    fn walk_action_refs(action: &EventAction, refs: &mut HashSet<NodeId>) {
+        match action {
+            EventAction::Generic { name, args } if name == "NAV" => {
+                if let Some(Expr {
+                    kind: ExprKind::NodeRef(target),
+                    ..
+                }) = args.first()
+                {
+                    refs.insert(target.clone());
+                }
+            }
+            EventAction::Block { actions } => {
+                for s in actions {
+                    walk_action_refs(s, refs);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut referenced: HashSet<NodeId> = HashSet::new();
+
+    for node in &program.nodes {
+        match &node.kind {
+            NodeKind::Ui(ui) => {
+                if let UiBody::Children(children) = &ui.body {
+                    for child in children {
+                        referenced.insert(child.clone());
+                    }
+                }
+                for arg in &ui.args {
+                    match arg {
+                        UiArg::NodeRef(id) => {
+                            referenced.insert(id.clone());
+                        }
+                        UiArg::Named { value, .. } => {
+                            if let UiArg::NodeRef(id) = value.as_ref() {
+                                referenced.insert(id.clone());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for ev in &ui.events {
+                    walk_action_refs(&ev.action, &mut referenced);
+                }
+            }
+            NodeKind::Action(act) => {
+                for a in &act.actions {
+                    walk_action_refs(a, &mut referenced);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for node in &program.nodes {
+        if let NodeKind::Ui(ui) = &node.kind {
+            if ui.widget == "ROOT" || ui.widget == "MODAL" {
+                continue;
+            }
+            if !referenced.contains(&node.id) {
+                diagnostics.push(
+                    Diagnostic::warning(
+                        "W_ORPHAN_UI_NODE",
+                        Phase::Checker,
+                        format!(
+                            "UI node `{}` (`{}`) is never referenced by any container, ROUTER, or NAV action",
+                            node.id, ui.widget
+                        ),
+                        node.span,
+                    )
+                    .with_node_id(node.id.as_str())
+                    .with_fix_hint(format!(
+                        "Attach `{}` as a child of a container (e.g. `#N_root` or a `FLEX`/`ROUTER`), or remove it if unused.",
+                        node.id
+                    ))
+                    .with_suggested_patch(serde_json::json!({
+                        "op": "DEL",
+                        "id": node.id.as_str()
+                    })),
+                );
+            }
         }
     }
 }
@@ -863,18 +962,24 @@ impl<'a> Checker<'a> {
 
     fn check_canvas_signal_inits(&mut self) {
         let canvas_ids: Vec<NodeId> = self.canvas_signals.iter().cloned().collect();
+        let empty_locals = HashMap::new();
         for sig_id in canvas_ids {
             if let Some((sig, _)) = self.signals.get(&sig_id).copied() {
                 if let ExprKind::List(items) = &sig.init.kind {
                     for item in items {
-                        self.validate_canvas_cmd_expr(sig_id.as_str(), item);
+                        self.validate_canvas_cmd_expr(sig_id.as_str(), item, &empty_locals);
                     }
                 }
             }
         }
     }
 
-    fn validate_canvas_cmd_expr(&mut self, node_id: &str, expr: &Expr) {
+    fn validate_canvas_cmd_expr(
+        &mut self,
+        node_id: &str,
+        expr: &Expr,
+        locals: &HashMap<String, AionType>,
+    ) {
         let ExprKind::Object(entries) = &expr.kind else {
             return;
         };
@@ -891,20 +996,53 @@ impl<'a> Checker<'a> {
         });
         let Some(op_name) = op_str else {
             let valid_ops: Vec<&str> = aion_ast::CANVAS_OPS.iter().map(|c| c.op).collect();
-            self.diagnostics.push(
-                Diagnostic::error(
-                    "E_CANVAS_INVALID_OP",
-                    Phase::Checker,
-                    format!("CANVAS command in `{node_id}` is missing string field `op`"),
-                    expr.span,
-                )
-                .with_node_id(node_id)
-                .with_expected(valid_ops.join(", "))
-                .with_fix_hint(format!(
+            let alias_op = entries.iter().find_map(|(k, v)| {
+                if k == "type" || k == "kind" {
+                    if let ExprKind::Str(s) = &v.kind {
+                        if aion_ast::canvas_op_spec(s).is_some() {
+                            return Some((k.as_str(), s.as_str()));
+                        }
+                    }
+                }
+                None
+            });
+            let hint = match alias_op {
+                Some((bad_k, op_v)) => format!(
+                    "Rename `{bad_k}: \"{op_v}\"` to `op: \"{op_v}\"` (and for `circle`/`arc`, use `cx`/`cy` instead of `x`/`y`)."
+                ),
+                None => format!(
                     "Include `op: \"<op>\"` where op is one of: {}.",
                     valid_ops.join(", ")
-                )),
-            );
+                ),
+            };
+            let mut diag = Diagnostic::error(
+                "E_CANVAS_INVALID_OP",
+                Phase::Checker,
+                format!("CANVAS command in `{node_id}` is missing string field `op`"),
+                expr.span,
+            )
+            .with_node_id(node_id)
+            .with_expected(valid_ops.join(", "))
+            .with_fix_hint(hint);
+            if alias_op.is_some() {
+                if let Some(orig_node) = self
+                    .program
+                    .nodes
+                    .iter()
+                    .find(|n| n.id.as_str() == node_id)
+                {
+                    let mut fixed_node = orig_node.clone();
+                    if normalize_canvas_cmds_in_node(&mut fixed_node) {
+                        let mut fixed_code = String::new();
+                        aion_ast::format_flat_node(&fixed_node, &mut fixed_code);
+                        diag = diag.with_suggested_patch(serde_json::json!({
+                            "op": "UPSERT",
+                            "code": fixed_code.trim()
+                        }));
+                    }
+                }
+            }
+            self.diagnostics.push(diag);
             return;
         };
 
@@ -971,6 +1109,255 @@ impl<'a> Checker<'a> {
                         allowed.join(", ")
                     )),
                 );
+                continue;
+            }
+
+            let actual_ty = self.eval_expr(node_id, v, locals, None);
+            if actual_ty == AionType::Unknown || actual_ty == AionType::Any {
+                continue;
+            }
+            let (expected_label, valid) = match k.as_str() {
+                "x" | "y" | "w" | "h" | "r" | "cx" | "cy" | "start" | "sweep" | "x1" | "y1"
+                | "x2" | "y2" | "sw" | "size" | "weight" => {
+                    ("i32 | f64", actual_ty.is_assignable_to(&AionType::F64))
+                }
+                "op" | "fill" | "stroke" | "text" | "color" => {
+                    ("str", actual_ty.is_assignable_to(&AionType::Str))
+                }
+                "closed" => ("bool", actual_ty.is_assignable_to(&AionType::Bool)),
+                "pts" => ("list<any>", matches!(actual_ty, AionType::List(_))),
+                _ => ("any", true),
+            };
+            if !valid {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E_TYPE_MISMATCH",
+                        Phase::Checker,
+                        format!(
+                            "CANVAS op `{op_name}` field `{k}` in `{node_id}` expects `{expected_label}`, found `{actual_ty}`"
+                        ),
+                        v.span,
+                    )
+                    .with_node_id(node_id)
+                    .with_expected(expected_label)
+                    .with_found(actual_ty.to_string())
+                    .with_fix_hint(format!(
+                        "Provide a `{expected_label}` value for CANVAS `{op_name}.{k}`."
+                    )),
+                );
+            }
+        }
+    }
+
+    fn check_std_arity(&mut self, node_id: &str, fname: &str, args: &[Expr], span: Span) {
+        if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
+            if args.len() < spec.min_args || args.len() > spec.max_args {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E_ARG_COUNT",
+                        Phase::Checker,
+                        format!(
+                            "`{fname}` expects {}..={} argument(s), found {}",
+                            spec.min_args,
+                            spec.max_args,
+                            args.len()
+                        ),
+                        span,
+                    )
+                    .with_node_id(node_id)
+                    .with_expected(spec.signature.to_string())
+                    .with_found(format!("{} argument(s)", args.len())),
+                );
+            }
+        }
+    }
+
+    fn check_std_arg_type(
+        &mut self,
+        node_id: &str,
+        fname: &str,
+        arg: &Expr,
+        expected: &AionType,
+        locals: &HashMap<String, AionType>,
+        api_ctx: Option<&ApiNode>,
+    ) -> AionType {
+        let actual = self.eval_expr(node_id, arg, locals, api_ctx);
+        if actual != AionType::Unknown && !actual.is_assignable_to(expected) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E_TYPE_MISMATCH",
+                    Phase::Checker,
+                    format!("`{fname}` in `{node_id}` expects `{expected}`, found `{actual}`"),
+                    arg.span,
+                )
+                .with_node_id(node_id)
+                .with_expected(expected.to_string())
+                .with_found(actual.to_string()),
+            );
+        }
+        actual
+    }
+
+    fn validate_collection_list_arg(
+        &mut self,
+        node_id: &str,
+        fn_name: &str,
+        arg: &Expr,
+        locals: &HashMap<String, AionType>,
+        api_ctx: Option<&ApiNode>,
+    ) -> Option<AionType> {
+        let list_ty = self.eval_expr(node_id, arg, locals, api_ctx);
+        match list_ty {
+            AionType::List(elem_ty) => Some(*elem_ty),
+            AionType::Any | AionType::Unknown => Some(AionType::Any),
+            other => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E_TYPE_MISMATCH",
+                        Phase::Checker,
+                        format!(
+                            "`{fn_name}` expects a `list<T>` as its first argument in `{node_id}`, found `{other}`"
+                        ),
+                        arg.span,
+                    )
+                    .with_node_id(node_id)
+                    .with_expected("list<T>")
+                    .with_found(other.to_string())
+                    .with_fix_hint(format!(
+                        "Pass a `list<...>` signal or expression as the first argument to `{fn_name}`."
+                    )),
+                );
+                None
+            }
+        }
+    }
+
+    fn validate_collection_field_arg(
+        &mut self,
+        node_id: &str,
+        fn_name: &str,
+        elem_ty: Option<&AionType>,
+        field_expr: &Expr,
+        require_numeric: bool,
+        locals: &HashMap<String, AionType>,
+        api_ctx: Option<&ApiNode>,
+    ) -> Option<AionType> {
+        let arg_ty = self.eval_expr(node_id, field_expr, locals, api_ctx);
+        if !matches!(arg_ty, AionType::Str | AionType::Any | AionType::Unknown) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E_TYPE_MISMATCH",
+                    Phase::Checker,
+                    format!(
+                        "`{fn_name}` field name argument in `{node_id}` expects `str`, found `{arg_ty}`"
+                    ),
+                    field_expr.span,
+                )
+                .with_node_id(node_id)
+                .with_expected("str")
+                .with_found(arg_ty.to_string()),
+            );
+            return None;
+        }
+        let ExprKind::Str(field_name) = &field_expr.kind else {
+            return None;
+        };
+        let Some(AionType::ModelRef(model_id)) = elem_ty else {
+            return None;
+        };
+        let Some((model, _)) = self.models.get(model_id).copied() else {
+            return None;
+        };
+        if let Some(fdef) = model.fields.iter().find(|f| &f.name == field_name) {
+            if require_numeric
+                && !matches!(
+                    fdef.ty,
+                    AionType::I32 | AionType::F64 | AionType::Any | AionType::Unknown
+                )
+            {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E_TYPE_MISMATCH",
+                        Phase::Checker,
+                        format!(
+                            "`{fn_name}` in `{node_id}` requires numeric field on `{}` ({model_id}), but `{field_name}` has type `{}`",
+                            model.name, fdef.ty
+                        ),
+                        field_expr.span,
+                    )
+                    .with_node_id(node_id)
+                    .with_expected("i32 | f64")
+                    .with_found(fdef.ty.to_string())
+                    .with_fix_hint(format!(
+                        "Pass a numeric (`i32` or `f64`) field name on `{}` to `{fn_name}`.",
+                        model.name
+                    )),
+                );
+            }
+            Some(fdef.ty.clone())
+        } else {
+            let known: Vec<&str> = model.fields.iter().map(|f| f.name.as_str()).collect();
+            let suggestion = closest_match(field_name, &known, 2);
+            let hint = match suggestion {
+                Some(s) => format!(
+                    "Did you mean `{s}`? Available fields on `{}` ({model_id}): {}.",
+                    model.name,
+                    known.join(", ")
+                ),
+                None => format!(
+                    "Available fields on `{}` ({model_id}): {}.",
+                    model.name,
+                    known.join(", ")
+                ),
+            };
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E_UNKNOWN_FIELD",
+                    Phase::Checker,
+                    format!(
+                        "`{fn_name}` in `{node_id}` references unknown field `{field_name}` on `{}` ({model_id})",
+                        model.name
+                    ),
+                    field_expr.span,
+                )
+                .with_node_id(node_id)
+                .with_expected(known.join(", "))
+                .with_found(field_name.clone())
+                .with_fix_hint(hint),
+            );
+            None
+        }
+    }
+
+    fn validate_collection_match_arg(
+        &mut self,
+        node_id: &str,
+        fn_name: &str,
+        expected_field_ty: Option<&AionType>,
+        match_expr: &Expr,
+        locals: &HashMap<String, AionType>,
+        api_ctx: Option<&ApiNode>,
+    ) {
+        let actual_ty = self.eval_expr(node_id, match_expr, locals, api_ctx);
+        if let Some(field_ty) = expected_field_ty {
+            if actual_ty != AionType::Unknown
+                && *field_ty != AionType::Unknown
+                && !actual_ty.is_assignable_to(field_ty)
+                && !field_ty.is_assignable_to(&actual_ty)
+            {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E_TYPE_MISMATCH",
+                        Phase::Checker,
+                        format!(
+                            "`{fn_name}` match value in `{node_id}` expects `{field_ty}`, found `{actual_ty}`"
+                        ),
+                        match_expr.span,
+                    )
+                    .with_node_id(node_id)
+                    .with_expected(field_ty.to_string())
+                    .with_found(actual_ty.to_string()),
+                );
             }
         }
     }
@@ -1016,6 +1403,28 @@ impl<'a> Checker<'a> {
                     return false;
                 };
                 let known: Vec<&str> = model.fields.iter().map(|f| f.name.as_str()).collect();
+                let provided: HashSet<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+                for fdef in &model.fields {
+                    if !provided.contains(fdef.name.as_str()) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_MISSING_FIELD",
+                                Phase::Checker,
+                                format!(
+                                    "object literal for model `{}` ({model_id}) is missing required field `{}`: `{}`",
+                                    model.name, fdef.name, fdef.ty
+                                ),
+                                expr.span,
+                            )
+                            .with_node_id(node_id)
+                            .with_expected(format!("{}: {}", fdef.name, fdef.ty))
+                            .with_fix_hint(format!(
+                                "Add `{}: <{}>` to the `{}` ({model_id}) object literal.",
+                                fdef.name, fdef.ty, model.name
+                            )),
+                        );
+                    }
+                }
                 for (k, v) in entries {
                     if let Some(fdef) = model.fields.iter().find(|f| &f.name == k) {
                         if !self.check_expr_compatible(node_id, v, &fdef.ty, locals) {
@@ -1073,27 +1482,16 @@ impl<'a> Checker<'a> {
                 let mut mut_locals = HashSet::new();
                 locals.insert(mw.ctx_param.clone(), AionType::Named("__ctx__".to_string()));
                 for stmt in &mw.body {
-                    self.check_stmt(node.id.as_str(), stmt, &mut locals, &mut mut_locals, None, false);
+                    self.check_stmt(node.id.as_str(), stmt, &mut locals, &mut mut_locals, None, false, None);
                 }
-                let has_flow = mw.body.iter().any(|s| match s {
-                    Stmt::Expr { flow: Some(_), .. } => true,
-                    Stmt::Expr {
-                        fallback_err: Some(_),
-                        ..
-                    }
-                    | Stmt::Let {
-                        fallback_err: Some(_),
-                        ..
-                    } => false,
-                    _ => false,
-                });
+                let has_flow = Self::stmts_always_terminate_mw(&mw.body);
                 if !has_flow {
                     self.diagnostics.push(
                         Diagnostic::error(
                             "E_MW_MISSING_FLOW",
                             Phase::Checker,
                             format!(
-                                "middleware `{}` must terminate with `-> NEXT` or `-> ERR(...)`",
+                                "middleware `{}` must terminate with `-> NEXT` or `-> ERR(...)` on all control-flow paths",
                                 node.id
                             ),
                             node.span,
@@ -1101,7 +1499,7 @@ impl<'a> Checker<'a> {
                         .with_node_id(node.id.as_str())
                         .with_expected("-> NEXT | -> ERR(status, msg)")
                         .with_fix_hint(format!(
-                            "Append `-> NEXT` to the final statement of `{}`.",
+                            "Ensure every path (including `if`/`else` branches) in `{}` ends with `-> NEXT` or `-> ERR(status, msg)`.",
                             node.id
                         )),
                     );
@@ -1110,9 +1508,61 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn stmts_always_terminate_mw(stmts: &[Stmt]) -> bool {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Expr {
+                    flow: Some(FlowControl::Next | FlowControl::Err(_)),
+                    ..
+                } => return true,
+                Stmt::If {
+                    then_body,
+                    else_body: Some(else_stmts),
+                    ..
+                } => {
+                    if Self::stmts_always_terminate_mw(then_body)
+                        && Self::stmts_always_terminate_mw(else_stmts)
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn check_apis(&mut self) {
+        let mut seen_routes: HashMap<(String, String, String), String> = HashMap::new();
         for node in &self.program.nodes {
             if let NodeKind::Api(api) = &node.kind {
+                let route_key = (
+                    api.srv_ref.to_string(),
+                    format!("{:?}", api.method),
+                    api.path.trim_end_matches('/').to_string(),
+                );
+                if let Some(prev_id) = seen_routes.get(&route_key) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_DUPLICATE_ROUTE",
+                            Phase::Checker,
+                            format!(
+                                "endpoint `{}` duplicates route {:?} `{}` on `{}` (already defined by `{prev_id}`)",
+                                node.id, api.method, api.path, api.srv_ref
+                            ),
+                            node.span,
+                        )
+                        .with_node_id(node.id.as_str())
+                        .with_found(format!("{:?} {}", api.method, api.path))
+                        .with_fix_hint(format!(
+                            "Use a distinct HTTP method or route path on `{}`, or merge with `{prev_id}`.",
+                            api.srv_ref
+                        )),
+                    );
+                } else {
+                    seen_routes.insert(route_key, node.id.to_string());
+                }
+
                 if !self.srvs.contains_key(&api.srv_ref) {
                     self.diagnostics.push(
                         Diagnostic::error(
@@ -1170,7 +1620,7 @@ impl<'a> Checker<'a> {
                 locals.insert("ctx".to_string(), AionType::Named("__ctx__".to_string()));
                 locals.insert("in".to_string(), AionType::Named("__api_in__".to_string()));
                 for stmt in &api.body {
-                    self.check_stmt(node.id.as_str(), stmt, &mut locals, &mut mut_locals, Some(api), false);
+                    self.check_stmt(node.id.as_str(), stmt, &mut locals, &mut mut_locals, Some(api), false, None);
                 }
             }
         }
@@ -1185,11 +1635,66 @@ impl<'a> Checker<'a> {
                 for p in &f.params {
                     locals.insert(p.name.clone(), p.ty.clone());
                 }
+                let expected_ret = if f.ret_ty == AionType::Void {
+                    None
+                } else {
+                    Some(&f.ret_ty)
+                };
                 for stmt in &f.body {
-                    self.check_stmt(node.id.as_str(), stmt, &mut locals, &mut mut_locals, None, false);
+                    self.check_stmt(
+                        node.id.as_str(),
+                        stmt,
+                        &mut locals,
+                        &mut mut_locals,
+                        None,
+                        false,
+                        expected_ret,
+                    );
+                }
+                if f.ret_ty != AionType::Void && !Self::stmts_always_return(&f.body) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_FN_MISSING_RETURN",
+                            Phase::Checker,
+                            format!(
+                                "function `{}` declares return type `{}` but does not return via `-> RET` on all paths",
+                                node.id, f.ret_ty
+                            ),
+                            node.span,
+                        )
+                        .with_node_id(node.id.as_str())
+                        .with_expected(format!("<{}> -> RET", f.ret_ty))
+                        .with_fix_hint(format!(
+                            "Ensure every control-flow path in `{}` ends with `<expr> -> RET`.",
+                            node.id
+                        )),
+                    );
                 }
             }
         }
+    }
+
+    fn stmts_always_return(stmts: &[Stmt]) -> bool {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Expr {
+                    flow: Some(FlowControl::Ret | FlowControl::Err(_)),
+                    ..
+                } => return true,
+                Stmt::If {
+                    then_body,
+                    else_body: Some(else_stmts),
+                    ..
+                } => {
+                    if Self::stmts_always_return(then_body) && Self::stmts_always_return(else_stmts)
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     fn check_servers(&mut self) {
@@ -1587,7 +2092,7 @@ impl<'a> Checker<'a> {
                 let mut mut_locals = HashSet::new();
                 locals.insert("ctx".to_string(), AionType::Named("__ctx__".to_string()));
                 for stmt in &job.body {
-                    self.check_stmt(node.id.as_str(), stmt, &mut locals, &mut mut_locals, None, false);
+                    self.check_stmt(node.id.as_str(), stmt, &mut locals, &mut mut_locals, None, false, None);
                 }
             }
         }
@@ -1672,7 +2177,7 @@ impl<'a> Checker<'a> {
                 let mut mut_locals = HashSet::new();
                 locals.insert("ctx".to_string(), AionType::Named("__ctx__".to_string()));
                 for stmt in &task.body {
-                    self.check_stmt(node.id.as_str(), stmt, &mut locals, &mut mut_locals, None, false);
+                    self.check_stmt(node.id.as_str(), stmt, &mut locals, &mut mut_locals, None, false, None);
                 }
             }
         }
@@ -1802,13 +2307,13 @@ impl<'a> Checker<'a> {
                         "E_UNKNOWN_IDENT",
                         Phase::Checker,
                         format!(
-                            "UI node `{node_id}` uses `{{{expr_str}}}` outside of a dynamic `LIST[..., #S_list]`"
+                            "UI node `{node_id}` uses `{{{expr_str}}}` outside of a dynamic `LIST[dir:col, gap:8, bind:#S_list]`"
                         ),
                         span,
                     )
                     .with_node_id(node_id.as_str())
                     .with_fix_hint(
-                        "Place this node inside a `LIST[v, 8, #S_items]{...}` bound to a `list<T>` signal.",
+                        "Place this node inside a `LIST[dir:col, gap:8, bind:#S_items]{...}` bound to a `list<T>` signal.",
                     ),
                 );
                 continue;
@@ -1820,25 +2325,56 @@ impl<'a> Checker<'a> {
                         if !model.fields.iter().any(|f| f.name == field) {
                             let known: Vec<&str> =
                                 model.fields.iter().map(|f| f.name.as_str()).collect();
-                            self.diagnostics.push(
-                                Diagnostic::error(
-                                    "E_UNKNOWN_FIELD",
-                                    Phase::Checker,
-                                    format!(
-                                        "UI template `{{item.{field}}}` in `{node_id}` references unknown field `{field}` on `{}` ({model_id})",
-                                        model.name
-                                    ),
-                                    span,
-                                )
-                                .with_node_id(node_id.as_str())
-                                .with_expected(known.join(", "))
-                                .with_found(field.to_string())
-                                .with_fix_hint(format!(
+                            let suggestion = closest_match(field, &known, 2);
+                            let hint = match suggestion {
+                                Some(s) => format!(
+                                    "Did you mean `{{item.{s}}}`? Available fields on `{}`: {}.",
+                                    model.name,
+                                    known.join(", ")
+                                ),
+                                None => format!(
                                     "Available fields on `{}`: {}.",
                                     model.name,
                                     known.join(", ")
-                                )),
-                            );
+                                ),
+                            };
+                            let mut diag = Diagnostic::error(
+                                "E_UNKNOWN_FIELD",
+                                Phase::Checker,
+                                format!(
+                                    "UI template `{{item.{field}}}` in `{node_id}` references unknown field `{field}` on `{}` ({model_id})",
+                                    model.name
+                                ),
+                                span,
+                            )
+                            .with_node_id(node_id.as_str())
+                            .with_expected(known.join(", "))
+                            .with_found(field.to_string())
+                            .with_fix_hint(hint);
+                            if let Some(suggested_field) = suggestion {
+                                if let Some(orig_node) = self.program.get(node_id) {
+                                    let mut fixed_node = orig_node.clone();
+                                    if let NodeKind::Ui(ref mut fixed_ui) = fixed_node.kind {
+                                        if let UiBody::Text {
+                                            template: ref mut txt,
+                                            ..
+                                        } = fixed_ui.body
+                                        {
+                                            *txt = txt.replace(
+                                                &format!("{{item.{field}}}"),
+                                                &format!("{{item.{suggested_field}}}"),
+                                            );
+                                        }
+                                    }
+                                    let mut fixed_code = String::new();
+                                    aion_ast::format_flat_node(&fixed_node, &mut fixed_code);
+                                    diag = diag.with_suggested_patch(serde_json::json!({
+                                        "op": "UPSERT",
+                                        "code": fixed_code.trim()
+                                    }));
+                                }
+                            }
+                            self.diagnostics.push(diag);
                         }
                     }
                 }
@@ -2135,25 +2671,53 @@ impl<'a> Checker<'a> {
                             if !valid {
                                 let mut allowed: Vec<&str> = wspec.positional_keys.to_vec();
                                 allowed.extend_from_slice(wspec.extra_keys);
-                                self.diagnostics.push(
-                                    Diagnostic::error(
-                                        "E_UNKNOWN_UI_PROP",
-                                        Phase::Checker,
-                                        format!(
-                                            "unknown property `{key}` on `{}` widget `{}`",
-                                            wspec.name, node.id
-                                        ),
-                                        node.span,
-                                    )
-                                    .with_node_id(node.id.as_str())
-                                    .with_expected(allowed.join(", "))
-                                    .with_found(key.clone())
-                                    .with_fix_hint(format!(
+                                let suggestion = canonical_ui_prop_alias(key)
+                                    .filter(|alias| allowed.contains(alias))
+                                    .or_else(|| closest_match(key, &allowed, 2));
+                                let hint = match suggestion {
+                                    Some(s) => format!(
+                                        "Did you mean `{s}`? Supported properties on `{}`: {}.",
+                                        wspec.name,
+                                        allowed.join(", ")
+                                    ),
+                                    None => format!(
                                         "Use a supported property on `{}`: {}.",
                                         wspec.name,
                                         allowed.join(", ")
-                                    )),
-                                );
+                                    ),
+                                };
+                                let mut diag = Diagnostic::error(
+                                    "E_UNKNOWN_UI_PROP",
+                                    Phase::Checker,
+                                    format!(
+                                        "unknown property `{key}` on `{}` widget `{}`",
+                                        wspec.name, node.id
+                                    ),
+                                    node.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_expected(allowed.join(", "))
+                                .with_found(key.clone())
+                                .with_fix_hint(hint);
+                                if let Some(suggested_key) = suggestion {
+                                    let mut fixed_node = node.clone();
+                                    if let NodeKind::Ui(ref mut fixed_ui) = fixed_node.kind {
+                                        for a in &mut fixed_ui.args {
+                                            if let UiArg::Named { key: k, .. } = a {
+                                                if k == key {
+                                                    *k = suggested_key.to_string();
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let mut fixed_code = String::new();
+                                    aion_ast::format_flat_node(&fixed_node, &mut fixed_code);
+                                    diag = diag.with_suggested_patch(serde_json::json!({
+                                        "op": "UPSERT",
+                                        "code": fixed_code.trim()
+                                    }));
+                                }
+                                self.diagnostics.push(diag);
                             } else if key == "shadow" {
                                 let sval = match value.as_ref() {
                                     UiArg::Ident(s) | UiArg::Str(s) => Some(s.as_str()),
@@ -2228,20 +2792,45 @@ impl<'a> Checker<'a> {
                                     }
                                 }
                             } else if !icon_ref.is_empty() && !aion_ext::is_std_icon(icon_ref) {
-                                self.diagnostics.push(
-                                    Diagnostic::error(
-                                        "E_UNKNOWN_ICON",
-                                        Phase::Checker,
-                                        format!(
-                                            "unknown built-in icon `{icon_ref}` in `{}`",
-                                            node.id
-                                        ),
-                                        node.span,
-                                    )
-                                    .with_node_id(node.id.as_str())
-                                    .with_found(icon_ref.to_string())
-                                    .with_fix_hint("Use a standard icon from `aion/std` (e.g. `home`, `add`, `edit`, `trash`, `play`, `settings`) or an external pack `\"alias:name\"`."),
-                                );
+                                let std_map = aion_ext::std_icons();
+                                let std_names: Vec<&str> = std_map.keys().copied().collect();
+                                let suggestion = std_icon_alias(icon_ref)
+                                    .filter(|a| aion_ext::is_std_icon(a))
+                                    .or_else(|| closest_match(icon_ref, &std_names, 2));
+                                let hint = match suggestion {
+                                    Some(s) => format!(
+                                        "Did you mean `\"{s}\"`? Use a standard icon from `aion/std` or an external pack `\"alias:name\"`."
+                                    ),
+                                    None => "Use a standard icon from `aion/std` (e.g. `home`, `add`, `edit`, `trash`, `play`, `settings`) or an external pack `\"alias:name\"`.".to_string(),
+                                };
+                                let mut diag = Diagnostic::error(
+                                    "E_UNKNOWN_ICON",
+                                    Phase::Checker,
+                                    format!(
+                                        "unknown built-in icon `{icon_ref}` in `{}`",
+                                        node.id
+                                    ),
+                                    node.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_found(icon_ref.to_string())
+                                .with_fix_hint(hint);
+                                if let Some(suggested_icon) = suggestion {
+                                    let mut fixed_node = node.clone();
+                                    if let NodeKind::Ui(ref mut fixed_ui) = fixed_node.kind {
+                                        fixed_ui.body = UiBody::Text {
+                                            template: suggested_icon.to_string(),
+                                            interpolations: Vec::new(),
+                                        };
+                                    }
+                                    let mut fixed_code = String::new();
+                                    aion_ast::format_flat_node(&fixed_node, &mut fixed_code);
+                                    diag = diag.with_suggested_patch(serde_json::json!({
+                                        "op": "UPSERT",
+                                        "code": fixed_code.trim()
+                                    }));
+                                }
+                                self.diagnostics.push(diag);
                             }
                         }
                     }
@@ -2500,7 +3089,7 @@ impl<'a> Checker<'a> {
                     if self.canvas_signals.contains(signal) {
                         if let ExprKind::List(items) = &value.kind {
                             for item in items {
-                                self.validate_canvas_cmd_expr(node_id, item);
+                                self.validate_canvas_cmd_expr(node_id, item, ui_locals);
                             }
                         }
                     }
@@ -2718,7 +3307,7 @@ impl<'a> Checker<'a> {
                         return;
                     }
                     if self.canvas_signals.contains(sig_id) {
-                        self.validate_canvas_cmd_expr(node_id, &args[1]);
+                        self.validate_canvas_cmd_expr(node_id, &args[1], ui_locals);
                     }
                     if let Some((sig, _)) = self.signals.get(sig_id).copied() {
                         if let AionType::List(elem_ty) = &sig.ty {
@@ -2876,7 +3465,7 @@ impl<'a> Checker<'a> {
                         return;
                     }
                     if self.canvas_signals.contains(sig_id) {
-                        self.validate_canvas_cmd_expr(node_id, &args[2]);
+                        self.validate_canvas_cmd_expr(node_id, &args[2], ui_locals);
                     }
                     match self.signals.get(sig_id).copied() {
                         Some((sig, _)) => match &sig.ty {
@@ -2987,6 +3576,41 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            for (k, v) in entries {
+                if !api.input_fields.iter().any(|f| &f.name == k) {
+                    let _ = self.eval_expr(node_id, v, ui_locals, None);
+                    let known: Vec<&str> = api
+                        .input_fields
+                        .iter()
+                        .map(|f| f.name.as_str())
+                        .collect();
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_UNKNOWN_INPUT_FIELD",
+                            Phase::Checker,
+                            format!(
+                                "CALL({api_id}, ...) in `{node_id}` passes unknown input field `{k}`"
+                            ),
+                            v.span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected(if known.is_empty() {
+                            "<none>".to_string()
+                        } else {
+                            known.join(", ")
+                        })
+                        .with_found(k.clone())
+                        .with_fix_hint(if known.is_empty() {
+                            format!("`{api_id}` declares no `IN{{...}}` fields; pass `{{}}`.")
+                        } else {
+                            format!(
+                                "Allowed `IN{{...}}` fields for `{api_id}`: {}.",
+                                known.join(", ")
+                            )
+                        }),
+                    );
+                }
+            }
         } else {
             let _ = self.eval_expr(node_id, payload, ui_locals, None);
         }
@@ -3021,13 +3645,19 @@ impl<'a> Checker<'a> {
         let res_ty = match &api.output {
             Some(ApiOutput::ModelRef(id)) => AionType::ModelRef(id.clone()),
             Some(ApiOutput::Type(ty)) => ty.clone(),
-            Some(ApiOutput::Fields(_)) => AionType::Any,
+            Some(ApiOutput::Fields(_)) => AionType::Named("__api_out__".to_string()),
             None => AionType::Void,
         };
         scope.insert("res".to_string(), res_ty);
 
-        let val_ty = self.eval_expr(node_id, value_expr, &scope, None);
-        if val_ty != AionType::Unknown && !val_ty.is_assignable_to(&sig.ty) {
+        let val_ty = self.eval_expr(node_id, value_expr, &scope, Some(api));
+        let is_compat = match &val_ty {
+            AionType::Named(t) if t == "__api_out__" => {
+                matches!(&sig.ty, AionType::Any | AionType::Map(_, _))
+            }
+            _ => val_ty.is_assignable_to(&sig.ty),
+        };
+        if val_ty != AionType::Unknown && !is_compat {
             self.diagnostics.push(
                 Diagnostic::error(
                     "E_TYPE_MISMATCH",
@@ -3053,6 +3683,7 @@ impl<'a> Checker<'a> {
         mut_locals: &mut HashSet<String>,
         api_ctx: Option<&ApiNode>,
         in_loop: bool,
+        expected_ret: Option<&AionType>,
     ) {
         match stmt {
             Stmt::Let {
@@ -3119,16 +3750,49 @@ impl<'a> Checker<'a> {
                     }
                     Some(existing_ty) => {
                         if !mut_locals.contains(name) {
-                            self.diagnostics.push(
-                                Diagnostic::error(
-                                    "E_IMMUTABLE_VAR",
-                                    Phase::Checker,
-                                    format!("cannot reassign immutable variable `{name}` in `{node_id}`"),
-                                    *span,
-                                )
-                                .with_node_id(node_id)
-                                .with_fix_hint(format!("Declare `{name}` as mutable: `let mut {name} = ...`.")),
-                            );
+                            let mut diag = Diagnostic::error(
+                                "E_IMMUTABLE_VAR",
+                                Phase::Checker,
+                                format!("cannot reassign immutable variable `{name}` in `{node_id}`"),
+                                *span,
+                            )
+                            .with_node_id(node_id)
+                            .with_fix_hint(format!(
+                                "Declare `{name}` as mutable: `let mut {name} = ...`."
+                            ));
+                            if let Some(orig_node) = self
+                                .program
+                                .nodes
+                                .iter()
+                                .find(|n| n.id.as_str() == node_id)
+                            {
+                                let mut fixed_node = orig_node.clone();
+                                let patched = match &mut fixed_node.kind {
+                                    NodeKind::Api(api) => {
+                                        mark_let_mutable_in_stmts(&mut api.body, name)
+                                    }
+                                    NodeKind::Fn(f) => mark_let_mutable_in_stmts(&mut f.body, name),
+                                    NodeKind::Mw(mw) => {
+                                        mark_let_mutable_in_stmts(&mut mw.body, name)
+                                    }
+                                    NodeKind::Job(job) => {
+                                        mark_let_mutable_in_stmts(&mut job.body, name)
+                                    }
+                                    NodeKind::Task(task) => {
+                                        mark_let_mutable_in_stmts(&mut task.body, name)
+                                    }
+                                    _ => false,
+                                };
+                                if patched {
+                                    let mut fixed_code = String::new();
+                                    aion_ast::format_flat_node(&fixed_node, &mut fixed_code);
+                                    diag = diag.with_suggested_patch(serde_json::json!({
+                                        "op": "UPSERT",
+                                        "code": fixed_code.trim()
+                                    }));
+                                }
+                            }
+                            self.diagnostics.push(diag);
                         }
                         if val_ty != AionType::Unknown
                             && existing_ty != AionType::Unknown
@@ -3177,13 +3841,13 @@ impl<'a> Checker<'a> {
                 let mut then_locals = locals.clone();
                 let mut then_muts = mut_locals.clone();
                 for s in then_body {
-                    self.check_stmt(node_id, s, &mut then_locals, &mut then_muts, api_ctx, in_loop);
+                    self.check_stmt(node_id, s, &mut then_locals, &mut then_muts, api_ctx, in_loop, expected_ret);
                 }
                 if let Some(eb) = else_body {
                     let mut else_locals = locals.clone();
                     let mut else_muts = mut_locals.clone();
                     for s in eb {
-                        self.check_stmt(node_id, s, &mut else_locals, &mut else_muts, api_ctx, in_loop);
+                        self.check_stmt(node_id, s, &mut else_locals, &mut else_muts, api_ctx, in_loop, expected_ret);
                     }
                 }
             }
@@ -3220,7 +3884,7 @@ impl<'a> Checker<'a> {
                     loop_locals.insert(idx_name.clone(), AionType::I32);
                 }
                 for s in body {
-                    self.check_stmt(node_id, s, &mut loop_locals, &mut loop_muts, api_ctx, true);
+                    self.check_stmt(node_id, s, &mut loop_locals, &mut loop_muts, api_ctx, true, expected_ret);
                 }
             }
             Stmt::Break { span } | Stmt::Continue { span } => {
@@ -3242,7 +3906,32 @@ impl<'a> Checker<'a> {
                 flow,
                 ..
             } => {
-                let _ = self.eval_expr(node_id, expr, locals, api_ctx);
+                if matches!(flow, Some(FlowControl::Ret)) {
+                    if let Some(ret_ty) = expected_ret {
+                        if !self.check_expr_compatible(node_id, expr, ret_ty, locals) {
+                            let actual = self.eval_expr(node_id, expr, locals, api_ctx);
+                            if actual != AionType::Unknown && !actual.is_assignable_to(ret_ty) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_TYPE_MISMATCH",
+                                        Phase::Checker,
+                                        format!(
+                                            "`-> RET` in `{node_id}` expects `{ret_ty}`, found `{actual}`"
+                                        ),
+                                        expr.span,
+                                    )
+                                    .with_node_id(node_id)
+                                    .with_expected(ret_ty.to_string())
+                                    .with_found(actual.to_string()),
+                                );
+                            }
+                        }
+                    } else {
+                        let _ = self.eval_expr(node_id, expr, locals, api_ctx);
+                    }
+                } else {
+                    let _ = self.eval_expr(node_id, expr, locals, api_ctx);
+                }
                 if let Some(err) = fallback_err {
                     let _ = self.eval_expr(node_id, &err.message, locals, api_ctx);
                 }
@@ -3308,6 +3997,26 @@ impl<'a> Checker<'a> {
                         } else {
                             let known: Vec<&str> =
                                 self.cfg_vars.keys().map(String::as_str).collect();
+                            let cfg_patch_code = if let Some(cfg_node) = self
+                                .program
+                                .nodes
+                                .iter()
+                                .find(|n| matches!(n.kind, NodeKind::Cfg(_)))
+                            {
+                                let mut fixed_cfg = cfg_node.clone();
+                                if let NodeKind::Cfg(ref mut c) = fixed_cfg.kind {
+                                    c.vars.push(CfgVar {
+                                        name: field.clone(),
+                                        ty: AionType::Str,
+                                        span: Span::default(),
+                                    });
+                                }
+                                let mut out = String::new();
+                                aion_ast::format_flat_node(&fixed_cfg, &mut out);
+                                out.trim().to_string()
+                            } else {
+                                format!("#CFG:ENV{{{field}}}")
+                            };
                             self.diagnostics.push(
                                 Diagnostic::error(
                                     "E_UNKNOWN_CFG_VAR",
@@ -3323,7 +4032,11 @@ impl<'a> Checker<'a> {
                                 .with_fix_hint(format!(
                                     "Add `{field}` to `#CFG:ENV{{...}}` or use one of: {}.",
                                     known.join(", ")
-                                )),
+                                ))
+                                .with_suggested_patch(serde_json::json!({
+                                    "op": "UPSERT",
+                                    "code": cfg_patch_code
+                                })),
                             );
                             AionType::Unknown
                         }
@@ -3351,6 +4064,40 @@ impl<'a> Checker<'a> {
                                     .with_expected(known.join(", "))
                                     .with_found(field.clone()),
                                 );
+                                AionType::Unknown
+                            }
+                        } else {
+                            AionType::Unknown
+                        }
+                    }
+                    AionType::Named(ref tag) if tag == "__api_out__" => {
+                        if let Some(api) = api_ctx {
+                            if let Some(ApiOutput::Fields(fields)) = &api.output {
+                                if let Some(f) = fields.iter().find(|f| &f.name == field) {
+                                    f.ty.clone()
+                                } else {
+                                    let known: Vec<&str> =
+                                        fields.iter().map(|f| f.name.as_str()).collect();
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_UNKNOWN_FIELD",
+                                            Phase::Checker,
+                                            format!(
+                                                "API response field `res.{field}` is not declared in OUT{{...}}"
+                                            ),
+                                            expr.span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected(known.join(", "))
+                                        .with_found(field.clone())
+                                        .with_fix_hint(format!(
+                                            "Available fields on `res`: {}.",
+                                            known.join(", ")
+                                        )),
+                                    );
+                                    AionType::Unknown
+                                }
+                            } else {
                                 AionType::Unknown
                             }
                         } else {
@@ -3504,48 +4251,122 @@ impl<'a> Checker<'a> {
                 }
                 if let ExprKind::Ident(fname) = &callee.kind {
                     match fname.as_str() {
-                        "UID" => return AionType::Str,
-                        "NOW" => return AionType::F64,
-                        "FMT_TIME" | "FMT_MONEY" | "FMT_DATE" | "TRIM" | "LOWER" | "UPPER" | "REPLACE"
-                        | "JOIN" | "JSON_STRINGIFY" | "TO_STR" => {
+                        "UID" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            for arg in args {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::Str;
+                        }
+                        "NOW" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            for arg in args {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::F64;
+                        }
+                        "TRIM" | "LOWER" | "UPPER" | "REPLACE" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            for arg in args {
+                                self.check_std_arg_type(node_id, fname, arg, &AionType::Str, locals, api_ctx);
+                            }
+                            return AionType::Str;
+                        }
+                        "JOIN" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            if let Some(first) = args.first() {
+                                let _ = self.validate_collection_list_arg(node_id, fname, first, locals, api_ctx);
+                            }
+                            if let Some(sep) = args.get(1) {
+                                self.check_std_arg_type(node_id, fname, sep, &AionType::Str, locals, api_ctx);
+                            }
+                            for arg in args.iter().skip(2) {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::Str;
+                        }
+                        "FMT_TIME" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            if let Some(secs) = args.first() {
+                                self.check_std_arg_type(node_id, fname, secs, &AionType::F64, locals, api_ctx);
+                            }
+                            for arg in args.iter().skip(1) {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::Str;
+                        }
+                        "FMT_MONEY" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            if let Some(amt) = args.first() {
+                                self.check_std_arg_type(node_id, fname, amt, &AionType::F64, locals, api_ctx);
+                            }
+                            if let Some(sym) = args.get(1) {
+                                self.check_std_arg_type(node_id, fname, sym, &AionType::Str, locals, api_ctx);
+                            }
+                            for arg in args.iter().skip(2) {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::Str;
+                        }
+                        "FMT_DATE" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            if let Some(v) = args.first() {
+                                let actual = self.eval_expr(node_id, v, locals, api_ctx);
+                                if !matches!(
+                                    actual,
+                                    AionType::Str
+                                        | AionType::I32
+                                        | AionType::F64
+                                        | AionType::Ts
+                                        | AionType::Any
+                                        | AionType::Unknown
+                                ) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "`FMT_DATE` first argument in `{node_id}` expects `str | i32 | f64 | ts`, found `{actual}`"
+                                            ),
+                                            v.span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected("str | i32 | f64 | ts")
+                                        .with_found(actual.to_string()),
+                                    );
+                                }
+                            }
+                            if let Some(fmt) = args.get(1) {
+                                self.check_std_arg_type(node_id, fname, fmt, &AionType::Str, locals, api_ctx);
+                            }
+                            for arg in args.iter().skip(2) {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::Str;
+                        }
+                        "JSON_STRINGIFY" | "TO_STR" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
                             for arg in args {
                                 let _ = self.eval_expr(node_id, arg, locals, api_ctx);
                             }
                             return AionType::Str;
                         }
                         "SPLIT" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
                             for arg in args {
-                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                                self.check_std_arg_type(node_id, fname, arg, &AionType::Str, locals, api_ctx);
                             }
                             return AionType::List(Box::new(AionType::Str));
                         }
                         "CONTAINS" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
                             for arg in args {
                                 let _ = self.eval_expr(node_id, arg, locals, api_ctx);
                             }
                             return AionType::Bool;
                         }
-                        "LIST_PUSH" | "FILTER" | "FILTER_CONTAINS" | "SORT_BY" => {
-                            if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
-                                if args.len() < spec.min_args || args.len() > spec.max_args {
-                                    self.diagnostics.push(
-                                        Diagnostic::error(
-                                            "E_ARG_COUNT",
-                                            Phase::Checker,
-                                            format!(
-                                                "`{fname}` expects {}..={} argument(s), found {}",
-                                                spec.min_args,
-                                                spec.max_args,
-                                                args.len()
-                                            ),
-                                            expr.span,
-                                        )
-                                        .with_node_id(node_id)
-                                        .with_expected(spec.signature.to_string())
-                                        .with_found(format!("{} argument(s)", args.len())),
-                                    );
-                                }
-                            }
+                        "LIST_PUSH" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
                             let mut list_ty = AionType::List(Box::new(AionType::Any));
                             if let Some(first) = args.first() {
                                 list_ty = self.eval_expr(node_id, first, locals, api_ctx);
@@ -3555,14 +4376,7 @@ impl<'a> Checker<'a> {
                             }
                             return list_ty;
                         }
-                        "JSON_PARSE" => {
-                            for arg in args {
-                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
-                            }
-                            return AionType::Any;
-                        }
-                        "SUM" | "ROUND" | "SUM_WHERE" | "MIN" | "MAX" | "CLAMP" | "ABS" | "FLOOR"
-                        | "CEIL" | "TO_FLOAT" => {
+                        "FILTER" | "FILTER_CONTAINS" | "SORT_BY" => {
                             if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
                                 if args.len() < spec.min_args || args.len() > spec.max_args {
                                     self.diagnostics.push(
@@ -3583,12 +4397,290 @@ impl<'a> Checker<'a> {
                                     );
                                 }
                             }
+                            let elem_ty = args.first().and_then(|first| {
+                                self.validate_collection_list_arg(node_id, fname, first, locals, api_ctx)
+                            });
+                            let field_ty = args.get(1).and_then(|f_arg| {
+                                self.validate_collection_field_arg(
+                                    node_id,
+                                    fname,
+                                    elem_ty.as_ref(),
+                                    f_arg,
+                                    false,
+                                    locals,
+                                    api_ctx,
+                                )
+                            });
+                            if let Some(arg2) = args.get(2) {
+                                match fname.as_str() {
+                                    "FILTER" => {
+                                        self.validate_collection_match_arg(
+                                            node_id,
+                                            fname,
+                                            field_ty.as_ref(),
+                                            arg2,
+                                            locals,
+                                            api_ctx,
+                                        );
+                                    }
+                                    "FILTER_CONTAINS" => {
+                                        let q_ty = self.eval_expr(node_id, arg2, locals, api_ctx);
+                                        if !matches!(
+                                            q_ty,
+                                            AionType::Str | AionType::Any | AionType::Unknown
+                                        ) {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E_TYPE_MISMATCH",
+                                                    Phase::Checker,
+                                                    format!(
+                                                        "`FILTER_CONTAINS` query in `{node_id}` expects `str`, found `{q_ty}`"
+                                                    ),
+                                                    arg2.span,
+                                                )
+                                                .with_node_id(node_id)
+                                                .with_expected("str")
+                                                .with_found(q_ty.to_string()),
+                                            );
+                                        }
+                                    }
+                                    "SORT_BY" => {
+                                        let dir_ty = self.eval_expr(node_id, arg2, locals, api_ctx);
+                                        if !matches!(
+                                            dir_ty,
+                                            AionType::Str | AionType::Any | AionType::Unknown
+                                        ) {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E_TYPE_MISMATCH",
+                                                    Phase::Checker,
+                                                    format!(
+                                                        "`SORT_BY` direction in `{node_id}` expects `str` (`\"asc\"` or `\"desc\"`), found `{dir_ty}`"
+                                                    ),
+                                                    arg2.span,
+                                                )
+                                                .with_node_id(node_id)
+                                                .with_expected("\"asc\" | \"desc\"")
+                                                .with_found(dir_ty.to_string()),
+                                            );
+                                        } else if let ExprKind::Str(dir_str) = &arg2.kind {
+                                            if !dir_str.eq_ignore_ascii_case("asc")
+                                                && !dir_str.eq_ignore_ascii_case("desc")
+                                            {
+                                                self.diagnostics.push(
+                                                    Diagnostic::error(
+                                                        "E_INVALID_PROP",
+                                                        Phase::Checker,
+                                                        format!(
+                                                            "`SORT_BY` direction in `{node_id}` must be `\"asc\"` or `\"desc\"`, found `\"{dir_str}\"`"
+                                                        ),
+                                                        arg2.span,
+                                                    )
+                                                    .with_node_id(node_id)
+                                                    .with_expected("asc | desc")
+                                                    .with_found(dir_str.clone()),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            for arg in args.iter().skip(3) {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::List(Box::new(elem_ty.unwrap_or(AionType::Any)));
+                        }
+                        "JSON_PARSE" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            if let Some(raw) = args.first() {
+                                self.check_std_arg_type(node_id, fname, raw, &AionType::Str, locals, api_ctx);
+                            }
+                            for arg in args.iter().skip(1) {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::Any;
+                        }
+                        "SUM" | "SUM_WHERE" => {
+                            if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
+                                if args.len() < spec.min_args || args.len() > spec.max_args {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_ARG_COUNT",
+                                            Phase::Checker,
+                                            format!(
+                                                "`{fname}` expects {}..={} argument(s), found {}",
+                                                spec.min_args,
+                                                spec.max_args,
+                                                args.len()
+                                            ),
+                                            expr.span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected(spec.signature.to_string())
+                                        .with_found(format!("{} argument(s)", args.len())),
+                                    );
+                                }
+                            }
+                            let elem_ty = args.first().and_then(|first| {
+                                self.validate_collection_list_arg(node_id, fname, first, locals, api_ctx)
+                            });
+                            if fname == "SUM" {
+                                if let Some(field_arg) = args.get(1) {
+                                    let _ = self.validate_collection_field_arg(
+                                        node_id,
+                                        fname,
+                                        elem_ty.as_ref(),
+                                        field_arg,
+                                        true,
+                                        locals,
+                                        api_ctx,
+                                    );
+                                } else if let Some(ref et) = elem_ty {
+                                    if !matches!(
+                                        et,
+                                        AionType::I32
+                                            | AionType::F64
+                                            | AionType::Any
+                                            | AionType::Unknown
+                                    ) {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_TYPE_MISMATCH",
+                                                Phase::Checker,
+                                                format!(
+                                                    "`SUM` without a field name in `{node_id}` requires `list<i32|f64>`, found `list<{et}>`"
+                                                ),
+                                                args[0].span,
+                                            )
+                                            .with_node_id(node_id)
+                                            .with_expected("list<i32> | list<f64>")
+                                            .with_found(format!("list<{et}>"))
+                                            .with_fix_hint(
+                                                "Pass a numeric field name as the second argument: `SUM(#S_list, \"amount\")`.",
+                                            ),
+                                        );
+                                    }
+                                }
+                                for arg in args.iter().skip(2) {
+                                    let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                                }
+                            } else {
+                                // SUM_WHERE(#S_list, sum_field, where_field, match_val)
+                                if let Some(sum_field_arg) = args.get(1) {
+                                    let _ = self.validate_collection_field_arg(
+                                        node_id,
+                                        fname,
+                                        elem_ty.as_ref(),
+                                        sum_field_arg,
+                                        true,
+                                        locals,
+                                        api_ctx,
+                                    );
+                                }
+                                let where_field_ty = args.get(2).and_then(|wf_arg| {
+                                    self.validate_collection_field_arg(
+                                        node_id,
+                                        fname,
+                                        elem_ty.as_ref(),
+                                        wf_arg,
+                                        false,
+                                        locals,
+                                        api_ctx,
+                                    )
+                                });
+                                if let Some(match_arg) = args.get(3) {
+                                    self.validate_collection_match_arg(
+                                        node_id,
+                                        fname,
+                                        where_field_ty.as_ref(),
+                                        match_arg,
+                                        locals,
+                                        api_ctx,
+                                    );
+                                }
+                                for arg in args.iter().skip(4) {
+                                    let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                                }
+                            }
+                            return AionType::F64;
+                        }
+                        "ROUND" | "MIN" | "MAX" | "CLAMP" | "ABS" | "FLOOR" | "CEIL" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            for (idx, arg) in args.iter().enumerate() {
+                                let expected = if fname == "ROUND" && idx == 1 {
+                                    &AionType::I32
+                                } else {
+                                    &AionType::F64
+                                };
+                                self.check_std_arg_type(node_id, fname, arg, expected, locals, api_ctx);
+                            }
+                            return AionType::F64;
+                        }
+                        "TO_FLOAT" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
                             for arg in args {
                                 let _ = self.eval_expr(node_id, arg, locals, api_ctx);
                             }
                             return AionType::F64;
                         }
-                        "COUNT" | "LEN" | "COUNT_WHERE" | "TO_INT" => {
+                        "COUNT" | "COUNT_WHERE" => {
+                            if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
+                                if args.len() < spec.min_args || args.len() > spec.max_args {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_ARG_COUNT",
+                                            Phase::Checker,
+                                            format!(
+                                                "`{fname}` expects {}..={} argument(s), found {}",
+                                                spec.min_args,
+                                                spec.max_args,
+                                                args.len()
+                                            ),
+                                            expr.span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected(spec.signature.to_string())
+                                        .with_found(format!("{} argument(s)", args.len())),
+                                    );
+                                }
+                            }
+                            let elem_ty = args.first().and_then(|first| {
+                                self.validate_collection_list_arg(node_id, fname, first, locals, api_ctx)
+                            });
+                            if fname == "COUNT_WHERE" {
+                                let where_field_ty = args.get(1).and_then(|wf_arg| {
+                                    self.validate_collection_field_arg(
+                                        node_id,
+                                        fname,
+                                        elem_ty.as_ref(),
+                                        wf_arg,
+                                        false,
+                                        locals,
+                                        api_ctx,
+                                    )
+                                });
+                                if let Some(match_arg) = args.get(2) {
+                                    self.validate_collection_match_arg(
+                                        node_id,
+                                        fname,
+                                        where_field_ty.as_ref(),
+                                        match_arg,
+                                        locals,
+                                        api_ctx,
+                                    );
+                                }
+                                for arg in args.iter().skip(3) {
+                                    let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                                }
+                            } else {
+                                for arg in args.iter().skip(1) {
+                                    let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                                }
+                            }
+                            return AionType::I32;
+                        }
+                        "LEN" | "TO_INT" => {
                             if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
                                 if args.len() < spec.min_args || args.len() > spec.max_args {
                                     self.diagnostics.push(
@@ -4387,4 +5479,208 @@ fn is_valid_duration_str(s: &str) -> bool {
         }
     }
     false
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr = vec![0usize; b_chars.len() + 1];
+    for (i, &ac) in a_chars.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in b_chars.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1)
+                .min(curr[j] + 1)
+                .min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b_chars.len()]
+}
+
+fn closest_match<'a>(needle: &str, candidates: &[&'a str], max_dist: usize) -> Option<&'a str> {
+    let needle_lc = needle.to_ascii_lowercase();
+    let mut best: Option<(&'a str, usize)> = None;
+    let mut tied = false;
+    for &cand in candidates {
+        let d = levenshtein(&needle_lc, &cand.to_ascii_lowercase());
+        if d > max_dist {
+            continue;
+        }
+        match best {
+            None => {
+                best = Some((cand, d));
+                tied = false;
+            }
+            Some((_, best_d)) if d < best_d => {
+                best = Some((cand, d));
+                tied = false;
+            }
+            Some((_, best_d)) if d == best_d => {
+                tied = true;
+            }
+            _ => {}
+        }
+    }
+    if tied {
+        None
+    } else {
+        best.map(|(c, _)| c)
+    }
+}
+
+fn canonical_ui_prop_alias(key: &str) -> Option<&'static str> {
+    match key.to_ascii_lowercase().as_str() {
+        "width" => Some("w"),
+        "height" => Some("h"),
+        "background" | "background_color" | "bgcolor" => Some("bg"),
+        "radius" | "border_radius" => Some("r"),
+        "padding" => Some("pad"),
+        "padding_x" | "px" => Some("pad_x"),
+        "padding_y" | "py" => Some("pad_y"),
+        "direction" => Some("dir"),
+        "font_size" => Some("size"),
+        "font_weight" => Some("weight"),
+        "scrollable" => Some("scroll"),
+        "max_width" => Some("max_w"),
+        _ => None,
+    }
+}
+
+fn std_icon_alias(icon: &str) -> Option<&'static str> {
+    match icon.to_ascii_lowercase().as_str() {
+        "delete" | "remove" | "bin" => Some("trash"),
+        "plus" => Some("add"),
+        "gear" | "cog" => Some("settings"),
+        "cancel" | "x" => Some("close"),
+        "pencil" => Some("edit"),
+        _ => None,
+    }
+}
+
+fn mark_let_mutable_in_stmts(stmts: &mut [Stmt], target: &str) -> bool {
+    for stmt in stmts.iter_mut() {
+        match stmt {
+            Stmt::Let { name, mutable, .. } if name == target => {
+                *mutable = true;
+                return true;
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if mark_let_mutable_in_stmts(then_body, target) {
+                    return true;
+                }
+                if let Some(eb) = else_body {
+                    if mark_let_mutable_in_stmts(eb, target) {
+                        return true;
+                    }
+                }
+            }
+            Stmt::For { body, .. } => {
+                if mark_let_mutable_in_stmts(body, target) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn normalize_canvas_cmd_expr(expr: &mut Expr) -> bool {
+    let mut changed = false;
+    match &mut expr.kind {
+        ExprKind::Object(entries) => {
+            let has_op = entries.iter().any(|(k, _)| k == "op");
+            if !has_op {
+                let mut detected_op: Option<String> = None;
+                for (k, v) in entries.iter_mut() {
+                    if k == "type" || k == "kind" {
+                        if let ExprKind::Str(s) = &v.kind {
+                            if aion_ast::canvas_op_spec(s).is_some() {
+                                *k = "op".to_string();
+                                detected_op = Some(s.clone());
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(op_val) = detected_op {
+                    if op_val == "circle" || op_val == "arc" {
+                        let has_cx = entries.iter().any(|(k, _)| k == "cx");
+                        let has_cy = entries.iter().any(|(k, _)| k == "cy");
+                        let has_r = entries.iter().any(|(k, _)| k == "r");
+                        for (k, _) in entries.iter_mut() {
+                            if k == "x" && !has_cx {
+                                *k = "cx".to_string();
+                                changed = true;
+                            } else if k == "y" && !has_cy {
+                                *k = "cy".to_string();
+                                changed = true;
+                            } else if k == "radius" && !has_r {
+                                *k = "r".to_string();
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ExprKind::List(items) => {
+            for it in items {
+                if normalize_canvas_cmd_expr(it) {
+                    changed = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+fn normalize_canvas_cmds_in_action(action: &mut EventAction) -> bool {
+    let mut changed = false;
+    match action {
+        EventAction::Set { value, .. } => {
+            changed |= normalize_canvas_cmd_expr(value);
+        }
+        EventAction::Generic { name, args } if name == "PUSH" || name == "SETAT" => {
+            for a in args.iter_mut().skip(1) {
+                changed |= normalize_canvas_cmd_expr(a);
+            }
+        }
+        EventAction::Block { actions } => {
+            for a in actions {
+                changed |= normalize_canvas_cmds_in_action(a);
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+fn normalize_canvas_cmds_in_node(node: &mut aion_ast::FlatNode) -> bool {
+    let mut changed = false;
+    match &mut node.kind {
+        NodeKind::Signal(sig) => {
+            changed |= normalize_canvas_cmd_expr(&mut sig.init);
+        }
+        NodeKind::Ui(ui) => {
+            for ev in &mut ui.events {
+                changed |= normalize_canvas_cmds_in_action(&mut ev.action);
+            }
+        }
+        NodeKind::Action(act) => {
+            for a in &mut act.actions {
+                changed |= normalize_canvas_cmds_in_action(a);
+            }
+        }
+        _ => {}
+    }
+    changed
 }

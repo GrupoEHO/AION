@@ -1,0 +1,36 @@
+#S_total:i32 = 10
+#S_left:i32 = 10
+#S_running:bool = false
+#S_alarm_open:bool = false
+
+#C_pct:f64 = #S_left * 100 / #S_total
+#C_time_fmt:str = FMT_TIME(#S_left)
+#C_btn_label:str = #S_running ? "Pause" : "Start"
+#C_btn_bg:str = #S_running ? "#F59E0B" : "#2563EB"
+
+#ACT_reset {
+  #S_running = false;
+  #S_left = #S_total;
+  #S_alarm_open = false
+}
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_main, #N_modal} @tick if #S_running && #S_left > 0 -> #S_left = #S_left - 1 @tick if #S_running && #S_left == 0 -> { BEEP(); NOTIFY("Pomodoro", "Focus session complete!"); #S_alarm_open = true; #S_running = false }
+#N_main:FLEX[dir:col, justify:center, align:center, gap:16, w:100%, scroll:true]{#N_title, #N_ring, #N_time, #N_prog, #N_inp_total, #N_controls}
+#N_title:TXT[size:22, weight:700, color:#0F172A]{"Pomodoro Focus Timer"}
+#N_ring:RING[size:160, thickness:14, track:#E2E8F0, fill:#2563EB, bind:#C_pct]
+#N_time:TXT[size:32, weight:700, color:#0F172A]{"{#C_time_fmt}"}
+#N_prog:PROG[w:260, h:10, r:5, track:#E2E8F0, fill:#2563EB, bind:#C_pct]
+#N_inp_total:INP[w:260, h:44, r:8, bg:#FFFFFF, border:#CBD5E1, type:number, bind:#S_total]{"Total seconds"}
+
+#N_controls:FLEX[dir:row, justify:center, align:center, gap:12]{#N_btn_start, #N_btn_reset}
+#N_btn_start:BTN[w:130, h:44, r:8, bg:#C_btn_bg]{#N_lbl_start} @tap->#S_running = #S_running ? false : true
+#N_lbl_start:TXT[size:15, weight:600, color:#FFFFFF]{"{#C_btn_label}"}
+#N_btn_reset:BTN[w:130, h:44, r:8, bg:#475569]{#N_lbl_reset} @tap->RUN(#ACT_reset)
+#N_lbl_reset:TXT[size:15, weight:600, color:#FFFFFF]{"Reset"}
+
+#N_modal:MODAL[open:#S_alarm_open]{#N_dialog}
+#N_dialog:FLEX[dir:col, justify:center, align:center, gap:12, pad:20, bg:#FFFFFF, r:12, w:300, h:170]{#N_dlg_title, #N_dlg_msg, #N_btn_close}
+#N_dlg_title:TXT[size:18, weight:700, color:#0F172A]{"Session Complete"}
+#N_dlg_msg:TXT[size:14, weight:500, color:#64748B]{"Take a short break before your next round."}
+#N_btn_close:BTN[w:140, h:40, r:8, bg:#2563EB]{#N_lbl_close} @tap->#S_alarm_open = false
+#N_lbl_close:TXT[size:14, weight:600, color:#FFFFFF]{"Dismiss"}

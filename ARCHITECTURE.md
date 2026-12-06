@@ -43,11 +43,11 @@ Widgets compuestos (tarjetas, calendarios, gráficas, firmas, selectores complej
 
 Utilidades transversales incluidas en el binario `aion` con comportamiento uniforme en todas las plataformas:
 
-- **Colecciones:** `PUSH(#S, val)`, `SETAT(#S, idx, val)`, `REMOVE(#S, idx)`, `SUM(#S, "campo"?)`, `COUNT(#S)`, `LEN(v)`, `LIST_PUSH(list, item)`, `CONTAINS(hay, needle)`.
+- **Colecciones:** `PUSH(#S, val)`, `SETAT(#S, idx, val)`, `REMOVE(#S, idx)`, `SUM(#S, "campo"?)`, `SUM_WHERE(#S, "sum", "where", val)`, `COUNT(#S)`, `COUNT_WHERE(#S, "where", val)`, `FILTER(#S, "where", val)`, `FILTER_CONTAINS(#S, "campo", q)`, `SORT_BY(#S, "campo", "asc"|"desc")`, `LEN(v)`, `LIST_PUSH(list, item)`, `CONTAINS(hay, needle)`, `MAP_GET(map, key, default?)`.
 - **Texto, regex y JSON:** `TRIM(s)`, `LOWER(s)`, `UPPER(s)`, `REPLACE(s, from, to)`, `SPLIT(s, sep)`, `JOIN(list, sep)`, `REGEX_MATCH(s, pat)`, `REGEX_REPLACE(s, pat, repl)`, `REGEX_FIND(s, pat)`, `JSON_PARSE(raw)`, `JSON_STRINGIFY(val)`.
-- **Formato y cálculo:** `FMT_TIME(segundos)`, `FMT_MONEY(monto, simbolo?)`, `ROUND(num, decimales?)`.
+- **Formato, conversión y cálculo:** `FMT_TIME(segundos)`, `FMT_MONEY(monto, simbolo?)`, `FMT_DATE(iso_o_ts, fmt?)`, `CLIPBOARD(texto)`, `ROUND(num, decimales?)`, `MIN(a, b)`, `MAX(a, b)`, `CLAMP(v, lo, hi)`, `ABS(n)`, `FLOOR(n)`, `CEIL(n)`, `TO_INT(v)`, `TO_FLOAT(v)`, `TO_STR(v)`.
 - **Identidad, tiempo y consola:** `UID()`, `NOW()`, `SLEEP(ms)` (cooperativo con `ctx.is_cancelled()`), `LOG(msg, level?)` (imprime en `stderr` sin ensuciar el JSON de `stdout`), `@init`, `@tick` / `@tick<ms>`.
-- **Estado y feedback:** persistencia local automática de `#S` (`localStorage` / `SharedPreferences` / `UserDefaults`) y `TOAST(msg)`.
+- **Estado y feedback:** persistencia local opt-in de `#S` con `@persist` (`localStorage` / `SharedPreferences` / `UserDefaults`), protección en memoria con `@sensitive` y `TOAST(msg)`.
 - **Librería estándar de componentes UI (`#USE "aion/ui"`):** kit de componentes frontend opt-in embebido en el binario `aion` (sin descargas; los proyectos backend/CLI no lo cargan), implementado 100% en AION puro (`#CMP_*` con parámetros por defecto y `#SLOT`) sobre las 16 primitivas congeladas de `aion-ui` (`UiBtn`, `UiBtnTonal`, `UiBtnOutlined`, `UiIconBtn`, `UiFab`, `UiTextField`, `UiDropdown`, `UiSwitchTile`, `UiChip`, `UiIconChip`, `UiBadge`, `UiAppBar`, `UiCard`, `UiStatCard`, `UiListTile`, `UiDialog`, `UiSpacer`). Funciona 1:1 en Web/WASM, Android nativo y SwiftUI (iOS) con verificación estática de Taffy y `aion_sim`.
 
 ---

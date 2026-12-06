@@ -13,45 +13,24 @@ description: >-
 
 ## 1. Core Architectural Rules
 0. **Mandatory AI-First Guidelines:** Always respect `DESIGN_GUIDELINES.md` and `ARCHITECTURE.md`. Always use explicit canonical `key:value` UI props (`w:`, `h:`, `r:`, `bg:`, `pad:`, `pad_x:`, `pad_y:`, `gap:`, `dir:col|row`, `justify:start|center|end|space_between|space_around`, `align:start|center|end|stretch`, `bind:`, `open:`, `initial:`), semantic IDs (`#M_User`, `#API_save`, `#S_total`, `#C_pct`, `#ACT_reset`, `#N_root` — never `#M0`, `#S0`, `#N0`), `#C` computed signals, `#ACT` named actions, atomic guard blocks, and `#CMP` flat components. Legacy positional UI arguments are deprecated (`W_POSITIONAL_UI_ARGS` with deterministic `UPSERT` `suggested_patch`; auto-rewritten by `aion fmt --write`).
-1. **Zero Nesting (Flat Graph):** Never nest widget trees or top-level declarations. Every declaration is a top-level flat node identified by `#PREFIX_id` (`#CFG`, `#EXT`, `#USE`, `#SRV0`, `#MW0`, `#M_Name`, `#API_id`, `#FN_id`, `#JOB_id`, `#TASK_id`, `#S_id`, `#C_id`, `#ACT_id`, `#CMP_Name`, `#N_id`).
+1. **Zero Nesting (Flat Graph):** Never nest widget trees or top-level declarations. Every declaration is a top-level flat node identified by `#PREFIX_id` (`#CFG`, `#EXT`, `#USE`, `#SRV_main`, `#MW_auth`, `#M_Name`, `#API_id`, `#FN_id`, `#JOB_id`, `#TASK_id`, `#S_id`, `#C_id`, `#ACT_id`, `#CMP_Name`, `#N_id`).
 2. **Single Contract (`#M`):** Data models generate Protobuf + typed backend/frontend contracts simultaneously.
 3. **External Modules (`#EXT`):** Databases and third-party services are NEVER hardcoded in the language. Always call MCP tool `aion_inspect_ext` first to inspect exact available `#EXT` functions, argument types, and error codes.
 4. **Mandatory `@err` Handler:** Every UI node (`#N`) that invokes `CALL(#API..., ...)` (directly, inside a block, or via `RUN(#ACT_...)`) MUST also declare `@err->...` (e.g. `@err->TOAST("Error")`), otherwise `aion_check` rejects it with `E_MISSING_ERR_HANDLER` (including a ready-to-apply `suggested_patch`).
 5. **Layout Safety & Strict Types:** Every UI tree is statically laid out with Taffy for `mobile` (`390x844`) and `desktop` (`1440x900`). Any child exceeding its non-scrollable container emits `E_UI_OVERFLOW` with `suggested_patch`. `MODAL`, `SW`, `visible`, and `if` guards require strict `bool` (never `0`/`1`), and `CANVAS` commands are statically schema-checked (`E_CANVAS_*`).
 
 ## 2. Installed CLI & MCP Tools
-- **CLI (on `$PATH`):**
-  - `aion create <name> [dir]` — Scaffolds a minimal canonical project (`aion.toml` with `version = "0.1.0+1"` + `aion_version`, `app.aion`, `AGENTS.md`).
-  - `aion --version` — Prints the installed AION SDK version.
-  - Note on `aion.toml` versioning: Flutter-style `version = "1.2.3+14"` automatically sets Android `versionName`/`versionCode`, iOS `MARKETING_VERSION`/`CURRENT_PROJECT_VERSION`, and Web cache-busting (`?v=1.2.3-14` + `version.json` auto-reload).
-  - `aion check <file.aion>` — Validates syntax, types, cycles, `#EXT` calls, `@err`, and layout (`mobile` + `desktop`) as JSON.
-  - `aion parse <file.aion>` — Outputs flat AST JSON.
-  - `aion fmt <file.aion> [--write]` — Formats `.aion` source canonically from the AST (converting any legacy positional UI arguments to explicit `key:value` syntax).
-  - `aion conformance [--filter <name>]` — Runs the 10-scenario cross-platform conformance suite identically against `aion_sim` (Rust), Web (JS), Android (Java `MainActivity`), and iOS (Swift `AionStore`) and outputs a JSON parity report.
-  - `aion patch <file.aion> <patch.json> [--write]` — Applies transactional `ADD`/`PATCH`/`DEL` AST patches, validates, and (with `--write`) writes canonical `.aion` back to disk.
-  - `aion web <file.aion>` — Runs live HTTP/Protobuf backend + interactive Web Preview (with Hot Reload & Hot Restart) at `http://127.0.0.1:8080`.
-  - `aion devices` — Lists connected Android devices (`adb devices`) and available Android Studio emulators (`emulator -list-avds`) as structured JSON.
-  - `aion dev android [file.aion] [-d|--device <serial|avd>] [--dev-port <port>]` (alias: `aion run [file.aion] -d <serial|avd>`) — Flutter-style Android runner: selects or auto-boots the Android emulator, builds & installs a debug `.apk`, sets up `adb reverse`, launches the app, and watches `.aion` files for live Hot Reload (`r`) and Hot Restart (`R`) without recompiling Gradle.
-  - `aion build appbundle|apk --release [file.aion]` (or `aion build android`) — Validates and compiles a native Android App Bundle (`.aab`) or APK (`.apk`) via Gradle (auto-reads `aion.toml` when `[file.aion]` is omitted).
-  - `aion build ios [--release|--debug] [--simulator] [--no-codesign] [file.aion]` — Validates, generates a native SwiftUI Xcode project (`AionApp.xcodeproj`), and compiles an iOS `.app` (Simulator or Device) via `xcodebuild`.
-  - `aion build ipa [--release|--debug] [--no-codesign] [--team-id <TEAM>] [file.aion]` — Archives (`AionApp.xcarchive`) and packages a native iOS `.ipa` (`build/ios/build/ipa/AionApp.ipa`).
-  - `aion build web --release [--wasm] [file.aion]` — Validates and compiles a static production Web bundle (`build/web/index.html`, `aion_bundle.json`, `schema.proto`; with `--wasm`, compiles Rust `taffy` + `Signals` into `pkg/aion_web_wasm_bg.wasm`).
-  - `aion build windows [--release|--debug] [--generate-only] [file.aion]` — Validates, generates a self-contained Rust + WebView2 (`tao` + `wry`) desktop project (`build/windows/`), and compiles a single native Windows `.exe`.
-  - `aion run <file.aion> [--prod|--debug] [--<task-flag>]` — Runs production `axum` + Protobuf backend server alongside `#JOB` schedulers (Gin-style HTTP request logging in `debug` mode; silent in `prod` via `mode:prod`, `AION_MODE=prod`, or `--prod`), or executes a `#TASK:CLI[flag:"--..."]` one-shot task when a matching CLI flag is passed.
-  - `aion ext <list|install|sync|remove|inspect>` — Manages external `#EXT` plugins — both WebAssembly (`manifest.json` + `plugin.wasm`) and native Android platform UI plugins (`manifest.json` + `android` sources/Gradle deps/permissions via `dev.aion.ext.AionExtHost`, e.g. `aion/camera`, `aion/barcode`) — installed from GitHub (`aion ext install github.com/owner/repo@v1.0.0`) or local directories, recorded in `aion.toml` (`aion ext sync`), and auto-discovered from `./.aion/ext/` and `~/.aion/ext/` (or `--ext-dir <dir>`).
+> For full CLI flags (Android/iOS/Web/Windows builds, `aion dev android`, `aion ext install/sync`, `aion.toml` versioning, and Docker ARM64 deployment), read `references/deploy_and_cli.md`.
+
+- **Core CLI (`aion`):** `aion create <name>`, `aion check <file.aion> [--fix]`, `aion fmt <file.aion> --write`, `aion patch <file.aion> <patch.json> --write`, `aion web <file.aion>`, `aion run <file.aion> [--prod|--debug]`, `aion conformance` (11-scenario cross-platform parity suite), `aion build <web|android|ios|ipa|windows>`.
 - **MCP Tools (`aion` server — 12 tools):**
-  - `aion_create`: Scaffold a new AION project (`{ name, dir? }`).
-  - `aion_inspect_ext`: List or inspect `#EXT` ABI manifests & WIT (`{ module_id?, version? }`).
-  - `aion_check`: Full compiler verification returning structured JSON diagnostics + `suggested_patch` (`{ file_path? | source? }`).
-  - `aion_patch`: Transactional patching supporting high-level AION syntax ops (`UPSERT`, `SET_PROP`, `APPEND_EVENT`, `REPLACE_EVENTS`, `DEL`) as well as AST `PatchOp` (`{ file_path? | source?, patches, write?, write_path? }`).
-  - `aion_layout_tree`: Compute Taffy layout boxes & detect overflows (`{ file_path? | source?, viewport?: "mobile" | "desktop" }`).
-  - `aion_query`: Query large program graphs without reading the whole file (`{ file_path? | source?, mode: "summary" | "refs" | "subtree" | "orphans", target?, root? }`).
-  - `aion_sim`: Deterministic headless UI state/event simulator with assertions (`{ file_path? | source?, steps: [...], assert?: {...} }`).
-  - `aion_spec`: Returns the single-source-of-truth AION grammar, all 16 base primitives, `CANVAS` ops, and rules.
-  - `aion_build_android`: Compiles an AION program into an Android App Bundle (`.aab`) (`{ file_path? | source?, ... }`).
-  - `aion_build_ios`: Compiles an AION program into a native SwiftUI iOS `.app` or `.xcarchive` + `.ipa` (`{ file_path? | source?, ... }`).
-  - `aion_build_web`: Compiles an AION program into a standalone static Web bundle (`build/web/`) (`{ file_path? | source?, ... }`).
-  - `aion_build_windows`: Compiles an AION program into a native Windows WebView2 desktop executable (`.exe`) (`{ file_path? | source?, ... }`).
+  - `aion_create` (`{ name, dir? }`), `aion_inspect_ext` (`{ module_id?, version? }`), `aion_spec` (single-source-of-truth grammar & 16 primitives).
+  - `aion_check` (`{ file_path? | source?, auto_fix?, write? }`) — Full compiler check returning structured JSON diagnostics + `suggested_patch`; `auto_fix: true` iteratively applies deterministic non-destructive fixes.
+  - `aion_patch` (`{ file_path? | source?, patches, write?, write_path? }`) — Transactional `UPSERT`, `SET_PROP`, `APPEND_EVENT`, `REPLACE_EVENTS`, `DEL` (or AST `PatchOp`).
+  - `aion_layout_tree` (`{ file_path? | source?, viewport?: "mobile" | "desktop" }`) — Taffy layout boxes & overflow detection.
+  - `aion_query` (`{ file_path? | source?, mode: "summary" | "refs" | "subtree" | "orphans", target?, root? }`) — Query large graphs without reading the full file.
+  - `aion_sim` (`{ file_path? | source?, steps: [...], assert?: {...} }`) — Deterministic headless UI/SQLite state & event simulator.
+  - Platform builds: `aion_build_web`, `aion_build_android`, `aion_build_ios`, `aion_build_windows`.
 
 ## 3. Primitive & Composite Types
 - Primitives: `i32`, `f64`, `str`, `bool`, `bytes`, `ts`, `void`, `any`
@@ -71,7 +50,7 @@ Access env vars in `#MW`/`#API` via `CFG.MONGO_URI`, `CFG.FB_PROJ_ID`.
 
 ### HTTP Server (`#SRV`) & Remote Cloud APIs (`#SRV:REMOTE`)
 ```aion
-#SRV0:HTTP[port:8080, proto:on, mode:debug]
+#SRV_main:HTTP[port:8080, proto:on, mode:debug]
 #SRV_api:REMOTE[url:"https://api.example.com", auth:#S_token]
 ```
 - `HTTP` mode: `debug` (default — prints Gin-style HTTP access logs with date, time, status, latency, client IP, method, and path) or `prod` (disables per-request terminal logs). Can be overridden at runtime with `AION_MODE=prod` / `AION_MODE=debug` or CLI flags `--prod` / `--debug`.
@@ -82,7 +61,7 @@ Must terminate with `-> NEXT` or `-> ERR(status, msg)`. Short-circuit fallible c
 Built-in `ctx` methods: `ctx.hdr(name) -> str`, `ctx.get(key) -> any`, `ctx.set(key, val) -> void`, `ctx.param(name) -> str`, `ctx.query(name) -> str`, `ctx.raw_body() -> bytes`, `ctx.raw_body_str() -> str`, `ctx.is_cancelled() -> bool`.
 Built-in SDK `#EXT` modules (4 core local primitives): `aion/http@1.0`, `aion/fs@1.0`, `aion/crypto@1.0`, `aion/sqlite@1.0` (local `.db` files; optionally overridable per-project with Turso/libSQL WASM via `aion ext install github.com/GrupoEHO/aion-ext-sqlite`). All other `#EXT` modules (e.g. `aion/dotenv@1.0` via `aion ext install github.com/GrupoEHO/aion-ext-dotenv`, `aion/mongo@1.2`, `aion/firebase-auth@2.0`) are external WebAssembly plugins installed into `./.aion/ext/` or `~/.aion/ext/` (always call `aion_inspect_ext` to inspect exact signatures).
 ```aion
-#MW0:PIPE(ctx) {
+#MW_auth:PIPE(ctx) {
   let tok = ctx.hdr("Authorization")
   let usr = auth.verify(tok, CFG.FB_PROJ_ID) ? ERR(401, "invalid_token")
   ctx.set("uid", usr.uid) -> NEXT
@@ -95,7 +74,6 @@ Built-in SDK `#EXT` modules (4 core local primitives): `aion/http@1.0`, `aion/fs
 - **Backend `aion/std` helpers:** `TRIM`, `LOWER`, `UPPER`, `REPLACE`, `SPLIT`, `JOIN`, `CONTAINS`, `LEN`, `LIST_PUSH`, `ROUND`, `JSON_PARSE`, `JSON_STRINGIFY`, `REGEX_MATCH(text, pattern) -> bool`, `REGEX_REPLACE(text, pattern, repl) -> str`, `REGEX_FIND(text, pattern) -> list<str>`, `SLEEP(ms) -> void` (cancellation-aware: aborts early if `ctx.is_cancelled()` becomes `true`), `LOG(msg, level?) -> void` (writes `[AION][INFO|WARN|ERROR|DEBUG] <msg>` to `stderr` so `stdout` JSON stays clean), `UID`, `NOW`.
 - **Scheduled jobs:** `#JOB_sync:CRON[schedule:"30 12 */2 * *", overlap:skip, cancels:#JOB_inv] { ... }` or `#JOB_inv:EVERY[interval:"12h", overlap:cancel_prev] { ... }` (check `ctx.is_cancelled()` inside loops for cooperative cancellation; optional `cancels:#JOB_other` or `cancels:"#JOB_a,#JOB_b"` cancels other running `#JOB`s when this job starts).
 - **CLI tasks:** `#TASK_manual:CLI[flag:"--manual-sync", desc:"..."] { ... }` invoked via `aion run app.aion --manual-sync`.
-- **Linux ARM / Raspberry Pi Docker deployment:** Use the repo's multi-stage `Dockerfile` (`docker buildx build --platform linux/arm64 -t aion-runtime:arm64 --load .`) to run `aion run /app/app.aion` in a slim ARM container.
 
 ### Data Models (`#M`)
 ```aion
@@ -106,12 +84,12 @@ Built-in SDK `#EXT` modules (4 core local primitives): `aion/http@1.0`, `aion/fs
 ### API Endpoints (`#API`)
 Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` route params, optional middlewares, `IN{...}`, and `OUT{#M_User}` (or `OUT{field:type}` / `OUT{list<#M_Budget>}`). Return with `-> RET`. Access input fields via `in.<field>`. MongoDB `$`-prefixed keys like `$inc`, `$set` are valid object keys.
 ```aion
-#API_add_pts:#SRV0.POST["/v1/pts", #MW0] IN{delta:i32} OUT{#M_User} {
+#API_add_pts:#SRV_main.POST["/v1/pts", #MW_auth] IN{delta:i32} OUT{#M_User} {
   db.connect(CFG.MONGO_URI)
   db.upd("users", {uid:ctx.get("uid")}, {$inc:{pts:in.delta}}) -> RET
 }
 
-#API_get_budget:#SRV0.GET["/v1/budgets/:id", #MW0] OUT{#M_Budget} {
+#API_get_budget:#SRV_main.GET["/v1/budgets/:id", #MW_auth] OUT{#M_Budget} {
   db.connect(CFG.MONGO_URI)
   db.find_one("budgets", {id:ctx.param("id"), uid:ctx.get("uid")}) -> RET
 }
@@ -166,14 +144,14 @@ The 16 frozen base primitives (zero nesting, canonical `key:value` syntax — le
 - `SW[w:52, h:30, off:#CBD5E1, on:#2563EB, bind:#S_enabled] @change->...` — Native boolean toggle switch (`#S_enabled:bool`).
 - `IMG[w:120, h:120, r:12, fit:cover|contain]{"https://..." | "{#S_url}"}` — Image widget with rounded corners and fit mode.
 - `ICON[size:24, color:#0F172A]{"home" | "pack:name" | "{#S_icon}"}` — Vector icon widget (24×24 stroke SVG rendered natively on Web/WASM, Android `Path`, and SwiftUI `Shape`). Includes ~65 built-in `aion/std` icons (`home`, `menu`, `back`, `add`, `edit`, `trash`, `search`, `settings`, `play`, `pause`, `stop`, `clock`, `timer`, `user`, `bell`, `star`, `heart`, `wallet`, `chart`, etc.) plus custom/third-party icon packs via `#EXT` manifests (`"icons": { ... }`) referenced as `"alias:name"`.
-- `CANVAS[w:350, h:360, bg:#0F172A, bind:#S_cmds] @tap->... @drag->... @hover->...` — Hardware-accelerated vector & pixel-by-pixel drawing canvas (Web `<canvas>` HiDPI, Android `Canvas`, iOS SwiftUI `Canvas`/Metal). Bound to `#S_cmds:list<map<str,any>>` supporting `rect`, `circle`, `arc`, `line`, `path`, `text`, `pixel`, `pixels`. `@tap`, `@drag`, and `@hover` expose local coordinates `item.x` and `item.y`.
+- `CANVAS[w:350, h:360, bg:#0F172A, bind:#S_cmds] @tap->... @drag->... @hover->...` — Hardware-accelerated vector & pixel-by-pixel drawing canvas (Web `<canvas>` HiDPI, Android `Canvas`, iOS SwiftUI `Canvas`/Metal). Bound to `#S_cmds:list<map<str,any>>`; `@tap`/`@drag`/`@hover` expose local coordinates `item.x` and `item.y`. Valid command schemas (always use `op:`): `{op:"rect", x, y, w, h, r?, fill?, stroke?, sw?}`, `{op:"circle", cx, cy, r, fill?, stroke?, sw?}`, `{op:"arc", cx, cy, r, start, sweep, fill?, stroke?, sw?}`, `{op:"line", x1, y1, x2, y2, stroke?, sw?}`, `{op:"path", pts, closed?, fill?, stroke?, sw?}`, `{op:"text", x, y, text, size?, color?, weight?}`, `{op:"pixel", x, y, color, size?}`, `{op:"pixels", pts, size?, color?}`.
 - `PROG[w:240, h:10, r:5, track:#E2E8F0, fill:#2563EB, bind:#C_pct]` — Linear progress bar (`0..100`).
 - `RING[size:160, thickness:14, track:#E2E8F0, fill:#2563EB, bind:#C_pct]` — Circular progress ring (`0..100`, animated on Web/Android/iOS).
 - `MODAL[open:#S_open]{#N_dialog}` — Full-screen modal overlay shown while `#S_open` (`bool`) is `true`. Style `#N_dialog` as a `FLEX[dir:col, pad:20, bg:#FFFFFF, r:12, w:300, h:170]{...}` card.
 - `BTN[w:140, h:44, r:8, bg:#2563EB]{#N_label} @tap->... @err->...` — Interactive button.
 
 ### Multi-Screen Navigation Rule (IMPORTANT)
-**NEVER** create multiple `#SRV` servers or multiple `.aion` apps for separate screens. Always use **ONE `#SRV0`** and **ONE `#N_router:ROUTER[initial:#N_scr_budget]{#N_scr_budget, #N_scr_cards}`** switched from `NAV` buttons via `@tap->NAV(#N_scr_cards)`:
+**NEVER** create multiple `#SRV` servers or multiple `.aion` apps for separate screens. Always use **ONE `#SRV_main`** and **ONE `#N_router:ROUTER[initial:#N_scr_budget]{#N_scr_budget, #N_scr_cards}`** switched from `NAV` buttons via `@tap->NAV(#N_scr_cards)`:
 ```aion
 #N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
 #N_shell:FLEX[dir:col, justify:start, align:stretch, gap:0]{#N_nav, #N_router}
@@ -229,9 +207,9 @@ The 16 frozen base primitives (zero nesting, canonical `key:value` syntax — le
 #EXT:db = "aion/mongo@1.2"
 #EXT:auth = "aion/firebase-auth@2.0"
 
-#SRV0:HTTP[port:8080, proto:on]
+#SRV_main:HTTP[port:8080, proto:on]
 
-#MW0:PIPE(ctx) {
+#MW_auth:PIPE(ctx) {
   let tok = ctx.hdr("Authorization")
   let usr = auth.verify(tok, CFG.FB_PROJ_ID) ? ERR(401, "invalid_token")
   ctx.set("uid", usr.uid) -> NEXT
@@ -239,7 +217,7 @@ The 16 frozen base primitives (zero nesting, canonical `key:value` syntax — le
 
 #M_User:User{id:str, uid:str, pts:i32}
 
-#API_add_pts:#SRV0.POST["/v1/pts", #MW0] IN{delta:i32} OUT{#M_User} {
+#API_add_pts:#SRV_main.POST["/v1/pts", #MW_auth] IN{delta:i32} OUT{#M_User} {
   db.connect(CFG.MONGO_URI)
   db.upd("users", {uid:ctx.get("uid")}, {$inc:{pts:in.delta}}) -> RET
 }

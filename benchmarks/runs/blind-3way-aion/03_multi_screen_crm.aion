@@ -1,0 +1,52 @@
+#M_Lead:Lead{id:str, name:str, status:str, value:f64}
+
+#S_leads:list<#M_Lead> = [{id:"l1", name:"Globex Inc", status:"won", value:12000.0}, {id:"l2", name:"Initech LLC", status:"open", value:4500.0}]
+#S_query:str = ""
+#S_name:str = ""
+#S_status:str = "open"
+#S_value:f64 = 0.0
+
+#C_total_leads:i32 = COUNT(#S_leads)
+#C_won_leads:i32 = COUNT_WHERE(#S_leads, "status", "won")
+#C_filtered_leads:list<#M_Lead> = FILTER_CONTAINS(#S_leads, "name", #S_query)
+#C_sorted_leads:list<#M_Lead> = SORT_BY(#C_filtered_leads, "value", "desc")
+#C_filtered_count:i32 = COUNT(#C_filtered_leads)
+
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+#N_shell:FLEX[dir:col, justify:start, align:stretch, gap:0]{#N_nav, #N_router}
+
+#N_nav:NAV[w:100%, h:56, bg:#0F172A, pad_x:16]{#N_tab_list, #N_tab_add}
+#N_tab_list:BTN[w:120, h:36, r:6, bg:#2563EB]{#N_lbl_tab_list} @tap->NAV(#N_scr_list)
+#N_lbl_tab_list:TXT[size:14, weight:600, color:#FFFFFF]{"Leads"}
+#N_tab_add:BTN[w:120, h:36, r:6, bg:#334155]{#N_lbl_tab_add} @tap->NAV(#N_scr_add)
+#N_lbl_tab_add:TXT[size:14, weight:600, color:#FFFFFF]{"Add Lead"}
+
+#N_router:ROUTER[initial:#N_scr_list]{#N_scr_list, #N_scr_add}
+
+#N_scr_list:FLEX[dir:col, justify:start, align:center, gap:12, pad:16, scroll:true]{#N_list_hdr, #N_kpi_row, #N_inp_q, #N_lead_list}
+#N_list_hdr:TXT[size:20, weight:700, color:#0F172A]{"Leads CRM"}
+
+#N_kpi_row:FLEX[dir:row, justify:space_between, align:center, gap:8, w:340]{#N_kpi_total, #N_kpi_won}
+#N_kpi_total:FLEX[dir:col, justify:center, align:center, gap:2, pad:10, bg:#FFFFFF, r:10, w:164]{#N_kpi_total_lbl, #N_kpi_total_val}
+#N_kpi_total_lbl:TXT[size:12, weight:600, color:#64748B]{"Total ({#C_filtered_count} shown)"}
+#N_kpi_total_val:TXT[size:18, weight:700, color:#0F172A]{"{#C_total_leads}"}
+#N_kpi_won:FLEX[dir:col, justify:center, align:center, gap:2, pad:10, bg:#FFFFFF, r:10, w:164]{#N_kpi_won_lbl, #N_kpi_won_val}
+#N_kpi_won_lbl:TXT[size:12, weight:600, color:#64748B]{"Won Deals"}
+#N_kpi_won_val:TXT[size:18, weight:700, color:#16A34A]{"{#C_won_leads}"}
+
+#N_inp_q:INP[w:340, h:42, r:8, bg:#FFFFFF, border:#CBD5E1, bind:#S_query]{"Search leads..."}
+#N_lead_list:LIST[dir:col, gap:8, bind:#C_sorted_leads]{#N_lead_row}
+#N_lead_row:FLEX[dir:row, justify:space_between, align:center, gap:8, pad:12, bg:#FFFFFF, r:8, w:340]{#N_lead_info, #N_lead_val}
+#N_lead_info:FLEX[dir:col, justify:start, align:start, gap:2]{#N_lead_name, #N_lead_status}
+#N_lead_name:TXT[size:15, weight:600, color:#0F172A]{"{item.name}"}
+#N_lead_status:TXT[size:12, weight:500, color:#64748B]{"Status: {item.status}"}
+#N_lead_val:TXT[size:14, weight:700, color:#2563EB]{"{item.value}"}
+
+#N_scr_add:FLEX[dir:col, justify:start, align:center, gap:12, pad:16, scroll:true]{#N_add_hdr, #N_add_card}
+#N_add_hdr:TXT[size:20, weight:700, color:#0F172A]{"New Lead"}
+#N_add_card:FLEX[dir:col, justify:start, align:center, gap:10, pad:12, bg:#FFFFFF, r:10, w:340]{#N_inp_name, #N_inp_val, #N_sel_status, #N_btn_save}
+#N_inp_name:INP[w:310, h:42, r:8, bg:#F8FAFC, border:#CBD5E1, bind:#S_name]{"Company or contact name"}
+#N_inp_val:INP[w:310, h:42, r:8, bg:#F8FAFC, border:#CBD5E1, type:number, bind:#S_value]{"Deal value"}
+#N_sel_status:SEL[w:310, h:42, r:8, bg:#F8FAFC, border:#CBD5E1, bind:#S_status]{"open|Open", "won|Won", "lost|Lost"}
+#N_btn_save:BTN[w:310, h:44, r:8, bg:#2563EB]{#N_lbl_save} @tap->PUSH(#S_leads, {id:UID(), name:#S_name, status:#S_status, value:#S_value}) @tap->#S_name = "" @tap->#S_value = 0.0 @tap->NAV(#N_scr_list)
+#N_lbl_save:TXT[size:15, weight:600, color:#FFFFFF]{"Save Lead"}

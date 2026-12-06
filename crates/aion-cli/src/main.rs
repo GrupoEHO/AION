@@ -11,7 +11,7 @@ use aion_cli::android::{build_android_aab, AndroidBuildOptions};
 use aion_cli::android_dev::{list_android_devices, run_android_dev, AndroidDevOptions};
 use aion_cli::conformance::run_conformance_suite;
 use aion_cli::ios::{build_ios_app, IosBuildOptions};
-use aion_cli::mcp::serve_mcp_stdio;
+use aion_cli::mcp::{auto_fix_source, serve_mcp_stdio};
 use aion_cli::web::serve_web;
 use aion_cli::web_build::{build_web_bundle, ProjectMeta, WebBuildOptions};
 use aion_cli::windows::{build_windows_exe, WindowsBuildOptions};
@@ -201,26 +201,72 @@ fn main() {
             }
         }
         "check" => {
-            if args.len() < 3 {
-                eprintln!("Usage: aion check <file.aion> [--manifests-dir <dir>]");
+            let fix_mode = args.iter().any(|a| a == "--fix");
+            let file_arg = args
+                .iter()
+                .skip(2)
+                .enumerate()
+                .find_map(|(idx, a)| {
+                    if a.starts_with('-') {
+                        return None;
+                    }
+                    if idx > 0 {
+                        let prev = args[2 + idx - 1].as_str();
+                        if matches!(prev, "--manifests-dir" | "--ext-dir") {
+                            return None;
+                        }
+                    }
+                    Some(a.as_str())
+                });
+            let Some(file_arg) = file_arg else {
+                eprintln!("Usage: aion check <file.aion> [--fix] [--manifests-dir <dir>]");
                 process::exit(2);
-            }
-            let reg = build_registry_with_ext_dir(Some(&manifests_dir), ext_dir.as_deref()).unwrap_or_else(|e| {
-                eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
-                process::exit(1);
-            });
-            let prog = match parse_file_with_includes(Path::new(&args[2])) {
-                Ok(p) => p,
-                Err(diags) => {
-                    let report = DiagnosticReport::from_diagnostics(diags);
-                    println!("{}", report.to_json_pretty().unwrap());
+            };
+            let target_path = Path::new(file_arg);
+            let reg = build_registry_with_ext_dir(Some(&manifests_dir), ext_dir.as_deref())
+                .unwrap_or_else(|e| {
+                    eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
+                    process::exit(1);
+                });
+            if fix_mode {
+                let src = read_file_or_exit(target_path);
+                let res = auto_fix_source(&src, target_path.parent(), &reg);
+                if res.applied_fixes > 0 {
+                    if let Some(ref formatted) = res.formatted_source {
+                        if let Err(e) = fs::write(target_path, formatted) {
+                            eprintln!("{{\"ok\":false,\"error\":\"failed to write {}: {e}\"}}", target_path.display());
+                            process::exit(1);
+                        }
+                    }
+                }
+                let mut val = serde_json::to_value(&res.report).unwrap();
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("applied_fixes".to_string(), serde_json::json!(res.applied_fixes));
+                    if res.applied_fixes > 0 {
+                        obj.insert(
+                            "wrote_file".to_string(),
+                            serde_json::json!(target_path.display().to_string()),
+                        );
+                    }
+                }
+                println!("{}", serde_json::to_string_pretty(&val).unwrap());
+                if !res.report.ok {
                     process::exit(1);
                 }
-            };
-            let report = check_program(&prog, &reg);
-            println!("{}", report.to_json_pretty().unwrap());
-            if !report.ok {
-                process::exit(1);
+            } else {
+                let prog = match parse_file_with_includes(target_path) {
+                    Ok(p) => p,
+                    Err(diags) => {
+                        let report = DiagnosticReport::from_diagnostics(diags);
+                        println!("{}", report.to_json_pretty().unwrap());
+                        process::exit(1);
+                    }
+                };
+                let report = check_program(&prog, &reg);
+                println!("{}", report.to_json_pretty().unwrap());
+                if !report.ok {
+                    process::exit(1);
+                }
             }
         }
         "fmt" => {

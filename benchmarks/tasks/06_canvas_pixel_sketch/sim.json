@@ -1,0 +1,11 @@
+{
+  "steps": [
+    { "tap": "#N_canvas", "x": 40, "y": 60 },
+    { "tap": "#N_btn_red" },
+    { "drag": "#N_canvas", "x": 80, "y": 90 }
+  ],
+  "assert": {
+    "#C_strokes": 2,
+    "#S_brush": "#EF4444"
+  }
+}

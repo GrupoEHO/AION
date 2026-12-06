@@ -1,0 +1,12 @@
+{
+  "steps": [
+    { "tap": "#N_btn_start" },
+    { "tick": 3 }
+  ],
+  "assert": {
+    "#S_running": true,
+    "#S_left": 7,
+    "#C_pct": 70.0,
+    "#S_alarm_open": false
+  }
+}

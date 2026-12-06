@@ -894,4 +894,368 @@ mod tests {
         assert!(formatted.contains("#S_token:str = \"\" @sensitive"));
         assert!(formatted.contains("#S_draft:str = \"\"\n"));
     }
+
+    #[test]
+    fn validates_collection_std_fields_canvas_types_model_completeness_and_api_io() {
+        let reg = ExtRegistry::new();
+
+        // 1. Collection stdlib helpers validate list arg, model field names, numeric sum fields, match types, and sort dir
+        let bad_collections = r##"
+#M_Expense:Expense{id:str, category:str, amount:f64}
+#S_expenses:list<#M_Expense> = []
+#S_not_list:i32 = 5
+#C_bad_sum_field:f64 = SUM(#S_expenses, "amnt")
+#C_bad_sum_non_num:f64 = SUM(#S_expenses, "category")
+#C_bad_sum_where:f64 = SUM_WHERE(#S_expenses, "amount", "cat", "food")
+#C_bad_filter_match:list<#M_Expense> = FILTER(#S_expenses, "amount", "not_a_number")
+#C_bad_sort_dir:list<#M_Expense> = SORT_BY(#S_expenses, "amount", "sideways")
+#C_bad_count:i32 = COUNT(#S_not_list)
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{}
+"##;
+        let rep = check_program(&parse_program(bad_collections).expect("parse"), &reg);
+        assert!(!rep.ok);
+        let codes: Vec<(&str, Option<&str>)> = rep
+            .diagnostics
+            .iter()
+            .map(|d| (d.code.as_str(), d.node_id.as_deref()))
+            .collect();
+        assert!(codes.contains(&("E_UNKNOWN_FIELD", Some("#C_bad_sum_field"))), "got: {codes:?}");
+        assert!(codes.contains(&("E_TYPE_MISMATCH", Some("#C_bad_sum_non_num"))), "got: {codes:?}");
+        assert!(codes.contains(&("E_UNKNOWN_FIELD", Some("#C_bad_sum_where"))), "got: {codes:?}");
+        assert!(codes.contains(&("E_TYPE_MISMATCH", Some("#C_bad_filter_match"))), "got: {codes:?}");
+        assert!(codes.contains(&("E_INVALID_PROP", Some("#C_bad_sort_dir"))), "got: {codes:?}");
+        assert!(codes.contains(&("E_TYPE_MISMATCH", Some("#C_bad_count"))), "got: {codes:?}");
+
+        // 2. CANVAS field types are statically checked
+        let bad_canvas = r##"
+#S_cmds:list<map<str, any>> = [{op:"circle", cx:"oops", cy:50, r:20, fill:123}]
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_cv}
+#N_cv:CANVAS[w:300, h:200, bg:#0F172A, bind:#S_cmds]
+"##;
+        let rep2 = check_program(&parse_program(bad_canvas).expect("parse"), &reg);
+        assert!(!rep2.ok);
+        let type_errs: Vec<_> = rep2
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E_TYPE_MISMATCH")
+            .collect();
+        assert!(type_errs.len() >= 2, "expected type errors for cx and fill, got: {:?}", rep2.diagnostics);
+
+        // 3. Model object literals must include all required fields (E_MISSING_FIELD)
+        let missing_model_field = r##"
+#M_Item:Item{id:str, name:str, price:f64}
+#S_items:list<#M_Item> = []
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->PUSH(#S_items, {id:"1", name:"Pen"})
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Add"}
+"##;
+        let rep3 = check_program(&parse_program(missing_model_field).expect("parse"), &reg);
+        assert!(!rep3.ok);
+        assert!(
+            rep3.diagnostics.iter().any(|d| d.code == "E_MISSING_FIELD" && d.message.contains("price")),
+            "expected E_MISSING_FIELD for price, got: {:?}",
+            rep3.diagnostics
+        );
+
+        // 4. CALL rejects unknown IN fields and statically checks inline OUT{field:type}
+        let bad_api_io = r##"
+#SRV_api:REMOTE[url:"https://api.example.com"]
+#API_calc:#SRV_api.POST["/calc"] IN{amount:f64} OUT{total:f64, ok:bool}
+#S_total:f64 = 0.0
+#S_flag:i32 = 0
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_b1, #N_b2, #N_b3}
+#N_b1:BTN[w:120, h:40, r:8, bg:#2563EB]{#N_l1} @tap->CALL(#API_calc, {amount:10.0, typo_key:1})=>#S_total=res.total @err->TOAST("Err")
+#N_b2:BTN[w:120, h:40, r:8, bg:#2563EB]{#N_l2} @tap->CALL(#API_calc, {amount:10.0})=>#S_total=res.nonexistent @err->TOAST("Err")
+#N_b3:BTN[w:120, h:40, r:8, bg:#2563EB]{#N_l3} @tap->CALL(#API_calc, {amount:10.0})=>#S_flag=res.ok @err->TOAST("Err")
+#N_l1:TXT[size:14, weight:600, color:#FFFFFF]{"B1"}
+#N_l2:TXT[size:14, weight:600, color:#FFFFFF]{"B2"}
+#N_l3:TXT[size:14, weight:600, color:#FFFFFF]{"B3"}
+"##;
+        let rep4 = check_program(&parse_program(bad_api_io).expect("parse"), &reg);
+        assert!(!rep4.ok);
+        assert!(
+            rep4.diagnostics.iter().any(|d| d.code == "E_UNKNOWN_INPUT_FIELD" && d.node_id.as_deref() == Some("#N_b1")),
+            "expected E_UNKNOWN_INPUT_FIELD on #N_b1, got: {:?}",
+            rep4.diagnostics
+        );
+        assert!(
+            rep4.diagnostics.iter().any(|d| d.code == "E_UNKNOWN_FIELD" && d.node_id.as_deref() == Some("#N_b2")),
+            "expected E_UNKNOWN_FIELD on #N_b2, got: {:?}",
+            rep4.diagnostics
+        );
+        assert!(
+            rep4.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH" && d.node_id.as_deref() == Some("#N_b3")),
+            "expected E_TYPE_MISMATCH on #N_b3, got: {:?}",
+            rep4.diagnostics
+        );
+    }
+
+    #[test]
+    fn validates_exhaustive_middleware_control_flow() {
+        let reg = ExtRegistry::new();
+
+        // Exhaustive if/else terminating in ERR / NEXT passes
+        let exhaustive = r##"
+#MW_auth:PIPE(ctx) {
+  let tok = ctx.hdr("Authorization")
+  if tok == "" {
+    ctx.set("ok", false) -> ERR(401, "missing")
+  } else {
+    ctx.set("ok", true) -> NEXT
+  }
+}
+"##;
+        let rep_ok = check_program(&parse_program(exhaustive).expect("parse"), &reg);
+        assert!(rep_ok.ok, "expected exhaustive mw to pass, got: {:?}", rep_ok.diagnostics);
+
+        // Non-exhaustive if without else or trailing -> NEXT fails
+        let non_exhaustive = r##"
+#MW_bad:PIPE(ctx) {
+  let tok = ctx.hdr("Authorization")
+  if tok == "" {
+    ctx.set("ok", false) -> ERR(401, "missing")
+  }
+}
+"##;
+        let rep_bad = check_program(&parse_program(non_exhaustive).expect("parse"), &reg);
+        assert!(!rep_bad.ok);
+        assert!(
+            rep_bad.diagnostics.iter().any(|d| d.code == "E_MW_MISSING_FLOW" && d.node_id.as_deref() == Some("#MW_bad")),
+            "expected E_MW_MISSING_FLOW, got: {:?}",
+            rep_bad.diagnostics
+        );
+
+        // Middleware terminating in -> RET instead of -> NEXT / -> ERR fails
+        let wrong_flow = r##"
+#MW_ret:PIPE(ctx) {
+  ctx.set("ok", true) -> RET
+}
+"##;
+        let rep_ret = check_program(&parse_program(wrong_flow).expect("parse"), &reg);
+        assert!(!rep_ret.ok);
+        assert!(
+            rep_ret.diagnostics.iter().any(|d| d.code == "E_MW_MISSING_FLOW" && d.node_id.as_deref() == Some("#MW_ret")),
+            "expected E_MW_MISSING_FLOW for -> RET, got: {:?}",
+            rep_ret.diagnostics
+        );
+    }
+
+    #[test]
+    fn validates_fn_returns_duplicate_routes_and_std_arity_types() {
+        let reg = ExtRegistry::new();
+
+        // 1. #FN return type mismatch & missing return path
+        let bad_fns = r##"
+#FN_wrong_ty(x:i32) -> i32 {
+  "not_an_int" -> RET
+}
+#FN_missing_ret(x:i32) -> i32 {
+  if x > 0 {
+    x -> RET
+  }
+}
+#FN_good_branch(x:i32) -> i32 {
+  if x > 0 {
+    x -> RET
+  } else {
+    0 -> RET
+  }
+}
+"##;
+        let rep = check_program(&parse_program(bad_fns).expect("parse"), &reg);
+        assert!(!rep.ok);
+        assert!(
+            rep.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH" && d.node_id.as_deref() == Some("#FN_wrong_ty")),
+            "expected E_TYPE_MISMATCH on #FN_wrong_ty, got: {:?}",
+            rep.diagnostics
+        );
+        assert!(
+            rep.diagnostics.iter().any(|d| d.code == "E_FN_MISSING_RETURN" && d.node_id.as_deref() == Some("#FN_missing_ret")),
+            "expected E_FN_MISSING_RETURN on #FN_missing_ret, got: {:?}",
+            rep.diagnostics
+        );
+        assert!(
+            !rep.diagnostics.iter().any(|d| d.node_id.as_deref() == Some("#FN_good_branch")),
+            "unexpected error on #FN_good_branch: {:?}",
+            rep.diagnostics
+        );
+
+        // 2. Duplicate #API route on the same #SRV
+        let dup_routes = r##"
+#SRV_api:REMOTE[url:"https://api.example.com"]
+#API_one:#SRV_api.GET["/v1/items"] OUT{ok:bool}
+#API_two:#SRV_api.GET["/v1/items/"] OUT{ok:bool}
+"##;
+        let rep2 = check_program(&parse_program(dup_routes).expect("parse"), &reg);
+        assert!(!rep2.ok);
+        assert!(
+            rep2.diagnostics.iter().any(|d| d.code == "E_DUPLICATE_ROUTE" && d.node_id.as_deref() == Some("#API_two")),
+            "expected E_DUPLICATE_ROUTE on #API_two, got: {:?}",
+            rep2.diagnostics
+        );
+
+        // 3. aion/std arity and argument types
+        let bad_std = r##"
+#S_a:str = UID("extra")
+#S_b:str = TRIM(123)
+#S_c:f64 = MIN("a", "b")
+#S_d:str = FMT_MONEY("free")
+#S_e:list<str> = SPLIT("only_one")
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{}
+"##;
+        let rep3 = check_program(&parse_program(bad_std).expect("parse"), &reg);
+        assert!(!rep3.ok);
+        let codes: Vec<(&str, Option<&str>)> = rep3
+            .diagnostics
+            .iter()
+            .map(|d| (d.code.as_str(), d.node_id.as_deref()))
+            .collect();
+        assert!(codes.contains(&("E_ARG_COUNT", Some("#S_a"))), "got: {codes:?}");
+        assert!(codes.contains(&("E_TYPE_MISMATCH", Some("#S_b"))), "got: {codes:?}");
+        assert!(codes.contains(&("E_TYPE_MISMATCH", Some("#S_c"))), "got: {codes:?}");
+        assert!(codes.contains(&("E_TYPE_MISMATCH", Some("#S_d"))), "got: {codes:?}");
+        assert!(codes.contains(&("E_ARG_COUNT", Some("#S_e"))), "got: {codes:?}");
+    }
+
+    #[test]
+    fn emits_deterministic_suggested_patches_for_ui_props_icons_cfg_mut_and_item_fields() {
+        let reg = ExtRegistry::new();
+
+        // 1. E_UNKNOWN_UI_PROP (CSS/Flutter alias `background:` -> `bg:` and typo `pda:` -> `pad:`)
+        let bad_props = r##"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_card}
+#N_card:FLEX[dir:col, background:#FFFFFF, r:12]{#N_ico}
+#N_ico:ICON[size:24, color:#0F172A]{"serach"}
+"##;
+        let rep = check_program(&parse_program(bad_props).expect("parse"), &reg);
+        assert!(!rep.ok);
+
+        let prop_err = rep
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_UNKNOWN_UI_PROP" && d.node_id.as_deref() == Some("#N_card"))
+            .expect("expected E_UNKNOWN_UI_PROP");
+        let prop_patch = prop_err
+            .suggested_patch
+            .as_ref()
+            .expect("expected suggested_patch for E_UNKNOWN_UI_PROP");
+        assert_eq!(prop_patch["op"], "UPSERT");
+        let prop_code = prop_patch["code"].as_str().unwrap();
+        assert!(prop_code.contains("bg:#FFFFFF"), "got: {prop_code}");
+        parse_program(prop_code).expect("suggested prop patch must be valid AION");
+
+        // 2. E_UNKNOWN_ICON (`"serach"` -> `"search"`)
+        let icon_err = rep
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_UNKNOWN_ICON" && d.node_id.as_deref() == Some("#N_ico"))
+            .expect("expected E_UNKNOWN_ICON");
+        let icon_patch = icon_err
+            .suggested_patch
+            .as_ref()
+            .expect("expected suggested_patch for E_UNKNOWN_ICON");
+        let icon_code = icon_patch["code"].as_str().unwrap();
+        assert!(icon_code.contains("\"search\""), "got: {icon_code}");
+        parse_program(icon_code).expect("suggested icon patch must be valid AION");
+
+        // 3. E_UNKNOWN_CFG_VAR (`CFG.API_SECRET` -> adds to `#CFG:ENV{...}`)
+        let bad_cfg = r##"
+#CFG:ENV{PORT}
+#FN_get_secret() -> str {
+  CFG.API_SECRET -> RET
+}
+"##;
+        let rep_cfg = check_program(&parse_program(bad_cfg).expect("parse"), &reg);
+        let cfg_err = rep_cfg
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_UNKNOWN_CFG_VAR")
+            .expect("expected E_UNKNOWN_CFG_VAR");
+        let cfg_code = cfg_err.suggested_patch.as_ref().unwrap()["code"].as_str().unwrap();
+        assert!(cfg_code.contains("PORT") && cfg_code.contains("API_SECRET"), "got: {cfg_code}");
+        parse_program(cfg_code).expect("suggested cfg patch must be valid AION");
+
+        // 4. E_IMMUTABLE_VAR (`let x = 1; x = 2` -> `let mut x = 1`)
+        let bad_mut = r##"
+#FN_inc() -> i32 {
+  let total = 1
+  total = total + 1
+  total -> RET
+}
+"##;
+        let rep_mut = check_program(&parse_program(bad_mut).expect("parse"), &reg);
+        let mut_err = rep_mut
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_IMMUTABLE_VAR")
+            .expect("expected E_IMMUTABLE_VAR");
+        let mut_code = mut_err.suggested_patch.as_ref().unwrap()["code"].as_str().unwrap();
+        assert!(mut_code.contains("let mut total"), "got: {mut_code}");
+        parse_program(mut_code).expect("suggested mut patch must be valid AION");
+
+        // 5. E_UNKNOWN_FIELD in `{item.amnt}` -> `{item.amount}`
+        let bad_item = r##"
+#M_Exp:Exp{id:str, amount:f64}
+#S_exps:list<#M_Exp> = []
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#S_exps]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"Total: {item.amnt}"}
+"##;
+        let rep_item = check_program(&parse_program(bad_item).expect("parse"), &reg);
+        let item_err = rep_item
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_UNKNOWN_FIELD" && d.node_id.as_deref() == Some("#N_row"))
+            .expect("expected E_UNKNOWN_FIELD");
+        let item_code = item_err.suggested_patch.as_ref().unwrap()["code"].as_str().unwrap();
+        assert!(item_code.contains("{item.amount}"), "got: {item_code}");
+        parse_program(item_code).expect("suggested item field patch must be valid AION");
+    }
+
+    #[test]
+    fn emits_w_orphan_ui_node_with_del_suggested_patch() {
+        let reg = ExtRegistry::new();
+        let src = r##"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_used}
+#N_used:TXT[size:16, weight:600, color:#0F172A]{"Visible"}
+#N_dead:TXT[size:14, weight:400, color:#64748B]{"Forgotten"}
+"##;
+        let rep = check_program(&parse_program(src).expect("parse"), &reg);
+        assert!(rep.ok, "orphan UI node is a warning, not an error");
+        let warn = rep
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "W_ORPHAN_UI_NODE" && d.node_id.as_deref() == Some("#N_dead"))
+            .expect("expected W_ORPHAN_UI_NODE on #N_dead");
+        let patch = warn.suggested_patch.as_ref().expect("expected DEL suggested_patch");
+        assert_eq!(patch["op"], "DEL");
+        assert_eq!(patch["id"], "#N_dead");
+    }
+
+    #[test]
+    fn emits_suggested_patch_for_canvas_type_alias_and_xy_to_cxcy() {
+        let reg = ExtRegistry::new();
+        let src = r##"
+#S_cmds:list<map<str, any>> = []
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_cv}
+#N_cv:CANVAS[w:340, h:280, bg:#0F172A, bind:#S_cmds] @tap->PUSH(#S_cmds, {type:"circle", x:item.x, y:item.y, r:8, fill:"#2563EB"})
+"##;
+        let rep = check_program(&parse_program(src).expect("parse"), &reg);
+        assert!(!rep.ok);
+        let err = rep
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_CANVAS_INVALID_OP")
+            .expect("expected E_CANVAS_INVALID_OP");
+        let code = err
+            .suggested_patch
+            .as_ref()
+            .expect("expected suggested_patch")
+            ["code"]
+            .as_str()
+            .unwrap();
+        assert!(code.contains("op: \"circle\"") || code.contains("op:\"circle\""), "got: {code}");
+        assert!(code.contains("cx:") && code.contains("cy:"), "got: {code}");
+        parse_program(code).expect("patched CANVAS node must be valid AION");
+    }
 }

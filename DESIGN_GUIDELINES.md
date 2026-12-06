@@ -65,7 +65,7 @@ Un lenguaje que ahorra 3 tokens por línea pero obliga al agente a adivinar posi
 
 ### 6. Una Sola Fuente de Verdad para la Especificación (Cero Deriva Compilador ↔ Docs)
 - **Requerido:**
-  - La especificación devuelta por `aion_spec` en MCP, el catálogo de primitivas de `aion-checker`, el schema ABI (`schema.json` / `scehma.json`) y la referencia de `SKILL.md` deben mantenerse sincronizados con el compilador.
+  - La especificación devuelta por `aion_spec` en MCP, el catálogo de primitivas de `aion-checker`, el schema ABI (`schema.json`) y la referencia de `SKILL.md` deben mantenerse sincronizados con el compilador.
   - Preferir una tabla/registro único en Rust que alimente tanto la validación como la salida de `aion_spec` (y un test automatizado que verifique que todas las primitivas y herramientas MCP registradas aparecen en `aion_spec`).
 - **Prohibido:** Agregar una primitiva, evento, función `aion/std` o herramienta MCP sin actualizar en el mismo cambio su definición en el catálogo único, `aion_spec`, tests y `SKILL.md`.
 

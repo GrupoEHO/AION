@@ -1,0 +1,25 @@
+#SRV_cloud:REMOTE[url:"https://api.example.com", auth:#S_token]
+#API_metrics:#SRV_cloud.POST["/v1/metrics"] IN{region:str} OUT{active_users:i32, revenue:f64}
+
+#S_token:str = "" @sensitive
+#S_region:str = "mx" @persist
+#S_active:i32 = 0
+#S_revenue:f64 = 0.0
+
+#C_has_token:bool = LEN(#S_token) > 0
+#C_rev_fmt:str = FMT_MONEY(#S_revenue, "$")
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+#N_shell:FLEX[dir:col, justify:start, align:stretch, gap:12]{#N_hdr, #N_card_auth, #N_card_kpis}
+#N_hdr:TXT[size:22, weight:700, color:#0F172A]{"Cloud Dashboard"}
+#N_card_auth:FLEX[dir:col, justify:start, align:stretch, gap:10, pad:12, bg:#FFFFFF, r:10]{#N_inp_tok, #N_sel_reg, #N_btn_sync}
+#N_inp_tok:INP[w:300, h:40, r:8, bg:#F1F5F9, bind:#S_token, type:"password"]{"Bearer token..."}
+#N_sel_reg:SEL[w:300, h:40, r:8, bg:#F1F5F9, bind:#S_region]{"mx|Mexico", "us|United States", "eu|Europe"}
+#N_btn_sync:BTN[w:180, h:44, r:8, bg:#2563EB]{#N_lbl_sync}
+  @tap if #C_has_token -> CALL(#API_metrics, {region:#S_region})=>#S_active=res.active_users
+  @loading->TOAST("Consultando...")
+  @err->TOAST("Error al sincronizar")
+#N_lbl_sync:TXT[size:14, weight:600, color:#FFFFFF]{"Sincronizar"}
+#N_card_kpis:FLEX[dir:row, justify:space_between, align:center, gap:8, pad:12, bg:#FFFFFF, r:10]{#N_kpi_u, #N_kpi_r}
+#N_kpi_u:TXT[size:15, weight:700, color:#0F172A]{"Activos: {#S_active}"}
+#N_kpi_r:TXT[size:15, weight:700, color:#16A34A]{"Ingresos: {#C_rev_fmt}"}

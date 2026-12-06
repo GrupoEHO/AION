@@ -1,0 +1,17 @@
+{
+  "steps": [
+    { "change": "#N_inp_title", "value": "Tacos" },
+    { "change": "#N_inp_amount", "value": "120.5" },
+    { "change": "#N_sel_cat", "value": "food" },
+    { "tap": "#N_btn_add" },
+    { "change": "#N_inp_title", "value": "Metro" },
+    { "change": "#N_inp_amount", "value": "30" },
+    { "change": "#N_sel_cat", "value": "transport" },
+    { "tap": "#N_btn_add" }
+  ],
+  "assert": {
+    "#C_count": 2,
+    "#C_total": 150.5,
+    "#C_food_total": 120.5
+  }
+}

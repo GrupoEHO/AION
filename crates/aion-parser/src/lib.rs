@@ -12,16 +12,132 @@ use crate::lexer::{lexer, Token};
 use crate::parser::program_parser;
 
 /// Parses an AION source string into a flat-graph [`Program`], or returns structured [`Diagnostic`]s.
+///
+/// On syntax failure, recovers across top-level flat-node boundaries (`#PREFIX...` at depth 0 on a
+/// new line) so callers and AI agents receive diagnostics for every malformed node in one pass.
 pub fn parse_program(source: &str) -> Result<Program, Vec<Diagnostic>> {
     let tokens = lexer()
         .parse(source)
         .map_err(|errs| errs.into_iter().map(|e| lex_err_to_diag(source, e)).collect::<Vec<_>>())?;
 
     let len = source.len();
-    let stream = Stream::from_iter(len..len, tokens.into_iter());
-    program_parser(source)
-        .parse(stream)
-        .map_err(|errs| errs.into_iter().map(|e| parse_err_to_diag(source, e)).collect())
+    let stream = Stream::from_iter(len..len, tokens.clone().into_iter());
+    match program_parser(source).parse(stream) {
+        Ok(prog) => Ok(prog),
+        Err(first_errs) => {
+            let chunks = split_top_level_node_chunks(source, &tokens);
+            if chunks.len() <= 1 {
+                return Err(first_errs
+                    .into_iter()
+                    .map(|e| parse_err_to_diag(source, e))
+                    .collect());
+            }
+
+            let mut all_diags: Vec<Diagnostic> = Vec::new();
+            let mut seen: std::collections::HashSet<(usize, usize, String)> =
+                std::collections::HashSet::new();
+
+            for chunk in chunks {
+                let end_pos = chunk.last().map(|(_, r)| r.end).unwrap_or(len);
+                let chunk_stream = Stream::from_iter(end_pos..end_pos, chunk.into_iter());
+                if let Err(errs) = program_parser(source).parse(chunk_stream) {
+                    for e in errs {
+                        let d = parse_err_to_diag(source, e);
+                        let key = (d.span.start, d.span.end, d.message.clone());
+                        if seen.insert(key) {
+                            all_diags.push(d);
+                        }
+                    }
+                }
+            }
+
+            if all_diags.is_empty() {
+                Err(first_errs
+                    .into_iter()
+                    .map(|e| parse_err_to_diag(source, e))
+                    .collect())
+            } else {
+                all_diags.sort_by_key(|d| d.span.start);
+                Err(all_diags)
+            }
+        }
+    }
+}
+
+/// Splits a flat token stream into independent top-level node chunks for multi-error recovery.
+/// A new chunk begins whenever a `Token::NodeTag` appears at nesting depth 0 on a new line
+/// (and not immediately following a binary/assignment continuation token).
+fn split_top_level_node_chunks(
+    source: &str,
+    tokens: &[(Token, std::ops::Range<usize>)],
+) -> Vec<Vec<(Token, std::ops::Range<usize>)>> {
+    let mut chunks: Vec<Vec<(Token, std::ops::Range<usize>)>> = Vec::new();
+    let mut current: Vec<(Token, std::ops::Range<usize>)> = Vec::new();
+    let mut brace_depth: usize = 0;
+    let mut bracket_depth: usize = 0;
+    let mut paren_depth: usize = 0;
+
+    for (tok, range) in tokens {
+        let is_new_top_node = if !current.is_empty()
+            && brace_depth == 0
+            && bracket_depth == 0
+            && paren_depth == 0
+            && matches!(tok, Token::NodeTag(_))
+        {
+            let (prev_tok, prev_range) = current.last().unwrap();
+            let on_new_line = source
+                .get(prev_range.end..range.start)
+                .map(|gap| gap.contains('\n'))
+                .unwrap_or(false);
+            let after_continuation = matches!(
+                prev_tok,
+                Token::Eq
+                    | Token::Colon
+                    | Token::Comma
+                    | Token::Arrow
+                    | Token::FatArrow
+                    | Token::Plus
+                    | Token::Minus
+                    | Token::Star
+                    | Token::Slash
+                    | Token::AndAnd
+                    | Token::OrOr
+                    | Token::EqEq
+                    | Token::NotEq
+                    | Token::Lt
+                    | Token::Le
+                    | Token::Gt
+                    | Token::Ge
+                    | Token::Question
+                    | Token::Bang
+                    | Token::Dot
+                    | Token::AtIdent(_)
+            );
+            on_new_line && !after_continuation
+        } else {
+            false
+        };
+
+        if is_new_top_node {
+            chunks.push(std::mem::take(&mut current));
+        }
+
+        match tok {
+            Token::LBrace => brace_depth += 1,
+            Token::RBrace => brace_depth = brace_depth.saturating_sub(1),
+            Token::LBracket => bracket_depth += 1,
+            Token::RBracket => bracket_depth = bracket_depth.saturating_sub(1),
+            Token::LParen => paren_depth += 1,
+            Token::RParen => paren_depth = paren_depth.saturating_sub(1),
+            _ => {}
+        }
+        current.push((tok.clone(), range.clone()));
+    }
+
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
 }
 
 /// Parses an inline AION source string and resolves any embedded standard library `#USE`
@@ -175,17 +291,64 @@ fn lex_err_to_diag(source: &str, err: Simple<char>) -> Diagnostic {
         SimpleReason::Custom(msg) => msg.clone(),
         _ => format!("unexpected character {found} during lexical analysis"),
     };
+    let line_text = source.lines().nth(span.line.saturating_sub(1)).unwrap_or("");
+    let unclosed_quote = count_unescaped_quotes(line_text) % 2 == 1;
+    let fix_hint = if unclosed_quote {
+        format!(
+            "Unterminated string literal on line {}; close the opening `\"` quote.",
+            span.line
+        )
+    } else {
+        "Check token syntax, string quotes, or node prefix (#CFG, #EXT, #USE, #SRV, #MW, #M, #API, #FN, #JOB, #TASK, #S, #C, #ACT, #CMP, #N).".to_string()
+    };
     let mut diag = Diagnostic::error("E_LEX", Phase::Lexer, message, span)
         .with_found(found)
-        .with_fix_hint("Check token syntax, string quotes, or node prefix (#CFG, #EXT, #SRV, #MW, #M, #API, #S, #N).");
+        .with_fix_hint(fix_hint);
+    if let Some(nid) = find_enclosing_node_id(source, err.span().start) {
+        diag = diag.with_node_id(nid);
+    }
     if let Some(exp) = expected {
         diag = diag.with_expected(exp);
     }
     diag
 }
 
+fn count_unescaped_quotes(line: &str) -> usize {
+    let mut count = 0usize;
+    let mut escaped = false;
+    for ch in line.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn is_valid_node_prefix(tag: &str) -> bool {
+    matches!(tag, "#CFG" | "#EXT" | "#USE")
+        || tag.starts_with("#SRV")
+        || tag.starts_with("#MW")
+        || tag.starts_with("#M")
+        || tag.starts_with("#API")
+        || tag.starts_with("#FN")
+        || tag.starts_with("#JOB")
+        || tag.starts_with("#TASK")
+        || tag.starts_with("#S")
+        || tag.starts_with("#C")
+        || tag.starts_with("#ACT")
+        || tag.starts_with("#CMP")
+        || tag.starts_with("#N")
+}
+
 fn parse_err_to_diag(source: &str, err: Simple<Token>) -> Diagnostic {
     let span = Span::from_range(source, err.span().start, err.span().end);
+    let enclosing = find_enclosing_node_id(source, err.span().start);
     let expected = format_expected(err.expected().map(|t| match t {
         Some(tok) => format!("`{tok}`"),
         None => "EOF".to_string(),
@@ -206,18 +369,89 @@ fn parse_err_to_diag(source: &str, err: Simple<Token>) -> Diagnostic {
         },
     };
 
-    let fix_hint = match &expected {
-        Some(exp) => format!("Replace or insert token near line {} col {}: expected {exp}.", span.line, span.col),
-        None => format!("Check syntax near line {} col {}.", span.line, span.col),
+    let fix_hint = if let Some(Token::NodeTag(tag)) = err.found() {
+        if !is_valid_node_prefix(tag) {
+            format!(
+                "Unknown node prefix `{tag}` near line {} col {}. Valid top-level prefixes: #CFG, #EXT, #USE, #SRV, #MW, #M, #API, #FN, #JOB, #TASK, #S, #C, #ACT, #CMP, #N.",
+                span.line, span.col
+            )
+        } else {
+            match &expected {
+                Some(exp) => format!(
+                    "Replace or insert token near line {} col {}: expected {exp}.",
+                    span.line, span.col
+                ),
+                None => format!("Check syntax near line {} col {}.", span.line, span.col),
+            }
+        }
+    } else if matches!(err.found(), Some(Token::Colon))
+        && enclosing.as_deref().is_some_and(|id| id.starts_with("#N"))
+        && source
+            .get(..err.span().start.min(source.len()))
+            .and_then(|p| p.lines().last())
+            .is_some_and(|l| l.contains('{'))
+    {
+        format!(
+            "AION forbids nested widget declarations inside `{{...}}` (line {} col {}). Reference child nodes by ID (`{{#N_child}}`) and declare `#N_child:...` as a separate top-level node.",
+            span.line, span.col
+        )
+    } else if matches!(err.found(), Some(Token::Eq))
+        && enclosing
+            .as_deref()
+            .is_some_and(|id| id.starts_with("#N") || id.starts_with("#SRV"))
+    {
+        format!(
+            "UI and server properties use `key:value` (colon) instead of `key=value` near line {} col {}.",
+            span.line, span.col
+        )
+    } else if let SimpleReason::Unclosed { delimiter, .. } = err.reason() {
+        format!(
+            "Close the matching `{delimiter}` before line {} col {}.",
+            span.line, span.col
+        )
+    } else {
+        match &expected {
+            Some(exp) => format!(
+                "Replace or insert token near line {} col {}: expected {exp}.",
+                span.line, span.col
+            ),
+            None => format!("Check syntax near line {} col {}.", span.line, span.col),
+        }
     };
 
     let mut diag = Diagnostic::error("E_SYNTAX", Phase::Parser, message, span)
         .with_found(found)
         .with_fix_hint(fix_hint);
+    if let Some(nid) = enclosing {
+        diag = diag.with_node_id(nid);
+    }
     if let Some(exp) = expected {
         diag = diag.with_expected(exp);
     }
     diag
+}
+
+fn find_enclosing_node_id(source: &str, byte_offset: usize) -> Option<String> {
+    let clamped = byte_offset.min(source.len());
+    // Include the full current line so errors right at `#PREFIX` resolve to that node's ID.
+    let line_end = source[clamped..]
+        .find('\n')
+        .map(|rel| clamped + rel)
+        .unwrap_or(source.len());
+    let prefix = &source[..line_end];
+    for line in prefix.lines().rev() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            let id: String = trimmed
+                .chars()
+                .take_while(|c| *c == '#' || c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if id.len() > 1 {
+                return Some(id);
+            }
+        }
+    }
+    None
 }
 
 fn format_expected(iter: impl Iterator<Item = String>) -> Option<String> {
@@ -371,5 +605,88 @@ mod tests {
             .filter(|n| matches!(n.kind, NodeKind::Component(_)))
             .count();
         assert_eq!(cmp_count, defined_names.len());
+    }
+
+    #[test]
+    fn syntax_errors_include_enclosing_node_id_and_colon_hint() {
+        let src = r#"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_card}
+#N_card:FLEX[dir=col, gap:12]{}
+"#;
+        let diags = parse_program(src).expect_err("dir=col should fail syntax");
+        assert!(!diags.is_empty());
+        assert_eq!(diags[0].code, "E_SYNTAX");
+        assert_eq!(diags[0].node_id.as_deref(), Some("#N_card"));
+        assert!(
+            diags[0]
+                .fix_hint
+                .as_deref()
+                .unwrap_or("")
+                .contains("key:value"),
+            "expected key:value hint, got: {:?}",
+            diags[0].fix_hint
+        );
+    }
+
+    #[test]
+    fn recovers_across_multiple_malformed_top_level_nodes_with_targeted_hints() {
+        let src = r#"
+#N_ok:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_card}
+#N_card:FLEX[dir=col, gap:12]{}
+#BTN_bad:BTN[w:100, h:40]{}
+#N_nested:FLEX[dir:col]{#N_child:TXT[size:14]{"Hi"}}
+"#;
+        let diags = parse_program(src).expect_err("expected 3 syntax errors");
+        assert!(
+            diags.len() >= 3,
+            "expected multi-node recovery to report all 3 broken nodes, got: {diags:#?}"
+        );
+        let ids: Vec<Option<&str>> = diags.iter().map(|d| d.node_id.as_deref()).collect();
+        assert!(ids.contains(&Some("#N_card")), "missing #N_card in {ids:?}");
+        assert!(ids.contains(&Some("#BTN_bad")), "missing #BTN_bad in {ids:?}");
+        assert!(ids.contains(&Some("#N_nested")), "missing #N_nested in {ids:?}");
+
+        let bad_prefix = diags
+            .iter()
+            .find(|d| d.node_id.as_deref() == Some("#BTN_bad"))
+            .unwrap();
+        assert!(
+            bad_prefix
+                .fix_hint
+                .as_deref()
+                .unwrap_or("")
+                .contains("Unknown node prefix"),
+            "got: {:?}",
+            bad_prefix.fix_hint
+        );
+
+        let nested = diags
+            .iter()
+            .find(|d| d.node_id.as_deref() == Some("#N_nested"))
+            .unwrap();
+        assert!(
+            nested
+                .fix_hint
+                .as_deref()
+                .unwrap_or("")
+                .contains("forbids nested widget"),
+            "got: {:?}",
+            nested.fix_hint
+        );
+
+        // Unterminated string literal gives a clear lexer hint
+        let unclosed_str = "#N_txt:TXT[size:14]{\"hello";
+        let lex_diags = parse_program(unclosed_str).expect_err("unclosed string must fail");
+        assert_eq!(lex_diags[0].code, "E_LEX");
+        assert_eq!(lex_diags[0].node_id.as_deref(), Some("#N_txt"));
+        assert!(
+            lex_diags[0]
+                .fix_hint
+                .as_deref()
+                .unwrap_or("")
+                .contains("Unterminated string literal"),
+            "got: {:?}",
+            lex_diags[0].fix_hint
+        );
     }
 }

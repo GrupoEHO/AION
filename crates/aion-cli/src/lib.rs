@@ -2279,4 +2279,102 @@ entry = "app.aion"
         }
         let _ = fs::remove_dir_all(&ios_dir);
     }
+
+    #[test]
+    fn auto_fix_converges_multiple_deterministic_errors_to_clean_program() {
+        let reg = ExtRegistry::new();
+        let broken = r##"
+#CFG:ENV{PORT}
+#SRV_api:REMOTE[url:"https://api.example.com"]
+#API_ping:#SRV_api.GET["/ping"] OUT{ok:bool}
+#FN_count() -> i32 {
+  let n = 1
+  n = n + 1
+  let s = CFG.API_SECRET
+  n -> RET
+}
+#S_ok:bool = false
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_card}
+#N_card:FLEX[dir:col, background:#FFFFFF, gap:12, pad:12, r:10]{#N_ico, #N_btn}
+#N_ico:ICON[size:24, color:#0F172A]{"serach"}
+#N_btn:BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->CALL(#API_ping, {})=>#S_ok=res.ok
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Ping"}
+"##;
+        let res = crate::mcp::auto_fix_source(broken, None, &reg);
+        assert!(
+            res.applied_fixes >= 5,
+            "expected at least 5 deterministic fixes, got: {}",
+            res.applied_fixes
+        );
+        assert!(
+            res.report.ok && res.report.error_count == 0,
+            "expected auto_fix to converge to 0 errors, got: {:?}",
+            res.report.diagnostics
+        );
+        let fixed = res.formatted_source.expect("formatted_source");
+        assert!(fixed.contains("API_SECRET"), "got:\n{fixed}");
+        assert!(fixed.contains("let mut n"), "got:\n{fixed}");
+        assert!(fixed.contains("bg:#FFFFFF"), "got:\n{fixed}");
+        assert!(fixed.contains("\"search\""), "got:\n{fixed}");
+        assert!(fixed.contains("@err->TOAST"), "got:\n{fixed}");
+    }
+
+    #[test]
+    fn docs_and_spec_stay_in_sync_with_compiler() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join("schema.json").exists(), "schema.json must exist at repo root");
+        assert!(!root.join("scehma.json").exists(), "obsolete typo scehma.json must not exist");
+        assert!(!root.join("arquitecture.md").exists(), "obsolete draft arquitecture.md must not exist");
+
+        let arch = fs::read_to_string(root.join("ARCHITECTURE.md")).expect("read ARCHITECTURE.md");
+        let skill = fs::read_to_string(root.join(".agents/skills/aion-language/SKILL.md"))
+            .expect("read SKILL.md");
+
+        // All 16 frozen base primitives must be documented in both ARCHITECTURE.md and SKILL.md
+        for w in aion_ast::spec::BASE_UI_WIDGETS {
+            assert!(
+                arch.contains(w.name),
+                "ARCHITECTURE.md missing base primitive `{}`",
+                w.name
+            );
+            assert!(
+                skill.contains(w.name),
+                "SKILL.md missing base primitive `{}`",
+                w.name
+            );
+        }
+
+        // All registered MCP tools must be documented in SKILL.md
+        let reg = ExtRegistry::new();
+        let tools_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}\n";
+        let mut out_buf = Vec::new();
+        crate::mcp::serve_mcp_stdio(
+            std::io::Cursor::new(tools_req.as_bytes()),
+            &mut out_buf,
+            &reg,
+        )
+        .expect("tools/list response");
+        let list_resp: Value =
+            serde_json::from_str(String::from_utf8(out_buf).unwrap().trim()).unwrap();
+        let tools = list_resp["result"]["tools"]
+            .as_array()
+            .expect("tools array");
+        for t in tools {
+            let name = t["name"].as_str().expect("tool name");
+            assert!(
+                skill.contains(name),
+                "SKILL.md missing registered MCP tool `{name}`"
+            );
+        }
+
+        // Regression guards against previously fixed doc drift
+        assert!(
+            !arch.contains("persistencia local automática"),
+            "ARCHITECTURE.md must document opt-in @persist, not automatic persistence"
+        );
+        assert!(
+            skill.contains("11-scenario") && !skill.contains("10-scenario"),
+            "SKILL.md must reflect the 11 conformance scenarios"
+        );
+    }
 }

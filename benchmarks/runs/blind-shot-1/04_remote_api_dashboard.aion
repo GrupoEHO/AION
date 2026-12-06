@@ -1,0 +1,33 @@
+#SRV_api:REMOTE[url:"https://api.example.com", auth:#S_token]
+
+#M_Metrics:Metrics{active_users:i32, revenue:f64}
+
+#API_metrics:#SRV_api.POST["/v1/metrics"] IN{region:str} OUT{#M_Metrics}
+
+#S_token:str = "" @sensitive
+#S_region:str = "mx"
+#S_metrics:#M_Metrics = {active_users:0, revenue:0.0}
+
+#C_has_token:bool = LEN(#S_token) > 0
+#C_auth_label:str = #C_has_token ? "Authenticated" : "Token required"
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_main}
+#N_main:FLEX[dir:col, justify:start, align:stretch, gap:14, w:100%, max_w:600, scroll:true]{#N_title, #N_auth_badge, #N_card_cfg, #N_stats}
+#N_title:TXT[size:22, weight:700, color:#0F172A]{"Cloud Metrics Dashboard"}
+#N_auth_badge:TXT[size:13, weight:600, color:#475569]{"Status: {#C_auth_label} | Region: {#S_region}"}
+
+#N_card_cfg:FLEX[dir:col, justify:start, align:start, gap:10, pad:14, bg:#FFFFFF, r:12, w:100%]{#N_lbl_tok, #N_inp_tok, #N_lbl_reg, #N_sel_reg, #N_btn_refresh}
+#N_lbl_tok:TXT[size:13, weight:600, color:#475569]{"Bearer Token"}
+#N_inp_tok:INP[w:320, h:44, r:8, bg:#F8FAFC, border:#CBD5E1, type:password, bind:#S_token]{"Enter API token"}
+#N_lbl_reg:TXT[size:13, weight:600, color:#475569]{"Region"}
+#N_sel_reg:SEL[w:320, h:44, r:8, bg:#F8FAFC, border:#CBD5E1, bind:#S_region]{"mx|Mexico (MX)", "us|United States (US)", "eu|Europe (EU)"}
+#N_btn_refresh:BTN[w:320, h:44, r:8, bg:#2563EB]{#N_lbl_refresh} @tap->CALL(#API_metrics, {region:#S_region})=>#S_metrics=res @loading->TOAST("Loading metrics...") @err->TOAST("Failed to load metrics")
+#N_lbl_refresh:TXT[size:15, weight:600, color:#FFFFFF]{"Refresh Metrics"}
+
+#N_stats:FLEX[dir:row, justify:space_between, align:stretch, gap:10, w:100%]{#N_card_users, #N_card_rev}
+#N_card_users:FLEX[dir:col, justify:center, align:start, gap:4, pad:12, bg:#FFFFFF, r:10, w:168]{#N_k_users, #N_v_users}
+#N_k_users:TXT[size:12, weight:600, color:#64748B]{"Active Users"}
+#N_v_users:TXT[size:20, weight:700, color:#0F172A]{"{#S_metrics.active_users}"}
+#N_card_rev:FLEX[dir:col, justify:center, align:start, gap:4, pad:12, bg:#FFFFFF, r:10, w:168]{#N_k_rev, #N_v_rev}
+#N_k_rev:TXT[size:12, weight:600, color:#64748B]{"Revenue"}
+#N_v_rev:TXT[size:20, weight:700, color:#16A34A]{"${#S_metrics.revenue}"}

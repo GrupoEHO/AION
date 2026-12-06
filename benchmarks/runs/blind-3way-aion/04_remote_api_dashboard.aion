@@ -1,0 +1,29 @@
+#M_Metrics:Metrics{active_users:i32, revenue:f64}
+
+#S_token:str = "" @sensitive
+#S_region:str = "mx"
+#S_metrics:#M_Metrics = {active_users:0, revenue:0.0}
+
+#C_has_token:bool = LEN(#S_token) > 0
+
+#SRV_api:REMOTE[url:"https://api.example.com", auth:#S_token]
+#API_metrics:#SRV_api.POST["/v1/metrics"] IN{region:str} OUT{#M_Metrics}
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_main}
+#N_main:FLEX[dir:col, justify:start, align:center, gap:14, scroll:true]{#N_hdr, #N_card_cfg, #N_stats}
+
+#N_hdr:TXT[size:22, weight:700, color:#0F172A]{"Cloud Metrics Dashboard"}
+
+#N_card_cfg:FLEX[dir:col, justify:start, align:center, gap:10, pad:12, bg:#FFFFFF, r:10, w:340]{#N_inp_tok, #N_sel_reg, #N_btn_refresh}
+#N_inp_tok:INP[w:310, h:42, r:8, bg:#F8FAFC, border:#CBD5E1, type:password, bind:#S_token]{"Bearer API token"}
+#N_sel_reg:SEL[w:310, h:42, r:8, bg:#F8FAFC, border:#CBD5E1, bind:#S_region]{"mx|Mexico (MX)", "us|United States (US)", "eu|Europe (EU)"}
+#N_btn_refresh:BTN[w:310, h:44, r:8, bg:#2563EB]{#N_lbl_refresh} @tap->CALL(#API_metrics, {region:#S_region})=>#S_metrics=res @loading->TOAST("Loading metrics...") @err->TOAST("Failed to fetch metrics")
+#N_lbl_refresh:TXT[size:15, weight:600, color:#FFFFFF]{"Refresh Metrics"}
+
+#N_stats:FLEX[dir:row, justify:space_between, align:center, gap:8, w:340]{#N_card_users, #N_card_rev}
+#N_card_users:FLEX[dir:col, justify:center, align:center, gap:4, pad:12, bg:#FFFFFF, r:10, w:164]{#N_lbl_users, #N_val_users}
+#N_lbl_users:TXT[size:12, weight:600, color:#64748B]{"Active Users"}
+#N_val_users:TXT[size:20, weight:700, color:#0F172A]{"{#S_metrics.active_users}"}
+#N_card_rev:FLEX[dir:col, justify:center, align:center, gap:4, pad:12, bg:#FFFFFF, r:10, w:164]{#N_lbl_rev, #N_val_rev}
+#N_lbl_rev:TXT[size:12, weight:600, color:#64748B]{"Revenue ({#S_region})"}
+#N_val_rev:TXT[size:20, weight:700, color:#16A34A]{"{#S_metrics.revenue}"}

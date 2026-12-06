@@ -1,0 +1,36 @@
+#M_Lead:Lead{id:str, name:str, status:str, value:f64}
+
+#S_leads:list<#M_Lead> = [{id:"1", name:"Globex", status:"won", value:1200.0}, {id:"2", name:"Initech", status:"open", value:800.0}]
+#S_query:str = ""
+#S_new_name:str = ""
+#S_new_val:f64 = 0.0
+
+#C_total_leads:i32 = COUNT(#S_leads)
+#C_won_leads:i32 = COUNT_WHERE(#S_leads, "status", "won")
+#C_filtered:list<#M_Lead> = FILTER_CONTAINS(#S_leads, "name", #S_query)
+#C_sorted:list<#M_Lead> = SORT_BY(#C_filtered, "value", "desc")
+#C_filtered_count:i32 = COUNT(#C_sorted)
+
+#N_root:ROOT[pad:0, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+#N_shell:FLEX[dir:col, justify:start, align:stretch, gap:0]{#N_nav, #N_router}
+#N_nav:NAV[w:100%, h:56, bg:#0F172A, pad_x:16]{#N_tab_list, #N_tab_add}
+#N_tab_list:BTN[w:120, h:36, r:6, bg:#2563EB]{#N_lbl_tlist} @tap->NAV(#N_scr_list)
+#N_lbl_tlist:TXT[size:14, weight:600, color:#FFFFFF]{"Leads"}
+#N_tab_add:BTN[w:120, h:36, r:6, bg:#334155]{#N_lbl_tadd} @tap->NAV(#N_scr_add)
+#N_lbl_tadd:TXT[size:14, weight:600, color:#FFFFFF]{"Nuevo"}
+#N_router:ROUTER[initial:#N_scr_list]{#N_scr_list, #N_scr_add}
+#N_scr_list:FLEX[dir:col, justify:start, align:stretch, gap:12, pad:16, scroll:true]{#N_kpis, #N_inp_q, #N_list}
+#N_kpis:FLEX[dir:row, justify:space_between, align:center, gap:8, pad:12, bg:#FFFFFF, r:10]{#N_kpi_tot, #N_kpi_won}
+#N_kpi_tot:TXT[size:14, weight:700, color:#0F172A]{"Total: {#C_total_leads}"}
+#N_kpi_won:TXT[size:14, weight:700, color:#16A34A]{"Ganados: {#C_won_leads}"}
+#N_inp_q:INP[w:300, h:40, r:8, bg:#FFFFFF, bind:#S_query]{"Buscar lead..."}
+#N_list:LIST[dir:col, gap:8, bind:#C_sorted, noscroll:true]{#N_row}
+#N_row:FLEX[dir:row, justify:space_between, align:center, gap:8, pad:10, bg:#FFFFFF, r:8]{#N_row_name, #N_row_val}
+#N_row_name:TXT[size:14, weight:600, color:#0F172A]{"{item.name} ({item.status})"}
+#N_row_val:TXT[size:14, weight:700, color:#2563EB]{"${item.value}"}
+#N_scr_add:FLEX[dir:col, justify:start, align:stretch, gap:12, pad:16]{#N_add_title, #N_inp_name, #N_inp_val, #N_btn_save}
+#N_add_title:TXT[size:18, weight:700, color:#0F172A]{"Agregar Lead"}
+#N_inp_name:INP[w:300, h:40, r:8, bg:#FFFFFF, bind:#S_new_name]{"Empresa..."}
+#N_inp_val:INP[w:300, h:40, r:8, bg:#FFFFFF, bind:#S_new_val, type:"number"]{"Valor..."}
+#N_btn_save:BTN[w:160, h:44, r:8, bg:#16A34A]{#N_lbl_save} @tap->PUSH(#S_leads, {id:UID(), name:#S_new_name, status:"open", value:#S_new_val}) @tap->#S_new_name = "" @tap->#S_new_val = 0.0 @tap->NAV(#N_scr_list)
+#N_lbl_save:TXT[size:14, weight:600, color:#FFFFFF]{"Guardar"}

@@ -1,0 +1,26 @@
+#EXT:db = "aion/sqlite@1.0"
+#M_Note:Note{id:str, body:str}
+
+#S_notes:list<#M_Note> = []
+#S_draft:str = ""
+#C_note_count:i32 = COUNT(#S_notes)
+
+#ACT_save_note {
+  db.exec("INSERT INTO notes (id, body) VALUES (?, ?)", [UID(), #S_draft]);
+  #S_notes = db.query("SELECT id, body FROM notes ORDER BY id DESC", []);
+  #S_draft = ""
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+  @init->db.open("notes.db")
+  @init->db.exec("CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, body TEXT)", [])
+  @init->#S_notes = db.query("SELECT id, body FROM notes ORDER BY id DESC", [])
+#N_shell:FLEX[dir:col, justify:start, align:stretch, gap:12, scroll:true]{#N_hdr, #N_form, #N_list}
+#N_hdr:TXT[size:22, weight:700, color:#0F172A]{"Notas ({#C_note_count})"}
+#N_form:FLEX[dir:col, justify:start, align:stretch, gap:8, pad:12, bg:#FFFFFF, r:10]{#N_inp_note, #N_btn_add}
+#N_inp_note:INP[w:300, h:42, r:8, bg:#F1F5F9, bind:#S_draft]{"Escribe una nota..."}
+#N_btn_add:BTN[w:150, h:42, r:8, bg:#2563EB]{#N_lbl_add} @tap if LEN(#S_draft) > 0 -> RUN(#ACT_save_note)
+#N_lbl_add:TXT[size:14, weight:600, color:#FFFFFF]{"Guardar nota"}
+#N_list:LIST[dir:col, gap:8, bind:#S_notes, noscroll:true]{#N_row}
+#N_row:FLEX[dir:row, justify:start, align:center, gap:8, pad:10, bg:#FFFFFF, r:8]{#N_row_txt}
+#N_row_txt:TXT[size:14, weight:500, color:#0F172A]{"{item.body}"}

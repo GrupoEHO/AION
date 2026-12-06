@@ -5,3 +5,13 @@ plugins/*/target/
 **/*.rs.bk
 *.log
 /simpletimer/
+
+# Benchmark runner artifacts & React harness node_modules
+benchmarks/react-harness/node_modules/
+benchmarks/last_report.json
+benchmarks/last_react_report.json
+benchmarks/flutter-harness/.dart_tool/
+benchmarks/flutter-harness/build/
+benchmarks/flutter-harness/lib/
+benchmarks/last_flutter_report.json
+benchmarks/react-harness/src/

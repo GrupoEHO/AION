@@ -52,7 +52,7 @@ All **6 foundational milestones** in [roadmap.md](./roadmap.md) are completed an
 | :--- | :--- |
 | `crates/aion-ast` | Flat graph (`#CFG`, `#EXT`, `#SRV`, `#MW`, `#M`, `#API`, `#S`, `#N`), types, and transactional patch engine (`ADD`, `PATCH`, `DEL`). |
 | `crates/aion-parser` | `chumsky`-based lexer/parser with structured JSON diagnostics. |
-| `crates/aion-ext` | ABI v1 manifest loader/validator (`scehma.json`), plugin registry (`ExtPlugin`), and WIT generator. |
+| `crates/aion-ext` | ABI v1 manifest loader/validator (`schema.json`), plugin registry (`ExtPlugin`), and WIT generator. |
 | `crates/aion-checker` | Static verifier for types, circular refs (`E_CIRCULAR_REF`), `#EXT` contracts, mandatory `@err`, and layout overflow (`E_UI_OVERFLOW`). |
 | `crates/aion-runtime-net` | Generic `axum` + `tokio` HTTP server, `#MW` pipeline, dynamic binary Protobuf (`prost-reflect`) + JSON fallback, and `GET /__aion/schema.proto`. |
 | `crates/aion-runtime-ui` | `Signals` reactivity, `taffy` layout, full-stack `CALL(#API...)` bridge, and `wgpu` + `cosmic-text` GPU renderer. |
@@ -196,6 +196,19 @@ aion run app.aion
 # Run the stdio MCP server (used by Antigravity / AI agents)
 aion mcp --manifests-dir ./manifests
 ```
+
+## AI-First Benchmark (AION vs React+TS vs Flutter)
+
+Reproducible 6-app benchmark (persistent expense tracker, Pomodoro timer with `@tick`/`MODAL`, multi-screen CRM, authenticated remote dashboard with `@sensitive`, offline SQLite notes, and interactive `CANVAS` sketchpad) generated in a **blind single-shot pass** (zero prior compiler/test calls) by the same model:
+
+| Stack | First-Shot Pass | Avg Lines | Avg Output Tokens | AION Output Savings | Static Layout Overflow Check |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **AION** | **6/6 (100%)** | **35** | **544.0** | — | **Yes (`mobile` + `desktop` via Taffy)** |
+| **React + TypeScript** | 6/6 (100%) | 246 | 1,621.5 | **66.5% fewer (3.0×)** | No (`jsdom` has no layout engine) |
+| **Flutter / Dart** | 6/6 (100%) | 234 | 1,912.7 | **71.6% fewer (3.5×)** | Not static |
+
+- Full report & protocol: [benchmarks/RESULTS.md](./benchmarks/RESULTS.md) and [benchmarks/README.md](./benchmarks/README.md).
+- Reproduce locally: `powershell -ExecutionPolicy Bypass -File benchmarks/run_compare.ps1 -AionSubmissionsDir benchmarks/runs/blind-3way-aion -ReactSubmissionsDir benchmarks/runs/blind-3way-react -FlutterSubmissionsDir benchmarks/runs/blind-3way-flutter`.
 
 ## Development & Tests
 ```bash

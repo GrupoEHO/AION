@@ -157,12 +157,14 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "aion_check",
-            "description": "Parse and validate an AION program (types, circular refs, #EXT ABI contracts, @err handlers, CANVAS ops, strict booleans, and UI layout overflow). Accepts `file_path` (preferred, resolves #USE) or inline `source`.",
+            "description": "Parse and validate an AION program (types, circular refs, #EXT ABI contracts, @err handlers, CANVAS ops, strict booleans, and UI layout overflow). Accepts `file_path` (preferred, resolves #USE) or inline `source`. Set `auto_fix: true` to automatically apply deterministic `suggested_patch` fixes (and `write: true` to save to `file_path`).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "file_path": { "type": "string", "description": "Path to a .aion file on disk (preferred; resolves #USE includes)." },
-                    "source": { "type": "string", "description": "Inline AION source code (alternative to file_path)." }
+                    "source": { "type": "string", "description": "Inline AION source code (alternative to file_path)." },
+                    "auto_fix": { "type": "boolean", "default": false, "description": "Automatically apply deterministic non-destructive `suggested_patch` fixes (up to 5 passes) and re-check." },
+                    "write": { "type": "boolean", "default": false, "description": "When `auto_fix` is true and `file_path` is provided, overwrite `file_path` with canonical `formatted_source`." }
                 }
             }
         },
@@ -377,16 +379,62 @@ fn call_tool(
 ) -> Result<(Value, bool), String> {
     match name {
         "aion_check" => {
-            match load_program_from_args(args)? {
-                Ok(prog) => {
-                    let report = check_program(&prog, registry);
-                    let is_err = !report.ok;
-                    Ok((serde_json::to_value(report).unwrap(), is_err))
+            let auto_fix = args
+                .get("auto_fix")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !auto_fix {
+                match load_program_from_args(args)? {
+                    Ok(prog) => {
+                        let report = check_program(&prog, registry);
+                        let is_err = !report.ok;
+                        Ok((serde_json::to_value(report).unwrap(), is_err))
+                    }
+                    Err(diags) => {
+                        let report = DiagnosticReport::from_diagnostics(diags);
+                        Ok((serde_json::to_value(report).unwrap(), true))
+                    }
                 }
-                Err(diags) => {
-                    let report = DiagnosticReport::from_diagnostics(diags);
-                    Ok((serde_json::to_value(report).unwrap(), true))
+            } else {
+                let file_path_opt = args
+                    .get("file_path")
+                    .or_else(|| args.get("path"))
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from);
+                let source_str = match &file_path_opt {
+                    Some(fp) => std::fs::read_to_string(fp)
+                        .map_err(|e| format!("failed to read `{}`: {e}", fp.display()))?,
+                    None => args
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            "missing required string argument `file_path` or `source`".to_string()
+                        })?
+                        .to_string(),
+                };
+                let base_dir = file_path_opt.as_deref().and_then(|fp| fp.parent());
+                let res = auto_fix_source(&source_str, base_dir, registry);
+                let write = args.get("write").and_then(Value::as_bool).unwrap_or(false);
+                let mut wrote_file: Option<String> = None;
+                if write && res.applied_fixes > 0 {
+                    if let (Some(fp), Some(formatted)) = (&file_path_opt, &res.formatted_source) {
+                        std::fs::write(fp, formatted)
+                            .map_err(|e| format!("failed to write `{}`: {e}", fp.display()))?;
+                        wrote_file = Some(fp.display().to_string());
+                    }
                 }
+                let is_err = !res.report.ok;
+                let mut val = serde_json::to_value(&res.report).unwrap();
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("applied_fixes".to_string(), json!(res.applied_fixes));
+                    if let Some(formatted) = res.formatted_source {
+                        obj.insert("formatted_source".to_string(), json!(formatted));
+                    }
+                    if let Some(wf) = wrote_file {
+                        obj.insert("wrote_file".to_string(), json!(wf));
+                    }
+                }
+                Ok((val, is_err))
             }
         }
         "aion_patch" => {
@@ -758,6 +806,106 @@ fn call_tool(
             }
         }
         other => Err(format!("unknown tool `{other}`")),
+    }
+}
+
+pub struct AutoFixResult {
+    pub report: DiagnosticReport,
+    pub applied_fixes: usize,
+    pub formatted_source: Option<String>,
+}
+
+/// Iteratively applies deterministic, non-destructive `suggested_patch`es emitted by `aion-checker`
+/// (skipping `DEL` patches and applying at most one `UPSERT` per node per pass) up to 5 passes,
+/// then returns the final [`DiagnosticReport`] and canonically formatted source.
+pub fn auto_fix_source(
+    source: &str,
+    base_dir: Option<&Path>,
+    registry: &ExtRegistry,
+) -> AutoFixResult {
+    const MAX_PASSES: usize = 5;
+    let mut prog = match parse_program(source) {
+        Ok(p) => p,
+        Err(diags) => {
+            return AutoFixResult {
+                report: DiagnosticReport::from_diagnostics(diags),
+                applied_fixes: 0,
+                formatted_source: None,
+            };
+        }
+    };
+
+    let mut applied_fixes = 0usize;
+
+    for _ in 0..MAX_PASSES {
+        let expanded = match resolve_program_includes(&prog, base_dir) {
+            Ok(p) => p,
+            Err(diags) => {
+                return AutoFixResult {
+                    report: DiagnosticReport::from_diagnostics(diags),
+                    applied_fixes,
+                    formatted_source: Some(aion_ast::format_program(&prog)),
+                };
+            }
+        };
+        let report = check_program(&expanded, registry);
+        let mut seen_upsert_targets: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut seen_patches: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut pass_applied = 0usize;
+
+        for diag in &report.diagnostics {
+            let Some(patch_val) = &diag.suggested_patch else {
+                continue;
+            };
+            let op_name = patch_val
+                .get("op")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if op_name.eq_ignore_ascii_case("DEL") {
+                continue;
+            }
+            if op_name.eq_ignore_ascii_case("UPSERT") {
+                if let Some(code) = patch_val.get("code").and_then(Value::as_str) {
+                    let target_id: String = code
+                        .trim_start()
+                        .chars()
+                        .take_while(|c| *c == '#' || c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if !target_id.is_empty() && !seen_upsert_targets.insert(target_id) {
+                        continue;
+                    }
+                }
+            }
+            let patch_key = patch_val.to_string();
+            if !seen_patches.insert(patch_key) {
+                continue;
+            }
+            if let Ok(ops) = parse_patch_ops_value(patch_val) {
+                if prog.apply_patches(&ops).is_ok() {
+                    pass_applied += 1;
+                }
+            }
+        }
+
+        if pass_applied == 0 {
+            return AutoFixResult {
+                report,
+                applied_fixes,
+                formatted_source: Some(aion_ast::format_program(&prog)),
+            };
+        }
+        applied_fixes += pass_applied;
+    }
+
+    let final_report = match resolve_program_includes(&prog, base_dir) {
+        Ok(expanded) => check_program(&expanded, registry),
+        Err(diags) => DiagnosticReport::from_diagnostics(diags),
+    };
+    AutoFixResult {
+        report: final_report,
+        applied_fixes,
+        formatted_source: Some(aion_ast::format_program(&prog)),
     }
 }
 

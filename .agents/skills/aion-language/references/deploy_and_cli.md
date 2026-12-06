@@ -1,0 +1,34 @@
+# AION CLI, Multi-Platform Builds, Plugins (`#EXT`) & Deployment Reference
+
+Read this reference when scaffolding projects, managing external `#EXT` plugins, running live mobile/web previews, or building release artifacts for Web, Android, iOS, Windows, or Linux ARM/Docker.
+
+## Project Creation & Versioning (`aion.toml`)
+- `aion create <name> [dir]` — Scaffolds a minimal canonical project (`aion.toml` with `version = "0.1.0+1"` + `aion_version`, `app.aion`, `AGENTS.md`).
+- `aion --version` — Prints the installed AION SDK version.
+- **Flutter-style versioning:** `version = "1.2.3+14"` in `aion.toml` automatically sets Android `versionName`/`versionCode`, iOS `MARKETING_VERSION`/`CURRENT_PROJECT_VERSION`, and Web cache-busting (`?v=1.2.3-14` + `version.json` auto-reload).
+
+## Core CLI Commands
+- `aion check <file.aion> [--fix]` — Validates syntax, types, cycles, `#EXT` calls, `@err`, and layout (`mobile` + `desktop`) as JSON; with `--fix`, iteratively applies deterministic non-destructive `suggested_patch`es (up to 5 passes) and writes canonical AION back to disk.
+- `aion parse <file.aion>` — Outputs flat AST JSON.
+- `aion fmt <file.aion> [--write]` — Formats `.aion` source canonically from the AST (converting any legacy positional UI arguments to explicit `key:value` syntax).
+- `aion patch <file.aion> <patch.json> [--write]` — Applies transactional `ADD`/`PATCH`/`DEL` AST patches, validates, and (with `--write`) writes canonical `.aion` back to disk.
+- `aion conformance [--filter <name>]` — Runs the 11-scenario cross-platform conformance suite identically against `aion_sim` (Rust), Web (JS), Android (Java `MainActivity`), and iOS (Swift `AionStore`) and outputs a JSON parity report.
+
+## Live Preview & Backend Execution
+- `aion web <file.aion>` — Runs live HTTP/Protobuf backend + interactive Web Preview (with Hot Reload & Hot Restart) at `http://127.0.0.1:8080`.
+- `aion run <file.aion> [--prod|--debug] [--<task-flag>]` — Runs production `axum` + Protobuf backend server alongside `#JOB` schedulers (Gin-style HTTP request logging in `debug` mode; silent in `prod` via `mode:prod`, `AION_MODE=prod`, or `--prod`), or executes a `#TASK:CLI[flag:"--..."]` one-shot task when a matching CLI flag is passed.
+- **Linux ARM / Raspberry Pi Docker deployment:** Use the repo's multi-stage `Dockerfile` (`docker buildx build --platform linux/arm64 -t aion-runtime:arm64 --load .`) to run `aion run /app/app.aion` in a slim ARM container.
+
+## Mobile & Desktop Builds
+- `aion devices` — Lists connected Android devices (`adb devices`) and available Android Studio emulators (`emulator -list-avds`) as structured JSON.
+- `aion dev android [file.aion] [-d|--device <serial|avd>] [--dev-port <port>]` (alias: `aion run [file.aion] -d <serial|avd>`) — Flutter-style Android runner: selects or auto-boots the Android emulator, builds & installs a debug `.apk`, sets up `adb reverse`, launches the app, and watches `.aion` files for live Hot Reload (`r`) and Hot Restart (`R`) without recompiling Gradle.
+- `aion build appbundle|apk --release [file.aion]` (or `aion build android`) — Validates and compiles a native Android App Bundle (`.aab`) or APK (`.apk`) via Gradle (auto-reads `aion.toml` when `[file.aion]` is omitted).
+- `aion build ios [--release|--debug] [--simulator] [--no-codesign] [file.aion]` — Validates, generates a native SwiftUI Xcode project (`AionApp.xcodeproj`), and compiles an iOS `.app` (Simulator or Device) via `xcodebuild`.
+- `aion build ipa [--release|--debug] [--no-codesign] [--team-id <TEAM>] [file.aion]` — Archives (`AionApp.xcarchive`) and packages a native iOS `.ipa` (`build/ios/build/ipa/AionApp.ipa`).
+- `aion build web --release [--wasm] [file.aion]` — Validates and compiles a static production Web bundle (`build/web/index.html`, `aion_bundle.json`, `schema.proto`; with `--wasm`, compiles Rust `taffy` + `Signals` into `pkg/aion_web_wasm_bg.wasm`).
+- `aion build windows [--release|--debug] [--generate-only] [file.aion]` — Validates, generates a self-contained Rust + WebView2 (`tao` + `wry`) desktop project (`build/windows/`), and compiles a single native Windows `.exe`.
+
+## External `#EXT` Plugin Management
+- `aion ext <list|install|sync|remove|inspect>` — Manages external `#EXT` plugins — both WebAssembly (`manifest.json` + `plugin.wasm`) and native Android platform UI plugins (`manifest.json` + `android` sources/Gradle deps/permissions via `dev.aion.ext.AionExtHost`, e.g. `aion/camera`, `aion/barcode`) — installed from GitHub (`aion ext install github.com/owner/repo@v1.0.0`) or local directories, recorded in `aion.toml` (`aion ext sync`), and auto-discovered from `./.aion/ext/` and `~/.aion/ext/` (or `--ext-dir <dir>`).
+- Built-in SDK `#EXT` modules (4 core local primitives): `aion/http@1.0`, `aion/fs@1.0`, `aion/crypto@1.0`, `aion/sqlite@1.0` (optionally overridable per-project with Turso/libSQL WASM via `aion ext install github.com/GrupoEHO/aion-ext-sqlite`).
+- All other `#EXT` modules (e.g. `aion/dotenv@1.0`, `aion/mongo@1.2`, `aion/firebase-auth@2.0`) are external WASM plugins. Always call `aion_inspect_ext` first to inspect exact signatures.

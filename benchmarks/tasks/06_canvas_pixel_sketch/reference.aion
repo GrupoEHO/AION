@@ -1,0 +1,19 @@
+#S_cmds:list<map<str, any>> = []
+#S_brush:str = "#2563EB"
+#C_strokes:i32 = COUNT(#S_cmds)
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+#N_shell:FLEX[dir:col, justify:start, align:center, gap:12]{#N_hdr, #N_canvas, #N_palette}
+#N_hdr:TXT[size:20, weight:700, color:#0F172A]{"Lienzo ({#C_strokes} trazos)"}
+#N_canvas:CANVAS[w:340, h:280, bg:#0F172A, bind:#S_cmds]
+  @tap->PUSH(#S_cmds, {op:"circle", cx:item.x, cy:item.y, r:8, fill:#S_brush})
+  @drag->PUSH(#S_cmds, {op:"circle", cx:item.x, cy:item.y, r:8, fill:#S_brush})
+#N_palette:FLEX[dir:row, justify:center, align:center, gap:8]{#N_btn_blue, #N_btn_red, #N_btn_green, #N_btn_clear}
+#N_btn_blue:BTN[w:72, h:38, r:8, bg:#2563EB]{#N_l_blue} @tap->#S_brush = "#2563EB"
+#N_l_blue:TXT[size:12, weight:600, color:#FFFFFF]{"Azul"}
+#N_btn_red:BTN[w:72, h:38, r:8, bg:#EF4444]{#N_l_red} @tap->#S_brush = "#EF4444"
+#N_l_red:TXT[size:12, weight:600, color:#FFFFFF]{"Rojo"}
+#N_btn_green:BTN[w:72, h:38, r:8, bg:#22C55E]{#N_l_green} @tap->#S_brush = "#22C55E"
+#N_l_green:TXT[size:12, weight:600, color:#FFFFFF]{"Verde"}
+#N_btn_clear:BTN[w:80, h:38, r:8, bg:#64748B]{#N_l_clear} @tap->#S_cmds = []
+#N_l_clear:TXT[size:12, weight:600, color:#FFFFFF]{"Limpiar"}

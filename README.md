@@ -52,7 +52,7 @@ Los **6 hitos fundacionales** definidos en [roadmap.md](./roadmap.md) están com
 | :--- | :--- |
 | `crates/aion-ast` | Grafo plano (`#CFG`, `#EXT`, `#SRV`, `#MW`, `#M`, `#API`, `#S`, `#N`), tipos y motor de parches transaccionales (`ADD`, `PATCH`, `DEL`). |
 | `crates/aion-parser` | Lexer y parser con `chumsky` y errores léxicos/sintácticos en JSON. |
-| `crates/aion-ext` | Cargador/validador ABI v1 (`scehma.json`), registro de plugins (`ExtPlugin`) y generador WIT. |
+| `crates/aion-ext` | Cargador/validador ABI v1 (`schema.json`), registro de plugins (`ExtPlugin`) y generador WIT. |
 | `crates/aion-checker` | Verificador estático de tipos, ciclos (`E_CIRCULAR_REF`), contratos `#EXT`, `@err` obligatorio y *overflow* de layout (`E_UI_OVERFLOW`). |
 | `crates/aion-runtime-net` | Servidor HTTP genérico (`axum` + `tokio`), pipeline `#MW`, Protobuf binario dinámico (`prost-reflect`) + fallback JSON y `GET /__aion/schema.proto`. |
 | `crates/aion-runtime-ui` | Reactividad (`Signals`), layout (`taffy`), puente full-stack `CALL(#API...)` y renderizador GPU (`wgpu` + `cosmic-text`). |
@@ -202,6 +202,19 @@ aion run app.aion
 # Ejecutar servidor MCP por stdio (usado por Antigravity / agentes)
 aion mcp --manifests-dir ./manifests
 ```
+
+## Benchmark AI-First (AION vs React+TS vs Flutter)
+
+Prueba reproducible de 6 aplicaciones interactivas reales (gastos con `@persist`, Pomodoro con `@tick`/`MODAL`, CRM multipantalla, dashboard autenticado con `@sensitive`, notas SQLite offline y lienzo `CANVAS`) generadas en **un solo intento ciego** (*first-shot*, cero acceso a compiladores/tests previos) por el mismo modelo:
+
+| Stack | First-Shot Pass | Líneas promedio | Tokens de salida promedio | Ahorro de salida en AION | Verificación estática de layout |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **AION** | **6/6 (100%)** | **35** | **544.0** | — | **Sí (`mobile` + `desktop` vía Taffy)** |
+| **React + TypeScript** | 6/6 (100%) | 246 | 1,621.5 | **66.5% menos (3.0×)** | No (`jsdom` sin motor de layout) |
+| **Flutter / Dart** | 6/6 (100%) | 234 | 1,912.7 | **71.6% menos (3.5×)** | No estática |
+
+- Reporte completo y metodología: [benchmarks/RESULTS.md](./benchmarks/RESULTS.md) y [benchmarks/README.md](./benchmarks/README.md).
+- Reproducir en local: `powershell -ExecutionPolicy Bypass -File benchmarks/run_compare.ps1 -AionSubmissionsDir benchmarks/runs/blind-3way-aion -ReactSubmissionsDir benchmarks/runs/blind-3way-react -FlutterSubmissionsDir benchmarks/runs/blind-3way-flutter`.
 
 ## Desarrollo y Pruebas
 ```bash

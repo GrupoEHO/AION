@@ -1,0 +1,41 @@
+#M_Expense:Expense{id:str, title:str, category:str, amount:f64}
+
+#S_expenses:list<#M_Expense> = [] @persist
+#S_title:str = ""
+#S_amount:f64 = 0.0
+#S_category:str = "food"
+
+#C_count:i32 = COUNT(#S_expenses)
+#C_total:f64 = SUM(#S_expenses, "amount")
+#C_food_total:f64 = SUM_WHERE(#S_expenses, "amount", "category", "food")
+#C_total_fmt:str = FMT_MONEY(#C_total, "$")
+#C_food_fmt:str = FMT_MONEY(#C_food_total, "$")
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_main}
+#N_main:FLEX[dir:col, justify:start, align:center, gap:12, scroll:true]{#N_hdr, #N_stats, #N_form, #N_list_hdr, #N_list}
+
+#N_hdr:TXT[size:22, weight:700, color:#0F172A]{"Personal Expense Tracker"}
+
+#N_stats:FLEX[dir:row, justify:space_between, align:center, gap:8, w:340]{#N_card_total, #N_card_food}
+#N_card_total:FLEX[dir:col, justify:center, align:center, gap:4, pad:10, bg:#FFFFFF, r:10, w:164]{#N_lbl_total, #N_val_total}
+#N_lbl_total:TXT[size:12, weight:600, color:#64748B]{"Total ({#C_count})"}
+#N_val_total:TXT[size:18, weight:700, color:#0F172A]{"{#C_total_fmt}"}
+#N_card_food:FLEX[dir:col, justify:center, align:center, gap:4, pad:10, bg:#FFFFFF, r:10, w:164]{#N_lbl_food, #N_val_food}
+#N_lbl_food:TXT[size:12, weight:600, color:#64748B]{"Food"}
+#N_val_food:TXT[size:18, weight:700, color:#16A34A]{"{#C_food_fmt}"}
+
+#N_form:FLEX[dir:col, justify:start, align:center, gap:8, pad:12, bg:#FFFFFF, r:10, w:340]{#N_inp_title, #N_inp_amount, #N_sel_cat, #N_btn_add}
+#N_inp_title:INP[w:310, h:42, r:8, bg:#F8FAFC, border:#CBD5E1, bind:#S_title]{"Expense title"}
+#N_inp_amount:INP[w:310, h:42, r:8, bg:#F8FAFC, border:#CBD5E1, type:number, bind:#S_amount]{"Amount"}
+#N_sel_cat:SEL[w:310, h:42, r:8, bg:#F8FAFC, border:#CBD5E1, bind:#S_category]{"food|Food", "transport|Transport", "other|Other"}
+#N_btn_add:BTN[w:310, h:44, r:8, bg:#2563EB]{#N_lbl_add} @tap->PUSH(#S_expenses, {id:UID(), title:#S_title, category:#S_category, amount:#S_amount}) @tap->#S_title = "" @tap->#S_amount = 0.0
+#N_lbl_add:TXT[size:15, weight:600, color:#FFFFFF]{"Add Expense"}
+
+#N_list_hdr:TXT[size:14, weight:600, color:#475569]{"Expenses"}
+#N_list:LIST[dir:col, gap:8, bind:#S_expenses]{#N_row}
+#N_row:FLEX[dir:row, justify:space_between, align:center, gap:8, pad:10, bg:#FFFFFF, r:8, w:340]{#N_row_info, #N_btn_del}
+#N_row_info:FLEX[dir:col, justify:start, align:start, gap:2]{#N_row_title, #N_row_meta}
+#N_row_title:TXT[size:14, weight:600, color:#0F172A]{"{item.title}"}
+#N_row_meta:TXT[size:12, weight:400, color:#64748B]{"{item.category} | {item.amount}"}
+#N_btn_del:BTN[w:72, h:32, r:6, bg:#EF4444]{#N_lbl_del} @tap->REMOVE(#S_expenses, index)
+#N_lbl_del:TXT[size:12, weight:600, color:#FFFFFF]{"Delete"}
