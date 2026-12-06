@@ -515,6 +515,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         .map_with_span(move |((id, kind), vars), range| FlatNode {
             id: NodeId::new(id),
             span: to_span(src, range),
+            source_file: None,
             kind: NodeKind::Cfg(CfgNode { kind, vars }),
         });
 
@@ -533,6 +534,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             Ok(FlatNode {
                 id: NodeId::new(format!("#EXT:{alias}")),
                 span: to_span(src, range),
+                source_file: None,
                 kind: NodeKind::Ext(ExtNode {
                     alias,
                     module_id: module_id.to_string(),
@@ -582,6 +584,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         .map_with_span(move |((id, protocol), props), range| FlatNode {
             id: NodeId::new(id),
             span: to_span(src, range),
+            source_file: None,
             kind: NodeKind::Srv(SrvNode { protocol, props }),
         });
 
@@ -597,6 +600,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         .map_with_span(move |(((id, kind), ctx_param), body), range| FlatNode {
             id: NodeId::new(id),
             span: to_span(src, range),
+            source_file: None,
             kind: NodeKind::Mw(MwNode {
                 kind,
                 ctx_param,
@@ -617,6 +621,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             .map_with_span(move |((id, name), fields), range| FlatNode {
                 id: NodeId::new(id),
                 span: to_span(src, range),
+                source_file: None,
                 kind: NodeKind::Model(ModelNode { name, fields }),
             });
 
@@ -674,6 +679,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                 FlatNode {
                     id: NodeId::new(id),
                     span: to_span(src, range),
+                    source_file: None,
                     kind: NodeKind::Api(ApiNode {
                         srv_ref: NodeId::new(srv_ref),
                         method,
@@ -702,6 +708,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                 FlatNode {
                     id: NodeId::new(id),
                     span: to_span(src, range),
+                    source_file: None,
                     kind: NodeKind::Signal(SignalNode {
                         ty,
                         init,
@@ -878,6 +885,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
     .map_with_span(move |((id, ty), expr), range| FlatNode {
         id: NodeId::new(id),
         span: to_span(src, range),
+        source_file: None,
         kind: NodeKind::Computed(ComputedNode { ty, expr }),
     });
 
@@ -892,6 +900,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         .map_with_span(move |(id, actions), range| FlatNode {
             id: NodeId::new(id),
             span: to_span(src, range),
+            source_file: None,
             kind: NodeKind::Action(ActionNode { actions }),
         });
 
@@ -900,6 +909,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         .map_with_span(move |path, range| FlatNode {
             id: NodeId::new(format!("#USE:{path}")),
             span: to_span(src, range),
+            source_file: None,
             kind: NodeKind::Use(UseNode { path }),
         });
 
@@ -925,6 +935,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             move |((((id, widget), args), body), events), range| FlatNode {
                 id: NodeId::new(id),
                 span: to_span(src, range),
+                source_file: None,
                 kind: NodeKind::Ui(UiNode {
                     widget,
                     args,
@@ -964,6 +975,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             FlatNode {
                 id: NodeId::new(id),
                 span: to_span(src, range),
+                source_file: None,
                 kind: NodeKind::Component(ComponentNode {
                     name,
                     params,
@@ -988,6 +1000,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         .map_with_span(move |(((id, params), ret_ty), body), range| FlatNode {
             id: NodeId::new(id),
             span: to_span(src, range),
+            source_file: None,
             kind: NodeKind::Fn(FnNode {
                 params,
                 ret_ty: ret_ty.unwrap_or(AionType::Any),
@@ -1013,6 +1026,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         .map_with_span(move |(((id, kind), props), body), range| FlatNode {
             id: NodeId::new(id),
             span: to_span(src, range),
+            source_file: None,
             kind: NodeKind::Job(JobNode { kind, props, body }),
         });
 
@@ -1034,6 +1048,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         .map_with_span(move |(((id, kind), props), body), range| FlatNode {
             id: NodeId::new(id),
             span: to_span(src, range),
+            source_file: None,
             kind: NodeKind::Task(TaskNode { kind, props, body }),
         });
 

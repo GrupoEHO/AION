@@ -698,6 +698,20 @@ pub const STD_UI_COMPONENTS: &[StdUiComponentSpec] = &[
         accepts_slot: false,
         description: "Fixed-size empty spacer block for extra separation between sections.",
     },
+    StdUiComponentSpec {
+        name: "UiPage",
+        category: "layout",
+        signature: "UiPage[max_w:960, pad:16, gap:16, bg:#F8FAFC, align:stretch]{#N_content...}",
+        accepts_slot: true,
+        description: "Fluid responsive page container (w:100%, max_w:960, scroll:true) that adapts cleanly from mobile to wide desktop.",
+    },
+    StdUiComponentSpec {
+        name: "UiResponsiveRow",
+        category: "layout",
+        signature: "UiResponsiveRow[gap:12, justify:space_between, align:stretch]{#N_a, #N_b}",
+        accepts_slot: true,
+        description: "Responsive flex container that stacks vertically on mobile (dir_mobile:col) and arranges horizontally on desktop (dir_desktop:row).",
+    },
 ];
 
 /// Builds the single-source-of-truth specification JSON served by MCP `aion_spec`.
@@ -816,6 +830,8 @@ pub fn build_spec_json(version: &str) -> Value {
             "PUSH(#S_list, value)",
             "SETAT(#S_list, index, value)",
             "REMOVE(#S_list, index)",
+            "UPDATE_WHERE(#S_list, \"field\", match_val, { field: val, ... })",
+            "REMOVE_WHERE(#S_list, \"field\", match_val)",
             "BEEP()",
             "NOTIFY(title, body)"
         ],

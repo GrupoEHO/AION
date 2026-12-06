@@ -208,12 +208,13 @@ fn load_std_recursive(
         return Ok(());
     }
     let prog = parse_program(src)?;
-    for node in prog.nodes {
+    for mut node in prog.nodes {
         if let aion_ast::NodeKind::Use(u) = &node.kind {
             if let Some(nested_src) = resolve_std_lib(&u.path) {
                 load_std_recursive(&u.path, nested_src, visited_std, out)?;
             }
         } else {
+            node.source_file = Some(lib_name.to_string());
             out.push(node);
         }
     }
@@ -248,9 +249,10 @@ fn load_recursive(
             Span::default(),
         )]
     })?;
+    let source_label = path.to_string_lossy().replace('\\', "/");
     let prog = parse_program(&src)?;
     let base_dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-    for node in prog.nodes {
+    for mut node in prog.nodes {
         if let aion_ast::NodeKind::Use(u) = &node.kind {
             if let Some(std_src) = resolve_std_lib(&u.path) {
                 load_std_recursive(&u.path, std_src, visited_std, out)?;
@@ -259,6 +261,7 @@ fn load_recursive(
                 load_recursive(&child_path, visited, stack, visited_std, out)?;
             }
         } else {
+            node.source_file = Some(source_label.clone());
             out.push(node);
         }
     }

@@ -605,6 +605,34 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
             }
             continue;
           }
+          if (act.name === 'UPDATE_WHERE') {
+            const sigId = act.args?.[0]?.kind?.value;
+            const field = String(evalExpr(act.args?.[1], null, itemCtx) ?? '');
+            const matchVal = evalExpr(act.args?.[2], null, itemCtx);
+            const patch = evalExpr(act.args?.[3], null, itemCtx);
+            if (sigId && Array.isArray(signals[sigId]) && patch && typeof patch === 'object') {
+              signals[sigId] = signals[sigId].map((el) => {
+                if (el && typeof el === 'object' && el[field] === matchVal) {
+                  return { ...el, ...patch };
+                }
+                return el;
+              });
+              recomputeComputedSignals();
+              needsRender = true;
+            }
+            continue;
+          }
+          if (act.name === 'REMOVE_WHERE') {
+            const sigId = act.args?.[0]?.kind?.value;
+            const field = String(evalExpr(act.args?.[1], null, itemCtx) ?? '');
+            const matchVal = evalExpr(act.args?.[2], null, itemCtx);
+            if (sigId && Array.isArray(signals[sigId])) {
+              signals[sigId] = signals[sigId].filter((el) => !(el && typeof el === 'object' && el[field] === matchVal));
+              recomputeComputedSignals();
+              needsRender = true;
+            }
+            continue;
+          }
         }
         if (act.action_kind === 'toast') {
           showToast(resolveText(String(evalExpr(act.message, null, itemCtx) ?? ''), itemCtx));

@@ -806,15 +806,20 @@ mod tests {
 
         // Every repository example and stdlib/ui.aion must be 100% canonical (0 errors, 0 warnings).
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for rel in [
-            "stdlib/ui.aion",
-            "examples/canvas_paint.aion",
-            "examples/countdown_ai_first.aion",
-            "examples/countdown_timer.aion",
-            "examples/local_converter.aion",
-            "examples/promg_web_demo.aion",
-        ] {
-            let content = std::fs::read_to_string(base.join(rel)).expect(rel);
+        let mut files_to_check = vec![base.join("stdlib/ui.aion")];
+        if let Ok(entries) = std::fs::read_dir(base.join("examples")) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("aion") {
+                    files_to_check.push(p);
+                }
+            }
+        }
+        files_to_check.sort();
+        assert!(files_to_check.len() >= 2, "expected stdlib/ui.aion and examples/*.aion");
+        for path in files_to_check {
+            let rel = path.strip_prefix(&base).unwrap_or(&path).display().to_string();
+            let content = std::fs::read_to_string(&path).expect(&rel);
             let p = parse_program(&content).unwrap_or_else(|e| panic!("{rel} parse failed: {e:?}"));
             let r = check_program(&p, &reg);
             assert!(r.ok, "{rel} check failed: {}", r.to_json_pretty().unwrap());
@@ -1257,5 +1262,129 @@ mod tests {
         assert!(code.contains("op: \"circle\"") || code.contains("op:\"circle\""), "got: {code}");
         assert!(code.contains("cx:") && code.contains("cy:"), "got: {code}");
         parse_program(code).expect("patched CANVAS node must be valid AION");
+    }
+
+    #[test]
+    fn validates_update_where_and_remove_where_statically() {
+        let reg = ExtRegistry::new();
+        let valid_src = r##"
+#M_Task:Task{id:str, title:str, done:bool}
+#S_tasks:list<#M_Task> = []
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, justify:start, align:start, gap:8]{#N_b1, #N_b2}
+#N_b1:BTN[w:160, h:44, r:8, bg:#2563EB]{#N_l1} @tap->UPDATE_WHERE(#S_tasks, "id", "t1", {done:true})
+#N_l1:TXT[size:14, weight:600, color:#FFFFFF]{"Mark"}
+#N_b2:BTN[w:160, h:44, r:8, bg:#EF4444]{#N_l2} @tap->REMOVE_WHERE(#S_tasks, "done", true)
+#N_l2:TXT[size:14, weight:600, color:#FFFFFF]{"Clear"}
+"##;
+        let rep = check_program(&parse_program(valid_src).expect("parse"), &reg);
+        assert!(rep.ok, "expected valid UPDATE_WHERE/REMOVE_WHERE, got: {rep:?}");
+
+        let bad_field_src = r##"
+#M_Task:Task{id:str, title:str, done:bool}
+#S_tasks:list<#M_Task> = []
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_b1}
+#N_b1:BTN[w:160, h:44, r:8, bg:#2563EB]{#N_l1} @tap->UPDATE_WHERE(#S_tasks, "id", "t1", {completed:true})
+#N_l1:TXT[size:14, weight:600, color:#FFFFFF]{"Mark"}
+"##;
+        let rep_bad = check_program(&parse_program(bad_field_src).expect("parse"), &reg);
+        assert!(!rep_bad.ok);
+        assert!(rep_bad.diagnostics.iter().any(|d| d.code == "E_UNKNOWN_FIELD"));
+
+        let bad_type_src = r##"
+#M_Task:Task{id:str, title:str, done:bool}
+#S_tasks:list<#M_Task> = []
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_b1}
+#N_b1:BTN[w:160, h:44, r:8, bg:#2563EB]{#N_l1} @tap->REMOVE_WHERE(#S_tasks, "done", "yes")
+#N_l1:TXT[size:14, weight:600, color:#FFFFFF]{"Clear"}
+"##;
+        let rep_type = check_program(&parse_program(bad_type_src).expect("parse"), &reg);
+        assert!(!rep_type.ok);
+        assert!(rep_type.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"));
+    }
+
+    #[test]
+    fn validates_fluid_responsive_aion_ui_page_and_row_on_mobile_and_desktop() {
+        let reg = ExtRegistry::new();
+        let src = r##"
+#USE "aion/ui"
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_page}
+#N_page:UiPage[max_w:960, pad:16, gap:16]{#N_hdr, #N_kpis}
+#N_hdr:TXT[size:22, weight:700, color:#0F172A]{"Responsive Dashboard"}
+#N_kpis:UiResponsiveRow[gap:12]{#N_k1, #N_k2}
+#N_k1:UiStatCard[label:"Revenue", value:"$12,400", w:160, h:84]
+#N_k2:UiStatCard[label:"Orders", value:"318", w:160, h:84]
+"##;
+        let prog = aion_parser::parse_program_with_stdlib(src).expect("parse with aion/ui");
+        let rep = check_program(&prog, &reg);
+        assert!(
+            rep.ok && rep.warning_count == 0,
+            "fluid responsive layout must pass with 0 errors and 0 warnings: {}",
+            rep.to_json_pretty().unwrap()
+        );
+        let expanded = aion_ast::expand_components(&prog).expect("expand");
+        let mobile = aion_runtime_ui::compute_layout(&expanded, aion_runtime_ui::Viewport::MOBILE, None)
+            .expect("mobile layout");
+        let desktop = aion_runtime_ui::compute_layout(&expanded, aion_runtime_ui::Viewport::DESKTOP, None)
+            .expect("desktop layout");
+        assert!(mobile.detect_overflows().is_empty());
+        assert!(desktop.detect_overflows().is_empty());
+        let page_desktop = desktop.boxes.get(&aion_ast::NodeId::new("#N_page")).expect("page box");
+        assert!(
+            page_desktop.width >= 900.0 && page_desktop.width <= 961.0,
+            "desktop UiPage should expand up to max_w:960, got {}",
+            page_desktop.width
+        );
+    }
+
+    #[test]
+    fn multi_file_duplicate_node_reports_both_source_files_and_module_prefix_hint() {
+        let reg = ExtRegistry::new();
+        let tmp = std::env::temp_dir().join(format!("aion_mod_test_{}", std::process::id()));
+        let mods = tmp.join("modules");
+        std::fs::create_dir_all(&mods).unwrap();
+
+        std::fs::write(
+            mods.join("billing.aion"),
+            "#S_loading:bool = false\n#N_bill:TXT[size:14, weight:600, color:#0F172A]{\"Billing: {#S_loading}\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            mods.join("inventory.aion"),
+            "#S_loading:bool = true\n#N_inv:TXT[size:14, weight:600, color:#0F172A]{\"Inv: {#S_loading}\"}\n",
+        )
+        .unwrap();
+        let entry = tmp.join("app.aion");
+        std::fs::write(
+            &entry,
+            r##"
+#USE "modules/billing.aion"
+#USE "modules/inventory.aion"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, justify:start, align:start, gap:8]{#N_bill, #N_inv}
+"##,
+        )
+        .unwrap();
+
+        let prog = aion_parser::parse_file_with_includes(&entry).expect("parse multi-file");
+        let rep = check_program(&prog, &reg);
+        assert!(!rep.ok);
+        let dup = rep
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_DUPLICATE_NODE" && d.node_id.as_deref() == Some("#S_loading"))
+            .expect("expected E_DUPLICATE_NODE for #S_loading");
+        assert!(
+            dup.message.contains("billing.aion") && dup.message.contains("inventory.aion"),
+            "expected both file names in message, got: {}",
+            dup.message
+        );
+        let hint = dup.fix_hint.as_deref().unwrap_or("");
+        assert!(
+            hint.contains("#S_inventory_loading"),
+            "expected module prefix hint, got: {hint}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

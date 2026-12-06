@@ -1610,6 +1610,48 @@ final class AionStore: ObservableObject {
                     idx += 1
                     continue
                 }
+                if name == "UPDATE_WHERE", actArgs.count >= 4,
+                   let firstKind = actArgs[0]["kind"] as? [String: Any],
+                   let sigId = firstKind["value"] as? String {
+                    let fieldName = stringifyValue(evalExpr(actArgs[1], res: nil, item: item, index: index))
+                    let matchVal = evalExpr(actArgs[2], res: nil, item: item, index: index)
+                    let patchVal = evalExpr(actArgs[3], res: nil, item: item, index: index)
+                    if let cur = signals[sigId] as? [Any], let patch = patchVal as? [String: Any] {
+                        let next: [Any] = cur.map { el in
+                            if var obj = el as? [String: Any], valuesEqual(obj[fieldName] ?? NSNull(), matchVal) {
+                                for (k, v) in patch {
+                                    obj[k] = v
+                                }
+                                return obj
+                            }
+                            return el
+                        }
+                        signals[sigId] = next
+                        recomputeComputedSignals()
+                        savePersistedSignals()
+                    }
+                    idx += 1
+                    continue
+                }
+                if name == "REMOVE_WHERE", actArgs.count >= 3,
+                   let firstKind = actArgs[0]["kind"] as? [String: Any],
+                   let sigId = firstKind["value"] as? String {
+                    let fieldName = stringifyValue(evalExpr(actArgs[1], res: nil, item: item, index: index))
+                    let matchVal = evalExpr(actArgs[2], res: nil, item: item, index: index)
+                    if let cur = signals[sigId] as? [Any] {
+                        let next: [Any] = cur.filter { el in
+                            if let obj = el as? [String: Any] {
+                                return !valuesEqual(obj[fieldName] ?? NSNull(), matchVal)
+                            }
+                            return true
+                        }
+                        signals[sigId] = next
+                        recomputeComputedSignals()
+                        savePersistedSignals()
+                    }
+                    idx += 1
+                    continue
+                }
                 idx += 1
                 continue
             }

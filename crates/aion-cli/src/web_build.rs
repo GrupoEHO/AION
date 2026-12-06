@@ -993,6 +993,34 @@ fn generate_wasm_index_html(
             }}
             continue;
           }}
+          if (act.name === 'UPDATE_WHERE') {{
+            const sigId = act.args?.[0]?.kind?.value;
+            const field = String(evalExpr(act.args?.[1], null, signals, itemCtx) ?? '');
+            const matchVal = evalExpr(act.args?.[2], null, signals, itemCtx);
+            const patch = evalExpr(act.args?.[3], null, signals, itemCtx);
+            if (sigId && Array.isArray(signals[sigId]) && patch && typeof patch === 'object') {{
+              const cur = signals[sigId].map((el) => {{
+                if (el && typeof el === 'object' && el[field] === matchVal) {{
+                  return {{ ...el, ...patch }};
+                }}
+                return el;
+              }});
+              wasmApp.set_signal(sigId, JSON.stringify(cur));
+              needsRender = true;
+            }}
+            continue;
+          }}
+          if (act.name === 'REMOVE_WHERE') {{
+            const sigId = act.args?.[0]?.kind?.value;
+            const field = String(evalExpr(act.args?.[1], null, signals, itemCtx) ?? '');
+            const matchVal = evalExpr(act.args?.[2], null, signals, itemCtx);
+            if (sigId && Array.isArray(signals[sigId])) {{
+              const cur = signals[sigId].filter((el) => !(el && typeof el === 'object' && el[field] === matchVal));
+              wasmApp.set_signal(sigId, JSON.stringify(cur));
+              needsRender = true;
+            }}
+            continue;
+          }}
         }}
         if (act.action_kind === 'set') {{
           const nextVal = evalExpr(act.value, null, signals, itemCtx);
@@ -2202,6 +2230,34 @@ fn generate_prod_index_html(
               if (typeof target === 'number') cur.splice(target, 1);
               else {{ const idx = cur.indexOf(target); if (idx >= 0) cur.splice(idx, 1); }}
               signals[sigId] = cur;
+              recomputeComputedSignals();
+              needsRender = true;
+            }}
+            continue;
+          }}
+          if (act.name === 'UPDATE_WHERE') {{
+            const sigId = act.args?.[0]?.kind?.value;
+            const field = String(evalExpr(act.args?.[1], null, itemCtx) ?? '');
+            const matchVal = evalExpr(act.args?.[2], null, itemCtx);
+            const patch = evalExpr(act.args?.[3], null, itemCtx);
+            if (sigId && Array.isArray(signals[sigId]) && patch && typeof patch === 'object') {{
+              signals[sigId] = signals[sigId].map((el) => {{
+                if (el && typeof el === 'object' && el[field] === matchVal) {{
+                  return {{ ...el, ...patch }};
+                }}
+                return el;
+              }});
+              recomputeComputedSignals();
+              needsRender = true;
+            }}
+            continue;
+          }}
+          if (act.name === 'REMOVE_WHERE') {{
+            const sigId = act.args?.[0]?.kind?.value;
+            const field = String(evalExpr(act.args?.[1], null, itemCtx) ?? '');
+            const matchVal = evalExpr(act.args?.[2], null, itemCtx);
+            if (sigId && Array.isArray(signals[sigId])) {{
+              signals[sigId] = signals[sigId].filter((el) => !(el && typeof el === 'object' && el[field] === matchVal));
               recomputeComputedSignals();
               needsRender = true;
             }}

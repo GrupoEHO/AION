@@ -233,7 +233,9 @@ fn tool_definitions() -> Value {
                         "default": "summary"
                     },
                     "target": { "type": "string", "description": "Target node ID for `refs` mode (e.g. #S_total)." },
-                    "root": { "type": "string", "description": "Root UI node ID for `subtree` mode (e.g. #N_main)." }
+                    "root": { "type": "string", "description": "Root UI node ID for `subtree` mode (e.g. #N_main)." },
+                    "prefix": { "type": "string", "description": "Optional module/ID prefix filter for `summary` and `orphans` (e.g. \"billing_\")." },
+                    "file": { "type": "string", "description": "Optional source file filter for `summary` and `orphans` (e.g. \"modules/billing.aion\")." }
                 }
             }
         },

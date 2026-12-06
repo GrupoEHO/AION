@@ -2373,8 +2373,12 @@ entry = "app.aion"
             "ARCHITECTURE.md must document opt-in @persist, not automatic persistence"
         );
         assert!(
-            skill.contains("11-scenario") && !skill.contains("10-scenario"),
-            "SKILL.md must reflect the 11 conformance scenarios"
+            skill.contains("12-scenario") && !skill.contains("11-scenario"),
+            "SKILL.md must reflect the 12 conformance scenarios"
+        );
+        assert!(
+            skill.contains("UPDATE_WHERE") && skill.contains("REMOVE_WHERE"),
+            "SKILL.md must document UPDATE_WHERE and REMOVE_WHERE"
         );
     }
 }

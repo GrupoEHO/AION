@@ -12,7 +12,7 @@ Read this reference when scaffolding projects, managing external `#EXT` plugins,
 - `aion parse <file.aion>` — Outputs flat AST JSON.
 - `aion fmt <file.aion> [--write]` — Formats `.aion` source canonically from the AST (converting any legacy positional UI arguments to explicit `key:value` syntax).
 - `aion patch <file.aion> <patch.json> [--write]` — Applies transactional `ADD`/`PATCH`/`DEL` AST patches, validates, and (with `--write`) writes canonical `.aion` back to disk.
-- `aion conformance [--filter <name>]` — Runs the 11-scenario cross-platform conformance suite identically against `aion_sim` (Rust), Web (JS), Android (Java `MainActivity`), and iOS (Swift `AionStore`) and outputs a JSON parity report.
+- `aion conformance [--filter <name>]` — Runs the 12-scenario cross-platform conformance suite identically against `aion_sim` (Rust), Web (JS), Android (Java `MainActivity`), and iOS (Swift `AionStore`) and outputs a JSON parity report.
 
 ## Live Preview & Backend Execution
 - `aion web <file.aion>` — Runs live HTTP/Protobuf backend + interactive Web Preview (with Hot Reload & Hot Restart) at `http://127.0.0.1:8080`.

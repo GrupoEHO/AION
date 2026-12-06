@@ -1964,6 +1964,78 @@ public class MainActivity extends Activity {{
                     }}
                     continue;
                 }}
+                if ("UPDATE_WHERE".equals(gName) && gArgs != null && gArgs.length() >= 4) {{
+                    JSONObject a0 = gArgs.optJSONObject(0);
+                    JSONObject k0 = a0 != null ? a0.optJSONObject("kind") : null;
+                    String sigId = k0 != null ? k0.optString("value", null) : null;
+                    Object fieldObj = evalExpr(gArgs.optJSONObject(1), null, itemCtx, indexCtx);
+                    String fieldName = fieldObj == null ? "" : String.valueOf(fieldObj);
+                    Object matchVal = evalExpr(gArgs.optJSONObject(2), null, itemCtx, indexCtx);
+                    Object patchObj = evalExpr(gArgs.optJSONObject(3), null, itemCtx, indexCtx);
+                    if (sigId != null && signals.get(sigId) instanceof JSONArray && patchObj instanceof JSONObject) {{
+                        JSONArray cur = (JSONArray) signals.get(sigId);
+                        JSONObject patch = (JSONObject) patchObj;
+                        JSONArray next = new JSONArray();
+                        for (int i = 0; i < cur.length(); i++) {{
+                            Object el = cur.opt(i);
+                            if (el instanceof JSONObject) {{
+                                JSONObject obj = (JSONObject) el;
+                                Object curVal = obj.opt(fieldName);
+                                if (valuesEqual(curVal, matchVal)) {{
+                                    JSONObject copy = new JSONObject();
+                                    java.util.Iterator<String> it = obj.keys();
+                                    while (it.hasNext()) {{
+                                        String k = it.next();
+                                        try {{ copy.put(k, obj.opt(k)); }} catch (Exception ignored) {{}}
+                                    }}
+                                    java.util.Iterator<String> pit = patch.keys();
+                                    while (pit.hasNext()) {{
+                                        String pk = pit.next();
+                                        try {{ copy.put(pk, patch.opt(pk)); }} catch (Exception ignored) {{}}
+                                    }}
+                                    next.put(copy);
+                                }} else {{
+                                    next.put(obj);
+                                }}
+                            }} else {{
+                                next.put(el);
+                            }}
+                        }}
+                        signals.put(sigId, next);
+                        recomputeComputedSignals();
+                        savePersistedSignals();
+                        updateTexts();
+                    }}
+                    continue;
+                }}
+                if ("REMOVE_WHERE".equals(gName) && gArgs != null && gArgs.length() >= 3) {{
+                    JSONObject a0 = gArgs.optJSONObject(0);
+                    JSONObject k0 = a0 != null ? a0.optJSONObject("kind") : null;
+                    String sigId = k0 != null ? k0.optString("value", null) : null;
+                    Object fieldObj = evalExpr(gArgs.optJSONObject(1), null, itemCtx, indexCtx);
+                    String fieldName = fieldObj == null ? "" : String.valueOf(fieldObj);
+                    Object matchVal = evalExpr(gArgs.optJSONObject(2), null, itemCtx, indexCtx);
+                    if (sigId != null && signals.get(sigId) instanceof JSONArray) {{
+                        JSONArray cur = (JSONArray) signals.get(sigId);
+                        JSONArray next = new JSONArray();
+                        for (int i = 0; i < cur.length(); i++) {{
+                            Object el = cur.opt(i);
+                            if (el instanceof JSONObject) {{
+                                Object curVal = ((JSONObject) el).opt(fieldName);
+                                if (!valuesEqual(curVal, matchVal)) {{
+                                    next.put(el);
+                                }}
+                            }} else {{
+                                next.put(el);
+                            }}
+                        }}
+                        signals.put(sigId, next);
+                        recomputeComputedSignals();
+                        savePersistedSignals();
+                        updateTexts();
+                    }}
+                    continue;
+                }}
                 continue;
             }}
             if ("set".equals(actKind)) {{

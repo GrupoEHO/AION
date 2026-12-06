@@ -456,6 +456,98 @@ impl UiRuntime {
                 }
                 Ok(())
             }
+            EventAction::Generic { name, args } if name == "UPDATE_WHERE" => {
+                if let (
+                    Some(Expr {
+                        kind: ExprKind::NodeRef(sig_id),
+                        ..
+                    }),
+                    Some(field_expr),
+                    Some(match_expr),
+                    Some(patch_expr),
+                ) = (args.first(), args.get(1), args.get(2), args.get(3))
+                {
+                    let empty = BTreeMap::new();
+                    let field_name = self.signals.eval_expr(field_expr, &empty).to_string();
+                    let match_val = self.signals.eval_expr(match_expr, &empty);
+                    let patch_val = self.signals.eval_expr(patch_expr, &empty);
+                    if let (Some(SignalValue::List(mut list)), SignalValue::Map(patch_map)) =
+                        (self.signals.get(sig_id).cloned(), patch_val)
+                    {
+                        for elem in &mut list {
+                            if let SignalValue::Map(obj) = elem {
+                                let is_match = obj
+                                    .get(&field_name)
+                                    .map(|v| match (v, &match_val) {
+                                        (SignalValue::I32(x), SignalValue::F64(y)) => {
+                                            (*x as f64 - *y).abs() < 1e-9
+                                        }
+                                        (SignalValue::F64(x), SignalValue::I32(y)) => {
+                                            (*x - *y as f64).abs() < 1e-9
+                                        }
+                                        (SignalValue::F64(x), SignalValue::F64(y)) => {
+                                            (*x - *y).abs() < 1e-9
+                                        }
+                                        _ => v == &match_val,
+                                    })
+                                    .unwrap_or(false);
+                                if is_match {
+                                    for (k, v) in &patch_map {
+                                        obj.insert(k.clone(), v.clone());
+                                    }
+                                }
+                            }
+                        }
+                        let dirtied = self.signals.set(sig_id, SignalValue::List(list))?;
+                        self.events_log.push(UiLifecycleEvent::SignalUpdated {
+                            signal: sig_id.clone(),
+                            dirtied,
+                        });
+                    }
+                }
+                Ok(())
+            }
+            EventAction::Generic { name, args } if name == "REMOVE_WHERE" => {
+                if let (
+                    Some(Expr {
+                        kind: ExprKind::NodeRef(sig_id),
+                        ..
+                    }),
+                    Some(field_expr),
+                    Some(match_expr),
+                ) = (args.first(), args.get(1), args.get(2))
+                {
+                    let empty = BTreeMap::new();
+                    let field_name = self.signals.eval_expr(field_expr, &empty).to_string();
+                    let match_val = self.signals.eval_expr(match_expr, &empty);
+                    if let Some(SignalValue::List(mut list)) = self.signals.get(sig_id).cloned() {
+                        list.retain(|elem| match elem {
+                            SignalValue::Map(obj) => !obj
+                                .get(&field_name)
+                                .map(|v| match (v, &match_val) {
+                                    (SignalValue::I32(x), SignalValue::F64(y)) => {
+                                        (*x as f64 - *y).abs() < 1e-9
+                                    }
+                                    (SignalValue::F64(x), SignalValue::I32(y)) => {
+                                        (*x - *y as f64).abs() < 1e-9
+                                    }
+                                    (SignalValue::F64(x), SignalValue::F64(y)) => {
+                                        (*x - *y).abs() < 1e-9
+                                    }
+                                    _ => v == &match_val,
+                                })
+                                .unwrap_or(false),
+                            _ => true,
+                        });
+                        let dirtied = self.signals.set(sig_id, SignalValue::List(list))?;
+                        self.events_log.push(UiLifecycleEvent::SignalUpdated {
+                            signal: sig_id.clone(),
+                            dirtied,
+                        });
+                    }
+                }
+                Ok(())
+            }
             EventAction::Generic { .. } | EventAction::Call { .. } => Ok(()),
         }
     }

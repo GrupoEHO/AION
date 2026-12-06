@@ -127,6 +127,7 @@ mod tests {
                     persist: false,
                     sensitive: false,
                 }),
+                source_file: None,
             },
             aion_ast::FlatNode {
                 id: NodeId::new("#N0"),
@@ -143,6 +144,7 @@ mod tests {
                     body: aion_ast::UiBody::Children(vec![NodeId::new("#N1")]),
                     events: vec![],
                 }),
+                source_file: None,
             },
             aion_ast::FlatNode {
                 id: NodeId::new("#N1"),
@@ -160,6 +162,7 @@ mod tests {
                     },
                     events: vec![],
                 }),
+                source_file: None,
             },
         ]);
 

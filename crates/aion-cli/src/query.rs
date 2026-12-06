@@ -12,8 +12,11 @@ pub fn run_query(program: &Program, args: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .unwrap_or("summary");
 
+    let prefix_filter = args.get("prefix").and_then(Value::as_str);
+    let file_filter = args.get("file").and_then(Value::as_str);
+
     match mode {
-        "summary" => Ok(query_summary(program)),
+        "summary" => Ok(query_summary(program, prefix_filter, file_filter)),
         "refs" => {
             let target = args
                 .get("target")
@@ -31,14 +34,45 @@ pub fn run_query(program: &Program, args: &Value) -> Result<Value, String> {
                 .ok_or_else(|| "mode `subtree` requires string argument `root` (e.g. \"#N_main\")".to_string())?;
             Ok(query_subtree(program, &NodeId::new(root)))
         }
-        "orphans" => Ok(query_orphans(program)),
+        "orphans" => Ok(query_orphans(program, prefix_filter, file_filter)),
         other => Err(format!(
             "unknown aion_query mode `{other}` (expected: summary, refs, subtree, orphans)"
         )),
     }
 }
 
-fn query_summary(program: &Program) -> Value {
+fn node_matches_filters(
+    node: &FlatNode,
+    prefix_filter: Option<&str>,
+    file_filter: Option<&str>,
+) -> bool {
+    if let Some(ff) = file_filter {
+        let norm_ff = ff.replace('\\', "/");
+        match node.source_file.as_deref() {
+            Some(sf) if sf == norm_ff || sf.ends_with(&format!("/{norm_ff}")) || sf.contains(&norm_ff) => {}
+            _ => return false,
+        }
+    }
+    if let Some(pf) = prefix_filter {
+        let id = node.id.as_str();
+        let after_kind = id
+            .split_once('_')
+            .map(|(_, rest)| rest)
+            .unwrap_or(id.trim_start_matches('#'));
+        if !id.starts_with(pf) && !after_kind.starts_with(pf) {
+            return false;
+        }
+    }
+    true
+}
+
+fn query_summary(
+    program: &Program,
+    prefix_filter: Option<&str>,
+    file_filter: Option<&str>,
+) -> Value {
+    let mut files: BTreeSet<String> = BTreeSet::new();
+    let mut matched_nodes = 0usize;
     let mut ext_modules = Vec::new();
     let mut servers = Vec::new();
     let mut middlewares = Vec::new();
@@ -56,6 +90,13 @@ fn query_summary(program: &Program) -> Value {
     let mut child_refs: BTreeSet<NodeId> = BTreeSet::new();
 
     for node in &program.nodes {
+        if let Some(sf) = &node.source_file {
+            files.insert(sf.clone());
+        }
+        if !node_matches_filters(node, prefix_filter, file_filter) {
+            continue;
+        }
+        matched_nodes += 1;
         match &node.kind {
             NodeKind::Ext(e) => ext_modules.push(json!({
                 "id": node.id.as_str(),
@@ -133,8 +174,11 @@ fn query_summary(program: &Program) -> Value {
     json!({
         "ok": true,
         "mode": "summary",
-        "total_nodes": program.nodes.len(),
+        "total_nodes": matched_nodes,
         "total_ui_nodes": ui_ids.len(),
+        "files": files.into_iter().collect::<Vec<_>>(),
+        "filter_prefix": prefix_filter,
+        "filter_file": file_filter,
         "roots": roots,
         "screens": screens,
         "ext_modules": ext_modules,
@@ -330,7 +374,11 @@ fn query_subtree(program: &Program, root: &NodeId) -> Value {
     })
 }
 
-fn query_orphans(program: &Program) -> Value {
+fn query_orphans(
+    program: &Program,
+    prefix_filter: Option<&str>,
+    file_filter: Option<&str>,
+) -> Value {
     let mut all_refs: BTreeSet<NodeId> = BTreeSet::new();
     let mut child_refs: BTreeSet<NodeId> = BTreeSet::new();
     let mut used_components: BTreeSet<String> = BTreeSet::new();
@@ -396,6 +444,9 @@ fn query_orphans(program: &Program) -> Value {
     let mut orphan_ui = Vec::new();
 
     for node in &program.nodes {
+        if !node_matches_filters(node, prefix_filter, file_filter) {
+            continue;
+        }
         match &node.kind {
             NodeKind::Signal(_) if !all_refs.contains(&node.id) => {
                 orphan_signals.push(node.id.as_str());
@@ -561,7 +612,10 @@ fn collect_action_refs(
                     }
                 }
             }
-            if matches!(name.as_str(), "PUSH" | "SETAT" | "REMOVE") {
+            if matches!(
+                name.as_str(),
+                "PUSH" | "SETAT" | "REMOVE" | "UPDATE_WHERE" | "REMOVE_WHERE"
+            ) {
                 if let Some(Expr {
                     kind: ExprKind::NodeRef(id),
                     ..
@@ -585,5 +639,44 @@ fn collect_action_refs(
                 collect_action_refs(a, target, owner_id, readers, writers, callers);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_summary_filters_by_prefix_and_source_file() {
+        let mut prog = aion_parser::parse_program(
+            r##"
+#S_billing_total:f64 = 0.0
+#S_inv_count:i32 = 0
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, justify:start, align:start, gap:8]{#N_billing_lbl, #N_inv_lbl}
+#N_billing_lbl:TXT[size:14, weight:600, color:#0F172A]{"{#S_billing_total}"}
+#N_inv_lbl:TXT[size:14, weight:600, color:#0F172A]{"{#S_inv_count}"}
+"##,
+        )
+        .expect("parse");
+        for node in &mut prog.nodes {
+            if node.id.as_str().contains("billing_") {
+                node.source_file = Some("modules/billing.aion".to_string());
+            } else if node.id.as_str().contains("inv_") {
+                node.source_file = Some("modules/inventory.aion".to_string());
+            } else {
+                node.source_file = Some("app.aion".to_string());
+            }
+        }
+
+        let by_prefix = run_query(&prog, &json!({ "mode": "summary", "prefix": "billing_" })).unwrap();
+        assert_eq!(by_prefix["total_nodes"], json!(2));
+        assert_eq!(by_prefix["signals"].as_array().unwrap().len(), 1);
+        assert_eq!(by_prefix["signals"][0]["id"], json!("#S_billing_total"));
+
+        let by_file = run_query(&prog, &json!({ "mode": "summary", "file": "inventory.aion" })).unwrap();
+        assert_eq!(by_file["total_nodes"], json!(2));
+        assert_eq!(by_file["signals"][0]["id"], json!("#S_inv_count"));
+        assert_eq!(by_file["files"].as_array().unwrap().len(), 3);
     }
 }

@@ -151,6 +151,19 @@ pub struct FlatNode {
     pub id: NodeId,
     pub span: Span,
     pub kind: NodeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_file: Option<String>,
+}
+
+impl FlatNode {
+    pub fn new(id: NodeId, span: Span, kind: NodeKind) -> Self {
+        Self {
+            id,
+            span,
+            kind,
+            source_file: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

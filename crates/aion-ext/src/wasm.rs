@@ -2,23 +2,50 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method};
 use serde_json::{json, Value};
-use wasmi::{Caller, Config, Engine, Linker, Module, Store};
+use wasmi::{Caller, Config, Engine, Linker, Memory, Module, Store, TypedFunc};
 
 use crate::manifest::{ExtCapability, ExtManifest, ManifestError};
 use crate::registry::{ExtPlugin, ExtRuntimeError, ExtValue};
 
 const DEFAULT_FUEL_PER_CALL: u64 = 10_000_000;
+const MAX_POOL_SIZE: usize = 8;
+const MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 static WASM_ENV_LOCK: Mutex<()> = Mutex::new(());
+static SHARED_HTTP_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+fn shared_http_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    if let Some(rt) = SHARED_HTTP_RT.get() {
+        return Ok(rt);
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|e| format!("runtime_error: {e}"))?;
+    let _ = SHARED_HTTP_RT.set(rt);
+    SHARED_HTTP_RT
+        .get()
+        .ok_or_else(|| "runtime_init_failed".to_string())
+}
 
 #[derive(Debug, Clone)]
 struct HostState {
     caps: BTreeSet<ExtCapability>,
+    http_client: Client,
+}
+
+struct PooledInstance {
+    store: Store<HostState>,
+    memory: Memory,
+    alloc_fn: TypedFunc<i32, i32>,
+    invoke_fn: TypedFunc<(i32, i32), i64>,
+    reset_fn: Option<TypedFunc<(), ()>>,
 }
 
 /// WebAssembly `#EXT` plugin loaded dynamically from a `.wasm` binary + ABI v1 `ExtManifest`.
@@ -43,6 +70,10 @@ pub struct WasmExtPlugin {
     manifest: ExtManifest,
     engine: Engine,
     module: Module,
+    linker: Linker<HostState>,
+    http_client: Client,
+    caps: BTreeSet<ExtCapability>,
+    pool: Mutex<Vec<PooledInstance>>,
     source_path: Option<PathBuf>,
 }
 
@@ -80,10 +111,24 @@ impl WasmExtPlugin {
             ));
         }
 
+        let mut linker = Linker::<HostState>::new(&engine);
+        register_host_functions(&mut linker)
+            .map_err(|e| format!("failed to register wasm host functions: {e}"))?;
+
+        let http_client = Client::builder()
+            .pool_max_idle_per_host(8)
+            .build()
+            .map_err(|e| format!("failed to build shared HTTP client for wasm plugin: {e}"))?;
+        let caps: BTreeSet<ExtCapability> = manifest.caps.iter().copied().collect();
+
         Ok(Self {
             manifest,
             engine,
             module,
+            linker,
+            http_client,
+            caps,
+            pool: Mutex::new(Vec::new()),
             source_path,
         })
     }
@@ -100,6 +145,60 @@ impl WasmExtPlugin {
     pub fn source_path(&self) -> Option<&Path> {
         self.source_path.as_deref()
     }
+
+    /// Current number of warm pooled instances ready for reuse.
+    pub fn pooled_instances(&self) -> usize {
+        self.pool.lock().map(|g| g.len()).unwrap_or(0)
+    }
+
+    fn acquire_instance(&self) -> Result<PooledInstance, String> {
+        if let Ok(mut guard) = self.pool.lock() {
+            if let Some(inst) = guard.pop() {
+                return Ok(inst);
+            }
+        }
+        let mut store = Store::new(
+            &self.engine,
+            HostState {
+                caps: self.caps.clone(),
+                http_client: self.http_client.clone(),
+            },
+        );
+        store
+            .set_fuel(DEFAULT_FUEL_PER_CALL)
+            .map_err(|e| format!("wasm fuel setup failed: {e}"))?;
+        let instance = self
+            .linker
+            .instantiate(&mut store, &self.module)
+            .map_err(|e| format!("wasm instantiation failed: {e}"))?
+            .start(&mut store)
+            .map_err(|e| format!("wasm start failed: {e}"))?;
+        let memory = instance
+            .get_memory(&store, "memory")
+            .ok_or_else(|| "missing exported `memory`".to_string())?;
+        let alloc_fn = instance
+            .get_typed_func::<i32, i32>(&store, "aion_alloc")
+            .map_err(|e| format!("invalid `aion_alloc` signature: {e}"))?;
+        let invoke_fn = instance
+            .get_typed_func::<(i32, i32), i64>(&store, "aion_invoke")
+            .map_err(|e| format!("invalid `aion_invoke` signature: {e}"))?;
+        let reset_fn = instance.get_typed_func::<(), ()>(&store, "aion_reset").ok();
+        Ok(PooledInstance {
+            store,
+            memory,
+            alloc_fn,
+            invoke_fn,
+            reset_fn,
+        })
+    }
+
+    fn release_instance(&self, inst: PooledInstance) {
+        if let Ok(mut guard) = self.pool.lock() {
+            if guard.len() < MAX_POOL_SIZE {
+                guard.push(inst);
+            }
+        }
+    }
 }
 
 impl ExtPlugin for WasmExtPlugin {
@@ -114,59 +213,67 @@ impl ExtPlugin for WasmExtPlugin {
             message: msg,
         };
 
-        let caps: BTreeSet<ExtCapability> = self.manifest.caps.iter().copied().collect();
-        let mut store = Store::new(&self.engine, HostState { caps });
-        store
-            .set_fuel(DEFAULT_FUEL_PER_CALL)
-            .map_err(|e| err(format!("wasm fuel setup failed: {e}")))?;
-
-        let mut linker = Linker::<HostState>::new(&self.engine);
-        register_host_functions(&mut linker).map_err(|e| err(format!("linker error: {e}")))?;
-
-        let instance = linker
-            .instantiate(&mut store, &self.module)
-            .map_err(|e| err(format!("wasm instantiation failed: {e}")))?
-            .start(&mut store)
-            .map_err(|e| err(format!("wasm start failed: {e}")))?;
-
-        let memory = instance
-            .get_memory(&store, "memory")
-            .ok_or_else(|| err("missing exported `memory`".to_string()))?;
-        let alloc_fn = instance
-            .get_typed_func::<i32, i32>(&store, "aion_alloc")
-            .map_err(|e| err(format!("invalid `aion_alloc` signature: {e}")))?;
-        let invoke_fn = instance
-            .get_typed_func::<(i32, i32), i64>(&store, "aion_invoke")
-            .map_err(|e| err(format!("invalid `aion_invoke` signature: {e}")))?;
-
         // Serialize request JSON into guest linear memory.
         let req_payload = serde_json::to_vec(&json!({
             "fn": fn_name,
             "args": args.iter().map(ext_value_to_json).collect::<Vec<_>>(),
         }))
         .map_err(|e| err(format!("failed to serialize args: {e}")))?;
+        if req_payload.len() > MAX_PAYLOAD_BYTES {
+            return Err(err(format!(
+                "wasm request payload exceeds {} bytes",
+                MAX_PAYLOAD_BYTES
+            )));
+        }
+
+        let mut inst = self.acquire_instance().map_err(&err)?;
+        inst.store
+            .set_fuel(DEFAULT_FUEL_PER_CALL)
+            .map_err(|e| err(format!("wasm fuel setup failed: {e}")))?;
+        if let Some(reset_fn) = inst.reset_fn {
+            reset_fn
+                .call(&mut inst.store, ())
+                .map_err(|e| err(format!("guest aion_reset trap: {e}")))?;
+        }
 
         let req_len = req_payload.len() as i32;
-        let req_ptr = alloc_fn
-            .call(&mut store, req_len)
+        let req_ptr = inst
+            .alloc_fn
+            .call(&mut inst.store, req_len)
             .map_err(|e| err(format!("guest aion_alloc failed: {e}")))?;
-        memory
-            .write(&mut store, req_ptr as usize, &req_payload)
+        inst.memory
+            .write(&mut inst.store, req_ptr as usize, &req_payload)
             .map_err(|e| err(format!("failed to write request to guest memory: {e}")))?;
 
-        let packed = invoke_fn
-            .call(&mut store, (req_ptr, req_len))
+        let packed = inst
+            .invoke_fn
+            .call(&mut inst.store, (req_ptr, req_len))
             .map_err(|e| err(format!("wasm trap: {e}")))?;
 
         let (res_ptr, res_len) = unpack_ptr_len(packed);
-        if res_len == 0 {
-            return Ok(ExtValue::Void);
+        if res_len > MAX_PAYLOAD_BYTES {
+            return Err(err(format!(
+                "wasm response payload exceeds {} bytes",
+                MAX_PAYLOAD_BYTES
+            )));
         }
 
-        let mut res_bytes = vec![0u8; res_len];
-        memory
-            .read(&store, res_ptr, &mut res_bytes)
-            .map_err(|e| err(format!("failed to read response from guest memory: {e}")))?;
+        let res_bytes = if res_len == 0 {
+            Vec::new()
+        } else {
+            let mut buf = vec![0u8; res_len];
+            inst.memory
+                .read(&inst.store, res_ptr, &mut buf)
+                .map_err(|e| err(format!("failed to read response from guest memory: {e}")))?;
+            buf
+        };
+
+        // Call completed without traps: return healthy instance to the pool for reuse.
+        self.release_instance(inst);
+
+        if res_bytes.is_empty() {
+            return Ok(ExtValue::Void);
+        }
 
         let resp_json: Value = serde_json::from_slice(&res_bytes)
             .map_err(|e| err(format!("invalid JSON returned by wasm plugin: {e}")))?;
@@ -360,7 +467,8 @@ fn register_host_functions(linker: &mut Linker<HostState>) -> Result<(), wasmi::
         |mut caller: Caller<'_, HostState>, req_ptr: i32, req_len: i32| -> Result<i64, wasmi::Error> {
             require_cap(&caller, ExtCapability::Net)?;
             let req_str = read_guest_str(&caller, req_ptr, req_len)?;
-            let resp_json = execute_host_http_request(&req_str);
+            let client = caller.data().http_client.clone();
+            let resp_json = execute_host_http_request(&client, &req_str);
             let resp_bytes = serde_json::to_vec(&resp_json)
                 .map_err(|e| wasmi::Error::new(format!("serialize http response: {e}")))?;
             write_guest_bytes(&mut caller, &resp_bytes)
@@ -370,7 +478,7 @@ fn register_host_functions(linker: &mut Linker<HostState>) -> Result<(), wasmi::
     Ok(())
 }
 
-fn execute_host_http_request(req_json_str: &str) -> Value {
+fn execute_host_http_request(client: &Client, req_json_str: &str) -> Value {
     let parsed: Value = match serde_json::from_str(req_json_str) {
         Ok(v) => v,
         Err(e) => return json!({ "error": format!("invalid_request_json: {e}") }),
@@ -409,23 +517,17 @@ fn execute_host_http_request(req_json_str: &str) -> Value {
         .unwrap_or(15_000);
     let url_owned = url.to_string();
 
+    let client_owned = client.clone();
     let run = move || -> Value {
-        let rt = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
+        let rt = match shared_http_runtime() {
             Ok(rt) => rt,
-            Err(e) => return json!({ "error": format!("runtime_error: {e}") }),
+            Err(e) => return json!({ "error": e }),
         };
         rt.block_on(async move {
-            let client = match Client::builder()
+            let mut req = client_owned
+                .request(method, &url_owned)
                 .timeout(Duration::from_millis(timeout_ms))
-                .build()
-            {
-                Ok(c) => c,
-                Err(e) => return json!({ "error": format!("client_error: {e}") }),
-            };
-            let mut req = client.request(method, &url_owned).headers(header_map);
+                .headers(header_map);
             if let Some(body) = body_opt {
                 req = req.body(body);
             }
@@ -670,5 +772,63 @@ mod tests {
         assert_eq!(ok, ExtValue::Str("http-ok".into()));
 
         let _ = server.join();
+    }
+
+    #[test]
+    fn wasm_plugin_reuses_pooled_instances_and_discards_trapped_instances() {
+        // Guest with optional `aion_reset` that resets its bump allocator and traps if input contains "boom".
+        let wat_src = r#"
+        (module
+          (memory (export "memory") 1)
+          (global $heap (mut i32) (i32.const 1024))
+          (data (i32.const 64) "{\"ok\":\"pooled\"}")
+
+          (func (export "aion_reset")
+            (global.set $heap (i32.const 1024))
+          )
+
+          (func (export "aion_alloc") (param $len i32) (result i32)
+            (local $ptr i32)
+            (local.set $ptr (global.get $heap))
+            (global.set $heap (i32.add (global.get $heap) (local.get $len)))
+            (local.get $ptr)
+          )
+
+          (func (export "aion_invoke") (param $req_ptr i32) (param $req_len i32) (result i64)
+            ;; Trap on long payload (> 40 bytes) to simulate a guest fault
+            (if (i32.gt_s (local.get $req_len) (i32.const 40))
+              (then (unreachable))
+            )
+            (i64.or
+              (i64.shl (i64.const 64) (i64.const 32))
+              (i64.const 15)
+            )
+          )
+        )
+        "#;
+        let wasm_bytes = wat::parse_str(wat_src).unwrap();
+        let plugin = WasmExtPlugin::from_bytes(sample_manifest(""), &wasm_bytes, None).unwrap();
+        assert_eq!(plugin.pooled_instances(), 0);
+
+        for _ in 0..5 {
+            let out = plugin.invoke("greet", vec![ExtValue::Str("ok".into())]).unwrap();
+            assert_eq!(out, ExtValue::Str("pooled".into()));
+        }
+        assert_eq!(plugin.pooled_instances(), 1, "sequential calls must reuse 1 warm instance");
+
+        // Trigger a trap -> instance must be discarded (pool becomes 0)
+        let err = plugin
+            .invoke(
+                "greet",
+                vec![ExtValue::Str("this_payload_exceeds_forty_bytes_and_traps".into())],
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("wasm trap"));
+        assert_eq!(plugin.pooled_instances(), 0, "trapped instance must not be returned to pool");
+
+        // Subsequent healthy call recovers cleanly with a fresh instance
+        let recovered = plugin.invoke("greet", vec![ExtValue::Str("ok".into())]).unwrap();
+        assert_eq!(recovered, ExtValue::Str("pooled".into()));
+        assert_eq!(plugin.pooled_instances(), 1);
     }
 }

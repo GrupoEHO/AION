@@ -107,3 +107,11 @@
 #CMP_UiSpacer(w:i32 = 8, h:i32 = 8) {
   #N_sp:FLEX[dir:col, justify:start, align:start, gap:0, w:w, h:h]{}
 }
+
+#CMP_UiPage(max_w:i32 = 960, pad:i32 = 16, gap:i32 = 16, bg:str = #F8FAFC, align:str = stretch) {
+  #N_page:FLEX[dir:col, justify:start, align:align, gap:gap, pad:pad, bg:bg, w:100%, max_w:max_w, scroll:true]{#SLOT}
+}
+
+#CMP_UiResponsiveRow(gap:i32 = 12, justify:str = space_between, align:str = stretch) {
+  #N_rrow:FLEX[dir:row, dir_mobile:col, dir_desktop:row, justify:justify, align:align, gap:gap, w:100%]{#SLOT}
+}

@@ -479,6 +479,34 @@ pub fn builtin_scenarios() -> Vec<ConformanceScenario> {
             assert_colors: &[],
             targets: ALL_FOUR,
         },
+        ConformanceScenario {
+            name: "12_update_and_remove_where",
+            description: "Declarative UPDATE_WHERE and REMOVE_WHERE mutations on list<#M> with computed signal updates",
+            source: r##"
+#M_Task:Task{id:str, title:str, done:bool}
+#S_tasks:list<#M_Task> = [{id:"t1", title:"Design", done:false}, {id:"t2", title:"Build", done:false}, {id:"t3", title:"Ship", done:true}]
+#C_total:i32 = COUNT(#S_tasks)
+#C_done:i32 = COUNT_WHERE(#S_tasks, "done", true)
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, justify:start, align:start, gap:10]{#N_btn_complete, #N_btn_clear_done}
+#N_btn_complete:BTN[w:180, h:44, r:8, bg:#2563EB]{#N_lbl_c} @tap->UPDATE_WHERE(#S_tasks, "id", "t1", {done:true, title:"Design v2"})
+#N_lbl_c:TXT[size:14, weight:600, color:#FFFFFF]{"Complete t1"}
+#N_btn_clear_done:BTN[w:180, h:44, r:8, bg:#EF4444]{#N_lbl_r} @tap->REMOVE_WHERE(#S_tasks, "done", true)
+#N_lbl_r:TXT[size:14, weight:600, color:#FFFFFF]{"Clear Done"}
+"##,
+            steps: json!([
+                { "tap": "#N_btn_complete" },
+                { "tap": "#N_btn_clear_done" }
+            ]),
+            assert: json!({
+                "#C_total": 1,
+                "#C_done": 0
+            }),
+            assert_visible: &[],
+            assert_colors: &[],
+            targets: ALL_FOUR,
+        },
     ]
 }
 
@@ -873,7 +901,13 @@ fn find_js_engine() -> Option<(JsEngine, PathBuf)> {
     if jsc.exists() {
         return Some((JsEngine::Jsc, jsc));
     }
-    for cand in ["node", "/opt/homebrew/bin/node", "/usr/local/bin/node"] {
+    for cand in [
+        "node",
+        "node.exe",
+        "C:\\Program Files\\nodejs\\node.exe",
+        "/opt/homebrew/bin/node",
+        "/usr/local/bin/node",
+    ] {
         if Command::new(cand)
             .arg("--version")
             .output()
@@ -2404,7 +2438,7 @@ mod tests {
         let report = run_conformance_suite(None).expect("conformance suite should execute");
         let pretty = serde_json::to_string_pretty(&report).unwrap();
         assert_eq!(report["ok"], json!(true), "conformance failures:\n{pretty}");
-        assert_eq!(report["scenario_count"], json!(11));
+        assert_eq!(report["scenario_count"], json!(12));
 
         let tested: Vec<&str> = report["runtimes_tested"]
             .as_array()
@@ -2413,7 +2447,9 @@ mod tests {
             .filter_map(Value::as_str)
             .collect();
         assert!(tested.contains(&"sim"), "sim must run: {pretty}");
-        assert!(tested.contains(&"web"), "web must run on macOS/CI: {pretty}");
+        if cfg!(target_os = "macos") || find_js_engine().is_some() {
+            assert!(tested.contains(&"web"), "web must run when jsc/node is available: {pretty}");
+        }
         if cfg!(target_os = "macos") {
             assert!(tested.contains(&"ios"), "ios must run on macOS: {pretty}");
         }

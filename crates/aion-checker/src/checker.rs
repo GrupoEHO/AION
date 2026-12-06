@@ -299,25 +299,50 @@ impl<'a> Checker<'a> {
     }
 
     fn collect_symbols(&mut self) {
-        let mut seen_ids: HashSet<NodeId> = HashSet::new();
+        let mut seen_ids: HashMap<NodeId, Option<String>> = HashMap::new();
 
         for node in &self.program.nodes {
-            if !seen_ids.insert(node.id.clone()) {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "E_DUPLICATE_NODE",
-                        Phase::Checker,
+            if let Some(first_file) = seen_ids.get(&node.id) {
+                let (msg, fix_hint) = match (first_file.as_deref(), node.source_file.as_deref()) {
+                    (Some(f1), Some(f2)) if f1 != f2 => {
+                        let stem = std::path::Path::new(f2)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("mod");
+                        let suggested_id = suggest_prefixed_node_id(node.id.as_str(), stem);
+                        (
+                            format!(
+                                "duplicate node id `{}` (declared in `{f1}` and `{f2}`)",
+                                node.id
+                            ),
+                            format!(
+                                "Prefix module-local IDs in `{f2}` with `{stem}_` (e.g. `{suggested_id}`) to keep 1:1 literal traceability across `#USE` files."
+                            ),
+                        )
+                    }
+                    (_, Some(f2)) => (
+                        format!("duplicate node id `{}` in `{f2}`", node.id),
+                        format!(
+                            "Rename or remove the duplicate declaration of `{}` in `{f2}`.",
+                            node.id
+                        ),
+                    ),
+                    _ => (
                         format!("duplicate node id `{}`", node.id),
-                        node.span,
-                    )
-                    .with_node_id(node.id.as_str())
-                    .with_fix_hint(format!(
-                        "Rename or remove the duplicate declaration of `{}`.",
-                        node.id
-                    )),
+                        format!(
+                            "Rename or remove the duplicate declaration of `{}`.",
+                            node.id
+                        ),
+                    ),
+                };
+                self.diagnostics.push(
+                    Diagnostic::error("E_DUPLICATE_NODE", Phase::Checker, msg, node.span)
+                        .with_node_id(node.id.as_str())
+                        .with_fix_hint(fix_hint),
                 );
                 continue;
             }
+            seen_ids.insert(node.id.clone(), node.source_file.clone());
 
             match &node.kind {
                 NodeKind::Cfg(cfg) => {
@@ -3510,6 +3535,302 @@ impl<'a> Checker<'a> {
                 }
                 let _ = self.eval_expr(node_id, &args[1], ui_locals, None);
             }
+            "UPDATE_WHERE" => {
+                if args.len() != 4 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!(
+                                "`UPDATE_WHERE` in `{node_id}` expects 4 arguments `(#S_list, \"where_field\", match_val, {{field: val}})`"
+                            ),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("UPDATE_WHERE(#S_list, \"field\", match_val, { field: val })"),
+                    );
+                    return;
+                }
+                let mut elem_model_id: Option<NodeId> = None;
+                if let ExprKind::NodeRef(sig_id) = &args[0].kind {
+                    if self.computed.contains_key(sig_id) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_READONLY_SIGNAL",
+                                Phase::Checker,
+                                format!("cannot `UPDATE_WHERE` on read-only computed signal `{sig_id}`"),
+                                args[0].span,
+                            )
+                            .with_node_id(node_id),
+                        );
+                        return;
+                    }
+                    match self.signals.get(sig_id).copied() {
+                        Some((sig, _)) => match &sig.ty {
+                            AionType::List(elem_ty) => {
+                                if let AionType::ModelRef(mid) = elem_ty.as_ref() {
+                                    elem_model_id = Some(mid.clone());
+                                }
+                            }
+                            other => self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_TYPE_MISMATCH",
+                                    Phase::Checker,
+                                    format!(
+                                        "`UPDATE_WHERE` target `{sig_id}` must be `list<T>`, found `{other}`"
+                                    ),
+                                    args[0].span,
+                                )
+                                .with_node_id(node_id),
+                            ),
+                        },
+                        None => self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_UNKNOWN_NODE",
+                                Phase::Checker,
+                                format!(
+                                    "`UPDATE_WHERE` in `{node_id}` references undefined signal `{sig_id}`"
+                                ),
+                                args[0].span,
+                            )
+                            .with_node_id(node_id),
+                        ),
+                    }
+                }
+                let field_ty = self.eval_expr(node_id, &args[1], ui_locals, None);
+                if field_ty != AionType::Unknown && !field_ty.is_assignable_to(&AionType::Str) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_TYPE_MISMATCH",
+                            Phase::Checker,
+                            format!("`UPDATE_WHERE` field name must be `str`, found `{field_ty}`"),
+                            args[1].span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("str")
+                        .with_found(field_ty.to_string()),
+                    );
+                }
+                let match_ty = self.eval_expr(node_id, &args[2], ui_locals, None);
+                if let Some(mid) = &elem_model_id {
+                    if let Some((model, _)) = self.models.get(mid).copied() {
+                        if let ExprKind::Str(where_field) = &args[1].kind {
+                            match model.fields.iter().find(|f| f.name == *where_field) {
+                                Some(mf) => {
+                                    if match_ty != AionType::Unknown
+                                        && !match_ty.is_assignable_to(&mf.ty)
+                                    {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_TYPE_MISMATCH",
+                                                Phase::Checker,
+                                                format!(
+                                                    "`UPDATE_WHERE` match value for `{mid}.{where_field}` expects `{}`, found `{match_ty}`",
+                                                    mf.ty
+                                                ),
+                                                args[2].span,
+                                            )
+                                            .with_node_id(node_id)
+                                            .with_expected(mf.ty.to_string())
+                                            .with_found(match_ty.to_string()),
+                                        );
+                                    }
+                                }
+                                None => {
+                                    let valid_fields: Vec<&str> =
+                                        model.fields.iter().map(|f| f.name.as_str()).collect();
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_UNKNOWN_FIELD",
+                                            Phase::Checker,
+                                            format!(
+                                                "`UPDATE_WHERE` field `{where_field}` does not exist on model `{mid}`"
+                                            ),
+                                            args[1].span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected(valid_fields.join(", "))
+                                        .with_found(where_field.clone()),
+                                    );
+                                }
+                            }
+                        }
+                        if let ExprKind::Object(pairs) = &args[3].kind {
+                            let valid_fields: Vec<&str> =
+                                model.fields.iter().map(|f| f.name.as_str()).collect();
+                            for (k, v_expr) in pairs {
+                                match model.fields.iter().find(|f| f.name == *k) {
+                                    Some(mf) => {
+                                        let v_ty = self.eval_expr(node_id, v_expr, ui_locals, None);
+                                        if v_ty != AionType::Unknown
+                                            && !v_ty.is_assignable_to(&mf.ty)
+                                        {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E_TYPE_MISMATCH",
+                                                    Phase::Checker,
+                                                    format!(
+                                                        "`UPDATE_WHERE` patch field `{mid}.{k}` expects `{}`, found `{v_ty}`",
+                                                        mf.ty
+                                                    ),
+                                                    v_expr.span,
+                                                )
+                                                .with_node_id(node_id)
+                                                .with_expected(mf.ty.to_string())
+                                                .with_found(v_ty.to_string()),
+                                            );
+                                        }
+                                    }
+                                    None => {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_UNKNOWN_FIELD",
+                                                Phase::Checker,
+                                                format!(
+                                                    "`UPDATE_WHERE` patch field `{k}` does not exist on model `{mid}`"
+                                                ),
+                                                v_expr.span,
+                                            )
+                                            .with_node_id(node_id)
+                                            .with_expected(valid_fields.join(", "))
+                                            .with_found(k.clone()),
+                                        );
+                                    }
+                                }
+                            }
+                        } else {
+                            let _ = self.eval_expr(node_id, &args[3], ui_locals, None);
+                        }
+                    } else {
+                        let _ = self.eval_expr(node_id, &args[3], ui_locals, None);
+                    }
+                } else {
+                    let _ = self.eval_expr(node_id, &args[3], ui_locals, None);
+                }
+            }
+            "REMOVE_WHERE" => {
+                if args.len() != 3 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!(
+                                "`REMOVE_WHERE` in `{node_id}` expects 3 arguments `(#S_list, \"where_field\", match_val)`"
+                            ),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("REMOVE_WHERE(#S_list, \"field\", match_val)"),
+                    );
+                    return;
+                }
+                let mut elem_model_id: Option<NodeId> = None;
+                if let ExprKind::NodeRef(sig_id) = &args[0].kind {
+                    if self.computed.contains_key(sig_id) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_READONLY_SIGNAL",
+                                Phase::Checker,
+                                format!("cannot `REMOVE_WHERE` on read-only computed signal `{sig_id}`"),
+                                args[0].span,
+                            )
+                            .with_node_id(node_id),
+                        );
+                        return;
+                    }
+                    match self.signals.get(sig_id).copied() {
+                        Some((sig, _)) => match &sig.ty {
+                            AionType::List(elem_ty) => {
+                                if let AionType::ModelRef(mid) = elem_ty.as_ref() {
+                                    elem_model_id = Some(mid.clone());
+                                }
+                            }
+                            other => self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_TYPE_MISMATCH",
+                                    Phase::Checker,
+                                    format!(
+                                        "`REMOVE_WHERE` target `{sig_id}` must be `list<T>`, found `{other}`"
+                                    ),
+                                    args[0].span,
+                                )
+                                .with_node_id(node_id),
+                            ),
+                        },
+                        None => self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_UNKNOWN_NODE",
+                                Phase::Checker,
+                                format!(
+                                    "`REMOVE_WHERE` in `{node_id}` references undefined signal `{sig_id}`"
+                                ),
+                                args[0].span,
+                            )
+                            .with_node_id(node_id),
+                        ),
+                    }
+                }
+                let field_ty = self.eval_expr(node_id, &args[1], ui_locals, None);
+                if field_ty != AionType::Unknown && !field_ty.is_assignable_to(&AionType::Str) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_TYPE_MISMATCH",
+                            Phase::Checker,
+                            format!("`REMOVE_WHERE` field name must be `str`, found `{field_ty}`"),
+                            args[1].span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("str")
+                        .with_found(field_ty.to_string()),
+                    );
+                }
+                let match_ty = self.eval_expr(node_id, &args[2], ui_locals, None);
+                if let Some(mid) = &elem_model_id {
+                    if let Some((model, _)) = self.models.get(mid).copied() {
+                        if let ExprKind::Str(where_field) = &args[1].kind {
+                            match model.fields.iter().find(|f| f.name == *where_field) {
+                                Some(mf) => {
+                                    if match_ty != AionType::Unknown
+                                        && !match_ty.is_assignable_to(&mf.ty)
+                                    {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_TYPE_MISMATCH",
+                                                Phase::Checker,
+                                                format!(
+                                                    "`REMOVE_WHERE` match value for `{mid}.{where_field}` expects `{}`, found `{match_ty}`",
+                                                    mf.ty
+                                                ),
+                                                args[2].span,
+                                            )
+                                            .with_node_id(node_id)
+                                            .with_expected(mf.ty.to_string())
+                                            .with_found(match_ty.to_string()),
+                                        );
+                                    }
+                                }
+                                None => {
+                                    let valid_fields: Vec<&str> =
+                                        model.fields.iter().map(|f| f.name.as_str()).collect();
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_UNKNOWN_FIELD",
+                                            Phase::Checker,
+                                            format!(
+                                                "`REMOVE_WHERE` field `{where_field}` does not exist on model `{mid}`"
+                                            ),
+                                            args[1].span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected(valid_fields.join(", "))
+                                        .with_found(where_field.clone()),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             _ => {
                 for a in args {
                     let _ = self.eval_expr(node_id, a, ui_locals, None);
@@ -5662,6 +5983,23 @@ fn normalize_canvas_cmds_in_action(action: &mut EventAction) -> bool {
         _ => {}
     }
     changed
+}
+
+fn suggest_prefixed_node_id(node_id: &str, module_stem: &str) -> String {
+    let clean_stem: String = module_stem
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    let stem = if clean_stem.is_empty() {
+        "mod".to_string()
+    } else {
+        clean_stem.to_ascii_lowercase()
+    };
+    if let Some((prefix, rest)) = node_id.split_once('_') {
+        format!("{prefix}_{stem}_{rest}")
+    } else {
+        format!("{node_id}_{stem}")
+    }
 }
 
 fn normalize_canvas_cmds_in_node(node: &mut aion_ast::FlatNode) -> bool {

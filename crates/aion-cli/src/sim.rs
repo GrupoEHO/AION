@@ -474,6 +474,73 @@ impl<'a> SimContext<'a> {
                     }
                     Ok(())
                 }
+                "UPDATE_WHERE" => {
+                    if let (
+                        Some(Expr {
+                            kind: ExprKind::NodeRef(sig_id),
+                            ..
+                        }),
+                        Some(field_expr),
+                        Some(match_expr),
+                        Some(patch_expr),
+                    ) = (args.first(), args.get(1), args.get(2), args.get(3))
+                    {
+                        let field_name = self.signals.eval_expr(field_expr, locals).to_string();
+                        let match_val = self.signals.eval_expr(match_expr, locals);
+                        let patch_val = self.signals.eval_expr(patch_expr, locals);
+                        if let (
+                            Some(SignalValue::List(mut list)),
+                            SignalValue::Map(patch_map),
+                        ) = (self.signals.get(sig_id).cloned(), patch_val)
+                        {
+                            for elem in &mut list {
+                                if let SignalValue::Map(obj) = elem {
+                                    let is_match = obj
+                                        .get(&field_name)
+                                        .map(|v| signal_values_equal(v, &match_val))
+                                        .unwrap_or(false);
+                                    if is_match {
+                                        for (k, v) in &patch_map {
+                                            obj.insert(k.clone(), v.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            self.signals
+                                .set(sig_id, SignalValue::List(list))
+                                .map_err(|e| e.to_string())?;
+                        }
+                    }
+                    Ok(())
+                }
+                "REMOVE_WHERE" => {
+                    if let (
+                        Some(Expr {
+                            kind: ExprKind::NodeRef(sig_id),
+                            ..
+                        }),
+                        Some(field_expr),
+                        Some(match_expr),
+                    ) = (args.first(), args.get(1), args.get(2))
+                    {
+                        let field_name = self.signals.eval_expr(field_expr, locals).to_string();
+                        let match_val = self.signals.eval_expr(match_expr, locals);
+                        if let Some(SignalValue::List(mut list)) = self.signals.get(sig_id).cloned()
+                        {
+                            list.retain(|elem| match elem {
+                                SignalValue::Map(obj) => !obj
+                                    .get(&field_name)
+                                    .map(|v| signal_values_equal(v, &match_val))
+                                    .unwrap_or(false),
+                                _ => true,
+                            });
+                            self.signals
+                                .set(sig_id, SignalValue::List(list))
+                                .map_err(|e| e.to_string())?;
+                        }
+                    }
+                    Ok(())
+                }
                 "BEEP" => {
                     self.beeps += 1;
                     self.trace.push("BEEP".to_string());
@@ -618,6 +685,15 @@ fn json_to_signal_value(val: &Value) -> SignalValue {
                 .map(|(k, v)| (k.clone(), json_to_signal_value(v)))
                 .collect(),
         ),
+    }
+}
+
+fn signal_values_equal(a: &SignalValue, b: &SignalValue) -> bool {
+    match (a, b) {
+        (SignalValue::I32(x), SignalValue::F64(y)) => (*x as f64 - *y).abs() < 1e-9,
+        (SignalValue::F64(x), SignalValue::I32(y)) => (*x - *y as f64).abs() < 1e-9,
+        (SignalValue::F64(x), SignalValue::F64(y)) => (*x - *y).abs() < 1e-9,
+        _ => a == b,
     }
 }
 

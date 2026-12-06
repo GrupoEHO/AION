@@ -22,13 +22,13 @@ description: >-
 ## 2. Installed CLI & MCP Tools
 > For full CLI flags (Android/iOS/Web/Windows builds, `aion dev android`, `aion ext install/sync`, `aion.toml` versioning, and Docker ARM64 deployment), read `references/deploy_and_cli.md`.
 
-- **Core CLI (`aion`):** `aion create <name>`, `aion check <file.aion> [--fix]`, `aion fmt <file.aion> --write`, `aion patch <file.aion> <patch.json> --write`, `aion web <file.aion>`, `aion run <file.aion> [--prod|--debug]`, `aion conformance` (11-scenario cross-platform parity suite), `aion build <web|android|ios|ipa|windows>`.
+- **Core CLI (`aion`):** `aion create <name>`, `aion check <file.aion> [--fix]`, `aion fmt <file.aion> --write`, `aion patch <file.aion> <patch.json> --write`, `aion web <file.aion>`, `aion run <file.aion> [--prod|--debug]`, `aion conformance` (12-scenario cross-platform parity suite), `aion build <web|android|ios|ipa|windows>`.
 - **MCP Tools (`aion` server — 12 tools):**
   - `aion_create` (`{ name, dir? }`), `aion_inspect_ext` (`{ module_id?, version? }`), `aion_spec` (single-source-of-truth grammar & 16 primitives).
   - `aion_check` (`{ file_path? | source?, auto_fix?, write? }`) — Full compiler check returning structured JSON diagnostics + `suggested_patch`; `auto_fix: true` iteratively applies deterministic non-destructive fixes.
   - `aion_patch` (`{ file_path? | source?, patches, write?, write_path? }`) — Transactional `UPSERT`, `SET_PROP`, `APPEND_EVENT`, `REPLACE_EVENTS`, `DEL` (or AST `PatchOp`).
   - `aion_layout_tree` (`{ file_path? | source?, viewport?: "mobile" | "desktop" }`) — Taffy layout boxes & overflow detection.
-  - `aion_query` (`{ file_path? | source?, mode: "summary" | "refs" | "subtree" | "orphans", target?, root? }`) — Query large graphs without reading the full file.
+  - `aion_query` (`{ file_path? | source?, mode: "summary" | "refs" | "subtree" | "orphans", target?, root?, prefix?, file? }`) — Query large multi-file graphs without reading the full file.
   - `aion_sim` (`{ file_path? | source?, steps: [...], assert?: {...} }`) — Deterministic headless UI/SQLite state & event simulator.
   - Platform builds: `aion_build_web`, `aion_build_android`, `aion_build_ios`, `aion_build_windows`.
 
@@ -121,7 +121,7 @@ Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` rout
   - Buttons: `UiBtn`, `UiBtnTonal`, `UiBtnOutlined`, `UiIconBtn`, `UiFab`
   - Inputs & Selectors: `UiTextField`, `UiDropdown` (options via `{...}`), `UiSwitchTile`
   - Chips & Badges: `UiChip`, `UiIconChip`, `UiBadge`
-  - Surfaces, Layout & Dialogs: `UiAppBar`, `UiCard` (`pad`, `gap`, `justify`, `align`), `UiStatCard`, `UiListTile`, `UiDialog` (`justify`, `align`), `UiSpacer`
+  - Surfaces, Layout & Dialogs: `UiAppBar`, `UiPage` (fluid `w:100%, max_w:960, scroll:true`), `UiResponsiveRow` (`dir_mobile:col, dir_desktop:row, w:100%`), `UiCard` (`pad`, `gap`, `justify`, `align`), `UiStatCard`, `UiListTile`, `UiDialog` (`justify`, `align`), `UiSpacer`
 - `FLEX` supports named container styling (`dir`, `dir_mobile`, `dir_desktop`, `justify`, `align`, `gap`, `pad`, `pad_x`, `pad_y`, `bg`, `r`, `border`, `shadow:none|sm|md|lg`, `w`, `h`, `w_mobile`, `w_desktop`, `wrap`, `max_w`, `grow`, `scroll`) — never use `ROOT` as a card/dialog container.
 - `BTN` supports `border` and `shadow:none|sm|md|lg` as well as reactive colors (`bg:#C_tab_bg`).
 - **Computed signals (`#C_*`) & UI `aion/std` helpers:** ternary `cond ? a : b`, `SUM(#S_list, "field"?)`, `SUM_WHERE(#S_list, "sum_field", "where_field", val)`, `COUNT(#S_list)`, `COUNT_WHERE(#S_list, "where_field", val)`, `FILTER(#S_list, "where_field", val)`, `FILTER_CONTAINS(#S_list, "field", query)`, `SORT_BY(#S_list, "field", "asc"|"desc")`, `MIN(a, b)`, `MAX(a, b)`, `CLAMP(val, lo, hi)`, `ABS(n)`, `FLOOR(n)`, `CEIL(n)`, `ROUND(n, dec?)`, `TO_INT(v)`, `TO_FLOAT(v)`, `TO_STR(v)`, `TRIM(s)`, `LOWER(s)`, `UPPER(s)`, `LEN(v)`, `CONTAINS(h, n)`, `MAP_GET(map, key, default?)`, `FMT_TIME(secs)`, `FMT_MONEY(amt, sym?)`, `FMT_DATE(iso_or_ts, fmt?)`, `CLIPBOARD(text)`.
@@ -190,10 +190,12 @@ The 16 frozen base primitives (zero nesting, canonical `key:value` syntax — le
   `@loading->TOAST("Cargando...")`
 - Navigation:
   `@tap->NAV(#N_screen)`
-- Dynamic list mutations (`PUSH` / `SETAT` / `REMOVE`) & `aion/std` built-in functions (`UID()`, `NOW()`, `FMT_TIME(secs)`, `FMT_MONEY(amt, "$")`, `FMT_DATE(iso, "DD/MM/YYYY HH:mm")`, `CLIPBOARD(text)`, `SUM(#S_list, "field")`, `COUNT(#S_list)`, `ROUND(n, 2)`):
+- Dynamic list mutations (`PUSH` / `SETAT` / `REMOVE` / `UPDATE_WHERE` / `REMOVE_WHERE`) & `aion/std` built-in functions (`UID()`, `NOW()`, `FMT_TIME(secs)`, `FMT_MONEY(amt, "$")`, `FMT_DATE(iso, "DD/MM/YYYY HH:mm")`, `CLIPBOARD(text)`, `SUM(#S_list, "field")`, `COUNT(#S_list)`, `ROUND(n, 2)`):
   `@tap->PUSH(#S_presets, {id:UID(), name:#S_name, secs:300})`
   `@tap->SETAT(#S_presets, index, {id:item.id, name:#S_name, secs:#S_secs})`
   `@tap->REMOVE(#S_presets, index)`
+  `@tap->UPDATE_WHERE(#S_tasks, "id", item.id, {done:true})`
+  `@tap->REMOVE_WHERE(#S_tasks, "done", true)`
   `@tap->#S_total_fmt = FMT_MONEY(SUM(#S_gastos, "monto"), "$")`
 - Periodic timers (`@tick` = 1000ms, `@tick500` = 500ms), strict `bool` event guards (`@event if <bool_expr> -> <action>`), and atomic blocks:
   `@tick if #S_running && #S_left > 0 -> #S_left = #S_left - 1`
