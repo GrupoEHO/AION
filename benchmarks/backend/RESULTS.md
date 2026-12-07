@@ -33,35 +33,36 @@ Measured with `benchmarks/backend/loadgen/loadgen.exe` (keep-alive HTTP/1.1, **c
 ### Profile A — `POST /v1/quote` (JSON parse + validation + math)
 | Stack | Throughput (`req/s`) | `p50` (ms) | `p95` (ms) | `p99` (ms) | RAM (`RSS MB`) | Errors |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Rust (`axum`)** | **36,997.6** | 0.834 | 2.564 | 3.954 | **7.9** | 0 |
-| **Go (`net/http`)** | **30,560.5** | 0.929 | 2.439 | 3.740 | 18.7 | 0 |
-| **AION (`--prod`)** | **28,023.4** | 1.000 | 3.291 | 5.717 | **14.9** | 0 |
-| **Node.js (`v26`)** | 16,807.2 | 1.999 | 3.000 | 3.516 | 59.7 | 0 |
+| **Rust (`axum`)** | **43,818.1** | 0.595 | 2.063 | 2.990 | **7.9** | 0 |
+| **Go (`net/http`)** | **38,375.2** | 0.670 | 2.061 | 3.098 | 18.7 | 0 |
+| **AION (`--prod`)** | **37,656.5** | 0.732 | 2.288 | 3.290 | **11.6** | 0 |
+| **Node.js (`v26`)** | 19,722.8 | 1.591 | 2.507 | 3.001 | 59.4 | 0 |
 
 ### Profile B — `GET /v1/me` (HMAC-SHA256 Auth Middleware)
 | Stack | Throughput (`req/s`) | `p50` (ms) | `p95` (ms) | `p99` (ms) | RAM (`RSS MB`) | Errors |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Rust (`axum`)** | **37,980.1** | 0.707 | 2.394 | 3.509 | **7.7** | 0 |
-| **AION (`--prod`)** | **30,946.0** | 0.999 | 2.932 | 4.338 | **14.5** | 0 |
-| **Go (`net/http`)** | 30,103.1 | 0.809 | 2.696 | 4.484 | 18.9 | 0 |
-| **Node.js (`v26`)** | 18,630.0 | 1.998 | 2.554 | 3.007 | 60.2 | 0 |
+| **Rust (`axum`)** | **42,504.7** | 0.604 | 2.094 | 3.007 | **8.1** | 0 |
+| **AION (`--prod`)** | **38,133.5** | 0.716 | 2.258 | 3.272 | **11.4** | 0 |
+| **Go (`net/http`)** | 37,847.0 | 0.642 | 2.215 | 3.094 | 19.1 | 0 |
+| **Node.js (`v26`)** | 20,211.4 | 1.587 | 2.504 | 2.671 | 60.9 | 0 |
 
 ### Profile C — `POST /v1/orders/process` (20-item Loop + Regex + JSON Aggregation)
 | Stack | Throughput (`req/s`) | `p50` (ms) | `p95` (ms) | `p99` (ms) | RAM (`RSS MB`) | Errors |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Rust (`axum`)** | **37,670.7** | 0.755 | 2.314 | 3.406 | **8.7** | 0 |
-| **Go (`net/http`)** | **26,892.5** | 1.000 | 3.228 | 4.675 | 19.2 | 0 |
-| **Node.js (`v26`)** | **17,478.6** | 1.999 | 2.569 | 3.015 | 60.0 | 0 |
-| **AION (`--prod`, with `REGEX_CACHE`)** | **11,037.5** | **2.536** | **6.022** | **9.643** | **12.5** | 0 |
-| *AION (`--prod`, before `REGEX_CACHE`)* | *5,633.7* | *5.467* | *10.411* | *15.131* | *16.5* | *0* |
+| **Rust (`axum`)** | **38,247.6** | 0.756 | 2.298 | 3.409 | **8.3** | 0 |
+| **Go (`net/http`)** | **26,924.6** | 1.002 | 3.213 | 4.642 | 19.5 | 0 |
+| **AION (`--prod`, optimized)** | **19,491.2** | **1.007** | **3.433** | **8.006** | **12.6** | 0 |
+| **Node.js (`v26`)** | 17,495.9 | 1.999 | 2.643 | 3.008 | 60.2 | 0 |
+| *AION (step 1: `RwLock` regex cache)* | *11,037.5* | *2.536* | *6.022* | *9.643* | *12.5* | *0* |
+| *AION (baseline, unoptimized)* | *5,633.7* | *5.467* | *10.411* | *15.131* | *16.5* | *0* |
 
 ---
 
 ## 3. Key Engineering Takeaways
 
 1. **Half the Code/Tokens vs Go & Rust:** AION required **49.7% fewer tokens than Go**, **42.5% fewer than Node.js**, and **52.6% fewer than Rust** across identical REST APIs, while verifying schemas, middlewares, and `#EXT` calls in ~28 ms.
-2. **Go-Class Speed on Typical REST & Auth Endpoints:** On Profile A (`POST /v1/quote`) and Profile B (`GET /v1/me` with HMAC-SHA256 middleware), AION achieved **28k–34.9k req/s** — matching/slightly edging Go (~30k–32k req/s), beating Node.js by **~66%–117%**, using **~20%–40% less RAM than Go (~11–15 MB vs ~19 MB)** and **~4×–5× less RAM than Node.js (~60 MB)**.
-3. **2× Speedup from `REGEX_CACHE` on Profile C:** Caching compiled `regex::Regex` instances in `aion-runtime-net` (`REGEX_CACHE`, capped at 512 entries) nearly **doubled AION throughput on the 20-item regex loop (`5,634 → 11,038 req/s`, `+95.9%`)** and cut `p50` latency in half (`5.47 ms → 2.54 ms`) while lowering RSS (`16.5 → 12.5 MB`).
+2. **Go-Class Speed & 40% Less RAM on REST & Auth Endpoints:** On Profile A (`POST /v1/quote`) and Profile B (`GET /v1/me` with HMAC-SHA256 middleware), AION achieved **37.7k–38.1k req/s** (98%–101% of Go), beating Node.js by **~90%**, using **~40% less RAM than Go (~11.5 MB vs ~19 MB)** and **~5× less RAM than Node.js (~60 MB)**.
+3. **3.46× Speedup in Interpreter Loops (`5,634 → 19,491 req/s`):** Applying 6 zero-clone optimizations in `crates/aion-runtime-net/src/eval.rs` (in-place `LIST_PUSH`, zero-clone `locals` member access, lock-free `thread_local!` regex cache, `Cow<'_, str>` in `aion/std`, key-reusing `set_local`, and `&&`/`||` short-circuiting) pushed AION **past Node.js** on the 20-item regex pipeline while matching Go's `p50` latency (`1.007 ms` vs `1.002 ms`) at `12.6 MB` RAM.
 4. **Mixed Numeric Comparisons Fixed:** `eval_binary` in `crates/aion-runtime-net/src/eval.rs` now supports mixed `I32`/`F64` for `<=` and `>=` (matching `<` and `>`), covered by unit tests and `cargo test --workspace` (0 failed).
 
 ---

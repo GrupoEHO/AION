@@ -1,6 +1,8 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aion_ast::{
@@ -13,27 +15,50 @@ use crate::proto::{ext_value_to_json, json_to_ext_value};
 use crate::{RuntimeConfig, RuntimeNetError};
 
 static UID_COUNTER: AtomicU64 = AtomicU64::new(1);
-static REGEX_CACHE: OnceLock<RwLock<HashMap<String, regex::Regex>>> = OnceLock::new();
 const MAX_REGEX_CACHE_ENTRIES: usize = 512;
 const MAX_CALL_DEPTH: usize = 64;
 const MAX_LOOP_ITERS: usize = 100_000;
 
-fn cached_regex(fn_name: &str, pattern: &str) -> Result<regex::Regex, RuntimeNetError> {
-    let cache = REGEX_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Ok(guard) = cache.read() {
-        if let Some(re) = guard.get(pattern) {
-            return Ok(re.clone());
+thread_local! {
+    static TL_REGEX_CACHE: RefCell<HashMap<String, regex::Regex>> = RefCell::new(HashMap::new());
+}
+
+fn with_cached_regex<R>(
+    fn_name: &str,
+    pattern: &str,
+    f: impl FnOnce(&regex::Regex) -> R,
+) -> Result<R, RuntimeNetError> {
+    TL_REGEX_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if !cache.contains_key(pattern) {
+            let compiled = regex::Regex::new(pattern).map_err(|e| {
+                RuntimeNetError::Eval(format!("{fn_name} invalid pattern `{pattern}`: {e}"))
+            })?;
+            if cache.len() >= MAX_REGEX_CACHE_ENTRIES {
+                cache.clear();
+            }
+            cache.insert(pattern.to_string(), compiled);
         }
+        let re = cache.get(pattern).expect("pattern just inserted");
+        Ok(f(re))
+    })
+}
+
+#[inline]
+fn set_local(locals: &mut HashMap<String, ExtValue>, name: &str, val: ExtValue) {
+    if let Some(slot) = locals.get_mut(name) {
+        *slot = val;
+    } else {
+        locals.insert(name.to_string(), val);
     }
-    let compiled = regex::Regex::new(pattern)
-        .map_err(|e| RuntimeNetError::Eval(format!("{fn_name} invalid pattern `{pattern}`: {e}")))?;
-    if let Ok(mut guard) = cache.write() {
-        if guard.len() >= MAX_REGEX_CACHE_ENTRIES {
-            guard.clear();
-        }
-        guard.insert(pattern.to_string(), compiled.clone());
+}
+
+#[inline]
+fn ext_value_as_cow_str(v: &ExtValue) -> Cow<'_, str> {
+    match v {
+        ExtValue::Str(s) => Cow::Borrowed(s.as_str()),
+        other => Cow::Owned(ext_value_to_string(other)),
     }
-    Ok(compiled)
 }
 
 /// Per-request execution context passed through `#MW` middlewares, `#API` handlers, `#JOB`, and `#TASK`.
@@ -232,7 +257,7 @@ fn eval_stmt(
             ..
         } => match eval_expr(env, ctx_param, ctx, input, locals, value, depth) {
             Ok(val) => {
-                locals.insert(name.clone(), val);
+                set_local(locals, name, val);
                 Ok(None)
             }
             Err(err) => {
@@ -246,8 +271,27 @@ fn eval_stmt(
             }
         },
         Stmt::Assign { name, value, .. } => {
+            // Fast path: `xs = LIST_PUSH(xs, elem)` mutates the Vec in-place without O(N) cloning.
+            if let ExprKind::Call { callee, args } = &value.kind {
+                if args.len() == 2 {
+                    if let (ExprKind::Ident(fname), ExprKind::Ident(target)) =
+                        (&callee.kind, &args[0].kind)
+                    {
+                        if fname == "LIST_PUSH" && target == name {
+                            let elem =
+                                eval_expr(env, ctx_param, ctx, input, locals, &args[1], depth)?;
+                            if let Some(ExtValue::List(list)) = locals.get_mut(name) {
+                                list.push(elem);
+                            } else {
+                                set_local(locals, name, ExtValue::List(vec![elem]));
+                            }
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
             let val = eval_expr(env, ctx_param, ctx, input, locals, value, depth)?;
-            locals.insert(name.clone(), val);
+            set_local(locals, name, val);
             Ok(None)
         }
         Stmt::If {
@@ -299,9 +343,9 @@ fn eval_stmt(
                         "`for` loop exceeded safety limit of {MAX_LOOP_ITERS} iterations"
                     )));
                 }
-                locals.insert(item.clone(), elem);
+                set_local(locals, item, elem);
                 if let Some(idx_name) = index {
-                    locals.insert(idx_name.clone(), ExtValue::I32(idx as i32));
+                    set_local(locals, idx_name, ExtValue::I32(idx as i32));
                 }
                 match eval_block(env, ctx_param, ctx, input, locals, body, last_val, depth)? {
                     Some(StmtSignal::Break) => break,
@@ -343,16 +387,19 @@ fn eval_stmt(
             ..
         } => match eval_expr(env, ctx_param, ctx, input, locals, expr, depth) {
             Ok(val) => {
-                *last_val = val.clone();
                 if let Some(f) = flow {
                     match f {
-                        FlowControl::Next => Ok(Some(StmtSignal::Outcome(EvalOutcome::Next))),
+                        FlowControl::Next => {
+                            *last_val = val;
+                            Ok(Some(StmtSignal::Outcome(EvalOutcome::Next)))
+                        }
                         FlowControl::Ret => Ok(Some(StmtSignal::Outcome(EvalOutcome::Ret(val)))),
                         FlowControl::Err(err_act) => Ok(Some(StmtSignal::Outcome(
                             resolve_err_action(env, ctx_param, ctx, input, locals, err_act, depth)?,
                         ))),
                     }
                 } else {
+                    *last_val = val;
                     Ok(None)
                 }
             }
@@ -430,6 +477,14 @@ fn eval_expr(
                         RuntimeNetError::Eval("`in` referenced outside `#API` handler".to_string())
                     })?;
                     return Ok(map.get(field).cloned().unwrap_or(ExtValue::Void));
+                }
+                if let Some(local_val) = locals.get(ns) {
+                    return match local_val {
+                        ExtValue::Map(map) => Ok(map.get(field).cloned().unwrap_or(ExtValue::Void)),
+                        other => Err(RuntimeNetError::Eval(format!(
+                            "cannot access field `{field}` on non-map value {other:?}"
+                        ))),
+                    };
                 }
             }
 
@@ -528,6 +583,30 @@ fn eval_expr(
             Ok(ExtValue::List(list))
         }
         ExprKind::Binary { op, left, right } => {
+            if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                let l = eval_expr(env, ctx_param, ctx, input, locals, left, depth)?;
+                let lb = match l {
+                    ExtValue::Bool(b) => b,
+                    _ => {
+                        return Err(RuntimeNetError::Eval(
+                            "incompatible operand types for binary operator".to_string(),
+                        ))
+                    }
+                };
+                if matches!(op, BinaryOp::And) && !lb {
+                    return Ok(ExtValue::Bool(false));
+                }
+                if matches!(op, BinaryOp::Or) && lb {
+                    return Ok(ExtValue::Bool(true));
+                }
+                let r = eval_expr(env, ctx_param, ctx, input, locals, right, depth)?;
+                return match r {
+                    ExtValue::Bool(rb) => Ok(ExtValue::Bool(rb)),
+                    _ => Err(RuntimeNetError::Eval(
+                        "incompatible operand types for binary operator".to_string(),
+                    )),
+                };
+            }
             let l = eval_expr(env, ctx_param, ctx, input, locals, left, depth)?;
             let r = eval_expr(env, ctx_param, ctx, input, locals, right, depth)?;
             eval_binary(*op, l, r)
@@ -571,15 +650,24 @@ fn eval_std_fn(
 ) -> Result<Option<ExtValue>, RuntimeNetError> {
     let res = match name {
         "TRIM" => {
-            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            let s = args
+                .first()
+                .map(ext_value_as_cow_str)
+                .unwrap_or(Cow::Borrowed(""));
             ExtValue::Str(s.trim().to_string())
         }
         "LOWER" => {
-            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            let s = args
+                .first()
+                .map(ext_value_as_cow_str)
+                .unwrap_or(Cow::Borrowed(""));
             ExtValue::Str(s.to_lowercase())
         }
         "UPPER" => {
-            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            let s = args
+                .first()
+                .map(ext_value_as_cow_str)
+                .unwrap_or(Cow::Borrowed(""));
             ExtValue::Str(s.to_uppercase())
         }
         "FMT_DATE" => {
@@ -839,26 +927,49 @@ fn eval_std_fn(
             ExtValue::F64(ts)
         }
         "REGEX_MATCH" => {
-            let text = args.first().map(ext_value_to_string).unwrap_or_default();
-            let pattern = args.get(1).map(ext_value_to_string).unwrap_or_default();
-            let re = cached_regex("REGEX_MATCH", &pattern)?;
-            ExtValue::Bool(re.is_match(&text))
+            let text = args
+                .first()
+                .map(ext_value_as_cow_str)
+                .unwrap_or(Cow::Borrowed(""));
+            let pattern = args
+                .get(1)
+                .map(ext_value_as_cow_str)
+                .unwrap_or(Cow::Borrowed(""));
+            let matched = with_cached_regex("REGEX_MATCH", &pattern, |re| re.is_match(&text))?;
+            ExtValue::Bool(matched)
         }
         "REGEX_REPLACE" => {
-            let text = args.first().map(ext_value_to_string).unwrap_or_default();
-            let pattern = args.get(1).map(ext_value_to_string).unwrap_or_default();
-            let repl = args.get(2).map(ext_value_to_string).unwrap_or_default();
-            let re = cached_regex("REGEX_REPLACE", &pattern)?;
-            ExtValue::Str(re.replace_all(&text, repl.as_str()).into_owned())
+            let text = args
+                .first()
+                .map(ext_value_as_cow_str)
+                .unwrap_or(Cow::Borrowed(""));
+            let pattern = args
+                .get(1)
+                .map(ext_value_as_cow_str)
+                .unwrap_or(Cow::Borrowed(""));
+            let repl = args
+                .get(2)
+                .map(ext_value_as_cow_str)
+                .unwrap_or(Cow::Borrowed(""));
+            let replaced = with_cached_regex("REGEX_REPLACE", &pattern, |re| {
+                re.replace_all(&text, repl.as_ref()).into_owned()
+            })?;
+            ExtValue::Str(replaced)
         }
         "REGEX_FIND" => {
-            let text = args.first().map(ext_value_to_string).unwrap_or_default();
-            let pattern = args.get(1).map(ext_value_to_string).unwrap_or_default();
-            let re = cached_regex("REGEX_FIND", &pattern)?;
-            let matches = re
-                .find_iter(&text)
-                .map(|m| ExtValue::Str(m.as_str().to_string()))
-                .collect();
+            let text = args
+                .first()
+                .map(ext_value_as_cow_str)
+                .unwrap_or(Cow::Borrowed(""));
+            let pattern = args
+                .get(1)
+                .map(ext_value_as_cow_str)
+                .unwrap_or(Cow::Borrowed(""));
+            let matches = with_cached_regex("REGEX_FIND", &pattern, |re| {
+                re.find_iter(&text)
+                    .map(|m| ExtValue::Str(m.as_str().to_string()))
+                    .collect()
+            })?;
             ExtValue::List(matches)
         }
         "SLEEP" => {
@@ -1096,10 +1207,8 @@ mod tests {
     #[test]
     fn cached_regex_reuses_compiled_patterns() {
         let pat = "^[A-Z]{2,4}-[0-9]{3,5}$";
-        let r1 = cached_regex("REGEX_MATCH", pat).unwrap();
-        let r2 = cached_regex("REGEX_MATCH", pat).unwrap();
-        assert!(r1.is_match("AB-100"));
-        assert!(r2.is_match("XYZ-9999"));
-        assert!(!r2.is_match("BADSKU"));
+        assert!(with_cached_regex("REGEX_MATCH", pat, |re| re.is_match("AB-100")).unwrap());
+        assert!(with_cached_regex("REGEX_MATCH", pat, |re| re.is_match("XYZ-9999")).unwrap());
+        assert!(!with_cached_regex("REGEX_MATCH", pat, |re| re.is_match("BADSKU")).unwrap());
     }
 }
