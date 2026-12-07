@@ -1,0 +1,32 @@
+[workspace]
+
+[package]
+name = "aion-backend-bench-rust"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"
+regex = "1"
+
+[[bin]]
+name = "task_01_quote_api"
+path = "src/01_quote_api.rs"
+
+[[bin]]
+name = "task_02_hmac_auth_gateway"
+path = "src/02_hmac_auth_gateway.rs"
+
+[[bin]]
+name = "task_03_audit_log_store"
+path = "src/03_audit_log_store.rs"
+
+[[bin]]
+name = "task_04_order_pipeline"
+path = "src/04_order_pipeline.rs"

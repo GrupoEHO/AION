@@ -1,0 +1,32 @@
+#CFG:ENV{API_SECRET}
+#EXT:crypto = "aion/crypto@1.0"
+
+#SRV_main:HTTP[port:18082, mode:prod]
+
+#M_Health:Health{status:str, service:str}
+#M_SignOut:SignOut{user:str, ts:str, signature:str}
+#M_Me:Me{user:str, verified:bool}
+
+#MW_auth:PIPE(ctx) {
+  let user = ctx.hdr("X-User")
+  let ts = ctx.hdr("X-Timestamp")
+  let sig = ctx.hdr("X-Signature")
+  if LEN(user) == 0 || LEN(ts) == 0 || LEN(sig) == 0 {
+    -> ERR(401, "missing_auth_headers")
+  }
+  crypto.assert_hmac_sha256(user + ":" + ts, CFG.API_SECRET, sig, "hex") ? ERR(401, "invalid_signature")
+  ctx.set("user", user) -> NEXT
+}
+
+#API_health:#SRV_main.GET["/v1/health"] OUT{#M_Health} {
+  {status:"ok", service:"hmac-gateway"} -> RET
+}
+
+#API_sign:#SRV_main.POST["/v1/sign"] IN{user:str, ts:str} OUT{#M_SignOut} {
+  let sig = crypto.hmac_sha256_hex(in.user + ":" + in.ts, CFG.API_SECRET)
+  {user:in.user, ts:in.ts, signature:sig} -> RET
+}
+
+#API_me:#SRV_main.GET["/v1/me", #MW_auth] OUT{#M_Me} {
+  {user:ctx.get("user"), verified:true} -> RET
+}

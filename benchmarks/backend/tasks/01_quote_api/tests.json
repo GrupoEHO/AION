@@ -1,0 +1,35 @@
+{
+  "port": 18081,
+  "env": {},
+  "cases": [
+    {
+      "name": "health_ok",
+      "method": "GET",
+      "path": "/v1/health",
+      "expect_status": 200,
+      "expect_json": { "status": "ok", "service": "quote-api" }
+    },
+    {
+      "name": "quote_valid",
+      "method": "POST",
+      "path": "/v1/quote",
+      "body": { "sku": "  ab-100 ", "qty": 3, "unit_price": 19.99, "tax_rate": 0.16 },
+      "expect_status": 200,
+      "expect_json": { "sku": "AB-100", "qty": 3, "subtotal": 59.97, "tax": 9.6, "total": 69.57 }
+    },
+    {
+      "name": "quote_invalid_qty",
+      "method": "POST",
+      "path": "/v1/quote",
+      "body": { "sku": "AB-100", "qty": 0, "unit_price": 10.0, "tax_rate": 0.16 },
+      "expect_status": 400
+    },
+    {
+      "name": "quote_empty_sku",
+      "method": "POST",
+      "path": "/v1/quote",
+      "body": { "sku": "   ", "qty": 2, "unit_price": 10.0, "tax_rate": 0.16 },
+      "expect_status": 400
+    }
+  ]
+}

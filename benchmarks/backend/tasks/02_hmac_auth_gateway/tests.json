@@ -1,0 +1,42 @@
+{
+  "port": 18082,
+  "env": { "API_SECRET": "bench-secret-key" },
+  "cases": [
+    {
+      "name": "health_ok",
+      "method": "GET",
+      "path": "/v1/health",
+      "expect_status": 200,
+      "expect_json": { "status": "ok", "service": "hmac-gateway" }
+    },
+    {
+      "name": "sign_ok",
+      "method": "POST",
+      "path": "/v1/sign",
+      "body": { "user": "alice", "ts": "1700000000" },
+      "expect_status": 200,
+      "capture": { "sig": "signature" }
+    },
+    {
+      "name": "me_unauthorized_missing",
+      "method": "GET",
+      "path": "/v1/me",
+      "expect_status": 401
+    },
+    {
+      "name": "me_unauthorized_bad_sig",
+      "method": "GET",
+      "path": "/v1/me",
+      "headers": { "X-User": "alice", "X-Timestamp": "1700000000", "X-Signature": "deadbeef" },
+      "expect_status": 401
+    },
+    {
+      "name": "me_authorized_ok",
+      "method": "GET",
+      "path": "/v1/me",
+      "headers": { "X-User": "alice", "X-Timestamp": "1700000000", "X-Signature": "{{sig}}" },
+      "expect_status": 200,
+      "expect_json": { "user": "alice", "verified": true }
+    }
+  ]
+}

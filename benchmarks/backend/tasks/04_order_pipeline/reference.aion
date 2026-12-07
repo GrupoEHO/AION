@@ -1,0 +1,35 @@
+#SRV_main:HTTP[port:18084, mode:prod]
+
+#M_Health:Health{status:str, service:str}
+#M_LineItem:LineItem{sku:str, qty:i32, price:f64}
+#M_OrderSummary:OrderSummary{currency:str, accepted:i32, rejected:i32, subtotal:f64, tax:f64, total:f64, skus:list<str>}
+
+#API_health:#SRV_main.GET["/v1/health"] OUT{#M_Health} {
+  {status:"ok", service:"order-pipeline"} -> RET
+}
+
+#API_process:#SRV_main.POST["/v1/orders/process"] IN{currency:str, items:list<#M_LineItem>} OUT{#M_OrderSummary} {
+  let curr = UPPER(TRIM(in.currency))
+  if LEN(curr) == 0 {
+    -> ERR(400, "invalid_currency")
+  }
+  let mut accepted = 0
+  let mut rejected = 0
+  let mut raw_sub = 0.0
+  let mut skus = []
+  for item in in.items {
+    let sku = UPPER(TRIM(item.sku))
+    let sku_ok = REGEX_MATCH(sku, "^[A-Z]{2,4}-[0-9]{3,5}$")
+    if sku_ok && item.qty > 0 && item.price >= 0.0 {
+      accepted = accepted + 1
+      raw_sub = raw_sub + item.qty * item.price
+      skus = LIST_PUSH(skus, sku)
+    } else {
+      rejected = rejected + 1
+    }
+  }
+  let sub = ROUND(raw_sub, 2)
+  let tax = ROUND(sub * 0.16, 2)
+  let tot = ROUND(sub + tax, 2)
+  {currency:curr, accepted:accepted, rejected:rejected, subtotal:sub, tax:tax, total:tot, skus:skus} -> RET
+}

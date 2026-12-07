@@ -1,0 +1,58 @@
+{
+  "port": 18083,
+  "env": { "AUDIT_FILE": "audit_bench_tmp.log" },
+  "cleanup_files": ["audit_bench_tmp.log"],
+  "cases": [
+    {
+      "name": "health_ok",
+      "method": "GET",
+      "path": "/v1/health",
+      "expect_status": 200,
+      "expect_json": { "status": "ok", "service": "audit-log" }
+    },
+    {
+      "name": "list_empty",
+      "method": "GET",
+      "path": "/v1/events",
+      "expect_status": 200,
+      "expect_json": { "count": 0 }
+    },
+    {
+      "name": "post_invalid_level",
+      "method": "POST",
+      "path": "/v1/events",
+      "body": { "level": "DEBUG", "service": "auth", "message": "nope" },
+      "expect_status": 400
+    },
+    {
+      "name": "post_info",
+      "method": "POST",
+      "path": "/v1/events",
+      "body": { "level": "info", "service": "auth", "message": "login ok" },
+      "expect_status": 200,
+      "expect_json": { "stored": true, "level": "INFO", "service": "auth" }
+    },
+    {
+      "name": "post_error",
+      "method": "POST",
+      "path": "/v1/events",
+      "body": { "level": "error", "service": "billing", "message": "card declined" },
+      "expect_status": 200,
+      "expect_json": { "stored": true, "level": "ERROR", "service": "billing" }
+    },
+    {
+      "name": "list_all",
+      "method": "GET",
+      "path": "/v1/events",
+      "expect_status": 200,
+      "expect_json": { "count": 2 }
+    },
+    {
+      "name": "list_filter_error",
+      "method": "GET",
+      "path": "/v1/events?level=error",
+      "expect_status": 200,
+      "expect_json": { "count": 1 }
+    }
+  ]
+}

@@ -1,0 +1,220 @@
+﻿{
+    "timestamp":  "2026-12-06T13:29:44.4565648-06:00",
+    "tasks":  [
+                  {
+                      "task":  "01_quote_api",
+                      "aion":  {
+                                   "compile_ok":  true,
+                                   "test_ok":  true,
+                                   "passed":  4,
+                                   "total":  4,
+                                   "lines":  24,
+                                   "est_tokens":  212,
+                                   "check_ms":  71,
+                                   "failures":  [
+
+                                                ]
+                               },
+                      "go":  {
+                                 "compile_ok":  true,
+                                 "test_ok":  true,
+                                 "passed":  4,
+                                 "total":  4,
+                                 "lines":  70,
+                                 "est_tokens":  442,
+                                 "check_ms":  412,
+                                 "failures":  [
+
+                                              ]
+                             },
+                      "node":  {
+                                   "compile_ok":  true,
+                                   "test_ok":  true,
+                                   "passed":  4,
+                                   "total":  4,
+                                   "lines":  48,
+                                   "est_tokens":  411,
+                                   "check_ms":  70,
+                                   "failures":  [
+
+                                                ]
+                               },
+                      "rust":  {
+                                   "compile_ok":  true,
+                                   "test_ok":  true,
+                                   "passed":  4,
+                                   "total":  4,
+                                   "lines":  55,
+                                   "est_tokens":  365,
+                                   "check_ms":  352,
+                                   "failures":  [
+
+                                                ]
+                               }
+                  },
+                  {
+                      "task":  "02_hmac_auth_gateway",
+                      "aion":  {
+                                   "compile_ok":  true,
+                                   "test_ok":  true,
+                                   "passed":  5,
+                                   "total":  5,
+                                   "lines":  33,
+                                   "est_tokens":  249,
+                                   "check_ms":  49,
+                                   "failures":  [
+
+                                                ]
+                               },
+                      "go":  {
+                                 "compile_ok":  true,
+                                 "test_ok":  true,
+                                 "passed":  5,
+                                 "total":  5,
+                                 "lines":  75,
+                                 "est_tokens":  553,
+                                 "check_ms":  513,
+                                 "failures":  [
+
+                                              ]
+                             },
+                      "node":  {
+                                   "compile_ok":  true,
+                                   "test_ok":  true,
+                                   "passed":  5,
+                                   "total":  5,
+                                   "lines":  60,
+                                   "est_tokens":  491,
+                                   "check_ms":  73,
+                                   "failures":  [
+
+                                                ]
+                               },
+                      "rust":  {
+                                   "compile_ok":  true,
+                                   "test_ok":  true,
+                                   "passed":  5,
+                                   "total":  5,
+                                   "lines":  101,
+                                   "est_tokens":  709,
+                                   "check_ms":  299,
+                                   "failures":  [
+
+                                                ]
+                               }
+                  },
+                  {
+                      "task":  "03_audit_log_store",
+                      "aion":  {
+                                   "compile_ok":  true,
+                                   "test_ok":  true,
+                                   "passed":  7,
+                                   "total":  7,
+                                   "lines":  46,
+                                   "est_tokens":  353,
+                                   "check_ms":  27,
+                                   "failures":  [
+
+                                                ]
+                               },
+                      "go":  {
+                                 "compile_ok":  true,
+                                 "test_ok":  true,
+                                 "passed":  7,
+                                 "total":  7,
+                                 "lines":  90,
+                                 "est_tokens":  668,
+                                 "check_ms":  3342,
+                                 "failures":  [
+
+                                              ]
+                             },
+                      "node":  {
+                                   "compile_ok":  true,
+                                   "test_ok":  true,
+                                   "passed":  7,
+                                   "total":  7,
+                                   "lines":  62,
+                                   "est_tokens":  541,
+                                   "check_ms":  66,
+                                   "failures":  [
+
+                                                ]
+                               },
+                      "rust":  {
+                                   "compile_ok":  true,
+                                   "test_ok":  true,
+                                   "passed":  7,
+                                   "total":  7,
+                                   "lines":  94,
+                                   "est_tokens":  746,
+                                   "check_ms":  325,
+                                   "failures":  [
+
+                                                ]
+                               }
+                  },
+                  {
+                      "task":  "04_order_pipeline",
+                      "aion":  {
+                                   "compile_ok":  true,
+                                   "test_ok":  true,
+                                   "passed":  3,
+                                   "total":  3,
+                                   "lines":  36,
+                                   "est_tokens":  303,
+                                   "check_ms":  61,
+                                   "failures":  [
+
+                                                ]
+                               },
+                      "go":  {
+                                 "compile_ok":  true,
+                                 "test_ok":  true,
+                                 "passed":  3,
+                                 "total":  3,
+                                 "lines":  89,
+                                 "est_tokens":  556,
+                                 "check_ms":  465,
+                                 "failures":  [
+
+                                              ]
+                             },
+                      "node":  {
+                                   "compile_ok":  true,
+                                   "test_ok":  true,
+                                   "passed":  3,
+                                   "total":  3,
+                                   "lines":  60,
+                                   "est_tokens":  498,
+                                   "check_ms":  63,
+                                   "failures":  [
+
+                                                ]
+                               },
+                      "rust":  {
+                                   "compile_ok":  true,
+                                   "test_ok":  true,
+                                   "passed":  3,
+                                   "total":  3,
+                                   "lines":  80,
+                                   "est_tokens":  534,
+                                   "check_ms":  290,
+                                   "failures":  [
+
+                                                ]
+                               }
+                  }
+              ],
+    "summary":  {
+                    "avg_tokens":  {
+                                       "aion":  279.2,
+                                       "go":  554.8,
+                                       "node":  485.2,
+                                       "rust":  588.5
+                                   },
+                    "savings_vs_go_pct":  49.7,
+                    "savings_vs_node_pct":  42.5,
+                    "savings_vs_rust_pct":  52.6
+                }
+}

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aion_ast::{
@@ -13,8 +13,28 @@ use crate::proto::{ext_value_to_json, json_to_ext_value};
 use crate::{RuntimeConfig, RuntimeNetError};
 
 static UID_COUNTER: AtomicU64 = AtomicU64::new(1);
+static REGEX_CACHE: OnceLock<RwLock<HashMap<String, regex::Regex>>> = OnceLock::new();
+const MAX_REGEX_CACHE_ENTRIES: usize = 512;
 const MAX_CALL_DEPTH: usize = 64;
 const MAX_LOOP_ITERS: usize = 100_000;
+
+fn cached_regex(fn_name: &str, pattern: &str) -> Result<regex::Regex, RuntimeNetError> {
+    let cache = REGEX_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(guard) = cache.read() {
+        if let Some(re) = guard.get(pattern) {
+            return Ok(re.clone());
+        }
+    }
+    let compiled = regex::Regex::new(pattern)
+        .map_err(|e| RuntimeNetError::Eval(format!("{fn_name} invalid pattern `{pattern}`: {e}")))?;
+    if let Ok(mut guard) = cache.write() {
+        if guard.len() >= MAX_REGEX_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(pattern.to_string(), compiled.clone());
+    }
+    Ok(compiled)
+}
 
 /// Per-request execution context passed through `#MW` middlewares, `#API` handlers, `#JOB`, and `#TASK`.
 #[derive(Debug, Clone)]
@@ -821,23 +841,20 @@ fn eval_std_fn(
         "REGEX_MATCH" => {
             let text = args.first().map(ext_value_to_string).unwrap_or_default();
             let pattern = args.get(1).map(ext_value_to_string).unwrap_or_default();
-            let re = regex::Regex::new(&pattern)
-                .map_err(|e| RuntimeNetError::Eval(format!("REGEX_MATCH invalid pattern `{pattern}`: {e}")))?;
+            let re = cached_regex("REGEX_MATCH", &pattern)?;
             ExtValue::Bool(re.is_match(&text))
         }
         "REGEX_REPLACE" => {
             let text = args.first().map(ext_value_to_string).unwrap_or_default();
             let pattern = args.get(1).map(ext_value_to_string).unwrap_or_default();
             let repl = args.get(2).map(ext_value_to_string).unwrap_or_default();
-            let re = regex::Regex::new(&pattern)
-                .map_err(|e| RuntimeNetError::Eval(format!("REGEX_REPLACE invalid pattern `{pattern}`: {e}")))?;
+            let re = cached_regex("REGEX_REPLACE", &pattern)?;
             ExtValue::Str(re.replace_all(&text, repl.as_str()).into_owned())
         }
         "REGEX_FIND" => {
             let text = args.first().map(ext_value_to_string).unwrap_or_default();
             let pattern = args.get(1).map(ext_value_to_string).unwrap_or_default();
-            let re = regex::Regex::new(&pattern)
-                .map_err(|e| RuntimeNetError::Eval(format!("REGEX_FIND invalid pattern `{pattern}`: {e}")))?;
+            let re = cached_regex("REGEX_FIND", &pattern)?;
             let matches = re
                 .find_iter(&text)
                 .map(|m| ExtValue::Str(m.as_str().to_string()))
@@ -995,9 +1012,13 @@ fn eval_binary(op: BinaryOp, l: ExtValue, r: ExtValue) -> Result<ExtValue, Runti
         (BinaryOp::Gt, ExtValue::F64(a), ExtValue::F64(b)) => Ok(ExtValue::Bool(a > b)),
         (BinaryOp::Ge, ExtValue::F64(a), ExtValue::F64(b)) => Ok(ExtValue::Bool(a >= b)),
         (BinaryOp::Lt, ExtValue::I32(a), ExtValue::F64(b)) => Ok(ExtValue::Bool((a as f64) < b)),
+        (BinaryOp::Le, ExtValue::I32(a), ExtValue::F64(b)) => Ok(ExtValue::Bool((a as f64) <= b)),
         (BinaryOp::Gt, ExtValue::I32(a), ExtValue::F64(b)) => Ok(ExtValue::Bool((a as f64) > b)),
+        (BinaryOp::Ge, ExtValue::I32(a), ExtValue::F64(b)) => Ok(ExtValue::Bool((a as f64) >= b)),
         (BinaryOp::Lt, ExtValue::F64(a), ExtValue::I32(b)) => Ok(ExtValue::Bool(a < (b as f64))),
+        (BinaryOp::Le, ExtValue::F64(a), ExtValue::I32(b)) => Ok(ExtValue::Bool(a <= (b as f64))),
         (BinaryOp::Gt, ExtValue::F64(a), ExtValue::I32(b)) => Ok(ExtValue::Bool(a > (b as f64))),
+        (BinaryOp::Ge, ExtValue::F64(a), ExtValue::I32(b)) => Ok(ExtValue::Bool(a >= (b as f64))),
         (BinaryOp::And, ExtValue::Bool(a), ExtValue::Bool(b)) => Ok(ExtValue::Bool(a && b)),
         (BinaryOp::Or, ExtValue::Bool(a), ExtValue::Bool(b)) => Ok(ExtValue::Bool(a || b)),
         _ => Err(RuntimeNetError::Eval(
@@ -1046,4 +1067,39 @@ fn collect_fn_map(program: &Program) -> HashMap<&str, &FnNode> {
         }
     }
     map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_i32_f64_comparisons_support_le_and_ge() {
+        assert_eq!(
+            eval_binary(BinaryOp::Ge, ExtValue::I32(10), ExtValue::F64(0.0)).unwrap(),
+            ExtValue::Bool(true)
+        );
+        assert_eq!(
+            eval_binary(BinaryOp::Le, ExtValue::I32(10), ExtValue::F64(10.0)).unwrap(),
+            ExtValue::Bool(true)
+        );
+        assert_eq!(
+            eval_binary(BinaryOp::Ge, ExtValue::F64(0.0), ExtValue::I32(0)).unwrap(),
+            ExtValue::Bool(true)
+        );
+        assert_eq!(
+            eval_binary(BinaryOp::Le, ExtValue::F64(9.5), ExtValue::I32(10)).unwrap(),
+            ExtValue::Bool(true)
+        );
+    }
+
+    #[test]
+    fn cached_regex_reuses_compiled_patterns() {
+        let pat = "^[A-Z]{2,4}-[0-9]{3,5}$";
+        let r1 = cached_regex("REGEX_MATCH", pat).unwrap();
+        let r2 = cached_regex("REGEX_MATCH", pat).unwrap();
+        assert!(r1.is_match("AB-100"));
+        assert!(r2.is_match("XYZ-9999"));
+        assert!(!r2.is_match("BADSKU"));
+    }
 }

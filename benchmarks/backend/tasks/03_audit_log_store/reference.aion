@@ -1,0 +1,45 @@
+#CFG:ENV{AUDIT_FILE}
+#EXT:fs = "aion/fs@1.0"
+
+#SRV_main:HTTP[port:18083, mode:prod]
+
+#M_Health:Health{status:str, service:str}
+#M_StoreOut:StoreOut{stored:bool, level:str, service:str}
+#M_EventsOut:EventsOut{count:i32, items:list<str>}
+
+#API_health:#SRV_main.GET["/v1/health"] OUT{#M_Health} {
+  {status:"ok", service:"audit-log"} -> RET
+}
+
+#API_add_event:#SRV_main.POST["/v1/events"] IN{level:str, service:str, message:str} OUT{#M_StoreOut} {
+  let lvl = UPPER(TRIM(in.level))
+  let svc = TRIM(in.service)
+  let msg = TRIM(in.message)
+  let valid_lvl = lvl == "INFO" || lvl == "WARN" || lvl == "ERROR"
+  if !valid_lvl || LEN(svc) == 0 || LEN(msg) == 0 {
+    -> ERR(400, "invalid_event")
+  }
+  fs.append_line(CFG.AUDIT_FILE, lvl + "|" + svc + "|" + msg) ? ERR(500, "write_failed")
+  {stored:true, level:lvl, service:svc} -> RET
+}
+
+#API_list_events:#SRV_main.GET["/v1/events"] OUT{#M_EventsOut} {
+  let has_file = fs.exists(CFG.AUDIT_FILE) ? ERR(500, "fs_error")
+  if !has_file {
+    {count:0, items:[]} -> RET
+  }
+  let raw = fs.read_text(CFG.AUDIT_FILE) ? ERR(500, "read_failed")
+  let lines = SPLIT(raw, "\n")
+  let filter_lvl = UPPER(TRIM(ctx.query("level")))
+  let mut out = []
+  for line in lines {
+    let t = TRIM(line)
+    if LEN(t) == 0 {
+      continue
+    }
+    if LEN(filter_lvl) == 0 || CONTAINS(t, filter_lvl + "|") {
+      out = LIST_PUSH(out, t)
+    }
+  }
+  {count:LEN(out), items:out} -> RET
+}

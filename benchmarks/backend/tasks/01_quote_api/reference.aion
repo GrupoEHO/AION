@@ -1,0 +1,23 @@
+#SRV_main:HTTP[port:18081, mode:prod]
+
+#M_Health:Health{status:str, service:str}
+#M_Quote:Quote{sku:str, qty:i32, subtotal:f64, tax:f64, total:f64}
+
+#FN_calc_quote(sku:str, qty:i32, unit_price:f64, tax_rate:f64) -> #M_Quote {
+  let sub = ROUND(qty * unit_price, 2)
+  let tax = ROUND(sub * tax_rate, 2)
+  let tot = ROUND(sub + tax, 2)
+  {sku:sku, qty:qty, subtotal:sub, tax:tax, total:tot} -> RET
+}
+
+#API_health:#SRV_main.GET["/v1/health"] OUT{#M_Health} {
+  {status:"ok", service:"quote-api"} -> RET
+}
+
+#API_quote:#SRV_main.POST["/v1/quote"] IN{sku:str, qty:i32, unit_price:f64, tax_rate:f64} OUT{#M_Quote} {
+  let clean_sku = UPPER(TRIM(in.sku))
+  if LEN(clean_sku) == 0 || in.qty <= 0 || in.unit_price < 0 || in.tax_rate < 0 {
+    -> ERR(400, "invalid_quote_input")
+  }
+  #FN_calc_quote(clean_sku, in.qty, in.unit_price, in.tax_rate) -> RET
+}

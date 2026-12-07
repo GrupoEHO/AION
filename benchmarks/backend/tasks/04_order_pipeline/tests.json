@@ -1,0 +1,43 @@
+{
+  "port": 18084,
+  "env": {},
+  "cases": [
+    {
+      "name": "health_ok",
+      "method": "GET",
+      "path": "/v1/health",
+      "expect_status": 200,
+      "expect_json": { "status": "ok", "service": "order-pipeline" }
+    },
+    {
+      "name": "empty_currency_400",
+      "method": "POST",
+      "path": "/v1/orders/process",
+      "body": { "currency": "  ", "items": [] },
+      "expect_status": 400
+    },
+    {
+      "name": "process_mixed_batch",
+      "method": "POST",
+      "path": "/v1/orders/process",
+      "body": {
+        "currency": " mxn ",
+        "items": [
+          { "sku": " ab-100 ", "qty": 2, "price": 50.0 },
+          { "sku": "BADSKU", "qty": 1, "price": 10.0 },
+          { "sku": "xyz-9999", "qty": 3, "price": 12.5 },
+          { "sku": "CD-200", "qty": 0, "price": 20.0 }
+        ]
+      },
+      "expect_status": 200,
+      "expect_json": {
+        "currency": "MXN",
+        "accepted": 2,
+        "rejected": 2,
+        "subtotal": 137.5,
+        "tax": 22.0,
+        "total": 159.5
+      }
+    }
+  ]
+}
