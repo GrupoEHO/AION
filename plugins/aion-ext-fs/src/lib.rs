@@ -20,10 +20,55 @@ impl FsPlugin {
     }
 
     fn sanitize_path(raw: &str) -> Result<PathBuf, String> {
+        if raw.is_empty() || raw.contains('\0') {
+            return Err("path_traversal".to_string());
+        }
         let p = Path::new(raw);
         for comp in p.components() {
             if matches!(comp, Component::ParentDir) {
                 return Err("path_traversal".to_string());
+            }
+        }
+        if let Ok(root_str) = std::env::var("AION_FS_ROOT") {
+            let root_trim = root_str.trim();
+            if !root_trim.is_empty() {
+                if p.is_absolute() {
+                    return Err("path_traversal".to_string());
+                }
+                let root = PathBuf::from(root_trim);
+                let canon_root = fs::canonicalize(&root).unwrap_or(root.clone());
+                let joined = root.join(p);
+                let check_target = if joined.exists() {
+                    fs::canonicalize(&joined).map_err(|_| "path_traversal".to_string())?
+                } else if let Some(parent) = joined.parent() {
+                    let canon_parent = if parent.exists() {
+                        fs::canonicalize(parent).map_err(|_| "path_traversal".to_string())?
+                    } else {
+                        canon_root.clone()
+                    };
+                    canon_parent.join(joined.file_name().unwrap_or_default())
+                } else {
+                    joined.clone()
+                };
+                if !check_target.starts_with(&canon_root) {
+                    return Err("path_traversal".to_string());
+                }
+                return Ok(joined);
+            }
+        }
+        // Even without AION_FS_ROOT, ensure relative paths cannot escape cwd via symlinks.
+        if !p.is_absolute() {
+            if let Ok(cwd) = std::env::current_dir() {
+                if let Ok(canon_cwd) = fs::canonicalize(&cwd) {
+                    let joined = cwd.join(p);
+                    if joined.exists() {
+                        if let Ok(canon_target) = fs::canonicalize(&joined) {
+                            if !canon_target.starts_with(&canon_cwd) {
+                                return Err("path_traversal".to_string());
+                            }
+                        }
+                    }
+                }
             }
         }
         Ok(p.to_path_buf())
@@ -311,9 +356,11 @@ mod tests {
         };
         assert_eq!(first.get("name"), Some(&ExtValue::Str("Camara, HD".into())));
 
-        // Path traversal must be rejected
+        // Path traversal and null bytes must be rejected
         let bad = plugin.invoke("read_text", vec![ExtValue::Str("../secret.txt".into())]);
         assert!(bad.is_err());
+        let bad_nul = plugin.invoke("read_text", vec![ExtValue::Str("foo\0bar.txt".into())]);
+        assert!(bad_nul.is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

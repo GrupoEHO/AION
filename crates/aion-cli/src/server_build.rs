@@ -1303,10 +1303,48 @@ fn extract_port(program: &Program) -> u16 {
     8080
 }
 
+fn extract_srv_limits(program: &Program) -> (usize, u64, Option<String>) {
+    let mut max_body: usize = 2 * 1024 * 1024;
+    let mut timeout_ms: u64 = 30_000;
+    let mut cors: Option<String> = None;
+    for node in &program.nodes {
+        if let NodeKind::Srv(srv) = &node.kind {
+            if !srv.protocol.eq_ignore_ascii_case("REMOTE") {
+                for p in &srv.props {
+                    match p.key.as_str() {
+                        "max_body" => {
+                            if let PropValue::Int(n) = p.value {
+                                if n > 0 {
+                                    max_body = n as usize;
+                                }
+                            }
+                        }
+                        "timeout_ms" => {
+                            if let PropValue::Int(n) = p.value {
+                                if n > 0 {
+                                    timeout_ms = n as u64;
+                                }
+                            }
+                        }
+                        "cors" => {
+                            if let PropValue::Str(ref s) = p.value {
+                                cors = Some(s.trim().to_string());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                break;
+            }
+        }
+    }
+    (max_body, timeout_ms, cors)
+}
+
 fn generate_cargo_toml(pkg_name: &str, ctx: &CodegenCtx<'_>) -> String {
     let mut deps = String::from(
         r#"axum = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 "#,
@@ -1371,6 +1409,7 @@ fn generate_server_bundle(
 ) -> Result<GeneratedServerBundle, String> {
     let ctx = CodegenCtx::new(program, extra_ext_dir)?;
     let port = extract_port(program);
+    let (max_body, timeout_ms, cors_origin) = extract_srv_limits(program);
 
     let remote_srvs: BTreeSet<NodeId> = program
         .nodes
@@ -1414,7 +1453,7 @@ fn generate_server_bundle(
         extra_files.push((format!("{}.rs", rp.mod_name), combined));
     }
     src.push_str(
-        "use axum::{\n    body::Bytes,\n    extract::{Path, Query, State},\n    http::{HeaderMap, StatusCode},\n    response::{IntoResponse, Response},\n    routing::{delete, get, patch, post, put},\n    Json, Router,\n};\n",
+        "use axum::{\n    body::Bytes,\n    extract::{DefaultBodyLimit, Path, Query, Request, State},\n    http::{header, HeaderMap, HeaderValue, Method, StatusCode},\n    middleware::{self, Next},\n    response::{IntoResponse, Response},\n    routing::{delete, get, patch, post, put},\n    Json, Router,\n};\n",
     );
     src.push_str("use serde::{Deserialize, Serialize};\n");
     src.push_str("use std::collections::HashMap;\n");
@@ -1545,11 +1584,45 @@ fn aion_crypto_sha256_hex(data: &str) -> String {
     // Optional fs helpers
     if ctx.uses_fs {
         src.push_str(
-            r#"fn aion_fs_safe(path: &str) -> Result<&FsPath, &'static str> {
-    if path.contains("..") {
+            r#"fn aion_fs_safe(path: &str) -> Result<std::path::PathBuf, &'static str> {
+    use std::path::{Component, PathBuf};
+    if path.is_empty() || path.contains('\0') {
         return Err("path_traversal");
     }
-    Ok(FsPath::new(path))
+    let p = FsPath::new(path);
+    for comp in p.components() {
+        if matches!(comp, Component::ParentDir) {
+            return Err("path_traversal");
+        }
+    }
+    if let Ok(root_str) = std::env::var("AION_FS_ROOT") {
+        let root_trim = root_str.trim();
+        if !root_trim.is_empty() {
+            if p.is_absolute() {
+                return Err("path_traversal");
+            }
+            let root = PathBuf::from(root_trim);
+            let canon_root = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+            let joined = root.join(p);
+            let check = if joined.exists() {
+                fs::canonicalize(&joined).map_err(|_| "path_traversal")?
+            } else if let Some(parent) = joined.parent() {
+                let cp = if parent.exists() {
+                    fs::canonicalize(parent).map_err(|_| "path_traversal")?
+                } else {
+                    canon_root.clone()
+                };
+                cp.join(joined.file_name().unwrap_or_default())
+            } else {
+                joined.clone()
+            };
+            if !check.starts_with(&canon_root) {
+                return Err("path_traversal");
+            }
+            return Ok(joined);
+        }
+    }
+    Ok(p.to_path_buf())
 }
 
 fn aion_fs_exists(path: &str) -> Result<bool, &'static str> {
@@ -1559,19 +1632,19 @@ fn aion_fs_exists(path: &str) -> Result<bool, &'static str> {
 fn aion_fs_read_text(lock: &Mutex<()>, path: &str) -> Result<String, &'static str> {
     let p = aion_fs_safe(path)?;
     let _g = lock.lock().unwrap();
-    fs::read_to_string(p).map_err(|_| "io_error")
+    fs::read_to_string(&p).map_err(|_| "io_error")
 }
 
 fn aion_fs_write_text(lock: &Mutex<()>, path: &str, content: &str) -> Result<(), &'static str> {
     let p = aion_fs_safe(path)?;
     let _g = lock.lock().unwrap();
-    fs::write(p, content).map_err(|_| "io_error")
+    fs::write(&p, content).map_err(|_| "io_error")
 }
 
 fn aion_fs_append_line(lock: &Mutex<()>, path: &str, line: &str) -> Result<(), &'static str> {
     let p = aion_fs_safe(path)?;
     let _g = lock.lock().unwrap();
-    let mut f = OpenOptions::new().create(true).append(true).open(p).map_err(|_| "io_error")?;
+    let mut f = OpenOptions::new().create(true).append(true).open(&p).map_err(|_| "io_error")?;
     writeln!(f, "{line}").map_err(|_| "io_error")
 }
 
@@ -1591,6 +1664,34 @@ struct AionHttpResponse {
     headers: HashMap<String, String>,
 }
 
+fn aion_http_check_ssrf(url: &str) -> Result<(), String> {
+    let allow_priv = std::env::var("AION_HTTP_ALLOW_PRIVATE_NET")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let parsed = reqwest::Url::parse(url).map_err(|_| "invalid_url".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("invalid_url".to_string());
+    }
+    if allow_priv {
+        return Ok(());
+    }
+    let host = parsed.host_str().ok_or_else(|| "invalid_url".to_string())?.to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") || host == "metadata.google.internal" {
+        return Err("ssrf_blocked".to_string());
+    }
+    let clean = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = clean.parse::<std::net::IpAddr>() {
+        let blocked = match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.octets()[0] == 0,
+            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80,
+        };
+        if blocked {
+            return Err("ssrf_blocked".to_string());
+        }
+    }
+    Ok(())
+}
+
 async fn aion_http_send(
     client: &reqwest::Client,
     method: &str,
@@ -1599,6 +1700,7 @@ async fn aion_http_send(
     body_val: Option<serde_json::Value>,
     timeout_ms: i32,
 ) -> Result<AionHttpResponse, String> {
+    aion_http_check_ssrf(url)?;
     let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| "invalid_method".to_string())?;
     let mut req = client.request(m, url);
     if timeout_ms > 0 {
@@ -1871,6 +1973,40 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
         by_path.entry(p).or_default().push((m, h));
     }
 
+    let cors_lit = match &cors_origin {
+        Some(c) => format!("Some(HeaderValue::from_static({c:?}))"),
+        None => "None".to_string(),
+    };
+    src.push_str(&format!(
+        r#"async fn aion_security_mw(req: Request, next: Next) -> Response {{
+    let cors_origin: Option<HeaderValue> = {cors_lit};
+    let apply_hdrs = |resp: &mut Response| {{
+        let h = resp.headers_mut();
+        h.insert(header::HeaderName::from_static("x-content-type-options"), HeaderValue::from_static("nosniff"));
+        h.insert(header::HeaderName::from_static("x-frame-options"), HeaderValue::from_static("DENY"));
+        h.insert(header::HeaderName::from_static("referrer-policy"), HeaderValue::from_static("no-referrer"));
+        if let Some(ref origin) = cors_origin {{
+            h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+            h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"));
+            h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("Content-Type, Authorization, X-User, X-Timestamp, X-Signature"));
+        }}
+    }};
+    if req.method() == Method::OPTIONS && cors_origin.is_some() {{
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        apply_hdrs(&mut resp);
+        return resp;
+    }}
+    let mut resp = match tokio::time::timeout(std::time::Duration::from_millis({timeout_ms}), next.run(req)).await {{
+        Ok(r) => r,
+        Err(_) => (StatusCode::REQUEST_TIMEOUT, Json(serde_json::json!({{ "status": 408, "error": "request_timeout" }}))).into_response(),
+    }};
+    apply_hdrs(&mut resp);
+    resp
+}}
+
+"#
+    ));
+
     src.push_str("#[tokio::main]\nasync fn main() {\n    let cfg = AppCfg {\n");
     for v in &ctx.cfg_vars {
         src.push_str(&format!(
@@ -1900,6 +2036,8 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
         }
         src.push_str(&format!("        .route({path:?}, {chain})\n"));
     }
+    src.push_str(&format!("        .layer(DefaultBodyLimit::max({max_body}))\n"));
+    src.push_str("        .layer(middleware::from_fn(aion_security_mw))\n");
     src.push_str("        .with_state(state);\n");
     src.push_str(&format!(
         "    let port = std::env::var(\"PORT\").ok().and_then(|s| s.parse::<u16>().ok()).unwrap_or({port});\n"

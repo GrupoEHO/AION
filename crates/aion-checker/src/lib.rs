@@ -1421,4 +1421,27 @@ mod tests {
         assert!(!rep_bool.ok);
         assert!(rep_bool.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"));
     }
+
+    #[test]
+    fn rejects_dynamic_sql_and_warns_cfg_secret_exposure() {
+        let mut reg = ExtRegistry::new();
+        reg.register_manifest_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/aion-sqlite-1.0.0.json"))
+            .expect("sqlite manifest");
+
+        let bad_sql = r#"
+#CFG:ENV{API_SECRET}
+#EXT:db = "aion/sqlite@1.0"
+#SRV_main:HTTP[port:8080, mode:prod]
+#M_Res:Res{secret:str}
+#API_bad:#SRV_main.GET["/v1/bad"] OUT{#M_Res} {
+  let id = ctx.query("id")
+  let rows = db.query("SELECT * FROM users WHERE id = " + id, [])
+  {secret:CFG.API_SECRET} -> RET
+}
+"#;
+        let rep = check_program(&parse_program(bad_sql).expect("parse"), &reg);
+        assert!(!rep.ok);
+        assert!(rep.diagnostics.iter().any(|d| d.code == "E_DYNAMIC_SQL"), "got: {rep:?}");
+        assert!(rep.diagnostics.iter().any(|d| d.code == "W_CFG_EXPOSURE"), "got: {rep:?}");
+    }
 }

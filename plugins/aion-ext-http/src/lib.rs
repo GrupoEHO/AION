@@ -13,10 +13,68 @@ pub struct HttpPlugin {
     manifest: ExtManifest,
     rt: OnceLock<tokio::runtime::Runtime>,
     client: Client,
+    allow_private_net: bool,
+}
+
+fn is_private_or_reserved_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0b1100_0000) == 64) // CGNAT 100.64.0.0/10
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00 // ULA fc00::/7
+                || (v6.segments()[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
+        }
+    }
+}
+
+fn validate_url_ssrf(parsed: &reqwest::Url, allow_private: bool) -> Result<(), String> {
+    match parsed.scheme() {
+        "http" | "https" => {}
+        _ => return Err("invalid_url".to_string()),
+    }
+    if allow_private
+        || std::env::var("AION_HTTP_ALLOW_PRIVATE_NET")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("invalid_url".to_string());
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") || lower == "metadata.google.internal" {
+        return Err("ssrf_blocked".to_string());
+    }
+    let clean_host = lower.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = clean_host.parse::<std::net::IpAddr>() {
+        if is_private_or_reserved_ip(ip) {
+            return Err("ssrf_blocked".to_string());
+        }
+    }
+    Ok(())
 }
 
 impl HttpPlugin {
     pub fn new() -> Self {
+        Self::with_private_net(false)
+    }
+
+    pub fn new_allowing_private_net() -> Self {
+        Self::with_private_net(true)
+    }
+
+    fn with_private_net(allow_private_net: bool) -> Self {
         let manifest =
             ExtManifest::from_json_str(MANIFEST_JSON).expect("embedded http manifest is valid");
         let client = Client::builder()
@@ -26,6 +84,7 @@ impl HttpPlugin {
             manifest,
             rt: OnceLock::new(),
             client,
+            allow_private_net,
         }
     }
 
@@ -68,6 +127,7 @@ impl HttpPlugin {
         let method = Method::from_bytes(method_str.trim().to_ascii_uppercase().as_bytes())
             .map_err(|_| "invalid_method".to_string())?;
         let parsed_url = reqwest::Url::parse(url).map_err(|_| "invalid_url".to_string())?;
+        validate_url_ssrf(&parsed_url, self.allow_private_net)?;
 
         let mut header_map = HeaderMap::new();
         if let Some(ExtValue::Map(map)) = headers_val {
@@ -344,7 +404,7 @@ mod tests {
             (addr, handle)
         });
 
-        let plugin = HttpPlugin::new();
+        let plugin = HttpPlugin::new_allowing_private_net();
         let url = format!("http://{addr}/products");
         let res = plugin
             .invoke(
@@ -400,5 +460,27 @@ mod tests {
             let _ = used.run_async(async { 1 + 1 });
             drop(used);
         });
+    }
+
+    #[test]
+    fn blocks_ssrf_to_loopback_private_and_cloud_metadata_by_default() {
+        let plugin = HttpPlugin::new();
+        for bad_url in [
+            "http://127.0.0.1:8080/admin",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://localhost:9000/internal",
+            "http://10.0.0.1/secret",
+            "file:///etc/passwd",
+        ] {
+            let res = plugin.invoke(
+                "get",
+                vec![
+                    ExtValue::Str(bad_url.into()),
+                    ExtValue::Map(BTreeMap::new()),
+                    ExtValue::I32(1000),
+                ],
+            );
+            assert!(res.is_err(), "expected SSRF block for {bad_url}");
+        }
     }
 }

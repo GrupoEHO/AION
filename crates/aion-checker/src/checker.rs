@@ -4346,6 +4346,7 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 if matches!(flow, Some(FlowControl::Ret)) {
+                    self.warn_cfg_secret_exposure(node_id, expr, "`-> RET` response");
                     if let Some(ret_ty) = expected_ret {
                         if !self.check_expr_compatible(node_id, expr, ret_ty, locals) {
                             let actual = self.eval_expr(node_id, expr, locals, api_ctx);
@@ -5583,6 +5584,31 @@ impl<'a> Checker<'a> {
             return AionType::Unknown;
         };
 
+        if ext_node.module_id == "aion/sqlite"
+            && matches!(method, "exec" | "query" | "query_one")
+        {
+            if let Some(sql_arg) = args.first() {
+                if !matches!(sql_arg.kind, ExprKind::Str(_)) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_DYNAMIC_SQL",
+                            Phase::Checker,
+                            format!(
+                                "dynamic SQL expression in `{alias}.{method}` at `{node_id}` is forbidden to prevent SQL injection"
+                            ),
+                            sql_arg.span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("static SQL string literal with `?` placeholders")
+                        .with_found("non-literal SQL expression")
+                        .with_fix_hint(format!(
+                            "Pass a static SQL string literal as the first argument to `{alias}.{method}(\"SELECT ... WHERE id = ?\", [val])` and bind dynamic values via the `params` list."
+                        )),
+                    );
+                }
+            }
+        }
+
         let Some(sig) = manifest.fns.get(method) else {
             let available: BTreeMap<&str, String> = manifest
                 .fns
@@ -5796,6 +5822,76 @@ impl<'a> Checker<'a> {
                     "Avoid interpolating or passing `@sensitive` signals into `{sink}` messages."
                 )),
             );
+        }
+    }
+
+    fn warn_cfg_secret_exposure(&mut self, node_id: &str, expr: &Expr, sink: &str) {
+        let mut exposed = Vec::new();
+        Self::collect_secret_cfg_refs(expr, &mut exposed);
+        for var in exposed {
+            self.diagnostics.push(
+                Diagnostic::warning(
+                    "W_CFG_EXPOSURE",
+                    Phase::Checker,
+                    format!(
+                        "secret-like config `CFG.{var}` is exposed in {sink} on node `{node_id}`"
+                    ),
+                    expr.span,
+                )
+                .with_node_id(node_id)
+                .with_expected("non-secret response/log value")
+                .with_found(format!("CFG.{var}"))
+                .with_fix_hint(format!(
+                    "Do not return or log `CFG.{var}` directly; keep credentials server-side."
+                )),
+            );
+        }
+    }
+
+    fn collect_secret_cfg_refs(expr: &Expr, out: &mut Vec<String>) {
+        match &expr.kind {
+            ExprKind::Member { object, field } => {
+                if let ExprKind::Ident(ns) = &object.kind {
+                    if ns == "CFG" {
+                        let up = field.to_ascii_uppercase();
+                        let looks_secret = ["SECRET", "KEY", "TOKEN", "PASS", "PWD", "CRED", "PRIVATE", "URI"]
+                            .iter()
+                            .any(|kw| up.contains(kw));
+                        if looks_secret && !out.contains(field) {
+                            out.push(field.clone());
+                        }
+                        return;
+                    }
+                }
+                Self::collect_secret_cfg_refs(object, out);
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::collect_secret_cfg_refs(left, out);
+                Self::collect_secret_cfg_refs(right, out);
+            }
+            ExprKind::Not(inner) => Self::collect_secret_cfg_refs(inner, out),
+            ExprKind::Ternary { cond, then_expr, else_expr } => {
+                Self::collect_secret_cfg_refs(cond, out);
+                Self::collect_secret_cfg_refs(then_expr, out);
+                Self::collect_secret_cfg_refs(else_expr, out);
+            }
+            ExprKind::List(items) => {
+                for it in items {
+                    Self::collect_secret_cfg_refs(it, out);
+                }
+            }
+            ExprKind::Object(entries) => {
+                for (_, v) in entries {
+                    Self::collect_secret_cfg_refs(v, out);
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                Self::collect_secret_cfg_refs(callee, out);
+                for a in args {
+                    Self::collect_secret_cfg_refs(a, out);
+                }
+            }
+            _ => {}
         }
     }
 

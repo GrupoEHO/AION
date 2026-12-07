@@ -6,8 +6,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aion_ast::{ApiNode, HttpMethod, MwNode, NodeId, NodeKind, Program, PropValue};
 use aion_ext::{ExtRegistry, ExtValue};
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
@@ -70,6 +70,48 @@ struct AppState {
     middlewares: Arc<HashMap<NodeId, MwNode>>,
     apis: Arc<HashMap<NodeId, ApiNode>>,
     mode: ServerMode,
+    timeout_ms: u64,
+    cors_origin: Option<HeaderValue>,
+}
+
+fn extract_srv_security(program: &Program) -> (usize, u64, Option<HeaderValue>) {
+    let mut max_body: usize = 2 * 1024 * 1024;
+    let mut timeout_ms: u64 = 30_000;
+    let mut cors: Option<HeaderValue> = None;
+    for node in &program.nodes {
+        if let NodeKind::Srv(srv) = &node.kind {
+            if !srv.protocol.eq_ignore_ascii_case("REMOTE") {
+                for prop in &srv.props {
+                    match prop.key.as_str() {
+                        "max_body" => {
+                            if let PropValue::Int(n) = prop.value {
+                                if n > 0 {
+                                    max_body = n as usize;
+                                }
+                            }
+                        }
+                        "timeout_ms" => {
+                            if let PropValue::Int(n) = prop.value {
+                                if n > 0 {
+                                    timeout_ms = n as u64;
+                                }
+                            }
+                        }
+                        "cors" => {
+                            if let PropValue::Str(ref s) = prop.value {
+                                if let Ok(hv) = HeaderValue::from_str(s.trim()) {
+                                    cors = Some(hv);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                break;
+            }
+        }
+    }
+    (max_body, timeout_ms, cors)
 }
 
 /// Builds a dynamic `axum::Router` from the `#SRV`, `#MW`, `#M`, and `#API` nodes of `program`.
@@ -110,6 +152,7 @@ pub fn build_router(
     }
 
     let mode = resolve_server_mode(&program, &config);
+    let (max_body, timeout_ms, cors_origin) = extract_srv_security(&program);
     let state = AppState {
         program: Arc::new(program),
         registry,
@@ -118,6 +161,8 @@ pub fn build_router(
         middlewares: Arc::new(middlewares),
         apis: Arc::new(apis),
         mode,
+        timeout_ms,
+        cors_origin,
     };
 
     let mut router = Router::new().route("/__aion/schema.proto", get(serve_proto_schema));
@@ -144,6 +189,7 @@ pub fn build_router(
     }
 
     let router = router
+        .layer(DefaultBodyLimit::max(max_body))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             request_logger_middleware,
@@ -180,34 +226,87 @@ pub async fn serve(
     .map_err(|e| RuntimeNetError::Io(format!("server error: {e}")))
 }
 
+fn apply_security_headers(resp: &mut Response, cors_origin: &Option<HeaderValue>) {
+    let hdrs = resp.headers_mut();
+    hdrs.insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    hdrs.insert(
+        header::HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    hdrs.insert(
+        header::HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    if let Some(origin) = cors_origin {
+        hdrs.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+        hdrs.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+        );
+        hdrs.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("Content-Type, Authorization, X-User, X-Timestamp, X-Signature"),
+        );
+    }
+}
+
 async fn request_logger_middleware(
     State(state): State<AppState>,
     req: Request,
     next: Next,
 ) -> Response {
-    if state.mode == ServerMode::Prod {
-        return next.run(req).await;
+    if req.method() == Method::OPTIONS && state.cors_origin.is_some() {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        apply_security_headers(&mut resp, &state.cors_origin);
+        return resp;
     }
-    let method = req.method().as_str().to_string();
-    let path = req
-        .uri()
-        .path_and_query()
-        .map(|pq| pq.as_str().to_string())
-        .unwrap_or_else(|| req.uri().path().to_string());
-    let client_ip = extract_client_ip(&req);
-    let started = Instant::now();
 
-    let resp = next.run(req).await;
-    let status = resp.status().as_u16();
-    let elapsed = started.elapsed();
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    println!(
-        "{}",
-        format_request_log(now_secs, status, elapsed, &client_ip, &method, &path)
-    );
+    let is_prod = state.mode == ServerMode::Prod;
+    let (method, path, client_ip, started) = if is_prod {
+        (String::new(), String::new(), String::new(), None)
+    } else {
+        let method = req.method().as_str().to_string();
+        let path = req
+            .uri()
+            .path_and_query()
+            .map(|pq| pq.as_str().to_string())
+            .unwrap_or_else(|| req.uri().path().to_string());
+        let client_ip = extract_client_ip(&req);
+        (method, path, client_ip, Some(Instant::now()))
+    };
+
+    let mut resp = match tokio::time::timeout(
+        Duration::from_millis(state.timeout_ms),
+        next.run(req),
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => (
+            StatusCode::REQUEST_TIMEOUT,
+            [(header::CONTENT_TYPE, HeaderValue::from_static(JSON_MIME))],
+            r#"{"status":408,"error":"request_timeout"}"#,
+        )
+            .into_response(),
+    };
+
+    apply_security_headers(&mut resp, &state.cors_origin);
+
+    if let Some(started) = started {
+        let status = resp.status().as_u16();
+        let elapsed = started.elapsed();
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        println!(
+            "{}",
+            format_request_log(now_secs, status, elapsed, &client_ip, &method, &path)
+        );
+    }
     resp
 }
 

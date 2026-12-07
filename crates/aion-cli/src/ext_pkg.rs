@@ -187,6 +187,19 @@ fn install_from_candidate_urls(
         let _ = write!(&mut sha256_hex, "{b:02x}");
     }
 
+    let backend = match (fetched.wasm_bytes.is_some(), !fetched.android_files.is_empty()) {
+        (true, true) => "wasm+native-platform",
+        (true, false) => "wasm",
+        (false, true) => "native-platform",
+        (false, false) => "manifest-only",
+    };
+    let computed_sha = format!("sha256:{sha256_hex}");
+    if let Some(toml_path) = project_toml {
+        if toml_path.is_file() {
+            verify_or_record_lockfile(toml_path, &manifest.id, &manifest.ver, source_label, &computed_sha, backend)?;
+        }
+    }
+
     let dest_dir = target_root.join(org).join(pkg).join(&manifest.ver);
     fs::create_dir_all(&dest_dir)
         .map_err(|e| format!("failed to create {}: {e}", dest_dir.display()))?;
@@ -206,20 +219,13 @@ fn install_from_candidate_urls(
         fs::write(&out_path, bytes).map_err(|e| format!("failed to write {rel}: {e}"))?;
     }
 
-    let backend = match (fetched.wasm_bytes.is_some(), !fetched.android_files.is_empty()) {
-        (true, true) => "wasm+native-platform",
-        (true, false) => "wasm",
-        (false, true) => "native-platform",
-        (false, false) => "manifest-only",
-    };
-
     let meta = json!({
         "source": source_label,
         "download_base": fetched.used_base,
         "id": manifest.id,
         "ver": manifest.ver,
         "backend": backend,
-        "sha256": format!("sha256:{sha256_hex}")
+        "sha256": computed_sha
     });
     fs::write(
         dest_dir.join("source.json"),
@@ -243,11 +249,56 @@ fn install_from_candidate_urls(
         "backend": backend,
         "source": source_label,
         "download_base": fetched.used_base,
-        "sha256": format!("sha256:{sha256_hex}"),
+        "sha256": computed_sha,
         "caps": manifest.caps,
         "installed_path": dest_dir.display().to_string(),
         "recorded_in_toml": recorded_in_toml
     }))
+}
+
+/// Verifies `computed_sha` against `aion.lock` (if pinned for the same source) or records it.
+pub fn verify_or_record_lockfile(
+    toml_path: &Path,
+    module_id: &str,
+    ver: &str,
+    source_label: &str,
+    computed_sha: &str,
+    backend: &str,
+) -> Result<(), String> {
+    let lock_path = toml_path.with_file_name("aion.lock");
+    let mut root_map: serde_json::Map<String, Value> = if lock_path.is_file() {
+        let raw = fs::read_to_string(&lock_path)
+            .map_err(|e| format!("failed to read {}: {e}", lock_path.display()))?;
+        serde_json::from_str(&raw).unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
+
+    let key = format!("{module_id}@{ver}");
+    if let Some(existing) = root_map.get(&key) {
+        let same_source = existing.get("source").and_then(Value::as_str) == Some(source_label);
+        if let Some(pinned_sha) = existing.get("sha256").and_then(Value::as_str) {
+            if same_source && pinned_sha != computed_sha {
+                return Err(format!(
+                    "E_EXT_HASH_MISMATCH: `{key}` from `{source_label}` has sha256 `{computed_sha}`, but aion.lock pins `{pinned_sha}`"
+                ));
+            }
+        }
+    }
+
+    root_map.insert(
+        key,
+        json!({
+            "source": source_label,
+            "sha256": computed_sha,
+            "backend": backend
+        }),
+    );
+    let serialized = serde_json::to_string_pretty(&Value::Object(root_map))
+        .map_err(|e| format!("failed to serialize aion.lock: {e}"))?;
+    fs::write(&lock_path, serialized)
+        .map_err(|e| format!("failed to write {}: {e}", lock_path.display()))?;
+    Ok(())
 }
 
 fn fetch_plugin_bundle(candidate_bases: &[String]) -> Result<FetchedPlugin, String> {
@@ -535,5 +586,48 @@ mod tests {
 
         assert!(GitHubSpec::parse("./local/plugin").is_none());
         assert!(GitHubSpec::parse("github.com/../evil").is_none());
+    }
+
+    #[test]
+    fn lockfile_records_and_rejects_tampered_sha256() {
+        let tmp = std::env::temp_dir().join(format!("aion_lock_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let toml_path = tmp.join("aion.toml");
+        fs::write(&toml_path, "[project]\nname = \"demo\"\n").unwrap();
+
+        verify_or_record_lockfile(
+            &toml_path,
+            "mi-org/sat-cfdi",
+            "1.0.0",
+            "github.com/mi-org/sat-cfdi@v1.0.0",
+            "sha256:aaaa1111",
+            "native-platform",
+        )
+        .expect("initial pin");
+
+        // Same hash succeeds
+        verify_or_record_lockfile(
+            &toml_path,
+            "mi-org/sat-cfdi",
+            "1.0.0",
+            "github.com/mi-org/sat-cfdi@v1.0.0",
+            "sha256:aaaa1111",
+            "native-platform",
+        )
+        .expect("matching pin");
+
+        // Tampered hash fails with E_EXT_HASH_MISMATCH
+        let err = verify_or_record_lockfile(
+            &toml_path,
+            "mi-org/sat-cfdi",
+            "1.0.0",
+            "github.com/mi-org/sat-cfdi@v1.0.0",
+            "sha256:evil9999",
+            "native-platform",
+        )
+        .unwrap_err();
+        assert!(err.contains("E_EXT_HASH_MISMATCH"), "got: {err}");
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
