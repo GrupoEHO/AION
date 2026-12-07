@@ -318,41 +318,46 @@ fn fetch_plugin_bundle(candidate_bases: &[String]) -> Result<FetchedPlugin, Stri
                     _ => None,
                 };
 
-                // Fetch any declared native Android source files.
+                // Fetch any declared native Android and Rust source files.
                 let mut android_files = Vec::new();
-                let mut android_ok = true;
+                let mut native_ok = true;
+                let mut native_rels: Vec<String> = Vec::new();
                 if let Some(ref android) = parsed_manifest.android {
-                    for rel in &android.sources {
-                        let src_url = format!("{base}/{rel}");
-                        match client.get(&src_url).send().await {
-                            Ok(r) if r.status().is_success() => {
-                                let bytes = r
-                                    .bytes()
-                                    .await
-                                    .map_err(|e| format!("read {src_url}: {e}"))?
-                                    .to_vec();
-                                android_files.push((rel.clone(), bytes));
-                            }
-                            Ok(r) => {
-                                attempts.push(format!("{src_url} -> HTTP {}", r.status().as_u16()));
-                                android_ok = false;
-                                break;
-                            }
-                            Err(e) => {
-                                attempts.push(format!("{src_url} -> {e}"));
-                                android_ok = false;
-                                break;
-                            }
+                    native_rels.extend(android.sources.iter().cloned());
+                }
+                if let Some(ref rust) = parsed_manifest.rust {
+                    native_rels.extend(rust.sources.iter().cloned());
+                }
+                for rel in &native_rels {
+                    let src_url = format!("{base}/{rel}");
+                    match client.get(&src_url).send().await {
+                        Ok(r) if r.status().is_success() => {
+                            let bytes = r
+                                .bytes()
+                                .await
+                                .map_err(|e| format!("read {src_url}: {e}"))?
+                                .to_vec();
+                            android_files.push((rel.clone(), bytes));
+                        }
+                        Ok(r) => {
+                            attempts.push(format!("{src_url} -> HTTP {}", r.status().as_u16()));
+                            native_ok = false;
+                            break;
+                        }
+                        Err(e) => {
+                            attempts.push(format!("{src_url} -> {e}"));
+                            native_ok = false;
+                            break;
                         }
                     }
                 }
 
-                if !android_ok {
+                if !native_ok {
                     continue;
                 }
                 if wasm_bytes.is_none() && android_files.is_empty() {
                     attempts.push(format!(
-                        "{base} -> neither plugin.wasm nor android.sources found"
+                        "{base} -> neither plugin.wasm nor android.sources/rust.sources found"
                     ));
                     continue;
                 }

@@ -641,6 +641,7 @@ fn main() {
                     opts.debug = is_debug;
                     opts.generate_only = args.iter().any(|a| a == "--generate-only");
                     opts.offline = args.iter().any(|a| a == "--offline");
+                    opts.ext_dir = ext_dir.clone();
 
                     match build_server_native(&prog, &opts) {
                         Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),

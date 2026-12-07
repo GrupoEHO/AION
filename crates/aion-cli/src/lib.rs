@@ -141,10 +141,15 @@ pub fn cmd_ext_install(source_dir: &Path, target_root: &Path) -> Result<Value, S
         .as_ref()
         .map(|a| !a.sources.is_empty())
         .unwrap_or(false);
+    let has_rust = manifest
+        .rust
+        .as_ref()
+        .map(|r| !r.sources.is_empty())
+        .unwrap_or(false);
 
-    if !has_wasm && !has_android {
+    if !has_wasm && !has_android && !has_rust {
         return Err(format!(
-            "missing plugin.wasm (and no android.sources declared in manifest.json) in {}",
+            "missing plugin.wasm (and no android.sources/rust.sources declared in manifest.json) in {}",
             source_dir.display()
         ));
     }
@@ -160,6 +165,17 @@ pub fn cmd_ext_install(source_dir: &Path, target_root: &Path) -> Result<Value, S
             if !src_file.is_file() {
                 return Err(format!(
                     "missing declared android source `{rel}` in {}",
+                    source_dir.display()
+                ));
+            }
+        }
+    }
+    if let Some(rust) = &manifest.rust {
+        for rel in &rust.sources {
+            let src_file = source_dir.join(rel);
+            if !src_file.is_file() {
+                return Err(format!(
+                    "missing declared rust source `{rel}` in {}",
                     source_dir.display()
                 ));
             }
@@ -194,6 +210,18 @@ pub fn cmd_ext_install(source_dir: &Path, target_root: &Path) -> Result<Value, S
             fs::copy(&src_file, &dst_file)
                 .map_err(|e| format!("failed to copy {rel}: {e}"))?;
             copied_android_sources.push(rel.clone());
+        }
+    }
+    if let Some(rust) = &manifest.rust {
+        for rel in &rust.sources {
+            let src_file = source_dir.join(rel);
+            let dst_file = dest_dir.join(rel);
+            if let Some(parent) = dst_file.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+            }
+            fs::copy(&src_file, &dst_file)
+                .map_err(|e| format!("failed to copy {rel}: {e}"))?;
         }
     }
 

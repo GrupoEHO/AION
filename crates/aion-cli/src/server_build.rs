@@ -7,6 +7,7 @@ use aion_ast::{
     AionType, ApiNode, ApiOutput, BinaryOp, ErrAction, Expr, ExprKind, ExtNode, FlowControl,
     FnNode, HttpMethod, ModelNode, NodeId, NodeKind, Program, PropValue, Stmt,
 };
+use aion_ext::{ExtManifest, RustExtSpec};
 use serde::Serialize;
 
 #[derive(Debug, Clone)]
@@ -17,6 +18,7 @@ pub struct ServerBuildOptions {
     pub generate_only: bool,
     pub target: Option<String>,
     pub offline: bool,
+    pub ext_dir: Option<PathBuf>,
 }
 
 impl Default for ServerBuildOptions {
@@ -28,6 +30,7 @@ impl Default for ServerBuildOptions {
             generate_only: false,
             target: None,
             offline: false,
+            ext_dir: None,
         }
     }
 }
@@ -89,28 +92,100 @@ impl RType {
     }
 }
 
+#[derive(Debug, Clone)]
+struct ResolvedRustPlugin {
+    mod_name: String,
+    manifest: ExtManifest,
+    spec: RustExtSpec,
+    plugin_dir: PathBuf,
+}
+
 struct CodegenCtx<'a> {
     program: &'a Program,
     cfg_vars: Vec<String>,
     ext_aliases: HashMap<String, String>, // alias -> module_id
+    rust_plugins: HashMap<String, ResolvedRustPlugin>, // module_id -> resolved native Rust plugin
     model_names: HashMap<String, String>, // #M_id -> RustStructName
     models: HashMap<String, &'a ModelNode>, // RustStructName -> ModelNode
     fns: HashMap<String, &'a FnNode>,     // #FN_id -> FnNode
     regex_literals: BTreeMap<String, String>, // pattern -> static fn name
     uses_crypto: bool,
     uses_fs: bool,
+    uses_http: bool,
+    uses_sqlite: bool,
     uses_regex: bool,
 }
 
+fn discover_rust_ext_plugin(
+    module_id: &str,
+    version_req: &str,
+    extra_ext_dir: Option<&PathBuf>,
+) -> Option<ResolvedRustPlugin> {
+    let (org, pkg) = module_id.split_once('/')?;
+    let mut roots = Vec::new();
+    if let Some(d) = extra_ext_dir {
+        roots.push(d.clone());
+    }
+    roots.push(PathBuf::from(".aion/ext"));
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        roots.push(PathBuf::from(home).join(".aion").join("ext"));
+    }
+    for root in roots {
+        let pkg_dir = root.join(org).join(pkg);
+        let Ok(entries) = fs::read_dir(&pkg_dir) else {
+            continue;
+        };
+        let mut candidates: Vec<(String, PathBuf, ExtManifest)> = Vec::new();
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let manifest_path = dir.join("manifest.json");
+            if !manifest_path.is_file() {
+                continue;
+            }
+            if let Ok(raw) = fs::read_to_string(&manifest_path) {
+                if let Ok(m) = ExtManifest::from_json_str(&raw) {
+                    if m.id == module_id && m.rust.is_some() {
+                        let ver_match = version_req.is_empty()
+                            || m.ver == version_req
+                            || m.ver.starts_with(&format!("{version_req}."));
+                        if ver_match {
+                            candidates.push((m.ver.clone(), dir, m));
+                        }
+                    }
+                }
+            }
+        }
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        if let Some((_, dir, manifest)) = candidates.into_iter().next() {
+            let spec = manifest.rust.clone().unwrap();
+            let mod_name = spec
+                .module
+                .clone()
+                .map(|s| sanitize_ident(&s).to_ascii_lowercase())
+                .unwrap_or_else(|| format!("ext_{}", sanitize_ident(pkg).to_ascii_lowercase()));
+            return Some(ResolvedRustPlugin {
+                mod_name,
+                manifest,
+                spec,
+                plugin_dir: dir,
+            });
+        }
+    }
+    None
+}
+
 impl<'a> CodegenCtx<'a> {
-    fn new(program: &'a Program) -> Result<Self, String> {
+    fn new(program: &'a Program, extra_ext_dir: Option<&PathBuf>) -> Result<Self, String> {
         let mut cfg_vars = Vec::new();
         let mut ext_aliases = HashMap::new();
+        let mut rust_plugins = HashMap::new();
         let mut model_names = HashMap::new();
         let mut models = HashMap::new();
         let mut fns = HashMap::new();
         let mut uses_crypto = false;
         let mut uses_fs = false;
+        let mut uses_http = false;
+        let mut uses_sqlite = false;
 
         for node in &program.nodes {
             match &node.kind {
@@ -121,14 +196,27 @@ impl<'a> CodegenCtx<'a> {
                         }
                     }
                 }
-                NodeKind::Ext(ExtNode { alias, module_id, .. }) => {
+                NodeKind::Ext(ExtNode {
+                    alias,
+                    module_id,
+                    version_req,
+                    ..
+                }) => {
                     match module_id.as_str() {
                         "aion/crypto" => uses_crypto = true,
                         "aion/fs" => uses_fs = true,
+                        "aion/http" => uses_http = true,
+                        "aion/sqlite" => uses_sqlite = true,
                         other => {
-                            return Err(format!(
-                                "`aion build server` currently supports built-in `aion/crypto` and `aion/fs` in AOT mode (found `{other}`). Use `aion run` for dynamic `#EXT` plugins."
-                            ));
+                            if let Some(plugin) =
+                                discover_rust_ext_plugin(other, version_req, extra_ext_dir)
+                            {
+                                rust_plugins.insert(other.to_string(), plugin);
+                            } else {
+                                return Err(format!(
+                                    "`aion build server` supports built-in `aion/crypto`, `aion/fs`, `aion/http`, `aion/sqlite`, and external `#EXT` plugins declaring a `\"rust\"` section in `manifest.json` (no native Rust plugin found for `{other}@{version_req}`)."
+                                ));
+                            }
                         }
                     }
                     ext_aliases.insert(alias.clone(), module_id.clone());
@@ -149,12 +237,15 @@ impl<'a> CodegenCtx<'a> {
             program,
             cfg_vars,
             ext_aliases,
+            rust_plugins,
             model_names,
             models,
             fns,
             regex_literals: BTreeMap::new(),
             uses_crypto,
             uses_fs,
+            uses_http,
+            uses_sqlite,
             uses_regex: false,
         };
         ctx.scan_regexes();
@@ -259,6 +350,14 @@ impl<'a> CodegenCtx<'a> {
                             };
                         }
                         if let Some(mod_id) = self.ext_aliases.get(target) {
+                            if let Some(rp) = self.rust_plugins.get(mod_id) {
+                                if let Some(sig) = rp.manifest.fns.get(field) {
+                                    if let Ok(parsed) = AionType::parse(&sig.ret) {
+                                        return RType::from_aion(&parsed, &self.model_names);
+                                    }
+                                }
+                                return RType::Value;
+                            }
                             return match (mod_id.as_str(), field.as_str()) {
                                 ("aion/crypto", "hmac_sha256_hex" | "hmac_sha256_b64" | "sha256_hex") => RType::Str,
                                 ("aion/crypto", "verify_hmac_sha256") => RType::Bool,
@@ -266,6 +365,11 @@ impl<'a> CodegenCtx<'a> {
                                 ("aion/fs", "read_text") => RType::Str,
                                 ("aion/fs", "exists") => RType::Bool,
                                 ("aion/fs", "write_text" | "append_line") => RType::Void,
+                                ("aion/http", "get" | "post" | "put" | "patch" | "delete" | "request") => RType::Model("AionHttpResponse".to_string()),
+                                ("aion/sqlite", "open" | "tx_begin" | "tx_commit" | "tx_rollback") => RType::Void,
+                                ("aion/sqlite", "exec") => RType::I32,
+                                ("aion/sqlite", "query") => RType::List(Box::new(RType::Value)),
+                                ("aion/sqlite", "query_one") => RType::Value,
                                 _ => RType::Value,
                             };
                         }
@@ -558,33 +662,121 @@ impl<'a> CodegenCtx<'a> {
         ctx_ident: &str,
         in_fn: bool,
     ) -> Result<String, String> {
-        let mut sargs = Vec::new();
-        for a in args {
-            sargs.push(self.emit_expr(a, locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?);
+        if let Some(rp) = self.rust_plugins.get(mod_id) {
+            let sig = rp.manifest.fns.get(func);
+            let mut emitted = Vec::new();
+            for (idx, a) in args.iter().enumerate() {
+                let exp = sig
+                    .and_then(|s| s.args.get(idx))
+                    .and_then(|arg| AionType::parse(&arg.t).ok())
+                    .map(|t| RType::from_aion(&t, &self.model_names));
+                emitted.push(self.emit_expr(a, locals, in_fields, exp.as_ref(), ctx_ident, in_fn)?);
+            }
+            let await_suffix = if sig.map(|s| s.is_async).unwrap_or(false) && !in_fn {
+                ".await"
+            } else {
+                ""
+            };
+            return Ok(format!(
+                "{}::{}({}){}",
+                rp.mod_name,
+                rust_ident(func),
+                emitted.join(", "),
+                await_suffix
+            ));
         }
         match (mod_id, func) {
-            ("aion/crypto", "hmac_sha256_hex") => {
-                Ok(format!("aion_crypto_hmac_hex(&{}, &{})", sargs[0], sargs[1]))
+            ("aion/crypto", _) | ("aion/fs", _) => {
+                let mut sargs = Vec::new();
+                for a in args {
+                    sargs.push(self.emit_expr(
+                        a,
+                        locals,
+                        in_fields,
+                        Some(&RType::Str),
+                        ctx_ident,
+                        in_fn,
+                    )?);
+                }
+                match (mod_id, func) {
+                    ("aion/crypto", "hmac_sha256_hex") => {
+                        Ok(format!("aion_crypto_hmac_hex(&{}, &{})", sargs[0], sargs[1]))
+                    }
+                    ("aion/crypto", "assert_hmac_sha256") => Ok(format!(
+                        "aion_crypto_assert_hmac(&{}, &{}, &{}, &{})",
+                        sargs[0], sargs[1], sargs[2], sargs[3]
+                    )),
+                    ("aion/crypto", "verify_hmac_sha256") => Ok(format!(
+                        "aion_crypto_verify_hmac(&{}, &{}, &{}, &{})",
+                        sargs[0], sargs[1], sargs[2], sargs[3]
+                    )),
+                    ("aion/crypto", "sha256_hex") => {
+                        Ok(format!("aion_crypto_sha256_hex(&{})", sargs[0]))
+                    }
+                    ("aion/fs", "exists") => Ok(format!("aion_fs_exists(&{})", sargs[0])),
+                    ("aion/fs", "read_text") => {
+                        Ok(format!("aion_fs_read_text(&state.fs_lock, &{})", sargs[0]))
+                    }
+                    ("aion/fs", "write_text") => Ok(format!(
+                        "aion_fs_write_text(&state.fs_lock, &{}, &{})",
+                        sargs[0], sargs[1]
+                    )),
+                    ("aion/fs", "append_line") => Ok(format!(
+                        "aion_fs_append_line(&state.fs_lock, &{}, &{})",
+                        sargs[0], sargs[1]
+                    )),
+                    _ => Err(format!(
+                        "unsupported `#EXT` call `{mod_id}.{func}` in `aion build server`"
+                    )),
+                }
             }
-            ("aion/crypto", "assert_hmac_sha256") => Ok(format!(
-                "aion_crypto_assert_hmac(&{}, &{}, &{}, &{})",
-                sargs[0], sargs[1], sargs[2], sargs[3]
-            )),
-            ("aion/crypto", "verify_hmac_sha256") => Ok(format!(
-                "aion_crypto_verify_hmac(&{}, &{}, &{}, &{})",
-                sargs[0], sargs[1], sargs[2], sargs[3]
-            )),
-            ("aion/crypto", "sha256_hex") => Ok(format!("aion_crypto_sha256_hex(&{})", sargs[0])),
-            ("aion/fs", "exists") => Ok(format!("aion_fs_exists(&{})", sargs[0])),
-            ("aion/fs", "read_text") => Ok(format!("aion_fs_read_text(&state.fs_lock, &{})", sargs[0])),
-            ("aion/fs", "write_text") => Ok(format!(
-                "aion_fs_write_text(&state.fs_lock, &{}, &{})",
-                sargs[0], sargs[1]
-            )),
-            ("aion/fs", "append_line") => Ok(format!(
-                "aion_fs_append_line(&state.fs_lock, &{}, &{})",
-                sargs[0], sargs[1]
-            )),
+            ("aion/http", "get" | "delete") => {
+                let url = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let hdrs = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Value), ctx_ident, in_fn)?;
+                let tmo = self.emit_expr(&args[2], locals, in_fields, Some(&RType::I32), ctx_ident, in_fn)?;
+                let method = func.to_ascii_uppercase();
+                Ok(format!(
+                    "aion_http_send(&state.http_client, {method:?}, &{url}, &{hdrs}, None, {tmo}).await"
+                ))
+            }
+            ("aion/http", "post" | "put" | "patch") => {
+                let url = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let hdrs = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Value), ctx_ident, in_fn)?;
+                let body = self.emit_expr(&args[2], locals, in_fields, Some(&RType::Value), ctx_ident, in_fn)?;
+                let tmo = self.emit_expr(&args[3], locals, in_fields, Some(&RType::I32), ctx_ident, in_fn)?;
+                let method = func.to_ascii_uppercase();
+                Ok(format!(
+                    "aion_http_send(&state.http_client, {method:?}, &{url}, &{hdrs}, Some(serde_json::json!({body})), {tmo}).await"
+                ))
+            }
+            ("aion/sqlite", "open") => {
+                let p = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!("aion_sqlite_open(&state.sqlite, &{p})"))
+            }
+            ("aion/sqlite", "exec") => {
+                let sql = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let params = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Value), ctx_ident, in_fn)?;
+                Ok(format!(
+                    "aion_sqlite_exec(&state.sqlite, &{sql}, &serde_json::json!({params}))"
+                ))
+            }
+            ("aion/sqlite", "query") => {
+                let sql = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let params = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Value), ctx_ident, in_fn)?;
+                Ok(format!(
+                    "aion_sqlite_query(&state.sqlite, &{sql}, &serde_json::json!({params}))"
+                ))
+            }
+            ("aion/sqlite", "query_one") => {
+                let sql = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let params = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Value), ctx_ident, in_fn)?;
+                Ok(format!(
+                    "aion_sqlite_query_one(&state.sqlite, &{sql}, &serde_json::json!({params}))"
+                ))
+            }
+            ("aion/sqlite", "tx_begin") => Ok("aion_sqlite_tx(&state.sqlite, \"BEGIN\")".to_string()),
+            ("aion/sqlite", "tx_commit") => Ok("aion_sqlite_tx(&state.sqlite, \"COMMIT\")".to_string()),
+            ("aion/sqlite", "tx_rollback") => Ok("aion_sqlite_tx(&state.sqlite, \"ROLLBACK\")".to_string()),
             _ => Err(format!(
                 "unsupported `#EXT` call `{mod_id}.{func}` in `aion build server`"
             )),
@@ -1127,8 +1319,26 @@ subtle = "2"
 "#,
         );
     }
+    if ctx.uses_http {
+        deps.push_str(
+            "reqwest = { version = \"0.12\", default-features = false, features = [\"json\", \"rustls-tls\"] }\n",
+        );
+    }
+    if ctx.uses_sqlite {
+        deps.push_str("rusqlite = { version = \"0.32\", features = [\"bundled\"] }\n");
+    }
     if ctx.uses_regex {
         deps.push_str("regex = \"1\"\n");
+    }
+    for rp in ctx.rust_plugins.values() {
+        for (k, v) in &rp.spec.dependencies {
+            let trimmed = v.trim();
+            if trimmed.starts_with('{') {
+                deps.push_str(&format!("{k} = {trimmed}\n"));
+            } else {
+                deps.push_str(&format!("{k} = {trimmed:?}\n"));
+            }
+        }
     }
     format!(
         r#"[workspace]
@@ -1143,8 +1353,23 @@ edition = "2021"
     )
 }
 
+struct GeneratedServerBundle {
+    cargo_toml: String,
+    main_rs: String,
+    routes: usize,
+    extra_files: Vec<(String, String)>, // (relative path under src/, contents)
+}
+
 pub fn generate_server_rust_source(program: &Program) -> Result<(String, String, usize), String> {
-    let ctx = CodegenCtx::new(program)?;
+    let b = generate_server_bundle(program, None)?;
+    Ok((b.cargo_toml, b.main_rs, b.routes))
+}
+
+fn generate_server_bundle(
+    program: &Program,
+    extra_ext_dir: Option<&PathBuf>,
+) -> Result<GeneratedServerBundle, String> {
+    let ctx = CodegenCtx::new(program, extra_ext_dir)?;
     let port = extract_port(program);
 
     let remote_srvs: BTreeSet<NodeId> = program
@@ -1170,17 +1395,37 @@ pub fn generate_server_rust_source(program: &Program) -> Result<(String, String,
 
     let mut src = String::with_capacity(8192);
     src.push_str("#![allow(warnings)]\n");
+    let mut extra_files: Vec<(String, String)> = Vec::new();
+    for rp in ctx.rust_plugins.values() {
+        let mut combined = String::new();
+        for rel in &rp.spec.sources {
+            let full = rp.plugin_dir.join(rel);
+            let content = fs::read_to_string(&full).map_err(|e| {
+                format!(
+                    "failed to read native rust `#EXT` source {}: {e}",
+                    full.display()
+                )
+            })?;
+            combined.push_str(&format!("// source: {rel}\n"));
+            combined.push_str(&content);
+            combined.push('\n');
+        }
+        src.push_str(&format!("mod {};\n", rp.mod_name));
+        extra_files.push((format!("{}.rs", rp.mod_name), combined));
+    }
     src.push_str(
         "use axum::{\n    body::Bytes,\n    extract::{Path, Query, State},\n    http::{HeaderMap, StatusCode},\n    response::{IntoResponse, Response},\n    routing::{delete, get, patch, post, put},\n    Json, Router,\n};\n",
     );
     src.push_str("use serde::{Deserialize, Serialize};\n");
     src.push_str("use std::collections::HashMap;\n");
     src.push_str("use std::sync::Arc;\n");
+    if ctx.uses_fs || ctx.uses_sqlite {
+        src.push_str("use std::sync::Mutex;\n");
+    }
     if ctx.uses_fs {
         src.push_str("use std::fs::{self, OpenOptions};\n");
         src.push_str("use std::io::Write;\n");
         src.push_str("use std::path::Path as FsPath;\n");
-        src.push_str("use std::sync::Mutex;\n");
     }
     if ctx.uses_regex {
         src.push_str("use std::sync::OnceLock;\n");
@@ -1200,6 +1445,12 @@ pub fn generate_server_rust_source(program: &Program) -> Result<(String, String,
     src.push_str("}\n\n#[derive(Clone)]\nstruct AppState {\n    cfg: Arc<AppCfg>,\n");
     if ctx.uses_fs {
         src.push_str("    fs_lock: Arc<Mutex<()>>,\n");
+    }
+    if ctx.uses_http {
+        src.push_str("    http_client: reqwest::Client,\n");
+    }
+    if ctx.uses_sqlite {
+        src.push_str("    sqlite: Arc<Mutex<Option<rusqlite::Connection>>>,\n");
     }
     src.push_str("}\n\n");
 
@@ -1322,6 +1573,152 @@ fn aion_fs_append_line(lock: &Mutex<()>, path: &str, line: &str) -> Result<(), &
     let _g = lock.lock().unwrap();
     let mut f = OpenOptions::new().create(true).append(true).open(p).map_err(|_| "io_error")?;
     writeln!(f, "{line}").map_err(|_| "io_error")
+}
+
+"#,
+        );
+    }
+
+    // Optional http helpers
+    if ctx.uses_http {
+        src.push_str(
+            r#"#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct AionHttpResponse {
+    status: i32,
+    ok: bool,
+    body: String,
+    json: serde_json::Value,
+    headers: HashMap<String, String>,
+}
+
+async fn aion_http_send(
+    client: &reqwest::Client,
+    method: &str,
+    url: &str,
+    headers_val: &serde_json::Value,
+    body_val: Option<serde_json::Value>,
+    timeout_ms: i32,
+) -> Result<AionHttpResponse, String> {
+    let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| "invalid_method".to_string())?;
+    let mut req = client.request(m, url);
+    if timeout_ms > 0 {
+        req = req.timeout(std::time::Duration::from_millis(timeout_ms as u64));
+    }
+    if let Some(map) = headers_val.as_object() {
+        for (k, v) in map {
+            let s = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+            req = req.header(k.as_str(), s);
+        }
+    }
+    if let Some(b) = body_val {
+        req = req.json(&b);
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status().as_u16() as i32;
+    let ok = resp.status().is_success();
+    let mut hdrs = HashMap::new();
+    for (k, v) in resp.headers() {
+        if let Ok(s) = v.to_str() {
+            hdrs.insert(k.as_str().to_string(), s.to_string());
+        }
+    }
+    let body = resp.text().await.unwrap_or_default();
+    let json = serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+    Ok(AionHttpResponse { status, ok, body, json, headers: hdrs })
+}
+
+"#,
+        );
+    }
+
+    // Optional sqlite helpers
+    if ctx.uses_sqlite {
+        src.push_str(
+            r#"fn aion_json_to_sql(v: &serde_json::Value) -> rusqlite::types::Value {
+    match v {
+        serde_json::Value::Null => rusqlite::types::Value::Null,
+        serde_json::Value::Bool(b) => rusqlite::types::Value::Integer(if *b { 1 } else { 0 }),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                rusqlite::types::Value::Integer(i)
+            } else {
+                rusqlite::types::Value::Real(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        serde_json::Value::String(s) => rusqlite::types::Value::Text(s.clone()),
+        other => rusqlite::types::Value::Text(other.to_string()),
+    }
+}
+
+fn aion_sql_row_to_json(row: &rusqlite::Row<'_>, cols: &[String]) -> serde_json::Value {
+    let mut obj = serde_json::Map::new();
+    for (idx, name) in cols.iter().enumerate() {
+        let val = match row.get_ref_unwrap(idx) {
+            rusqlite::types::ValueRef::Null => serde_json::Value::Null,
+            rusqlite::types::ValueRef::Integer(i) => serde_json::json!(i),
+            rusqlite::types::ValueRef::Real(f) => serde_json::json!(f),
+            rusqlite::types::ValueRef::Text(b) => serde_json::json!(String::from_utf8_lossy(b)),
+            rusqlite::types::ValueRef::Blob(b) => serde_json::json!(b),
+        };
+        obj.insert(name.clone(), val);
+    }
+    serde_json::Value::Object(obj)
+}
+
+fn aion_sqlite_open(slot: &Mutex<Option<rusqlite::Connection>>, path: &str) -> Result<(), String> {
+    let conn = if path == ":memory:" {
+        rusqlite::Connection::open_in_memory()
+    } else {
+        rusqlite::Connection::open(path)
+    }
+    .map_err(|e| e.to_string())?;
+    *slot.lock().unwrap() = Some(conn);
+    Ok(())
+}
+
+fn aion_sqlite_exec(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str, params: &serde_json::Value) -> Result<i32, String> {
+    let guard = slot.lock().unwrap();
+    let conn = guard.as_ref().ok_or_else(|| "not_connected".to_string())?;
+    let vals: Vec<rusqlite::types::Value> = params
+        .as_array()
+        .map(|a| a.iter().map(aion_json_to_sql).collect())
+        .unwrap_or_default();
+    let n = conn.execute(sql, rusqlite::params_from_iter(vals)).map_err(|e| e.to_string())?;
+    Ok(n as i32)
+}
+
+fn aion_sqlite_query(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str, params: &serde_json::Value) -> Result<Vec<serde_json::Value>, String> {
+    let guard = slot.lock().unwrap();
+    let conn = guard.as_ref().ok_or_else(|| "not_connected".to_string())?;
+    let vals: Vec<rusqlite::types::Value> = params
+        .as_array()
+        .map(|a| a.iter().map(aion_json_to_sql).collect())
+        .unwrap_or_default();
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(vals), |row| Ok(aion_sql_row_to_json(row, &cols)))
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+fn aion_sqlite_query_one(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let mut rows = aion_sqlite_query(slot, sql, params)?;
+    if rows.is_empty() {
+        Err("not_found".to_string())
+    } else {
+        Ok(rows.remove(0))
+    }
+}
+
+fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Result<(), String> {
+    let guard = slot.lock().unwrap();
+    let conn = guard.as_ref().ok_or_else(|| "not_connected".to_string())?;
+    conn.execute_batch(sql).map_err(|e| e.to_string())
 }
 
 "#,
@@ -1485,6 +1882,12 @@ fn aion_fs_append_line(lock: &Mutex<()>, path: &str, line: &str) -> Result<(), &
     if ctx.uses_fs {
         src.push_str("        fs_lock: Arc::new(Mutex::new(())),\n");
     }
+    if ctx.uses_http {
+        src.push_str("        http_client: reqwest::Client::new(),\n");
+    }
+    if ctx.uses_sqlite {
+        src.push_str("        sqlite: Arc::new(Mutex::new(None)),\n");
+    }
     src.push_str("    };\n    let app = Router::new()\n");
     for (path, handlers) in &by_path {
         let mut chain = String::new();
@@ -1506,7 +1909,12 @@ fn aion_fs_append_line(lock: &Mutex<()>, path: &str, line: &str) -> Result<(), &
 
     let pkg_name = sanitize_ident("aion_server").to_ascii_lowercase();
     let cargo_toml = generate_cargo_toml(&pkg_name, &ctx);
-    Ok((cargo_toml, src, apis.len()))
+    Ok(GeneratedServerBundle {
+        cargo_toml,
+        main_rs: src,
+        routes: apis.len(),
+        extra_files,
+    })
 }
 
 pub fn build_server_native(
@@ -1514,15 +1922,22 @@ pub fn build_server_native(
     opts: &ServerBuildOptions,
 ) -> Result<ServerBuildResult, String> {
     let pkg_name = sanitize_ident(&opts.app_name).to_ascii_lowercase();
-    let (mut cargo_toml, main_rs, routes) = generate_server_rust_source(program)?;
-    cargo_toml = cargo_toml.replace("name = \"aion_server\"", &format!("name = \"{pkg_name}\""));
+    let bundle = generate_server_bundle(program, opts.ext_dir.as_ref())?;
+    let cargo_toml = bundle
+        .cargo_toml
+        .replace("name = \"aion_server\"", &format!("name = \"{pkg_name}\""));
 
     let src_dir = opts.out_dir.join("src");
     fs::create_dir_all(&src_dir).map_err(|e| format!("failed to create {}: {e}", src_dir.display()))?;
     fs::write(opts.out_dir.join("Cargo.toml"), cargo_toml)
         .map_err(|e| format!("failed to write Cargo.toml: {e}"))?;
     let main_rs_path = src_dir.join("main.rs");
-    fs::write(&main_rs_path, main_rs).map_err(|e| format!("failed to write main.rs: {e}"))?;
+    fs::write(&main_rs_path, bundle.main_rs).map_err(|e| format!("failed to write main.rs: {e}"))?;
+    for (rel, content) in bundle.extra_files {
+        let p = src_dir.join(&rel);
+        fs::write(&p, content).map_err(|e| format!("failed to write {}: {e}", p.display()))?;
+    }
+    let routes = bundle.routes;
 
     let mode = if opts.debug { "debug" } else { "release" }.to_string();
 
@@ -1619,5 +2034,81 @@ mod tests {
         assert!(main_rs.contains("struct Me {"));
         assert!(main_rs.contains("fn mw_MW_auth("));
         assert!(main_rs.contains("async fn api_API_me("));
+    }
+
+    #[test]
+    fn generates_http_sqlite_and_native_rust_ext_plugin() {
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_server_rust_ext_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let plugin_dir = tmp.join("ext/mi-org/sat-cfdi/1.0.0");
+        fs::create_dir_all(plugin_dir.join("rust")).unwrap();
+        fs::write(
+            plugin_dir.join("manifest.json"),
+            r#"{
+              "abi": 1,
+              "id": "mi-org/sat-cfdi",
+              "ver": "1.0.0",
+              "caps": ["crypto"],
+              "errs": ["seal_failed"],
+              "fns": {
+                "sellar": {
+                  "args": [{ "n": "xml", "t": "str" }],
+                  "ret": "str",
+                  "async": false,
+                  "errs": ["seal_failed"]
+                }
+              },
+              "rust": {
+                "dependencies": { "quick-xml": "0.36" },
+                "sources": ["rust/sat.rs"],
+                "module": "sat_cfdi"
+              }
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            plugin_dir.join("rust/sat.rs"),
+            "pub fn sellar(xml: String) -> Result<String, &'static str> { Ok(format!(\"<signed>{xml}</signed>\")) }\n",
+        )
+        .unwrap();
+
+        let src = r#"
+#EXT:db = "aion/sqlite@1.0"
+#EXT:http = "aion/http@1.0"
+#EXT:sat = "mi-org/sat-cfdi@1.0"
+#SRV_main:HTTP[port:18090, mode:prod]
+#M_Out:Out{sealed:str, status:i32}
+#API_seal:#SRV_main.POST["/v1/seal"] IN{xml:str} OUT{#M_Out} {
+  db.open(":memory:") ? ERR(500, "db_err")
+  let resp = http.get("https://example.com", {}, 3000) ? ERR(502, "http_err")
+  let s = sat.sellar(in.xml) ? ERR(500, "seal_failed")
+  {sealed:s, status:resp.status} -> RET
+}
+"#;
+        let prog = parse_program(src).expect("parse");
+        let opts = ServerBuildOptions {
+            app_name: "sat_api".to_string(),
+            out_dir: tmp.join("out"),
+            generate_only: true,
+            ext_dir: Some(tmp.join("ext")),
+            ..Default::default()
+        };
+        let res = build_server_native(&prog, &opts).expect("build_server_native");
+        assert!(res.ok);
+        let cargo = fs::read_to_string(tmp.join("out/Cargo.toml")).unwrap();
+        let main_rs = fs::read_to_string(tmp.join("out/src/main.rs")).unwrap();
+        let ext_rs = fs::read_to_string(tmp.join("out/src/sat_cfdi.rs")).unwrap();
+        assert!(cargo.contains("reqwest ="));
+        assert!(cargo.contains("rusqlite ="));
+        assert!(cargo.contains("quick-xml = \"0.36\""));
+        assert!(main_rs.contains("mod sat_cfdi;"));
+        assert!(main_rs.contains("sat_cfdi::sellar("));
+        assert!(main_rs.contains("aion_http_send("));
+        assert!(main_rs.contains("aion_sqlite_open("));
+        assert!(ext_rs.contains("pub fn sellar("));
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

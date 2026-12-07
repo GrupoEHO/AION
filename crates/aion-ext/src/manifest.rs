@@ -106,6 +106,21 @@ pub struct AndroidExtSpec {
     pub widget_classes: BTreeMap<String, String>,
 }
 
+/// Native Rust server AOT integration metadata for `#EXT` plugins (MongoDB, SAT CFDI, Redis, etc.).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RustExtSpec {
+    /// Cargo dependencies (`crate_name -> version or inline TOML table`, e.g. `"mongodb": "3.1"`).
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, String>,
+    /// Relative `.rs` source paths inside the plugin directory (e.g. `rust/sat_cfdi.rs`).
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// Optional Rust module name (defaults to sanitized package name).
+    #[serde(default)]
+    pub module: Option<String>,
+}
+
 /// AION External Module ABI v1 Manifest (`https://aion.dev/schemas/ext-abi-v1.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,6 +141,8 @@ pub struct ExtManifest {
     pub icons: BTreeMap<String, String>,
     #[serde(default)]
     pub android: Option<AndroidExtSpec>,
+    #[serde(default)]
+    pub rust: Option<RustExtSpec>,
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -154,6 +171,8 @@ pub enum ManifestError {
     RequiredAfterOptional { fn_name: String, arg_name: String },
     #[error("invalid android source path `{0}` (must be relative without `..`)")]
     InvalidAndroidSourcePath(String),
+    #[error("invalid rust source path `{0}` (must be relative without `..`)")]
+    InvalidRustSourcePath(String),
     #[error("android widget_classes references undeclared widget `{0}`")]
     UnknownAndroidWidgetClass(String),
 }
@@ -250,6 +269,18 @@ impl ExtManifest {
             }
         }
 
+        if let Some(rust) = &self.rust {
+            for src in &rust.sources {
+                if src.is_empty()
+                    || src.starts_with('/')
+                    || src.contains("..")
+                    || src.contains('\\')
+                {
+                    return Err(ManifestError::InvalidRustSourcePath(src.clone()));
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -271,7 +302,19 @@ impl ExtManifest {
                         type_name: name.clone(),
                     });
                 }
-                Ok(())
+                if let Some(rust) = &self.rust {
+            for src in &rust.sources {
+                if src.is_empty()
+                    || src.starts_with('/')
+                    || src.contains("..")
+                    || src.contains('\\')
+                {
+                    return Err(ManifestError::InvalidRustSourcePath(src.clone()));
+                }
+            }
+        }
+
+        Ok(())
             }
             AionType::List(inner) => self.check_ext_types_exist(inner, context),
             AionType::Map(k, v) => {
