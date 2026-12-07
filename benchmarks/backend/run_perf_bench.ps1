@@ -145,11 +145,15 @@ foreach ($prof in $Profiles) {
     $nodeFile = Join-Path $taskDir "reference.mjs"
     $goExe = Join-Path $TmpBinDir "go_$task.exe"
     $rustExe = Join-Path $RustHarnessDir "target\release\task_$task.exe"
+    $aotExe = Join-Path $RustHarnessDir "target\release\aot_$task.exe"
 
     & $GoBin build -o $goExe $goFile | Out-Null
 
     Write-Host "=== Perf Profile: $($prof.id) (c=$Concurrency, d=$Duration) ===" -ForegroundColor Cyan
-    $allPerf += Measure-StackProfile "AION" $AionBin "run `"$aionFile`" --prod" $prof
+    if (Test-Path $aotExe) {
+        $allPerf += Measure-StackProfile "AION-AOT" $aotExe "" $prof
+    }
+    $allPerf += Measure-StackProfile "AION-run" $AionBin "run `"$aionFile`" --prod" $prof
     $allPerf += Measure-StackProfile "Go"   $goExe   "" $prof
     $allPerf += Measure-StackProfile "Node" $NodeBin "`"$nodeFile`"" $prof
     $allPerf += Measure-StackProfile "Rust" $rustExe "" $prof

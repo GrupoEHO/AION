@@ -1,0 +1,1623 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use aion_ast::{
+    AionType, ApiNode, ApiOutput, BinaryOp, ErrAction, Expr, ExprKind, ExtNode, FlowControl,
+    FnNode, HttpMethod, ModelNode, NodeId, NodeKind, Program, PropValue, Stmt,
+};
+use serde::Serialize;
+
+#[derive(Debug, Clone)]
+pub struct ServerBuildOptions {
+    pub app_name: String,
+    pub out_dir: PathBuf,
+    pub debug: bool,
+    pub generate_only: bool,
+    pub target: Option<String>,
+    pub offline: bool,
+}
+
+impl Default for ServerBuildOptions {
+    fn default() -> Self {
+        Self {
+            app_name: "aion_server".to_string(),
+            out_dir: PathBuf::from("dist/server"),
+            debug: false,
+            generate_only: false,
+            target: None,
+            offline: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerBuildResult {
+    pub ok: bool,
+    pub project_dir: String,
+    pub main_rs: String,
+    pub binary_path: Option<String>,
+    pub target: Option<String>,
+    pub generated_routes: usize,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RType {
+    I32,
+    F64,
+    Bool,
+    Str,
+    List(Box<RType>),
+    Model(String),
+    Value,
+    Void,
+}
+
+impl RType {
+    fn from_aion(ty: &AionType, model_names: &HashMap<String, String>) -> Self {
+        match ty {
+            AionType::I32 | AionType::Ts => RType::I32,
+            AionType::F64 => RType::F64,
+            AionType::Bool => RType::Bool,
+            AionType::Str => RType::Str,
+            AionType::Void => RType::Void,
+            AionType::List(inner) => RType::List(Box::new(Self::from_aion(inner, model_names))),
+            AionType::ModelRef(id) => {
+                let name = model_names
+                    .get(id.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| sanitize_ident(id.as_str().trim_start_matches('#')));
+                RType::Model(name)
+            }
+            _ => RType::Value,
+        }
+    }
+
+    fn rust_type(&self) -> String {
+        match self {
+            RType::I32 => "i32".to_string(),
+            RType::F64 => "f64".to_string(),
+            RType::Bool => "bool".to_string(),
+            RType::Str => "String".to_string(),
+            RType::List(inner) => format!("Vec<{}>", inner.rust_type()),
+            RType::Model(name) => name.clone(),
+            RType::Value => "serde_json::Value".to_string(),
+            RType::Void => "()".to_string(),
+        }
+    }
+}
+
+struct CodegenCtx<'a> {
+    program: &'a Program,
+    cfg_vars: Vec<String>,
+    ext_aliases: HashMap<String, String>, // alias -> module_id
+    model_names: HashMap<String, String>, // #M_id -> RustStructName
+    models: HashMap<String, &'a ModelNode>, // RustStructName -> ModelNode
+    fns: HashMap<String, &'a FnNode>,     // #FN_id -> FnNode
+    regex_literals: BTreeMap<String, String>, // pattern -> static fn name
+    uses_crypto: bool,
+    uses_fs: bool,
+    uses_regex: bool,
+}
+
+impl<'a> CodegenCtx<'a> {
+    fn new(program: &'a Program) -> Result<Self, String> {
+        let mut cfg_vars = Vec::new();
+        let mut ext_aliases = HashMap::new();
+        let mut model_names = HashMap::new();
+        let mut models = HashMap::new();
+        let mut fns = HashMap::new();
+        let mut uses_crypto = false;
+        let mut uses_fs = false;
+
+        for node in &program.nodes {
+            match &node.kind {
+                NodeKind::Cfg(cfg) => {
+                    for v in &cfg.vars {
+                        if !cfg_vars.contains(&v.name) {
+                            cfg_vars.push(v.name.clone());
+                        }
+                    }
+                }
+                NodeKind::Ext(ExtNode { alias, module_id, .. }) => {
+                    match module_id.as_str() {
+                        "aion/crypto" => uses_crypto = true,
+                        "aion/fs" => uses_fs = true,
+                        other => {
+                            return Err(format!(
+                                "`aion build server` currently supports built-in `aion/crypto` and `aion/fs` in AOT mode (found `{other}`). Use `aion run` for dynamic `#EXT` plugins."
+                            ));
+                        }
+                    }
+                    ext_aliases.insert(alias.clone(), module_id.clone());
+                }
+                NodeKind::Model(m) => {
+                    let sname = sanitize_pascal(&m.name);
+                    model_names.insert(node.id.as_str().to_string(), sname.clone());
+                    models.insert(sname, m);
+                }
+                NodeKind::Fn(f) => {
+                    fns.insert(node.id.as_str().to_string(), f);
+                }
+                _ => {}
+            }
+        }
+
+        let mut ctx = Self {
+            program,
+            cfg_vars,
+            ext_aliases,
+            model_names,
+            models,
+            fns,
+            regex_literals: BTreeMap::new(),
+            uses_crypto,
+            uses_fs,
+            uses_regex: false,
+        };
+        ctx.scan_regexes();
+        Ok(ctx)
+    }
+
+    fn scan_regexes(&mut self) {
+        let mut pats = BTreeSet::new();
+        for node in &self.program.nodes {
+            match &node.kind {
+                NodeKind::Api(a) => collect_regex_in_stmts(&a.body, &mut pats, &mut self.uses_regex),
+                NodeKind::Mw(m) => collect_regex_in_stmts(&m.body, &mut pats, &mut self.uses_regex),
+                NodeKind::Fn(f) => collect_regex_in_stmts(&f.body, &mut pats, &mut self.uses_regex),
+                _ => {}
+            }
+        }
+        for (idx, pat) in pats.into_iter().enumerate() {
+            self.regex_literals.insert(pat, format!("aion_re_{idx}"));
+        }
+    }
+
+    fn infer_expr_type(
+        &self,
+        expr: &Expr,
+        locals: &HashMap<String, RType>,
+        in_fields: &HashMap<String, RType>,
+    ) -> RType {
+        match &expr.kind {
+            ExprKind::Int(_) => RType::I32,
+            ExprKind::Float(_) => RType::F64,
+            ExprKind::Str(_) | ExprKind::NodeRef(_) => RType::Str,
+            ExprKind::Bool(_) | ExprKind::Not(_) => RType::Bool,
+            ExprKind::Null => RType::Value,
+            ExprKind::Ident(n) => locals.get(n).cloned().unwrap_or(RType::Value),
+            ExprKind::Member { object, field } => {
+                if let ExprKind::Ident(ns) = &object.kind {
+                    if ns == "CFG" {
+                        return RType::Str;
+                    }
+                    if ns == "in" {
+                        return in_fields.get(field).cloned().unwrap_or(RType::Value);
+                    }
+                }
+                let obj_ty = self.infer_expr_type(object, locals, in_fields);
+                if let RType::Model(mname) = obj_ty {
+                    if let Some(m) = self.models.get(&mname) {
+                        if let Some(fd) = m.fields.iter().find(|f| f.name == *field) {
+                            return RType::from_aion(&fd.ty, &self.model_names);
+                        }
+                    }
+                }
+                RType::Value
+            }
+            ExprKind::Binary { op, left, right } => match op {
+                BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+                | BinaryOp::And
+                | BinaryOp::Or => RType::Bool,
+                BinaryOp::Add => {
+                    let lt = self.infer_expr_type(left, locals, in_fields);
+                    let rt = self.infer_expr_type(right, locals, in_fields);
+                    if lt == RType::Str || rt == RType::Str {
+                        RType::Str
+                    } else if lt == RType::F64 || rt == RType::F64 {
+                        RType::F64
+                    } else {
+                        RType::I32
+                    }
+                }
+                BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
+                    let lt = self.infer_expr_type(left, locals, in_fields);
+                    let rt = self.infer_expr_type(right, locals, in_fields);
+                    if lt == RType::F64 || rt == RType::F64 {
+                        RType::F64
+                    } else {
+                        RType::I32
+                    }
+                }
+            },
+            ExprKind::Ternary { then_expr, .. } => self.infer_expr_type(then_expr, locals, in_fields),
+            ExprKind::List(items) => {
+                if let Some(first) = items.first() {
+                    RType::List(Box::new(self.infer_expr_type(first, locals, in_fields)))
+                } else {
+                    RType::List(Box::new(RType::Str))
+                }
+            }
+            ExprKind::Object(_) => RType::Value,
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Member { object, field } = &callee.kind {
+                    if let ExprKind::Ident(target) = &object.kind {
+                        if target == "ctx" {
+                            return match field.as_str() {
+                                "hdr" | "param" | "query" | "raw_body_str" => RType::Str,
+                                "is_cancelled" => RType::Bool,
+                                "set" => RType::Void,
+                                _ => RType::Str,
+                            };
+                        }
+                        if let Some(mod_id) = self.ext_aliases.get(target) {
+                            return match (mod_id.as_str(), field.as_str()) {
+                                ("aion/crypto", "hmac_sha256_hex" | "hmac_sha256_b64" | "sha256_hex") => RType::Str,
+                                ("aion/crypto", "verify_hmac_sha256") => RType::Bool,
+                                ("aion/crypto", "assert_hmac_sha256") => RType::Void,
+                                ("aion/fs", "read_text") => RType::Str,
+                                ("aion/fs", "exists") => RType::Bool,
+                                ("aion/fs", "write_text" | "append_line") => RType::Void,
+                                _ => RType::Value,
+                            };
+                        }
+                    }
+                }
+                if let ExprKind::NodeRef(fn_id) = &callee.kind {
+                    if let Some(fn_node) = self.fns.get(fn_id.as_str()) {
+                        return RType::from_aion(&fn_node.ret_ty, &self.model_names);
+                    }
+                }
+                if let ExprKind::Ident(fname) = &callee.kind {
+                    return match fname.as_str() {
+                        "TRIM" | "UPPER" | "LOWER" | "REPLACE" | "JOIN" | "TO_STR"
+                        | "REGEX_REPLACE" | "UID" | "JSON_STRINGIFY" => RType::Str,
+                        "LEN" | "TO_INT" => RType::I32,
+                        "ROUND" | "ABS" | "FLOOR" | "CEIL" | "MIN" | "MAX" | "CLAMP"
+                        | "TO_FLOAT" | "NOW" => RType::F64,
+                        "CONTAINS" | "REGEX_MATCH" => RType::Bool,
+                        "SPLIT" | "REGEX_FIND" => RType::List(Box::new(RType::Str)),
+                        "LIST_PUSH" => {
+                            if let Some(elem) = args.get(1) {
+                                RType::List(Box::new(self.infer_expr_type(elem, locals, in_fields)))
+                            } else {
+                                RType::List(Box::new(RType::Str))
+                            }
+                        }
+                        _ => RType::Value,
+                    };
+                }
+                RType::Value
+            }
+        }
+    }
+
+    fn emit_expr(
+        &self,
+        expr: &Expr,
+        locals: &HashMap<String, RType>,
+        in_fields: &HashMap<String, RType>,
+        expected: Option<&RType>,
+        ctx_ident: &str,
+        in_fn: bool,
+    ) -> Result<String, String> {
+        match &expr.kind {
+            ExprKind::Int(n) => {
+                if matches!(expected, Some(RType::F64)) {
+                    Ok(format!("{n}.0_f64"))
+                } else {
+                    Ok(format!("{n}_i32"))
+                }
+            }
+            ExprKind::Float(f) => {
+                let s = format!("{f}");
+                if s.contains('.') || s.contains('e') || s.contains('E') {
+                    Ok(format!("{s}_f64"))
+                } else {
+                    Ok(format!("{s}.0_f64"))
+                }
+            }
+            ExprKind::Str(s) => Ok(format!("{:?}.to_string()", s)),
+            ExprKind::Bool(b) => Ok(if *b { "true" } else { "false" }.to_string()),
+            ExprKind::Null => Ok("serde_json::Value::Null".to_string()),
+            ExprKind::NodeRef(id) => Ok(format!("{:?}.to_string()", id.as_str())),
+            ExprKind::Ident(name) => {
+                let rname = rust_ident(name);
+                let ty = locals.get(name).cloned().unwrap_or(RType::Value);
+                match (&ty, expected) {
+                    (RType::I32, Some(RType::F64)) => Ok(format!("({rname} as f64)")),
+                    (RType::I32 | RType::F64 | RType::Bool, _) => Ok(rname),
+                    _ => Ok(format!("{rname}.clone()")),
+                }
+            }
+            ExprKind::Member { object, field } => {
+                if let ExprKind::Ident(ns) = &object.kind {
+                    if ns == "CFG" {
+                        let cname = rust_ident(field);
+                        return Ok(format!("state.cfg.{cname}.clone()"));
+                    }
+                    if ns == "in" {
+                        let fname = rust_ident(field);
+                        let ty = in_fields.get(field).cloned().unwrap_or(RType::Value);
+                        return match (&ty, expected) {
+                            (RType::I32, Some(RType::F64)) => Ok(format!("(input.{fname} as f64)")),
+                            (RType::I32 | RType::F64 | RType::Bool, _) => Ok(format!("input.{fname}")),
+                            _ => Ok(format!("input.{fname}.clone()")),
+                        };
+                    }
+                }
+                let obj_ty = self.infer_expr_type(object, locals, in_fields);
+                if let RType::Model(mname) = obj_ty {
+                    let obj_code = if let ExprKind::Ident(n) = &object.kind {
+                        rust_ident(n)
+                    } else {
+                        self.emit_expr(object, locals, in_fields, None, ctx_ident, in_fn)?
+                    };
+                    let fname = rust_ident(field);
+                    let fty = self
+                        .models
+                        .get(&mname)
+                        .and_then(|m| m.fields.iter().find(|f| f.name == *field))
+                        .map(|f| RType::from_aion(&f.ty, &self.model_names))
+                        .unwrap_or(RType::Value);
+                    return match (&fty, expected) {
+                        (RType::I32, Some(RType::F64)) => Ok(format!("({obj_code}.{fname} as f64)")),
+                        (RType::I32 | RType::F64 | RType::Bool, _) => Ok(format!("{obj_code}.{fname}")),
+                        _ => Ok(format!("{obj_code}.{fname}.clone()")),
+                    };
+                }
+                let obj_code = self.emit_expr(object, locals, in_fields, None, ctx_ident, in_fn)?;
+                Ok(format!("{obj_code}[{:?}].clone()", field))
+            }
+            ExprKind::Not(inner) => {
+                let c = self.emit_expr(inner, locals, in_fields, Some(&RType::Bool), ctx_ident, in_fn)?;
+                Ok(format!("(!({c}))"))
+            }
+            ExprKind::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let c = self.emit_expr(cond, locals, in_fields, Some(&RType::Bool), ctx_ident, in_fn)?;
+                let t = self.emit_expr(then_expr, locals, in_fields, expected, ctx_ident, in_fn)?;
+                let e = self.emit_expr(else_expr, locals, in_fields, expected, ctx_ident, in_fn)?;
+                Ok(format!("(if {c} {{ {t} }} else {{ {e} }})"))
+            }
+            ExprKind::Binary { op, left, right } => {
+                let lt = self.infer_expr_type(left, locals, in_fields);
+                let rt = self.infer_expr_type(right, locals, in_fields);
+                if matches!(op, BinaryOp::Add) && (lt == RType::Str || rt == RType::Str) {
+                    let lc = self.emit_expr(left, locals, in_fields, None, ctx_ident, in_fn)?;
+                    let rc = self.emit_expr(right, locals, in_fields, None, ctx_ident, in_fn)?;
+                    return Ok(format!("format!(\"{{}}{{}}\", {lc}, {rc})"));
+                }
+                let num_target = if matches!(
+                    op,
+                    BinaryOp::Add
+                        | BinaryOp::Sub
+                        | BinaryOp::Mul
+                        | BinaryOp::Div
+                        | BinaryOp::Lt
+                        | BinaryOp::Le
+                        | BinaryOp::Gt
+                        | BinaryOp::Ge
+                ) && (lt == RType::F64 || rt == RType::F64)
+                {
+                    Some(RType::F64)
+                } else {
+                    None
+                };
+                let lc = self.emit_expr(left, locals, in_fields, num_target.as_ref(), ctx_ident, in_fn)?;
+                let rc = self.emit_expr(right, locals, in_fields, num_target.as_ref(), ctx_ident, in_fn)?;
+                let sym = match op {
+                    BinaryOp::Add => "+",
+                    BinaryOp::Sub => "-",
+                    BinaryOp::Mul => "*",
+                    BinaryOp::Div => "/",
+                    BinaryOp::Eq => "==",
+                    BinaryOp::Ne => "!=",
+                    BinaryOp::Lt => "<",
+                    BinaryOp::Le => "<=",
+                    BinaryOp::Gt => ">",
+                    BinaryOp::Ge => ">=",
+                    BinaryOp::And => "&&",
+                    BinaryOp::Or => "||",
+                };
+                Ok(format!("({lc} {sym} {rc})"))
+            }
+            ExprKind::List(items) => {
+                let inner_exp = match expected {
+                    Some(RType::List(inner)) => Some(inner.as_ref()),
+                    _ => None,
+                };
+                if items.is_empty() {
+                    if let Some(inner) = inner_exp {
+                        return Ok(format!("Vec::<{}>::new()", inner.rust_type()));
+                    }
+                    return Ok("Vec::new()".to_string());
+                }
+                let mut parts = Vec::with_capacity(items.len());
+                for it in items {
+                    parts.push(self.emit_expr(it, locals, in_fields, inner_exp, ctx_ident, in_fn)?);
+                }
+                Ok(format!("vec![{}]", parts.join(", ")))
+            }
+            ExprKind::Object(entries) => {
+                if let Some(RType::Model(mname)) = expected {
+                    if let Some(model) = self.models.get(mname) {
+                        let mut field_inits = Vec::new();
+                        for fd in &model.fields {
+                            let fty = RType::from_aion(&fd.ty, &self.model_names);
+                            let val_code = if let Some((_, ex)) =
+                                entries.iter().find(|(k, _)| k == &fd.name)
+                            {
+                                self.emit_expr(ex, locals, in_fields, Some(&fty), ctx_ident, in_fn)?
+                            } else {
+                                "Default::default()".to_string()
+                            };
+                            field_inits.push(format!("{}: {}", rust_ident(&fd.name), val_code));
+                        }
+                        return Ok(format!("{mname} {{ {} }}", field_inits.join(", ")));
+                    }
+                }
+                let mut parts = Vec::new();
+                for (k, v) in entries {
+                    let vc = self.emit_expr(v, locals, in_fields, None, ctx_ident, in_fn)?;
+                    parts.push(format!("{:?}: {}", k, vc));
+                }
+                Ok(format!("serde_json::json!({{ {} }})", parts.join(", ")))
+            }
+            ExprKind::Call { callee, args } => {
+                // 1. `ctx.<method>` or `<ext>.<fn>`
+                if let ExprKind::Member { object, field } = &callee.kind {
+                    if let ExprKind::Ident(target) = &object.kind {
+                        if target == ctx_ident || target == "ctx" {
+                            return self.emit_ctx_call(field, args, locals, in_fields, ctx_ident, in_fn);
+                        }
+                        if let Some(mod_id) = self.ext_aliases.get(target) {
+                            return self.emit_ext_call(
+                                mod_id, field, args, locals, in_fields, ctx_ident, in_fn,
+                            );
+                        }
+                    }
+                }
+                // 2. `#FN_<name>(...)`
+                if let ExprKind::NodeRef(fn_id) = &callee.kind {
+                    if let Some(fn_node) = self.fns.get(fn_id.as_str()) {
+                        let fname = format!("fn_{}", sanitize_ident(fn_id.as_str().trim_start_matches('#')));
+                        let mut parts = Vec::new();
+                        for (idx, p) in fn_node.params.iter().enumerate() {
+                            let pty = RType::from_aion(&p.ty, &self.model_names);
+                            let ac = if let Some(a) = args.get(idx) {
+                                self.emit_expr(a, locals, in_fields, Some(&pty), ctx_ident, in_fn)?
+                            } else {
+                                "Default::default()".to_string()
+                            };
+                            parts.push(ac);
+                        }
+                        return Ok(format!("{fname}(&state, {})", parts.join(", ")));
+                    }
+                }
+                // 3. Built-in `aion/std` functions
+                if let ExprKind::Ident(fname) = &callee.kind {
+                    return self.emit_std_call(fname, args, locals, in_fields, ctx_ident, in_fn);
+                }
+                Err(format!("unsupported call in `aion build server` at line {}", expr.span.line))
+            }
+        }
+    }
+
+    fn emit_ctx_call(
+        &self,
+        method: &str,
+        args: &[Expr],
+        locals: &HashMap<String, RType>,
+        in_fields: &HashMap<String, RType>,
+        ctx_ident: &str,
+        in_fn: bool,
+    ) -> Result<String, String> {
+        let a0 = if let Some(a) = args.first() {
+            self.emit_expr(a, locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?
+        } else {
+            "String::new()".to_string()
+        };
+        match method {
+            "hdr" => Ok(format!("ctx.hdr(&{a0})")),
+            "param" => Ok(format!("ctx.param(&{a0})")),
+            "query" => Ok(format!("ctx.query(&{a0})")),
+            "get" => Ok(format!("ctx.get(&{a0})")),
+            "set" => {
+                let a1 = if let Some(a) = args.get(1) {
+                    self.emit_expr(a, locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?
+                } else {
+                    "String::new()".to_string()
+                };
+                Ok(format!("ctx.set({a0}, {a1})"))
+            }
+            "raw_body_str" => Ok("String::from_utf8_lossy(&ctx.raw_body).into_owned()".to_string()),
+            "is_cancelled" => Ok("false".to_string()),
+            other => Err(format!("unsupported ctx.{other} in `aion build server`")),
+        }
+    }
+
+    fn emit_ext_call(
+        &self,
+        mod_id: &str,
+        func: &str,
+        args: &[Expr],
+        locals: &HashMap<String, RType>,
+        in_fields: &HashMap<String, RType>,
+        ctx_ident: &str,
+        in_fn: bool,
+    ) -> Result<String, String> {
+        let mut sargs = Vec::new();
+        for a in args {
+            sargs.push(self.emit_expr(a, locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?);
+        }
+        match (mod_id, func) {
+            ("aion/crypto", "hmac_sha256_hex") => {
+                Ok(format!("aion_crypto_hmac_hex(&{}, &{})", sargs[0], sargs[1]))
+            }
+            ("aion/crypto", "assert_hmac_sha256") => Ok(format!(
+                "aion_crypto_assert_hmac(&{}, &{}, &{}, &{})",
+                sargs[0], sargs[1], sargs[2], sargs[3]
+            )),
+            ("aion/crypto", "verify_hmac_sha256") => Ok(format!(
+                "aion_crypto_verify_hmac(&{}, &{}, &{}, &{})",
+                sargs[0], sargs[1], sargs[2], sargs[3]
+            )),
+            ("aion/crypto", "sha256_hex") => Ok(format!("aion_crypto_sha256_hex(&{})", sargs[0])),
+            ("aion/fs", "exists") => Ok(format!("aion_fs_exists(&{})", sargs[0])),
+            ("aion/fs", "read_text") => Ok(format!("aion_fs_read_text(&state.fs_lock, &{})", sargs[0])),
+            ("aion/fs", "write_text") => Ok(format!(
+                "aion_fs_write_text(&state.fs_lock, &{}, &{})",
+                sargs[0], sargs[1]
+            )),
+            ("aion/fs", "append_line") => Ok(format!(
+                "aion_fs_append_line(&state.fs_lock, &{}, &{})",
+                sargs[0], sargs[1]
+            )),
+            _ => Err(format!(
+                "unsupported `#EXT` call `{mod_id}.{func}` in `aion build server`"
+            )),
+        }
+    }
+
+    fn emit_std_call(
+        &self,
+        fname: &str,
+        args: &[Expr],
+        locals: &HashMap<String, RType>,
+        in_fields: &HashMap<String, RType>,
+        ctx_ident: &str,
+        in_fn: bool,
+    ) -> Result<String, String> {
+        match fname {
+            "TRIM" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!("{a}.trim().to_string()"))
+            }
+            "UPPER" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!("{a}.to_uppercase()"))
+            }
+            "LOWER" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!("{a}.to_lowercase()"))
+            }
+            "LEN" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
+                Ok(format!("({a}.len() as i32)"))
+            }
+            "CONTAINS" => {
+                let h = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let n = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!("{h}.contains(&{n})"))
+            }
+            "SPLIT" => {
+                let s = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let sep = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!("{s}.split(&{sep}).map(|p| p.to_string()).collect::<Vec<String>>()"))
+            }
+            "JOIN" => {
+                let list = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
+                let sep = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!("{list}.join(&{sep})"))
+            }
+            "REPLACE" => {
+                let s = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let from = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let to = self.emit_expr(&args[2], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!("{s}.replace(&{from}, &{to})"))
+            }
+            "ROUND" => {
+                let n = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn)?;
+                let dec = if let Some(d) = args.get(1) {
+                    self.emit_expr(d, locals, in_fields, Some(&RType::I32), ctx_ident, in_fn)?
+                } else {
+                    "0_i32".to_string()
+                };
+                Ok(format!("aion_round({n}, {dec})"))
+            }
+            "REGEX_MATCH" => {
+                let txt = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                if let ExprKind::Str(pat) = &args[1].kind {
+                    if let Some(re_fn) = self.regex_literals.get(pat) {
+                        return Ok(format!("{re_fn}().is_match(&{txt})"));
+                    }
+                }
+                let pat = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!("regex::Regex::new(&{pat}).map(|r| r.is_match(&{txt})).unwrap_or(false)"))
+            }
+            "REGEX_REPLACE" => {
+                let txt = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let rep = self.emit_expr(&args[2], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                if let ExprKind::Str(pat) = &args[1].kind {
+                    if let Some(re_fn) = self.regex_literals.get(pat) {
+                        return Ok(format!("{re_fn}().replace_all(&{txt}, {rep}.as_str()).into_owned()"));
+                    }
+                }
+                let pat = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!("regex::Regex::new(&{pat}).map(|r| r.replace_all(&{txt}, {rep}.as_str()).into_owned()).unwrap_or({txt})"))
+            }
+            "LIST_PUSH" => {
+                let list = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
+                let elem = self.emit_expr(&args[1], locals, in_fields, None, ctx_ident, in_fn)?;
+                Ok(format!("{{ let mut __v = {list}; __v.push({elem}); __v }}"))
+            }
+            "TO_STR" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
+                Ok(format!("format!(\"{{}}\", {a})"))
+            }
+            "TO_INT" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
+                Ok(format!("({a} as i32)"))
+            }
+            "TO_FLOAT" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
+                Ok(format!("({a} as f64)"))
+            }
+            "ABS" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn)?;
+                Ok(format!("{a}.abs()"))
+            }
+            "FLOOR" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn)?;
+                Ok(format!("{a}.floor()"))
+            }
+            "CEIL" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn)?;
+                Ok(format!("{a}.ceil()"))
+            }
+            "MIN" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn)?;
+                let b = self.emit_expr(&args[1], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn)?;
+                Ok(format!("{a}.min({b})"))
+            }
+            "MAX" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn)?;
+                let b = self.emit_expr(&args[1], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn)?;
+                Ok(format!("{a}.max({b})"))
+            }
+            "CLAMP" => {
+                let v = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn)?;
+                let lo = self.emit_expr(&args[1], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn)?;
+                let hi = self.emit_expr(&args[2], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn)?;
+                Ok(format!("{v}.clamp({lo}, {hi})"))
+            }
+            other => Err(format!("unsupported std function `{other}` in `aion build server`")),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_stmts(
+        &self,
+        stmts: &[Stmt],
+        locals: &mut HashMap<String, RType>,
+        in_fields: &HashMap<String, RType>,
+        ret_ty: &RType,
+        ctx_ident: &str,
+        in_fn: bool,
+        in_mw: bool,
+        indent: usize,
+        out: &mut String,
+    ) -> Result<(), String> {
+        let pad = " ".repeat(indent);
+        for stmt in stmts {
+            match stmt {
+                Stmt::Let {
+                    name,
+                    mutable,
+                    ty,
+                    value,
+                    fallback_err,
+                    ..
+                } => {
+                    let inferred = if let Some(t) = ty {
+                        RType::from_aion(t, &self.model_names)
+                    } else {
+                        self.infer_expr_type(value, locals, in_fields)
+                    };
+                    let val_code = self.emit_expr(
+                        value,
+                        locals,
+                        in_fields,
+                        Some(&inferred),
+                        ctx_ident,
+                        in_fn,
+                    )?;
+                    let mut_kw = if *mutable { "mut " } else { "" };
+                    let rname = rust_ident(name);
+                    if let Some(err_act) = fallback_err {
+                        let err_ret = self.emit_err_return(err_act, locals, in_fields, ctx_ident, in_fn)?;
+                        out.push_str(&format!(
+                            "{pad}let {mut_kw}{rname} = match {val_code} {{ Ok(__v) => __v, Err(_) => {err_ret} }};\n"
+                        ));
+                    } else {
+                        out.push_str(&format!("{pad}let {mut_kw}{rname} = {val_code};\n"));
+                    }
+                    locals.insert(name.clone(), inferred);
+                }
+                Stmt::Assign { name, value, .. } => {
+                    // Fast path: `xs = LIST_PUSH(xs, elem)` -> `xs.push(elem);`
+                    if let ExprKind::Call { callee, args } = &value.kind {
+                        if args.len() == 2 {
+                            if let (ExprKind::Ident(fname), ExprKind::Ident(target)) =
+                                (&callee.kind, &args[0].kind)
+                            {
+                                if fname == "LIST_PUSH" && target == name {
+                                    let elem_code = self.emit_expr(
+                                        &args[1], locals, in_fields, None, ctx_ident, in_fn,
+                                    )?;
+                                    out.push_str(&format!(
+                                        "{pad}{}.push({elem_code});\n",
+                                        rust_ident(name)
+                                    ));
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    let expected = locals.get(name);
+                    let val_code = self.emit_expr(value, locals, in_fields, expected, ctx_ident, in_fn)?;
+                    out.push_str(&format!("{pad}{} = {val_code};\n", rust_ident(name)));
+                }
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    let c = self.emit_expr(cond, locals, in_fields, Some(&RType::Bool), ctx_ident, in_fn)?;
+                    out.push_str(&format!("{pad}if {c} {{\n"));
+                    let mut then_locals = locals.clone();
+                    self.emit_stmts(
+                        then_body,
+                        &mut then_locals,
+                        in_fields,
+                        ret_ty,
+                        ctx_ident,
+                        in_fn,
+                        in_mw,
+                        indent + 4,
+                        out,
+                    )?;
+                    if let Some(eb) = else_body {
+                        out.push_str(&format!("{pad}}} else {{\n"));
+                        let mut else_locals = locals.clone();
+                        self.emit_stmts(
+                            eb,
+                            &mut else_locals,
+                            in_fields,
+                            ret_ty,
+                            ctx_ident,
+                            in_fn,
+                            in_mw,
+                            indent + 4,
+                            out,
+                        )?;
+                    }
+                    out.push_str(&format!("{pad}}}\n"));
+                }
+                Stmt::For {
+                    item,
+                    index,
+                    iter,
+                    body,
+                    ..
+                } => {
+                    let iter_ty = self.infer_expr_type(iter, locals, in_fields);
+                    let elem_ty = match iter_ty {
+                        RType::List(inner) => *inner,
+                        _ => RType::Value,
+                    };
+                    let iter_code = self.emit_expr(iter, locals, in_fields, None, ctx_ident, in_fn)?;
+                    let ritem = rust_ident(item);
+                    let mut loop_locals = locals.clone();
+                    loop_locals.insert(item.clone(), elem_ty);
+                    if let Some(idx_name) = index {
+                        let ridx = rust_ident(idx_name);
+                        loop_locals.insert(idx_name.clone(), RType::I32);
+                        out.push_str(&format!(
+                            "{pad}for ({ridx}_usize, {ritem}) in ({iter_code}).into_iter().enumerate() {{\n"
+                        ));
+                        out.push_str(&format!("{pad}    let {ridx} = {ridx}_usize as i32;\n"));
+                    } else {
+                        out.push_str(&format!("{pad}for {ritem} in {iter_code} {{\n"));
+                    }
+                    self.emit_stmts(
+                        body,
+                        &mut loop_locals,
+                        in_fields,
+                        ret_ty,
+                        ctx_ident,
+                        in_fn,
+                        in_mw,
+                        indent + 4,
+                        out,
+                    )?;
+                    out.push_str(&format!("{pad}}}\n"));
+                }
+                Stmt::Break { .. } => out.push_str(&format!("{pad}break;\n")),
+                Stmt::Continue { .. } => out.push_str(&format!("{pad}continue;\n")),
+                Stmt::Expr {
+                    expr,
+                    fallback_err,
+                    flow,
+                    ..
+                } => match flow {
+                    Some(FlowControl::Err(err_act)) => {
+                        let err_ret =
+                            self.emit_err_return(err_act, locals, in_fields, ctx_ident, in_fn)?;
+                        out.push_str(&format!("{pad}{err_ret};\n"));
+                    }
+                    Some(FlowControl::Next) => {
+                        if !matches!(expr.kind, ExprKind::Null) {
+                            let ec = self.emit_expr(expr, locals, in_fields, None, ctx_ident, in_fn)?;
+                            if let Some(err_act) = fallback_err {
+                                let err_ret = self.emit_err_return(
+                                    err_act, locals, in_fields, ctx_ident, in_fn,
+                                )?;
+                                out.push_str(&format!(
+                                    "{pad}if ({ec}).is_err() {{ {err_ret}; }}\n"
+                                ));
+                            } else {
+                                out.push_str(&format!("{pad}{ec};\n"));
+                            }
+                        }
+                        if in_mw {
+                            out.push_str(&format!("{pad}return Ok(());\n"));
+                        }
+                    }
+                    Some(FlowControl::Ret) => {
+                        let ec = self.emit_expr(
+                            expr,
+                            locals,
+                            in_fields,
+                            Some(ret_ty),
+                            ctx_ident,
+                            in_fn,
+                        )?;
+                        if in_fn {
+                            out.push_str(&format!("{pad}return {ec};\n"));
+                        } else {
+                            out.push_str(&format!(
+                                "{pad}return Ok(axum::Json({ec}).into_response());\n"
+                            ));
+                        }
+                    }
+                    None => {
+                        let ec = self.emit_expr(expr, locals, in_fields, None, ctx_ident, in_fn)?;
+                        if let Some(err_act) = fallback_err {
+                            let err_ret = self.emit_err_return(
+                                err_act, locals, in_fields, ctx_ident, in_fn,
+                            )?;
+                            out.push_str(&format!(
+                                "{pad}if ({ec}).is_err() {{ {err_ret}; }}\n"
+                            ));
+                        } else {
+                            out.push_str(&format!("{pad}let _ = {ec};\n"));
+                        }
+                    }
+                },
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_err_return(
+        &self,
+        err_act: &ErrAction,
+        locals: &HashMap<String, RType>,
+        in_fields: &HashMap<String, RType>,
+        ctx_ident: &str,
+        in_fn: bool,
+    ) -> Result<String, String> {
+        let msg = self.emit_expr(
+            &err_act.message,
+            locals,
+            in_fields,
+            Some(&RType::Str),
+            ctx_ident,
+            in_fn,
+        )?;
+        let status = err_act.status.clamp(100, 599) as u16;
+        if in_fn {
+            Ok(format!("panic!(\"ERR({status}, {{}})\", {msg})"))
+        } else {
+            Ok(format!("return Err(aion_err({status}, {msg}))"))
+        }
+    }
+}
+
+fn collect_regex_in_stmts(stmts: &[Stmt], pats: &mut BTreeSet<String>, uses_regex: &mut bool) {
+    for s in stmts {
+        match s {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+                collect_regex_in_expr(value, pats, uses_regex);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_regex_in_expr(cond, pats, uses_regex);
+                collect_regex_in_stmts(then_body, pats, uses_regex);
+                if let Some(eb) = else_body {
+                    collect_regex_in_stmts(eb, pats, uses_regex);
+                }
+            }
+            Stmt::For { iter, body, .. } => {
+                collect_regex_in_expr(iter, pats, uses_regex);
+                collect_regex_in_stmts(body, pats, uses_regex);
+            }
+            Stmt::Expr { expr, .. } => collect_regex_in_expr(expr, pats, uses_regex),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        }
+    }
+}
+
+fn collect_regex_in_expr(expr: &Expr, pats: &mut BTreeSet<String>, uses_regex: &mut bool) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(fname) = &callee.kind {
+                if matches!(fname.as_str(), "REGEX_MATCH" | "REGEX_REPLACE" | "REGEX_FIND") {
+                    *uses_regex = true;
+                    if let Some(Expr {
+                        kind: ExprKind::Str(p),
+                        ..
+                    }) = args.get(1)
+                    {
+                        pats.insert(p.clone());
+                    }
+                }
+            }
+            collect_regex_in_expr(callee, pats, uses_regex);
+            for a in args {
+                collect_regex_in_expr(a, pats, uses_regex);
+            }
+        }
+        ExprKind::Member { object, .. } | ExprKind::Not(object) => {
+            collect_regex_in_expr(object, pats, uses_regex);
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_regex_in_expr(left, pats, uses_regex);
+            collect_regex_in_expr(right, pats, uses_regex);
+        }
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_regex_in_expr(cond, pats, uses_regex);
+            collect_regex_in_expr(then_expr, pats, uses_regex);
+            collect_regex_in_expr(else_expr, pats, uses_regex);
+        }
+        ExprKind::List(items) => {
+            for i in items {
+                collect_regex_in_expr(i, pats, uses_regex);
+            }
+        }
+        ExprKind::Object(entries) => {
+            for (_, v) in entries {
+                collect_regex_in_expr(v, pats, uses_regex);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn sanitize_ident(raw: &str) -> String {
+    let mut s: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    if s.is_empty() || s.chars().next().unwrap().is_ascii_digit() {
+        s.insert(0, '_');
+    }
+    s
+}
+
+fn sanitize_pascal(raw: &str) -> String {
+    let mut out = String::new();
+    let mut cap = true;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if cap {
+                out.push(ch.to_ascii_uppercase());
+                cap = false;
+            } else {
+                out.push(ch);
+            }
+        } else {
+            cap = true;
+        }
+    }
+    if out.is_empty() {
+        "Model".to_string()
+    } else {
+        out
+    }
+}
+
+fn rust_ident(raw: &str) -> String {
+    match raw {
+        "type" | "match" | "in" | "ref" | "mod" | "fn" | "let" | "mut" | "loop" | "move"
+        | "pub" | "use" | "where" | "async" | "await" | "self" | "Self" | "super" | "crate" => {
+            format!("r#{raw}")
+        }
+        _ => sanitize_ident(raw),
+    }
+}
+
+fn normalize_axum_path(path: &str) -> String {
+    path.split('/')
+        .map(|seg| {
+            if let Some(rest) = seg.strip_prefix(':') {
+                format!("{{{rest}}}")
+            } else {
+                seg.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn extract_port(program: &Program) -> u16 {
+    for node in &program.nodes {
+        if let NodeKind::Srv(srv) = &node.kind {
+            if !srv.protocol.eq_ignore_ascii_case("REMOTE") {
+                for p in &srv.props {
+                    if p.key == "port" {
+                        if let PropValue::Int(n) = p.value {
+                            if (1..=65535).contains(&n) {
+                                return n as u16;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    8080
+}
+
+fn generate_cargo_toml(pkg_name: &str, ctx: &CodegenCtx<'_>) -> String {
+    let mut deps = String::from(
+        r#"axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+"#,
+    );
+    if ctx.uses_crypto {
+        deps.push_str(
+            r#"hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"
+"#,
+        );
+    }
+    if ctx.uses_regex {
+        deps.push_str("regex = \"1\"\n");
+    }
+    format!(
+        r#"[workspace]
+
+[package]
+name = "{pkg_name}"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+{deps}"#
+    )
+}
+
+pub fn generate_server_rust_source(program: &Program) -> Result<(String, String, usize), String> {
+    let ctx = CodegenCtx::new(program)?;
+    let port = extract_port(program);
+
+    let remote_srvs: BTreeSet<NodeId> = program
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.kind {
+            NodeKind::Srv(srv) if srv.protocol.eq_ignore_ascii_case("REMOTE") => Some(n.id.clone()),
+            _ => None,
+        })
+        .collect();
+
+    let mut apis: Vec<(&NodeId, &ApiNode)> = Vec::new();
+    for node in &program.nodes {
+        if let NodeKind::Api(api) = &node.kind {
+            if !remote_srvs.contains(&api.srv_ref) {
+                apis.push((&node.id, api));
+            }
+        }
+    }
+    if apis.is_empty() {
+        return Err("program has no local `#API` endpoints to compile into a server".to_string());
+    }
+
+    let mut src = String::with_capacity(8192);
+    src.push_str("#![allow(warnings)]\n");
+    src.push_str(
+        "use axum::{\n    body::Bytes,\n    extract::{Path, Query, State},\n    http::{HeaderMap, StatusCode},\n    response::{IntoResponse, Response},\n    routing::{delete, get, patch, post, put},\n    Json, Router,\n};\n",
+    );
+    src.push_str("use serde::{Deserialize, Serialize};\n");
+    src.push_str("use std::collections::HashMap;\n");
+    src.push_str("use std::sync::Arc;\n");
+    if ctx.uses_fs {
+        src.push_str("use std::fs::{self, OpenOptions};\n");
+        src.push_str("use std::io::Write;\n");
+        src.push_str("use std::path::Path as FsPath;\n");
+        src.push_str("use std::sync::Mutex;\n");
+    }
+    if ctx.uses_regex {
+        src.push_str("use std::sync::OnceLock;\n");
+    }
+    if ctx.uses_crypto {
+        src.push_str("use hmac::{Hmac, Mac};\n");
+        src.push_str("use sha2::{Digest, Sha256};\n");
+        src.push_str("use subtle::ConstantTimeEq;\n");
+    }
+    src.push('\n');
+
+    // AppCfg & AppState
+    src.push_str("#[derive(Clone, Default)]\nstruct AppCfg {\n");
+    for v in &ctx.cfg_vars {
+        src.push_str(&format!("    {}: String,\n", rust_ident(v)));
+    }
+    src.push_str("}\n\n#[derive(Clone)]\nstruct AppState {\n    cfg: Arc<AppCfg>,\n");
+    if ctx.uses_fs {
+        src.push_str("    fs_lock: Arc<Mutex<()>>,\n");
+    }
+    src.push_str("}\n\n");
+
+    // AionCtx & Error helpers
+    src.push_str(
+        r#"struct AionCtx {
+    headers: HeaderMap,
+    params: HashMap<String, String>,
+    query: HashMap<String, String>,
+    raw_body: Bytes,
+    vars: HashMap<String, String>,
+}
+
+impl AionCtx {
+    fn hdr(&self, name: &str) -> String {
+        self.headers
+            .get(name.to_ascii_lowercase())
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    }
+    fn param(&self, name: &str) -> String {
+        self.params.get(name).cloned().unwrap_or_default()
+    }
+    fn query(&self, name: &str) -> String {
+        self.query.get(name).cloned().unwrap_or_default()
+    }
+    fn get(&self, key: &str) -> String {
+        self.vars.get(key).cloned().unwrap_or_default()
+    }
+    fn set(&mut self, key: String, val: String) {
+        self.vars.insert(key, val);
+    }
+}
+
+type AionResult<T> = Result<T, (StatusCode, Json<serde_json::Value>)>;
+
+fn aion_err(status: u16, msg: String) -> (StatusCode, Json<serde_json::Value>) {
+    let sc = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (sc, Json(serde_json::json!({ "error": msg, "status": status })))
+}
+
+fn aion_round(val: f64, decimals: i32) -> f64 {
+    let factor = 10_f64.powi(decimals.clamp(0, 12));
+    (val * factor).round() / factor
+}
+
+"#,
+    );
+
+    // Optional precompiled regexes
+    for (pat, fn_name) in &ctx.regex_literals {
+        src.push_str(&format!(
+            "fn {fn_name}() -> &'static regex::Regex {{\n    static RE: OnceLock<regex::Regex> = OnceLock::new();\n    RE.get_or_init(|| regex::Regex::new({pat:?}).unwrap())\n}}\n\n"
+        ));
+    }
+
+    // Optional crypto helpers
+    if ctx.uses_crypto {
+        src.push_str(
+            r#"type HmacSha256 = Hmac<Sha256>;
+
+fn aion_crypto_hmac_hex(data: &str, secret: &str) -> String {
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("valid key");
+    mac.update(data.as_bytes());
+    mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn aion_crypto_verify_hmac(data: &str, secret: &str, sig: &str, _enc: &str) -> bool {
+    let expected = aion_crypto_hmac_hex(data, secret);
+    sig.len() == expected.len() && bool::from(sig.as_bytes().ct_eq(expected.as_bytes()))
+}
+
+fn aion_crypto_assert_hmac(data: &str, secret: &str, sig: &str, enc: &str) -> Result<(), &'static str> {
+    if aion_crypto_verify_hmac(data, secret, sig, enc) {
+        Ok(())
+    } else {
+        Err("invalid_signature")
+    }
+}
+
+fn aion_crypto_sha256_hex(data: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data.as_bytes());
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+"#,
+        );
+    }
+
+    // Optional fs helpers
+    if ctx.uses_fs {
+        src.push_str(
+            r#"fn aion_fs_safe(path: &str) -> Result<&FsPath, &'static str> {
+    if path.contains("..") {
+        return Err("path_traversal");
+    }
+    Ok(FsPath::new(path))
+}
+
+fn aion_fs_exists(path: &str) -> Result<bool, &'static str> {
+    Ok(aion_fs_safe(path)?.exists())
+}
+
+fn aion_fs_read_text(lock: &Mutex<()>, path: &str) -> Result<String, &'static str> {
+    let p = aion_fs_safe(path)?;
+    let _g = lock.lock().unwrap();
+    fs::read_to_string(p).map_err(|_| "io_error")
+}
+
+fn aion_fs_write_text(lock: &Mutex<()>, path: &str, content: &str) -> Result<(), &'static str> {
+    let p = aion_fs_safe(path)?;
+    let _g = lock.lock().unwrap();
+    fs::write(p, content).map_err(|_| "io_error")
+}
+
+fn aion_fs_append_line(lock: &Mutex<()>, path: &str, line: &str) -> Result<(), &'static str> {
+    let p = aion_fs_safe(path)?;
+    let _g = lock.lock().unwrap();
+    let mut f = OpenOptions::new().create(true).append(true).open(p).map_err(|_| "io_error")?;
+    writeln!(f, "{line}").map_err(|_| "io_error")
+}
+
+"#,
+        );
+    }
+
+    // Models (`#M_*`)
+    for node in &program.nodes {
+        if let NodeKind::Model(m) = &node.kind {
+            let sname = sanitize_pascal(&m.name);
+            src.push_str("#[derive(Debug, Clone, Default, Serialize, Deserialize)]\n");
+            src.push_str(&format!("struct {sname} {{\n"));
+            for fd in &m.fields {
+                let rty = RType::from_aion(&fd.ty, &ctx.model_names).rust_type();
+                src.push_str(&format!("    {}: {rty},\n", rust_ident(&fd.name)));
+            }
+            src.push_str("}\n\n");
+        }
+    }
+
+    // Functions (`#FN_*`)
+    for node in &program.nodes {
+        if let NodeKind::Fn(f) = &node.kind {
+            let fname = format!("fn_{}", sanitize_ident(node.id.as_str().trim_start_matches('#')));
+            let ret_ty = RType::from_aion(&f.ret_ty, &ctx.model_names);
+            let mut params_code = vec!["state: &AppState".to_string()];
+            let mut locals = HashMap::new();
+            for p in &f.params {
+                let pty = RType::from_aion(&p.ty, &ctx.model_names);
+                params_code.push(format!("{}: {}", rust_ident(&p.name), pty.rust_type()));
+                locals.insert(p.name.clone(), pty);
+            }
+            src.push_str(&format!(
+                "fn {fname}({}) -> {} {{\n",
+                params_code.join(", "),
+                ret_ty.rust_type()
+            ));
+            let empty_in = HashMap::new();
+            ctx.emit_stmts(
+                &f.body, &mut locals, &empty_in, &ret_ty, "ctx", true, false, 4, &mut src,
+            )?;
+            src.push_str("}\n\n");
+        }
+    }
+
+    // Middlewares (`#MW_*`)
+    for node in &program.nodes {
+        if let NodeKind::Mw(mw) = &node.kind {
+            let mname = format!("mw_{}", sanitize_ident(node.id.as_str().trim_start_matches('#')));
+            src.push_str(&format!(
+                "fn {mname}(state: &AppState, ctx: &mut AionCtx) -> AionResult<()> {{\n"
+            ));
+            let mut locals = HashMap::new();
+            let empty_in = HashMap::new();
+            ctx.emit_stmts(
+                &mw.body,
+                &mut locals,
+                &empty_in,
+                &RType::Void,
+                &mw.ctx_param,
+                false,
+                true,
+                4,
+                &mut src,
+            )?;
+            src.push_str("    Ok(())\n}\n\n");
+        }
+    }
+
+    // API handlers (`#API_*`)
+    let mut route_regs = Vec::new();
+    for (api_id, api) in &apis {
+        let base_ident = sanitize_ident(api_id.as_str().trim_start_matches('#'));
+        let handler_name = format!("api_{base_ident}");
+
+        let mut in_fields_map = HashMap::new();
+        let has_in = !api.input_fields.is_empty();
+        let in_struct_name = format!("In_{base_ident}");
+        if has_in {
+            src.push_str("#[derive(Debug, Clone, Deserialize)]\n");
+            src.push_str(&format!("struct {in_struct_name} {{\n"));
+            for fd in &api.input_fields {
+                let rty = RType::from_aion(&fd.ty, &ctx.model_names);
+                src.push_str(&format!("    {}: {},\n", rust_ident(&fd.name), rty.rust_type()));
+                in_fields_map.insert(fd.name.clone(), rty);
+            }
+            src.push_str("}\n\n");
+        }
+
+        let ret_ty = match &api.output {
+            Some(ApiOutput::ModelRef(mid)) => {
+                RType::from_aion(&AionType::ModelRef(mid.clone()), &ctx.model_names)
+            }
+            Some(ApiOutput::Type(t)) => RType::from_aion(t, &ctx.model_names),
+            _ => RType::Value,
+        };
+
+        let mut extractors = vec![
+            "State(state): State<AppState>".to_string(),
+            "Path(params): Path<HashMap<String, String>>".to_string(),
+            "Query(query): Query<HashMap<String, String>>".to_string(),
+            "headers: HeaderMap".to_string(),
+        ];
+        if has_in {
+            extractors.push(format!("Json(input): Json<{in_struct_name}>"));
+        } else {
+            extractors.push("raw_body: Bytes".to_string());
+        }
+
+        src.push_str(&format!(
+            "async fn {handler_name}(\n    {},\n) -> AionResult<Response> {{\n",
+            extractors.join(",\n    ")
+        ));
+        src.push_str(&format!(
+            "    let mut ctx = AionCtx {{ headers, params, query, raw_body: {}, vars: HashMap::new() }};\n",
+            if has_in { "Bytes::new()" } else { "raw_body" }
+        ));
+        for mw_id in &api.middlewares {
+            let mname = format!("mw_{}", sanitize_ident(mw_id.as_str().trim_start_matches('#')));
+            src.push_str(&format!("    {mname}(&state, &mut ctx)?;\n"));
+        }
+        let mut locals = HashMap::new();
+        ctx.emit_stmts(
+            &api.body,
+            &mut locals,
+            &in_fields_map,
+            &ret_ty,
+            "ctx",
+            false,
+            false,
+            4,
+            &mut src,
+        )?;
+        src.push_str("    Ok(StatusCode::OK.into_response())\n}\n\n");
+
+        let axum_path = normalize_axum_path(&api.path);
+        let method_fn = match api.method {
+            HttpMethod::Get => "get",
+            HttpMethod::Post => "post",
+            HttpMethod::Put => "put",
+            HttpMethod::Patch => "patch",
+            HttpMethod::Delete => "delete",
+        };
+        route_regs.push((axum_path, method_fn, handler_name));
+    }
+
+    // Group routes by path so Axum doesn't panic on GET+POST on the same path (e.g. `/v1/events`)
+    let mut by_path: BTreeMap<String, Vec<(&str, String)>> = BTreeMap::new();
+    for (p, m, h) in route_regs {
+        by_path.entry(p).or_default().push((m, h));
+    }
+
+    src.push_str("#[tokio::main]\nasync fn main() {\n    let cfg = AppCfg {\n");
+    for v in &ctx.cfg_vars {
+        src.push_str(&format!(
+            "        {}: std::env::var({v:?}).unwrap_or_default(),\n",
+            rust_ident(v)
+        ));
+    }
+    src.push_str("    };\n    let state = AppState {\n        cfg: Arc::new(cfg),\n");
+    if ctx.uses_fs {
+        src.push_str("        fs_lock: Arc::new(Mutex::new(())),\n");
+    }
+    src.push_str("    };\n    let app = Router::new()\n");
+    for (path, handlers) in &by_path {
+        let mut chain = String::new();
+        for (idx, (m, h)) in handlers.iter().enumerate() {
+            if idx == 0 {
+                chain.push_str(&format!("{m}({h})"));
+            } else {
+                chain.push_str(&format!(".{m}({h})"));
+            }
+        }
+        src.push_str(&format!("        .route({path:?}, {chain})\n"));
+    }
+    src.push_str("        .with_state(state);\n");
+    src.push_str(&format!(
+        "    let port = std::env::var(\"PORT\").ok().and_then(|s| s.parse::<u16>().ok()).unwrap_or({port});\n"
+    ));
+    src.push_str("    let listener = tokio::net::TcpListener::bind(format!(\"0.0.0.0:{port}\")).await.expect(\"bind failed\");\n");
+    src.push_str("    axum::serve(listener, app).await.expect(\"server failed\");\n}\n");
+
+    let pkg_name = sanitize_ident("aion_server").to_ascii_lowercase();
+    let cargo_toml = generate_cargo_toml(&pkg_name, &ctx);
+    Ok((cargo_toml, src, apis.len()))
+}
+
+pub fn build_server_native(
+    program: &Program,
+    opts: &ServerBuildOptions,
+) -> Result<ServerBuildResult, String> {
+    let pkg_name = sanitize_ident(&opts.app_name).to_ascii_lowercase();
+    let (mut cargo_toml, main_rs, routes) = generate_server_rust_source(program)?;
+    cargo_toml = cargo_toml.replace("name = \"aion_server\"", &format!("name = \"{pkg_name}\""));
+
+    let src_dir = opts.out_dir.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| format!("failed to create {}: {e}", src_dir.display()))?;
+    fs::write(opts.out_dir.join("Cargo.toml"), cargo_toml)
+        .map_err(|e| format!("failed to write Cargo.toml: {e}"))?;
+    let main_rs_path = src_dir.join("main.rs");
+    fs::write(&main_rs_path, main_rs).map_err(|e| format!("failed to write main.rs: {e}"))?;
+
+    let mode = if opts.debug { "debug" } else { "release" }.to_string();
+
+    if opts.generate_only {
+        return Ok(ServerBuildResult {
+            ok: true,
+            project_dir: opts.out_dir.display().to_string(),
+            main_rs: main_rs_path.display().to_string(),
+            binary_path: None,
+            target: opts.target.clone(),
+            generated_routes: routes,
+            mode,
+        });
+    }
+
+    let mut cmd = Command::new("cargo");
+    cmd.arg("build").current_dir(&opts.out_dir);
+    if !opts.debug {
+        cmd.arg("--release");
+    }
+    if opts.offline {
+        cmd.arg("--offline");
+    }
+    if let Some(ref target) = opts.target {
+        cmd.arg("--target").arg(target);
+    }
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to invoke `cargo build`: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("cargo build failed:\n{stderr}"));
+    }
+
+    let exe_suffix = if let Some(ref t) = opts.target {
+        if t.contains("windows") { ".exe" } else { "" }
+    } else if cfg!(windows) {
+        ".exe"
+    } else {
+        ""
+    };
+    let bin_path = if let Some(ref t) = opts.target {
+        opts.out_dir
+            .join("target")
+            .join(t)
+            .join(&mode)
+            .join(format!("{pkg_name}{exe_suffix}"))
+    } else {
+        opts.out_dir
+            .join("target")
+            .join(&mode)
+            .join(format!("{pkg_name}{exe_suffix}"))
+    };
+
+    Ok(ServerBuildResult {
+        ok: true,
+        project_dir: opts.out_dir.display().to_string(),
+        main_rs: main_rs_path.display().to_string(),
+        binary_path: Some(bin_path.display().to_string()),
+        target: opts.target.clone(),
+        generated_routes: routes,
+        mode,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aion_parser::parse_program;
+
+    #[test]
+    fn generates_native_rust_server_for_api_mw_fn_and_models() {
+        let src = r#"
+#CFG:ENV{API_SECRET}
+#EXT:crypto = "aion/crypto@1.0"
+#SRV_main:HTTP[port:18082, mode:prod]
+#M_Me:Me{user:str, verified:bool}
+#MW_auth:PIPE(ctx) {
+  let user = ctx.hdr("X-User")
+  if LEN(user) == 0 {
+    -> ERR(401, "missing")
+  }
+  ctx.set("user", user) -> NEXT
+}
+#API_me:#SRV_main.GET["/v1/me", #MW_auth] OUT{#M_Me} {
+  {user:ctx.get("user"), verified:true} -> RET
+}
+"#;
+        let prog = parse_program(src).expect("parse");
+        let (cargo_toml, main_rs, routes) = generate_server_rust_source(&prog).expect("codegen");
+        assert_eq!(routes, 1);
+        assert!(cargo_toml.contains("hmac = \"0.12\""));
+        assert!(main_rs.contains("struct Me {"));
+        assert!(main_rs.contains("fn mw_MW_auth("));
+        assert!(main_rs.contains("async fn api_API_me("));
+    }
+}

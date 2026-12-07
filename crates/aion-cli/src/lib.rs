@@ -6,6 +6,7 @@ pub mod ios;
 pub mod mcp;
 pub mod native_args;
 pub mod query;
+pub mod server_build;
 pub mod sim;
 pub mod web;
 pub mod web_build;

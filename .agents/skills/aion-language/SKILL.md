@@ -22,7 +22,7 @@ description: >-
 ## 2. Installed CLI & MCP Tools
 > For full CLI flags (Android/iOS/Web/Windows builds, `aion dev android`, `aion ext install/sync`, `aion.toml` versioning, and Docker ARM64 deployment), read `references/deploy_and_cli.md`.
 
-- **Core CLI (`aion`):** `aion create <name>`, `aion check <file.aion> [--fix]`, `aion fmt <file.aion> --write`, `aion patch <file.aion> <patch.json> --write`, `aion web <file.aion>`, `aion run <file.aion> [--prod|--debug]`, `aion conformance` (13-scenario cross-platform parity suite), `aion build <web|android|ios|ipa|windows>`.
+- **Core CLI (`aion`):** `aion create <name>`, `aion check <file.aion> [--fix]`, `aion fmt <file.aion> --write`, `aion patch <file.aion> <patch.json> --write`, `aion web <file.aion>`, `aion run <file.aion> [--prod|--debug]`, `aion conformance` (13-scenario cross-platform parity suite), `aion build <web|android|ios|ipa|windows|server>`.
 - **MCP Tools (`aion` server — 12 tools):**
   - `aion_create` (`{ name, dir? }`), `aion_inspect_ext` (`{ module_id?, version? }`), `aion_spec` (single-source-of-truth grammar & 16 primitives).
   - `aion_check` (`{ file_path? | source?, auto_fix?, write? }`) — Full compiler check returning structured JSON diagnostics + `suggested_patch`; `auto_fix: true` iteratively applies deterministic non-destructive fixes.
