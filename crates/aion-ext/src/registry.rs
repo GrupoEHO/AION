@@ -87,6 +87,7 @@ impl ExtBackend {
     pub fn plugin_root_dir(&self) -> Option<&Path> {
         match self {
             ExtBackend::NativePlatform { root_dir } => Some(root_dir.as_path()),
+            ExtBackend::WasmRuntime(plugin) => plugin.source_path().and_then(|p| p.parent()),
             _ => None,
         }
     }
@@ -215,7 +216,11 @@ impl ExtRegistry {
             }
             if manifest_path.is_file() {
                 if let Ok(manifest) = ExtManifest::from_file(&manifest_path) {
-                    if manifest.android.is_some() {
+                    if manifest.android.is_some()
+                        || manifest.ios.is_some()
+                        || manifest.web.is_some()
+                        || manifest.rust.is_some()
+                    {
                         self.register_native_platform_plugin(manifest, cur.clone())
                             .map_err(|e| {
                                 format!("register native plugin {}: {e}", manifest_path.display())

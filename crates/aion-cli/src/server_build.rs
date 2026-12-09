@@ -1341,7 +1341,7 @@ fn extract_srv_limits(program: &Program) -> (usize, u64, Option<String>) {
     (max_body, timeout_ms, cors)
 }
 
-fn generate_cargo_toml(pkg_name: &str, ctx: &CodegenCtx<'_>) -> String {
+fn generate_cargo_dependencies(ctx: &CodegenCtx<'_>) -> String {
     let mut deps = String::from(
         r#"axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
@@ -1378,6 +1378,11 @@ subtle = "2"
             }
         }
     }
+    deps
+}
+
+fn generate_cargo_toml(pkg_name: &str, ctx: &CodegenCtx<'_>) -> String {
+    let deps = generate_cargo_dependencies(ctx);
     format!(
         r#"[workspace]
 
@@ -1391,8 +1396,35 @@ edition = "2021"
     )
 }
 
+/// Returns `true` when the program declares at least one local (non-`REMOTE`) `#API` endpoint
+/// that can be compiled and embedded into a local-first desktop binary.
+pub fn has_local_http_backend(program: &Program) -> bool {
+    let remote_srvs: BTreeSet<&NodeId> = program
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.kind {
+            NodeKind::Srv(srv) if srv.protocol.eq_ignore_ascii_case("REMOTE") => Some(&n.id),
+            _ => None,
+        })
+        .collect();
+    program.nodes.iter().any(|n| match &n.kind {
+        NodeKind::Api(api) => !remote_srvs.contains(&api.srv_ref),
+        _ => false,
+    })
+}
+
+/// Generated Rust module and dependency block for embedding a local AION `#SRV` + `#API`
+/// backend inside a desktop application binary (`tao` + `wry`).
+pub struct EmbeddedServerBundle {
+    pub dependencies_toml: String,
+    pub module_rs: String,
+    pub routes: usize,
+    pub extra_files: Vec<(String, String)>,
+}
+
 struct GeneratedServerBundle {
     cargo_toml: String,
+    dependencies_toml: String,
     main_rs: String,
     routes: usize,
     extra_files: Vec<(String, String)>, // (relative path under src/, contents)
@@ -1403,9 +1435,32 @@ pub fn generate_server_rust_source(program: &Program) -> Result<(String, String,
     Ok((b.cargo_toml, b.main_rs, b.routes))
 }
 
+/// Generates a reusable `embedded_server.rs` module exposing `pub fn start_embedded_server() -> u16`
+/// bound strictly to `127.0.0.1:0` with desktop WebView CORS support.
+pub fn generate_embedded_server_module(
+    program: &Program,
+    extra_ext_dir: Option<&PathBuf>,
+) -> Result<EmbeddedServerBundle, String> {
+    let b = generate_server_core(program, extra_ext_dir, true)?;
+    Ok(EmbeddedServerBundle {
+        dependencies_toml: b.dependencies_toml,
+        module_rs: b.main_rs,
+        routes: b.routes,
+        extra_files: b.extra_files,
+    })
+}
+
 fn generate_server_bundle(
     program: &Program,
     extra_ext_dir: Option<&PathBuf>,
+) -> Result<GeneratedServerBundle, String> {
+    generate_server_core(program, extra_ext_dir, false)
+}
+
+fn generate_server_core(
+    program: &Program,
+    extra_ext_dir: Option<&PathBuf>,
+    embedded: bool,
 ) -> Result<GeneratedServerBundle, String> {
     let ctx = CodegenCtx::new(program, extra_ext_dir)?;
     let port = extract_port(program);
@@ -1664,6 +1719,30 @@ struct AionHttpResponse {
     headers: HashMap<String, String>,
 }
 
+fn aion_http_is_private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| aion_http_is_private_ip(std::net::IpAddr::V4(v4)))
+        }
+    }
+}
+
 fn aion_http_check_ssrf(url: &str) -> Result<(), String> {
     let allow_priv = std::env::var("AION_HTTP_ALLOW_PRIVATE_NET")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -1681,12 +1760,17 @@ fn aion_http_check_ssrf(url: &str) -> Result<(), String> {
     }
     let clean = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = clean.parse::<std::net::IpAddr>() {
-        let blocked = match ip {
-            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.octets()[0] == 0,
-            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80,
-        };
-        if blocked {
+        if aion_http_is_private_ip(ip) {
             return Err("ssrf_blocked".to_string());
+        }
+    } else {
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        if let Ok(addrs) = std::net::ToSocketAddrs::to_socket_addrs(&(clean, port)) {
+            for addr in addrs {
+                if aion_http_is_private_ip(addr.ip()) {
+                    return Err("ssrf_blocked".to_string());
+                }
+            }
         }
     }
     Ok(())
@@ -1977,8 +2061,44 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
         Some(c) => format!("Some(HeaderValue::from_static({c:?}))"),
         None => "None".to_string(),
     };
-    src.push_str(&format!(
-        r#"async fn aion_security_mw(req: Request, next: Next) -> Response {{
+    if embedded {
+        src.push_str(&format!(
+            r#"async fn aion_security_mw(req: Request, next: Next) -> Response {{
+    let req_origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+    let desktop_origin = req_origin.as_deref().and_then(|o| match o {{
+        "http://aion.localhost" | "https://aion.localhost" | "aion://localhost" => HeaderValue::from_str(o).ok(),
+        _ => None,
+    }});
+    let cors_origin: Option<HeaderValue> = desktop_origin.or({cors_lit});
+    let apply_hdrs = |resp: &mut Response| {{
+        let h = resp.headers_mut();
+        h.insert(header::HeaderName::from_static("x-content-type-options"), HeaderValue::from_static("nosniff"));
+        h.insert(header::HeaderName::from_static("x-frame-options"), HeaderValue::from_static("DENY"));
+        h.insert(header::HeaderName::from_static("referrer-policy"), HeaderValue::from_static("no-referrer"));
+        if let Some(ref origin) = cors_origin {{
+            h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+            h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"));
+            h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("Content-Type, Authorization, X-User, X-Timestamp, X-Signature"));
+        }}
+    }};
+    if req.method() == Method::OPTIONS && cors_origin.is_some() {{
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        apply_hdrs(&mut resp);
+        return resp;
+    }}
+    let mut resp = match tokio::time::timeout(std::time::Duration::from_millis({timeout_ms}), next.run(req)).await {{
+        Ok(r) => r,
+        Err(_) => (StatusCode::REQUEST_TIMEOUT, Json(serde_json::json!({{ "status": 408, "error": "request_timeout" }}))).into_response(),
+    }};
+    apply_hdrs(&mut resp);
+    resp
+}}
+
+"#
+        ));
+    } else {
+        src.push_str(&format!(
+            r#"async fn aion_security_mw(req: Request, next: Next) -> Response {{
     let cors_origin: Option<HeaderValue> = {cors_lit};
     let apply_hdrs = |resp: &mut Response| {{
         let h = resp.headers_mut();
@@ -2005,9 +2125,14 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
 }}
 
 "#
-    ));
+        ));
+    }
 
-    src.push_str("#[tokio::main]\nasync fn main() {\n    let cfg = AppCfg {\n");
+    if embedded {
+        src.push_str("fn build_embedded_router() -> Router {\n    let cfg = AppCfg {\n");
+    } else {
+        src.push_str("#[tokio::main]\nasync fn main() {\n    let cfg = AppCfg {\n");
+    }
     for v in &ctx.cfg_vars {
         src.push_str(&format!(
             "        {}: std::env::var({v:?}).unwrap_or_default(),\n",
@@ -2019,7 +2144,9 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
         src.push_str("        fs_lock: Arc::new(Mutex::new(())),\n");
     }
     if ctx.uses_http {
-        src.push_str("        http_client: reqwest::Client::new(),\n");
+        src.push_str(
+            "        http_client: reqwest::Client::builder().redirect(reqwest::redirect::Policy::custom(|attempt| {\n            if attempt.previous().len() >= 10 { return attempt.error(\"too_many_redirects\"); }\n            match aion_http_check_ssrf(attempt.url().as_str()) {\n                Ok(()) => attempt.follow(),\n                Err(code) => attempt.error(code),\n            }\n        })).build().expect(\"create http client\"),\n",
+        );
     }
     if ctx.uses_sqlite {
         src.push_str("        sqlite: Arc::new(Mutex::new(None)),\n");
@@ -2039,16 +2166,48 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
     src.push_str(&format!("        .layer(DefaultBodyLimit::max({max_body}))\n"));
     src.push_str("        .layer(middleware::from_fn(aion_security_mw))\n");
     src.push_str("        .with_state(state);\n");
-    src.push_str(&format!(
-        "    let port = std::env::var(\"PORT\").ok().and_then(|s| s.parse::<u16>().ok()).unwrap_or({port});\n"
-    ));
-    src.push_str("    let listener = tokio::net::TcpListener::bind(format!(\"0.0.0.0:{port}\")).await.expect(\"bind failed\");\n");
-    src.push_str("    axum::serve(listener, app).await.expect(\"server failed\");\n}\n");
+    if embedded {
+        src.push_str("    app\n}\n\n");
+        src.push_str(
+            r#"pub fn start_embedded_server() -> u16 {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<u16>(1);
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("failed to build embedded tokio runtime");
+        rt.block_on(async move {
+            let app = build_embedded_router();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("failed to bind embedded desktop server on 127.0.0.1:0");
+            let port = listener
+                .local_addr()
+                .expect("failed to read local_addr")
+                .port();
+            let _ = tx.send(port);
+            let _ = axum::serve(listener, app).await;
+        });
+    });
+    rx.recv()
+        .expect("embedded desktop server failed to start")
+}
+"#,
+        );
+    } else {
+        src.push_str(&format!(
+            "    let port = std::env::var(\"PORT\").ok().and_then(|s| s.parse::<u16>().ok()).unwrap_or({port});\n"
+        ));
+        src.push_str("    let listener = tokio::net::TcpListener::bind(format!(\"0.0.0.0:{port}\")).await.expect(\"bind failed\");\n");
+        src.push_str("    axum::serve(listener, app).await.expect(\"server failed\");\n}\n");
+    }
 
     let pkg_name = sanitize_ident("aion_server").to_ascii_lowercase();
+    let dependencies_toml = generate_cargo_dependencies(&ctx);
     let cargo_toml = generate_cargo_toml(&pkg_name, &ctx);
     Ok(GeneratedServerBundle {
         cargo_toml,
+        dependencies_toml,
         main_rs: src,
         routes: apis.len(),
         extra_files,

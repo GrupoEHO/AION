@@ -1,0 +1,144 @@
+{
+  "abi": 1,
+  "id": "aion/desktop",
+  "ver": "1.0.0",
+  "caps": ["ui", "fs_read", "fs_write"],
+  "types": {
+    "WindowInfo": {
+      "width": "i32",
+      "height": "i32",
+      "maximized": "bool",
+      "fullscreen": "bool",
+      "platform": "str"
+    }
+  },
+  "errs": [
+    "cancelled",
+    "dialog_failed",
+    "window_error",
+    "open_failed"
+  ],
+  "fns": {
+    "open_file": {
+      "args": [
+        { "n": "title", "t": "str" },
+        { "n": "extensions", "t": "str", "opt": true }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["dialog_failed"]
+    },
+    "open_files": {
+      "args": [
+        { "n": "title", "t": "str" },
+        { "n": "extensions", "t": "str", "opt": true }
+      ],
+      "ret": "list<str>",
+      "async": false,
+      "errs": ["dialog_failed"]
+    },
+    "save_file": {
+      "args": [
+        { "n": "title", "t": "str" },
+        { "n": "default_name", "t": "str", "opt": true },
+        { "n": "extensions", "t": "str", "opt": true }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["dialog_failed"]
+    },
+    "pick_dir": {
+      "args": [
+        { "n": "title", "t": "str" }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["dialog_failed"]
+    },
+    "confirm": {
+      "args": [
+        { "n": "title", "t": "str" },
+        { "n": "message", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "errs": ["dialog_failed"]
+    },
+    "alert": {
+      "args": [
+        { "n": "title", "t": "str" },
+        { "n": "message", "t": "str" }
+      ],
+      "ret": "void",
+      "async": false,
+      "errs": ["dialog_failed"]
+    },
+    "set_title": {
+      "args": [
+        { "n": "title", "t": "str" }
+      ],
+      "ret": "void",
+      "async": false,
+      "errs": ["window_error"]
+    },
+    "set_size": {
+      "args": [
+        { "n": "width", "t": "i32" },
+        { "n": "height", "t": "i32" }
+      ],
+      "ret": "void",
+      "async": false,
+      "errs": ["window_error"]
+    },
+    "minimize": {
+      "args": [],
+      "ret": "void",
+      "async": false,
+      "errs": ["window_error"]
+    },
+    "maximize": {
+      "args": [
+        { "n": "enabled", "t": "bool", "opt": true }
+      ],
+      "ret": "void",
+      "async": false,
+      "errs": ["window_error"]
+    },
+    "set_fullscreen": {
+      "args": [
+        { "n": "enabled", "t": "bool" }
+      ],
+      "ret": "void",
+      "async": false,
+      "errs": ["window_error"]
+    },
+    "set_always_on_top": {
+      "args": [
+        { "n": "enabled", "t": "bool" }
+      ],
+      "ret": "void",
+      "async": false,
+      "errs": ["window_error"]
+    },
+    "window_info": {
+      "args": [],
+      "ret": "@WindowInfo",
+      "async": false,
+      "errs": ["window_error"]
+    },
+    "open_external": {
+      "args": [
+        { "n": "url_or_path", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "errs": ["open_failed"]
+    },
+    "quit": {
+      "args": [],
+      "ret": "void",
+      "async": false,
+      "errs": []
+    }
+  }
+}

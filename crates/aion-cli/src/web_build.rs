@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use aion_ast::{NodeKind, Program, PropValue};
+use aion_ext::ExtRegistry;
 use aion_runtime_net::generate_proto3;
 use aion_runtime_ui::{compute_layout, SignalStore, Viewport};
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,7 @@ pub struct ProjectMeta {
     pub aion_version: Option<String>,
     pub entry: Option<String>,
     pub app_id: Option<String>,
+    pub client_env: BTreeMap<String, String>,
 }
 
 impl ProjectMeta {
@@ -31,23 +34,27 @@ impl ProjectMeta {
 
     pub fn parse_toml_str(raw: &str) -> Self {
         let mut meta = Self::default();
-        let mut in_project = true;
+        let mut section = String::from("project");
         for line in raw.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
             if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                in_project = trimmed == "[project]";
-                continue;
-            }
-            if !in_project {
+                section = trimmed[1..trimmed.len() - 1].trim().to_string();
                 continue;
             }
             if let Some((k, v)) = trimmed.split_once('=') {
                 let key = k.trim();
                 let raw_val = v.split('#').next().unwrap_or("").trim();
                 let val = raw_val.trim_matches('"').trim_matches('\'').to_string();
+                if section == "client_env" || section == "firebase" {
+                    meta.client_env.insert(key.to_string(), val);
+                    continue;
+                }
+                if section != "project" {
+                    continue;
+                }
                 match key {
                     "name" => meta.name = Some(val),
                     "version" => {
@@ -92,6 +99,8 @@ pub struct WebBuildOptions {
     pub out_dir: PathBuf,
     pub release: bool,
     pub wasm: bool,
+    #[serde(default)]
+    pub ext_dir: Option<PathBuf>,
 }
 
 impl Default for WebBuildOptions {
@@ -105,6 +114,7 @@ impl Default for WebBuildOptions {
             out_dir: PathBuf::from("build/web"),
             release: true,
             wasm: false,
+            ext_dir: None,
         }
     }
 }
@@ -172,8 +182,10 @@ pub fn build_web_bundle(
     let full_version = format!("{}+{}", opts.version_name, opts.build_number);
     let cache_tag = format!("{}-{}", opts.version_name, opts.build_number);
 
-    let reg = crate::build_registry(None).unwrap_or_default();
+    let reg = crate::build_registry_with_ext_dir(None, opts.ext_dir.as_deref()).unwrap_or_default();
     let icons = aion_ext::collect_program_icons(program, &reg);
+    let ext_plugins = collect_web_ext_plugins(program, &reg, &opts.out_dir)?;
+    let project_meta = ProjectMeta::load_from_dir(Path::new("."));
     let bundle_payload = json!({
         "appName": opts.app_name,
         "version": opts.version_name,
@@ -185,6 +197,8 @@ pub fn build_web_bundle(
         "program": program,
         "signals": initial_signals,
         "icons": icons,
+        "extPlugins": ext_plugins,
+        "clientEnv": project_meta.client_env,
         "layouts": {
             "mobile": mobile_layout,
             "desktop": desktop_layout,
@@ -370,6 +384,290 @@ fn detect_wasm_bindgen() -> PathBuf {
     PathBuf::from("wasm-bindgen")
 }
 
+fn collect_web_ext_plugins(
+    program: &Program,
+    reg: &ExtRegistry,
+    out_dir: &Path,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    collect_web_ext_plugins_inner(program, reg, Some(out_dir))
+}
+
+pub(crate) fn collect_web_ext_plugins_inner(
+    program: &Program,
+    reg: &ExtRegistry,
+    out_dir: Option<&Path>,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let mut out = serde_json::Map::new();
+    for node in &program.nodes {
+        let NodeKind::Ext(ext) = &node.kind else {
+            continue;
+        };
+        let Some(entry) = reg.resolve_entry(&ext.module_id, &ext.version_req) else {
+            continue;
+        };
+        let Some(web) = &entry.manifest.web else {
+            continue;
+        };
+        let (org, pkg) = entry
+            .manifest
+            .id
+            .split_once('/')
+            .unwrap_or(("ext", entry.manifest.id.as_str()));
+        let rel_base = PathBuf::from("ext")
+            .join(org)
+            .join(pkg)
+            .join(&entry.manifest.ver);
+        let root_dir = entry.backend.plugin_root_dir();
+
+        if let (Some(out_base), Some(root)) = (out_dir, root_dir) {
+            let dest_base = out_base.join(&rel_base);
+            for rel in &web.sources {
+                let src_file = root.join(rel);
+                if !src_file.is_file() {
+                    return Err(format!(
+                        "web plugin `{}` is missing source file `{}`",
+                        entry.manifest.id,
+                        src_file.display()
+                    ));
+                }
+                let dst_file = dest_base.join(rel);
+                if let Some(parent) = dst_file.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("create {}: {e}", parent.display()))?;
+                }
+                fs::copy(&src_file, &dst_file)
+                    .map_err(|e| format!("copy web source `{rel}`: {e}"))?;
+            }
+            if let Some(entry_rel) = &web.entry {
+                if !web.sources.contains(entry_rel) {
+                    let src_file = root.join(entry_rel);
+                    if !src_file.is_file() {
+                        return Err(format!(
+                            "web plugin `{}` is missing entry `{}`",
+                            entry.manifest.id,
+                            src_file.display()
+                        ));
+                    }
+                    let dst_file = dest_base.join(entry_rel);
+                    if let Some(parent) = dst_file.parent() {
+                        fs::create_dir_all(parent)
+                            .map_err(|e| format!("create {}: {e}", parent.display()))?;
+                    }
+                    fs::copy(&src_file, &dst_file)
+                        .map_err(|e| format!("copy web entry `{entry_rel}`: {e}"))?;
+                }
+            }
+        }
+
+        let mut wasm_url = serde_json::Value::Null;
+        if web.client_wasm {
+            if let Some(root) = root_dir {
+                let wasm_src = root.join("plugin.wasm");
+                if wasm_src.is_file() {
+                    if let Some(out_base) = out_dir {
+                        let dest_base = out_base.join(&rel_base);
+                        fs::create_dir_all(&dest_base)
+                            .map_err(|e| format!("create {}: {e}", dest_base.display()))?;
+                        fs::copy(&wasm_src, dest_base.join("plugin.wasm"))
+                            .map_err(|e| format!("copy web plugin.wasm: {e}"))?;
+                    }
+                    wasm_url =
+                        json!(format!("{}/plugin.wasm", rel_base.display()).replace('\\', "/"));
+                }
+            }
+        }
+
+        let entry_url = web
+            .entry
+            .as_ref()
+            .map(|e| json!(format!("{}/{}", rel_base.display(), e).replace('\\', "/")))
+            .unwrap_or(serde_json::Value::Null);
+
+        out.insert(
+            ext.alias.clone(),
+            json!({
+                "moduleId": entry.manifest.id,
+                "version": entry.manifest.ver,
+                "entry": entry_url,
+                "wasmUrl": wasm_url,
+                "clientWasm": web.client_wasm,
+                "dependencies": web.dependencies,
+            }),
+        );
+    }
+    Ok(out)
+}
+
+pub(crate) fn client_ext_runtime_js() -> &'static str {
+    r##"
+    function resolveExtModuleId(alias) {
+      const extNode = (bundle?.program?.nodes || []).find(n => n.kind?.node_type === 'ext' && n.kind?.alias === alias);
+      return extNode ? extNode.kind.module_id : null;
+    }
+
+    function extractExtMemberCall(expr) {
+      if (!expr?.kind || expr.kind.expr_kind !== 'call') return null;
+      const callee = expr.kind.value?.callee;
+      if (!callee?.kind || callee.kind.expr_kind !== 'member') return null;
+      const obj = callee.kind.value?.object;
+      if (!obj?.kind || obj.kind.expr_kind !== 'ident') return null;
+      const alias = obj.kind.value;
+      const moduleId = resolveExtModuleId(alias);
+      if (!moduleId) return null;
+      return { alias, moduleId, method: callee.kind.value.field, args: expr.kind.value.args || [] };
+    }
+
+    async function invokeDesktopExt(alias, method, evArgs) {
+      const moduleId = resolveExtModuleId(alias);
+      if (!moduleId) return null;
+      const ipc = window.__AION_DESKTOP_IPC__;
+      if (!ipc || !ipc.url) {
+        throw new Error('Desktop #EXT `' + moduleId + '` requires native desktop runtime');
+      }
+      const resp = await fetch(ipc.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Aion-Desktop-Token': ipc.token || ''
+        },
+        body: JSON.stringify({ module: moduleId, alias, method, args: evArgs })
+      });
+      const body = await resp.json();
+      if (!resp.ok || !body.ok) {
+        throw new Error(body.error || ('Desktop IPC error ' + resp.status));
+      }
+      return body.result;
+    }
+
+    let __aionWasmExtWorker = null;
+    let __aionWasmExtReqId = 1;
+    const __aionWasmExtPending = new Map();
+    const __aionWebExtModuleCache = new Map();
+
+    function getWasmExtWorker() {
+      if (__aionWasmExtWorker) return __aionWasmExtWorker;
+      const workerSrc = [
+        "const cache = {};",
+        "function packPtrLen(ptr, len) { return (BigInt(ptr >>> 0) << 32n) | BigInt(len >>> 0); }",
+        "function unpackPtrLen(p) { const b = BigInt.asUintN(64, p); return [Number((b >> 32n) & 0xFFFFFFFFn), Number(b & 0xFFFFFFFFn)]; }",
+        "function writeGuestBytes(inst, bytes) { const ptr = inst.exports.aion_alloc(bytes.length); new Uint8Array(inst.exports.memory.buffer, ptr, bytes.length).set(bytes); return ptr; }",
+        "function readGuestStr(inst, ptr, len) { return new TextDecoder().decode(new Uint8Array(inst.exports.memory.buffer, ptr, len)); }",
+        "async function loadInst(wasmUrl, clientEnv) {",
+        "  if (cache[wasmUrl]) return cache[wasmUrl];",
+        "  const resp = await fetch(wasmUrl);",
+        "  if (!resp.ok) throw new Error('Failed to load WASM plugin: ' + wasmUrl);",
+        "  const bytes = await resp.arrayBuffer();",
+        "  let inst = null;",
+        "  const imports = { aion_host: {",
+        "    env_get(kPtr, kLen) { const key = readGuestStr(inst, kPtr, kLen); if (!clientEnv || !(key in clientEnv)) return 0n; const enc = new TextEncoder().encode(String(clientEnv[key])); return packPtrLen(writeGuestBytes(inst, enc), enc.length); },",
+        "    env_set() { return 0; },",
+        "    fs_read() { return 0n; },",
+        "    fs_write() { return -1; },",
+        "    clock_now_ms() { return BigInt(Date.now()); },",
+        "    http_request(reqPtr, reqLen) {",
+        "      try {",
+        "        const req = JSON.parse(readGuestStr(inst, reqPtr, reqLen));",
+        "        const xhr = new XMLHttpRequest();",
+        "        xhr.open(String(req.method || 'GET').toUpperCase(), String(req.url || ''), false);",
+        "        if (req.headers && typeof req.headers === 'object') { for (const [hk, hv] of Object.entries(req.headers)) { try { xhr.setRequestHeader(hk, String(hv)); } catch (_) {} } }",
+        "        xhr.send(req.body !== undefined && req.body !== null ? String(req.body) : null);",
+        "        const hdrs = {};",
+        "        for (const line of (xhr.getAllResponseHeaders() || '').split(/\\r?\\n/)) { const idx = line.indexOf(':'); if (idx > 0) hdrs[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim(); }",
+        "        const enc = new TextEncoder().encode(JSON.stringify({ status: xhr.status, body: xhr.responseText || '', headers: hdrs }));",
+        "        return packPtrLen(writeGuestBytes(inst, enc), enc.length);",
+        "      } catch (err) {",
+        "        const enc = new TextEncoder().encode(JSON.stringify({ error: 'network_error: ' + (err?.message || String(err)) }));",
+        "        return packPtrLen(writeGuestBytes(inst, enc), enc.length);",
+        "      }",
+        "    }",
+        "  } };",
+        "  const compiled = await WebAssembly.instantiate(bytes, imports);",
+        "  inst = compiled.instance;",
+        "  cache[wasmUrl] = inst;",
+        "  return inst;",
+        "}",
+        "self.onmessage = async (ev) => {",
+        "  const { id, wasmUrl, fnName, args, clientEnv } = ev.data;",
+        "  try {",
+        "    const inst = await loadInst(wasmUrl, clientEnv);",
+        "    if (typeof inst.exports.aion_reset === 'function') inst.exports.aion_reset();",
+        "    const reqBytes = new TextEncoder().encode(JSON.stringify({ fn: fnName, args }));",
+        "    const packed = inst.exports.aion_invoke(writeGuestBytes(inst, reqBytes), reqBytes.length);",
+        "    const [resPtr, resLen] = unpackPtrLen(packed);",
+        "    const raw = resLen > 0 ? readGuestStr(inst, resPtr, resLen) : '';",
+        "    const parsed = raw ? JSON.parse(raw) : { ok: null };",
+        "    if (parsed.err !== undefined) self.postMessage({ id, err: String(parsed.err) });",
+        "    else self.postMessage({ id, ok: parsed.ok ?? null });",
+        "  } catch (e) { self.postMessage({ id, err: e?.message || String(e) }); }",
+        "};"
+      ].join('\n');
+      const url = URL.createObjectURL(new Blob([workerSrc], { type: 'application/javascript' }));
+      __aionWasmExtWorker = new Worker(url);
+      __aionWasmExtWorker.onmessage = (ev) => {
+        const entry = __aionWasmExtPending.get(ev.data.id);
+        if (!entry) return;
+        __aionWasmExtPending.delete(ev.data.id);
+        if (ev.data.err !== undefined) entry.reject(new Error(ev.data.err));
+        else entry.resolve(ev.data.ok);
+      };
+      return __aionWasmExtWorker;
+    }
+
+    async function invokeWasmClientExt(wasmUrl, method, evArgs) {
+      const absUrl = new URL(wasmUrl, location.href).href;
+      const worker = getWasmExtWorker();
+      const id = __aionWasmExtReqId++;
+      return new Promise((resolve, reject) => {
+        __aionWasmExtPending.set(id, { resolve, reject });
+        worker.postMessage({
+          id,
+          wasmUrl: absUrl,
+          fnName: method,
+          args: evArgs,
+          clientEnv: bundle?.clientEnv || {}
+        });
+      });
+    }
+
+    async function invokeClientExt(alias, method, evArgs) {
+      const moduleId = resolveExtModuleId(alias);
+      if (!moduleId) return null;
+      const globalImpl = window.__AION_EXT__?.[moduleId] || window.__AION_EXT__?.[alias];
+      if (globalImpl && typeof globalImpl[method] === 'function') {
+        return await globalImpl[method](...evArgs, bundle?.clientEnv || {});
+      }
+      const pluginInfo = bundle?.extPlugins?.[alias];
+      if (pluginInfo?.entry) {
+        let mod = __aionWebExtModuleCache.get(pluginInfo.entry);
+        if (!mod) {
+          mod = await import(new URL(pluginInfo.entry, location.href).href);
+          __aionWebExtModuleCache.set(pluginInfo.entry, mod);
+        }
+        const fn = mod[method] || mod.default?.[method];
+        if (typeof fn === 'function') {
+          return await fn(...evArgs, bundle?.clientEnv || {});
+        }
+      }
+      if (pluginInfo?.clientWasm && pluginInfo?.wasmUrl) {
+        return await invokeWasmClientExt(pluginInfo.wasmUrl, method, evArgs);
+      }
+      if (window.__AION_DESKTOP_IPC__?.url) {
+        return await invokeDesktopExt(alias, method, evArgs);
+      }
+      throw new Error('Client #EXT `' + moduleId + '` has no web runtime loaded');
+    }
+
+    async function triggerErrHandler(ui, evName, err, itemCtx) {
+      const hasErr = evName !== 'err' && (ui.events || []).some(e => e.event === 'err');
+      if (hasErr) {
+        await runNodeEvent(ui, 'err', itemCtx);
+      } else {
+        showToast('Error: ' + (err?.message || String(err)));
+      }
+    }
+"##
+}
+
 fn generate_wasm_index_html(
     app_name: &str,
     full_version: &str,
@@ -380,6 +678,7 @@ fn generate_wasm_index_html(
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
+    let client_ext_js = client_ext_runtime_js();
     format!(
         r##"<!doctype html>
 <html lang="es">
@@ -753,6 +1052,89 @@ fn generate_wasm_index_html(
       }}
     }}
 
+    function normalizeKeyComboJs(raw) {{
+      let ctrl = false, alt = false, shift = false, meta = false, key = '';
+      for (const part of String(raw || '').split('+')) {{
+        const p = part.trim();
+        if (!p) continue;
+        const l = p.toLowerCase();
+        if (l === 'ctrl' || l === 'control' || l === 'cmd' || l === 'command' || l === 'mod') ctrl = true;
+        else if (l === 'alt' || l === 'option' || l === 'opt') alt = true;
+        else if (l === 'shift') shift = true;
+        else if (l === 'meta' || l === 'super' || l === 'win') meta = true;
+        else if (l === 'esc' || l === 'escape') key = 'Escape';
+        else if (l === 'enter' || l === 'return') key = 'Enter';
+        else if (l === 'tab') key = 'Tab';
+        else if (l === 'space' || l === 'spacebar' || p === ' ') key = 'Space';
+        else if (l === 'backspace') key = 'Backspace';
+        else if (l === 'del' || l === 'delete') key = 'Delete';
+        else if (l === 'up' || l === 'arrowup') key = 'ArrowUp';
+        else if (l === 'down' || l === 'arrowdown') key = 'ArrowDown';
+        else if (l === 'left' || l === 'arrowleft') key = 'ArrowLeft';
+        else if (l === 'right' || l === 'arrowright') key = 'ArrowRight';
+        else if (l === 'home') key = 'Home';
+        else if (l === 'end') key = 'End';
+        else if (l === 'pageup') key = 'PageUp';
+        else if (l === 'pagedown') key = 'PageDown';
+        else if (p.length === 1) key = p.toUpperCase();
+        else if (/^f([1-9]|1[0-2])$/i.test(p)) key = p.toUpperCase();
+        else key = p;
+      }}
+      if (!key) return '';
+      const out = [];
+      if (ctrl) out.push('Ctrl');
+      if (alt) out.push('Alt');
+      if (shift) out.push('Shift');
+      if (meta) out.push('Meta');
+      out.push(key);
+      return out.join('+');
+    }}
+
+    function eventToKeyCombo(e) {{
+      const k = e.key;
+      if (!k || k === 'Control' || k === 'Shift' || k === 'Alt' || k === 'Meta') return '';
+      const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+      const parts = [];
+      if (e.ctrlKey || (isMac && e.metaKey)) parts.push('Ctrl');
+      if (e.altKey) parts.push('Alt');
+      if (e.shiftKey) parts.push('Shift');
+      if (!isMac && e.metaKey) parts.push('Meta');
+      parts.push(k === ' ' ? 'Space' : k);
+      return normalizeKeyComboJs(parts.join('+'));
+    }}
+
+    function startKeyShortcuts() {{
+      if (window.__aionKeyHandler) window.removeEventListener('keydown', window.__aionKeyHandler);
+      window.__aionKeyHandler = async (e) => {{
+        const combo = eventToKeyCombo(e);
+        if (!combo) return;
+        const inInput = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+        const hasMod = e.ctrlKey || e.metaKey || e.altKey;
+        if (inInput && !hasMod && combo !== 'Escape') return;
+        const inactiveScreens = new Set();
+        for (const n of bundle.program.nodes) {{
+          if (n.kind?.node_type === 'ui' && n.kind.widget === 'ROUTER') {{
+            const active = activeScreens[n.id];
+            for (const c of (n.kind.body?.body_kind === 'children' ? n.kind.body.value : [])) {{
+              if (c !== active) inactiveScreens.add(c);
+            }}
+          }}
+        }}
+        for (const n of bundle.program.nodes) {{
+          const ui = n.kind;
+          if (ui?.node_type !== 'ui' || ui.widget === 'INP' || inactiveScreens.has(n.id)) continue;
+          const matching = (ui.events || []).filter(ev => ev.event.startsWith('key:') && normalizeKeyComboJs(ev.event.slice(4)) === combo);
+          if (matching.length) {{
+            e.preventDefault();
+            for (const evName of new Set(matching.map(m => m.event))) {{
+              await runNodeEvent(ui, evName, null);
+            }}
+          }}
+        }}
+      }};
+      window.addEventListener('keydown', window.__aionKeyHandler);
+    }}
+
     function showToast(msg) {{
       const el = document.getElementById('toast');
       el.textContent = msg;
@@ -943,15 +1325,18 @@ fn generate_wasm_index_html(
       return [act];
     }}
 
+{client_ext_js}
+
     async function runNodeEvent(ui, evName, itemCtx) {{
       const handlers = (ui.events || []).filter(e => e.event === evName);
       if (!handlers.length) return;
       let needsRender = false;
 
       for (const handler of handlers) {{
-        const signals = currentSignals();
+        let signals = currentSignals();
         if (handler.guard && !truthy(evalExpr(handler.guard, null, signals, itemCtx))) continue;
         for (const act of expandActionList(handler.action, 0)) {{
+          signals = currentSignals();
         if (act.action_kind === 'generic') {{
           if (act.name === 'NAV') {{
             const target = act.args?.[0]?.kind?.value;
@@ -1038,9 +1423,34 @@ fn generate_wasm_index_html(
             }}
             continue;
           }}
+          if (act.name && act.name.includes('.')) {{
+            const dotIdx = act.name.indexOf('.');
+            const alias = act.name.slice(0, dotIdx);
+            const method = act.name.slice(dotIdx + 1);
+            const evArgs = (act.args || []).map(a => evalExpr(a, null, signals, itemCtx));
+            try {{
+              await invokeClientExt(alias, method, evArgs);
+            }} catch (err) {{
+              await triggerErrHandler(ui, evName, err, itemCtx);
+              break;
+            }}
+            continue;
+          }}
         }}
         if (act.action_kind === 'set') {{
-          const nextVal = evalExpr(act.value, null, signals, itemCtx);
+          const extCall = extractExtMemberCall(act.value);
+          let nextVal;
+          if (extCall) {{
+            const evArgs = extCall.args.map(a => evalExpr(a, null, signals, itemCtx));
+            try {{
+              nextVal = await invokeClientExt(extCall.alias, extCall.method, evArgs);
+            }} catch (err) {{
+              await triggerErrHandler(ui, evName, err, itemCtx);
+              break;
+            }}
+          }} else {{
+            nextVal = evalExpr(act.value, null, signals, itemCtx);
+          }}
           wasmApp.set_signal(act.signal, JSON.stringify(nextVal));
           needsRender = true;
           continue;
@@ -1056,7 +1466,7 @@ fn generate_wasm_index_html(
           const srvNode = bundle.program.nodes.find(n => n.id === apiNode.srv_ref)?.kind;
           const isRemote = srvNode?.node_type === 'srv' && String(srvNode.protocol || '').toUpperCase() === 'REMOTE';
           const headers = {{ 'Content-Type': 'application/json', 'Accept': 'application/json' }};
-          let base = (bundle.apiBaseUrl || '').replace(/\/+$/, '');
+          let base = (window.__AION_API_BASE_URL__ || bundle.apiBaseUrl || '').replace(/\/+$/, '');
           if (isRemote) {{
             const urlProp = (srvNode.props || []).find(p => p.key === 'url')?.value;
             if (urlProp) base = String(urlProp).replace(/\/+$/, '');
@@ -1106,12 +1516,7 @@ fn generate_wasm_index_html(
               needsRender = true;
             }}
           }} catch (err) {{
-            const errHandler = (ui.events || []).find(e => e.event === 'err');
-            if (errHandler && errHandler.action.action_kind === 'toast') {{
-              showToast(evalExpr(errHandler.action.message, null, signals, itemCtx) || String(err));
-            }} else {{
-              showToast('Error: ' + err.message);
-            }}
+            await triggerErrHandler(ui, evName, err, itemCtx);
             break;
           }}
         }}
@@ -1177,16 +1582,51 @@ fn generate_wasm_index_html(
         const c = renderDynamicNode(ch, nodeMap, signals, itemCtx);
         if (c) div.appendChild(c);
       }}
+      if ((ui.events || []).some(ev => ev.event === 'context')) {{
+        div.addEventListener('contextmenu', e => {{
+          e.preventDefault();
+          e.stopPropagation();
+          runNodeEvent(ui, 'context', itemCtx);
+        }});
+      }}
       return div;
+    }}
+
+    let lastRenderW = window.innerWidth;
+    let lastRenderH = window.innerHeight;
+    let pendingResizeRender = false;
+    function isFormControlFocused() {{
+      return ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+    }}
+    function handleViewportResize() {{
+      if (isFormControlFocused()) {{
+        pendingResizeRender = true;
+        return;
+      }}
+      pendingResizeRender = false;
+      renderStage();
+    }}
+    function handleFocusOutAfterResize() {{
+      if (!pendingResizeRender) return;
+      setTimeout(() => {{
+        if (!pendingResizeRender || isFormControlFocused()) return;
+        pendingResizeRender = false;
+        if (window.innerWidth !== lastRenderW || window.innerHeight !== lastRenderH) {{
+          renderStage();
+        }}
+      }}, 250);
     }}
 
     function renderStage() {{
       if (typeof recomputeComputedSignals === 'function') recomputeComputedSignals();
-      if (window.__aionTicking && ['INPUT', 'SELECT'].includes(document.activeElement?.tagName)) {{
+      if (window.__aionTicking && isFormControlFocused()) {{
         if (typeof updateSignalsUI === 'function') updateSignalsUI();
         else if (typeof refreshTexts === 'function') refreshTexts();
         return;
       }}
+      lastRenderW = window.innerWidth;
+      lastRenderH = window.innerHeight;
+      pendingResizeRender = false;
       const stage = document.getElementById('stage');
       const w = Math.max(320, window.innerWidth);
       const h = Math.max(480, window.innerHeight);
@@ -1253,6 +1693,20 @@ fn generate_wasm_index_html(
               wasmApp.set_signal(boundSig, JSON.stringify(coerceVal(boundSig, e.target.value)));
               savePersisted();
               refreshTexts();
+            }});
+          }}
+          if ((ui.events || []).some(ev => ev.event.startsWith('key:'))) {{
+            el.addEventListener('keydown', async e => {{
+              const combo = eventToKeyCombo(e);
+              if (!combo) return;
+              const matching = (ui.events || []).filter(ev => ev.event.startsWith('key:') && normalizeKeyComboJs(ev.event.slice(4)) === combo);
+              if (matching.length) {{
+                e.preventDefault();
+                e.stopPropagation();
+                for (const evName of new Set(matching.map(m => m.event))) {{
+                  await runNodeEvent(ui, evName, null);
+                }}
+              }}
             }});
           }}
         }} else if (ui.widget === 'SEL' || ui.widget === 'SELECT') {{
@@ -1599,6 +2053,15 @@ fn generate_wasm_index_html(
           }}
         }}
 
+        if ((ui.events || []).some(ev => ev.event === 'context')) {{
+          el.style.pointerEvents = 'auto';
+          el.addEventListener('contextmenu', e => {{
+            e.preventDefault();
+            e.stopPropagation();
+            runNodeEvent(ui, 'context', null);
+          }});
+        }}
+
         const scrollAnc = findScrollAncestor(id);
         if (scrollAnc) {{
           const sBox = layout.boxes[scrollAnc];
@@ -1654,7 +2117,9 @@ fn generate_wasm_index_html(
         if (n.kind?.node_type === 'ui' && !inactiveScreens.has(n.id)) runNodeEvent(n.kind, 'init', null);
       }}
       startTicks();
-      window.addEventListener('resize', renderStage);
+      startKeyShortcuts();
+      window.addEventListener('resize', handleViewportResize);
+      document.addEventListener('focusout', handleFocusOutAfterResize);
     }})();
   </script>
 </body>
@@ -1688,6 +2153,7 @@ fn generate_prod_index_html(
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
+    let client_ext_js = client_ext_runtime_js();
     format!(
         r##"<!doctype html>
 <html lang="es">
@@ -2053,6 +2519,89 @@ fn generate_prod_index_html(
       }}
     }}
 
+    function normalizeKeyComboJs(raw) {{
+      let ctrl = false, alt = false, shift = false, meta = false, key = '';
+      for (const part of String(raw || '').split('+')) {{
+        const p = part.trim();
+        if (!p) continue;
+        const l = p.toLowerCase();
+        if (l === 'ctrl' || l === 'control' || l === 'cmd' || l === 'command' || l === 'mod') ctrl = true;
+        else if (l === 'alt' || l === 'option' || l === 'opt') alt = true;
+        else if (l === 'shift') shift = true;
+        else if (l === 'meta' || l === 'super' || l === 'win') meta = true;
+        else if (l === 'esc' || l === 'escape') key = 'Escape';
+        else if (l === 'enter' || l === 'return') key = 'Enter';
+        else if (l === 'tab') key = 'Tab';
+        else if (l === 'space' || l === 'spacebar' || p === ' ') key = 'Space';
+        else if (l === 'backspace') key = 'Backspace';
+        else if (l === 'del' || l === 'delete') key = 'Delete';
+        else if (l === 'up' || l === 'arrowup') key = 'ArrowUp';
+        else if (l === 'down' || l === 'arrowdown') key = 'ArrowDown';
+        else if (l === 'left' || l === 'arrowleft') key = 'ArrowLeft';
+        else if (l === 'right' || l === 'arrowright') key = 'ArrowRight';
+        else if (l === 'home') key = 'Home';
+        else if (l === 'end') key = 'End';
+        else if (l === 'pageup') key = 'PageUp';
+        else if (l === 'pagedown') key = 'PageDown';
+        else if (p.length === 1) key = p.toUpperCase();
+        else if (/^f([1-9]|1[0-2])$/i.test(p)) key = p.toUpperCase();
+        else key = p;
+      }}
+      if (!key) return '';
+      const out = [];
+      if (ctrl) out.push('Ctrl');
+      if (alt) out.push('Alt');
+      if (shift) out.push('Shift');
+      if (meta) out.push('Meta');
+      out.push(key);
+      return out.join('+');
+    }}
+
+    function eventToKeyCombo(e) {{
+      const k = e.key;
+      if (!k || k === 'Control' || k === 'Shift' || k === 'Alt' || k === 'Meta') return '';
+      const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+      const parts = [];
+      if (e.ctrlKey || (isMac && e.metaKey)) parts.push('Ctrl');
+      if (e.altKey) parts.push('Alt');
+      if (e.shiftKey) parts.push('Shift');
+      if (!isMac && e.metaKey) parts.push('Meta');
+      parts.push(k === ' ' ? 'Space' : k);
+      return normalizeKeyComboJs(parts.join('+'));
+    }}
+
+    function startKeyShortcuts() {{
+      if (window.__aionKeyHandler) window.removeEventListener('keydown', window.__aionKeyHandler);
+      window.__aionKeyHandler = async (e) => {{
+        const combo = eventToKeyCombo(e);
+        if (!combo) return;
+        const inInput = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+        const hasMod = e.ctrlKey || e.metaKey || e.altKey;
+        if (inInput && !hasMod && combo !== 'Escape') return;
+        const inactiveScreens = new Set();
+        for (const n of bundle.program.nodes) {{
+          if (n.kind?.node_type === 'ui' && n.kind.widget === 'ROUTER') {{
+            const active = activeScreens[n.id];
+            for (const c of (n.kind.body?.body_kind === 'children' ? n.kind.body.value : [])) {{
+              if (c !== active) inactiveScreens.add(c);
+            }}
+          }}
+        }}
+        for (const n of bundle.program.nodes) {{
+          const ui = n.kind;
+          if (ui?.node_type !== 'ui' || ui.widget === 'INP' || inactiveScreens.has(n.id)) continue;
+          const matching = (ui.events || []).filter(ev => ev.event.startsWith('key:') && normalizeKeyComboJs(ev.event.slice(4)) === combo);
+          if (matching.length) {{
+            e.preventDefault();
+            for (const evName of new Set(matching.map(m => m.event))) {{
+              await runNodeEvent(ui, evName, null);
+            }}
+          }}
+        }}
+      }};
+      window.addEventListener('keydown', window.__aionKeyHandler);
+    }}
+
     function showToast(msg) {{
       const el = document.getElementById('toast');
       el.textContent = msg;
@@ -2270,6 +2819,8 @@ fn generate_prod_index_html(
       }}
     }}
 
+{client_ext_js}
+
     async function runNodeEvent(ui, evName, itemCtx) {{
       const handlers = (ui.events || []).filter(e => e.event === evName);
       if (!handlers.length) return;
@@ -2367,9 +2918,35 @@ fn generate_prod_index_html(
             }}
             continue;
           }}
+          if (act.name && act.name.includes('.')) {{
+            const dotIdx = act.name.indexOf('.');
+            const alias = act.name.slice(0, dotIdx);
+            const method = act.name.slice(dotIdx + 1);
+            const evArgs = (act.args || []).map(a => evalExpr(a, null, itemCtx));
+            try {{
+              await invokeClientExt(alias, method, evArgs);
+            }} catch (err) {{
+              await triggerErrHandler(ui, evName, err, itemCtx);
+              break;
+            }}
+            continue;
+          }}
         }}
         if (act.action_kind === 'set') {{
-          signals[act.signal] = coerceVal(act.signal, evalExpr(act.value, null, itemCtx));
+          const extCall = extractExtMemberCall(act.value);
+          let nextVal;
+          if (extCall) {{
+            const evArgs = extCall.args.map(a => evalExpr(a, null, itemCtx));
+            try {{
+              nextVal = await invokeClientExt(extCall.alias, extCall.method, evArgs);
+            }} catch (err) {{
+              await triggerErrHandler(ui, evName, err, itemCtx);
+              break;
+            }}
+          }} else {{
+            nextVal = evalExpr(act.value, null, itemCtx);
+          }}
+          signals[act.signal] = coerceVal(act.signal, nextVal);
           recomputeComputedSignals();
           needsRender = true;
           continue;
@@ -2385,7 +2962,7 @@ fn generate_prod_index_html(
           const srvNode = bundle.program.nodes.find(n => n.id === apiNode.srv_ref)?.kind;
           const isRemote = srvNode?.node_type === 'srv' && String(srvNode.protocol || '').toUpperCase() === 'REMOTE';
           const headers = {{ 'Content-Type': 'application/json', 'Accept': 'application/json' }};
-          let base = (bundle.apiBaseUrl || '').replace(/\/+$/, '');
+          let base = (window.__AION_API_BASE_URL__ || bundle.apiBaseUrl || '').replace(/\/+$/, '');
           if (isRemote) {{
             const urlProp = (srvNode.props || []).find(p => p.key === 'url')?.value;
             if (urlProp) base = String(urlProp).replace(/\/+$/, '');
@@ -2434,12 +3011,7 @@ fn generate_prod_index_html(
               needsRender = true;
             }}
           }} catch (err) {{
-            const errHandler = (ui.events || []).find(e => e.event === 'err');
-            if (errHandler && errHandler.action.action_kind === 'toast') {{
-              showToast(evalExpr(errHandler.action.message, null, itemCtx) || String(err));
-            }} else {{
-              showToast('Error: ' + err.message);
-            }}
+            await triggerErrHandler(ui, evName, err, itemCtx);
             break;
           }}
         }}
@@ -2506,16 +3078,51 @@ fn generate_prod_index_html(
         const c = renderDynamicNode(ch, nodeMap, itemCtx);
         if (c) div.appendChild(c);
       }}
+      if ((ui.events || []).some(ev => ev.event === 'context')) {{
+        div.addEventListener('contextmenu', e => {{
+          e.preventDefault();
+          e.stopPropagation();
+          runNodeEvent(ui, 'context', itemCtx);
+        }});
+      }}
       return div;
+    }}
+
+    let lastRenderW = window.innerWidth;
+    let lastRenderH = window.innerHeight;
+    let pendingResizeRender = false;
+    function isFormControlFocused() {{
+      return ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+    }}
+    function handleViewportResize() {{
+      if (isFormControlFocused()) {{
+        pendingResizeRender = true;
+        return;
+      }}
+      pendingResizeRender = false;
+      renderStage();
+    }}
+    function handleFocusOutAfterResize() {{
+      if (!pendingResizeRender) return;
+      setTimeout(() => {{
+        if (!pendingResizeRender || isFormControlFocused()) return;
+        pendingResizeRender = false;
+        if (window.innerWidth !== lastRenderW || window.innerHeight !== lastRenderH) {{
+          renderStage();
+        }}
+      }}, 250);
     }}
 
     function renderStage() {{
       if (typeof recomputeComputedSignals === 'function') recomputeComputedSignals();
-      if (window.__aionTicking && ['INPUT', 'SELECT'].includes(document.activeElement?.tagName)) {{
+      if (window.__aionTicking && isFormControlFocused()) {{
         if (typeof updateSignalsUI === 'function') updateSignalsUI();
         else if (typeof refreshTexts === 'function') refreshTexts();
         return;
       }}
+      lastRenderW = window.innerWidth;
+      lastRenderH = window.innerHeight;
+      pendingResizeRender = false;
       const stage = document.getElementById('stage');
       const vw = Math.max(320, window.innerWidth);
       const vh = Math.max(480, window.innerHeight);
@@ -2584,6 +3191,20 @@ fn generate_prod_index_html(
               signals[boundSig] = coerceVal(boundSig, e.target.value);
               savePersisted();
               updateSignalsUI();
+            }});
+          }}
+          if ((ui.events || []).some(ev => ev.event.startsWith('key:'))) {{
+            el.addEventListener('keydown', async e => {{
+              const combo = eventToKeyCombo(e);
+              if (!combo) return;
+              const matching = (ui.events || []).filter(ev => ev.event.startsWith('key:') && normalizeKeyComboJs(ev.event.slice(4)) === combo);
+              if (matching.length) {{
+                e.preventDefault();
+                e.stopPropagation();
+                for (const evName of new Set(matching.map(m => m.event))) {{
+                  await runNodeEvent(ui, evName, null);
+                }}
+              }}
             }});
           }}
         }} else if (ui.widget === 'SEL' || ui.widget === 'SELECT') {{
@@ -2932,6 +3553,15 @@ fn generate_prod_index_html(
           }}
         }}
 
+        if ((ui.events || []).some(ev => ev.event === 'context')) {{
+          el.style.pointerEvents = 'auto';
+          el.addEventListener('contextmenu', e => {{
+            e.preventDefault();
+            e.stopPropagation();
+            runNodeEvent(ui, 'context', null);
+          }});
+        }}
+
         const scrollAnc = findScrollAncestor(id);
         if (scrollAnc) {{
           const sBox = layout.boxes[scrollAnc];
@@ -2990,7 +3620,9 @@ fn generate_prod_index_html(
         if (n.kind?.node_type === 'ui' && !inactiveScreens.has(n.id)) runNodeEvent(n.kind, 'init', null);
       }}
       startTicks();
-      window.addEventListener('resize', renderStage);
+      startKeyShortcuts();
+      window.addEventListener('resize', handleViewportResize);
+      document.addEventListener('focusout', handleFocusOutAfterResize);
     }})();
   </script>
 </body>

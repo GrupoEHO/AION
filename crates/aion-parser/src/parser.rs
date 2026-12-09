@@ -865,7 +865,24 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         .ignore_then(expr_parser(src))
         .or_not();
 
-    let event_handler = select! { Token::AtIdent(ev) => ev }
+    let key_part = select! {
+        Token::Ident(s) => s,
+        Token::Int(n) => n.to_string(),
+    };
+    let key_combo = key_part
+        .separated_by(just(Token::Plus))
+        .at_least(1)
+        .delimited_by(just(Token::Lt), just(Token::Gt))
+        .map(|parts| parts.join("+"));
+
+    let event_name = select! { Token::AtIdent(ev) => ev }
+        .then(key_combo.or_not())
+        .map(|(ev, combo)| match combo {
+            Some(c) => format!("{ev}:{c}"),
+            None => ev,
+        });
+
+    let event_handler = event_name
         .then(event_guard)
         .then_ignore(just(Token::Arrow))
         .then(block_action.or(single_action.clone()))

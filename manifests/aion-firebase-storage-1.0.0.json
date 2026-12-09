@@ -29,7 +29,8 @@
       ],
       "ret": "@StorageObject",
       "async": true,
-      "errs": ["unauthorized", "invalid_argument", "network_error"]
+      "errs": ["unauthorized", "invalid_argument", "network_error"],
+      "scope": ["client", "server"]
     },
     "download_text": {
       "args": [
@@ -39,7 +40,8 @@
       ],
       "ret": "str",
       "async": true,
-      "errs": ["not_found", "unauthorized", "network_error"]
+      "errs": ["not_found", "unauthorized", "network_error"],
+      "scope": ["client", "server"]
     },
     "get_metadata": {
       "args": [
@@ -49,7 +51,8 @@
       ],
       "ret": "@StorageObject",
       "async": true,
-      "errs": ["not_found", "unauthorized", "network_error"]
+      "errs": ["not_found", "unauthorized", "network_error"],
+      "scope": ["client", "server"]
     },
     "delete_object": {
       "args": [
@@ -59,7 +62,8 @@
       ],
       "ret": "void",
       "async": true,
-      "errs": ["not_found", "unauthorized", "network_error"]
+      "errs": ["not_found", "unauthorized", "network_error"],
+      "scope": ["client", "server"]
     },
     "list_objects": {
       "args": [
@@ -70,7 +74,8 @@
       ],
       "ret": "list<any>",
       "async": true,
-      "errs": ["unauthorized", "network_error"]
+      "errs": ["unauthorized", "network_error"],
+      "scope": ["client", "server"]
     },
     "public_url": {
       "args": [
@@ -80,7 +85,8 @@
       ],
       "ret": "str",
       "async": false,
-      "errs": ["invalid_argument"]
+      "errs": ["invalid_argument"],
+      "scope": ["client", "server"]
     }
   }
 }

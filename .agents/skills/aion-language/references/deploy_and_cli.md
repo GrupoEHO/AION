@@ -16,7 +16,7 @@ Read this reference when scaffolding projects, managing external `#EXT` plugins,
 
 ## Live Preview & Backend Execution
 - `aion web <file.aion>` — Runs live HTTP/Protobuf backend + interactive Web Preview (with Hot Reload & Hot Restart) at `http://127.0.0.1:8080`.
-- `aion run <file.aion> [--prod|--debug] [--<task-flag>]` — Runs production `axum` + Protobuf backend server alongside `#JOB` schedulers (Gin-style HTTP request logging in `debug` mode; silent in `prod` via `mode:prod`, `AION_MODE=prod`, or `--prod`), or executes a `#TASK:CLI[flag:"--..."]` one-shot task when a matching CLI flag is passed.
+- `aion run <file.aion> [--prod|--debug] [--web-dir <dir>|--no-web] [--<task-flag>]` — Runs production `axum` + Protobuf backend server alongside `#JOB` schedulers (Gin-style HTTP request logging in `debug` mode; silent in `prod` via `mode:prod`, `AION_MODE=prod`, or `--prod`), or executes a `#TASK:CLI[flag:"--..."]` one-shot task when a matching CLI flag is passed. When `build/web/index.html` exists next to `<file.aion>` or in the current directory (or `AION_WEB_DIR` / `--web-dir <dir>` is set), `aion run` automatically serves the compiled static Web UI (`index.html`, `aion_bundle.json`, `version.json`, `pkg/*.wasm`, etc.) at `/` as a fallback behind explicit `#API` routes (disable with `--no-web` or `AION_WEB_DIR=none`).
 - **Linux ARM / Raspberry Pi Docker deployment:** Use the repo's multi-stage `Dockerfile` (`docker buildx build --platform linux/arm64 -t aion-runtime:arm64 --load .`) to run `aion run /app/app.aion` in a slim ARM container.
 
 ## Mobile & Desktop Builds

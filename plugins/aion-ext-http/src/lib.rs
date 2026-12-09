@@ -33,6 +33,9 @@ fn is_private_or_reserved_ip(ip: std::net::IpAddr) -> bool {
                 || v6.is_unspecified()
                 || (v6.segments()[0] & 0xfe00) == 0xfc00 // ULA fc00::/7
                 || (v6.segments()[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| is_private_or_reserved_ip(std::net::IpAddr::V4(v4)))
         }
     }
 }
@@ -61,6 +64,15 @@ fn validate_url_ssrf(parsed: &reqwest::Url, allow_private: bool) -> Result<(), S
         if is_private_or_reserved_ip(ip) {
             return Err("ssrf_blocked".to_string());
         }
+    } else {
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        if let Ok(addrs) = std::net::ToSocketAddrs::to_socket_addrs(&(clean_host, port)) {
+            for addr in addrs {
+                if is_private_or_reserved_ip(addr.ip()) {
+                    return Err("ssrf_blocked".to_string());
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -78,6 +90,15 @@ impl HttpPlugin {
         let manifest =
             ExtManifest::from_json_str(MANIFEST_JSON).expect("embedded http manifest is valid");
         let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= 10 {
+                    return attempt.error("too_many_redirects");
+                }
+                match validate_url_ssrf(attempt.url(), allow_private_net) {
+                    Ok(()) => attempt.follow(),
+                    Err(code) => attempt.error(code),
+                }
+            }))
             .build()
             .expect("create reqwest client");
         Self {
@@ -470,6 +491,8 @@ mod tests {
             "http://169.254.169.254/latest/meta-data/",
             "http://localhost:9000/internal",
             "http://10.0.0.1/secret",
+            "http://[::ffff:127.0.0.1]/admin",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
             "file:///etc/passwd",
         ] {
             let res = plugin.invoke(

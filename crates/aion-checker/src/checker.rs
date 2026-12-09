@@ -985,6 +985,137 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn expr_contains_async_ext_call(&self, expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Member { object, field } = &callee.kind {
+                    if let ExprKind::Ident(alias) = &object.kind {
+                        if let Some((_, Some(manifest), _)) = self.ext_nodes.get(alias.as_str()) {
+                            if manifest.fns.get(field.as_str()).map(|s| s.is_async).unwrap_or(false)
+                            {
+                                return Some(format!("{alias}.{field}"));
+                            }
+                        }
+                    }
+                }
+                if let Some(found) = self.expr_contains_async_ext_call(callee) {
+                    return Some(found);
+                }
+                args.iter()
+                    .find_map(|a| self.expr_contains_async_ext_call(a))
+            }
+            ExprKind::Member { object, .. } => self.expr_contains_async_ext_call(object),
+            ExprKind::Object(pairs) => pairs
+                .iter()
+                .find_map(|(_, v)| self.expr_contains_async_ext_call(v)),
+            ExprKind::List(items) => items
+                .iter()
+                .find_map(|e| self.expr_contains_async_ext_call(e)),
+            ExprKind::Binary { left, right, .. } => self
+                .expr_contains_async_ext_call(left)
+                .or_else(|| self.expr_contains_async_ext_call(right)),
+            ExprKind::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => self
+                .expr_contains_async_ext_call(cond)
+                .or_else(|| self.expr_contains_async_ext_call(then_expr))
+                .or_else(|| self.expr_contains_async_ext_call(else_expr)),
+            ExprKind::Not(inner) => self.expr_contains_async_ext_call(inner),
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Null
+            | ExprKind::Ident(_)
+            | ExprKind::NodeRef(_) => None,
+        }
+    }
+
+    fn action_async_ext_call(
+        &self,
+        action: &EventAction,
+        visited: &mut HashSet<NodeId>,
+    ) -> Option<String> {
+        match action {
+            EventAction::Set { value, .. } => self.expr_contains_async_ext_call(value),
+            EventAction::Block { actions } => actions
+                .iter()
+                .find_map(|a| self.action_async_ext_call(a, visited)),
+            EventAction::Generic { name, args } if name == "RUN" => {
+                if let Some(Expr {
+                    kind: ExprKind::NodeRef(act_id),
+                    ..
+                }) = args.first()
+                {
+                    if visited.insert(act_id.clone()) {
+                        if let Some((act, _)) = self.actions.get(act_id) {
+                            return act
+                                .actions
+                                .iter()
+                                .find_map(|a| self.action_async_ext_call(a, visited));
+                        }
+                    }
+                }
+                None
+            }
+            EventAction::Generic { name, args } => {
+                if let Some((alias, method)) = name.split_once('.') {
+                    if let Some((_, Some(manifest), _)) = self.ext_nodes.get(alias) {
+                        if manifest.fns.get(method).map(|s| s.is_async).unwrap_or(false) {
+                            return Some(name.clone());
+                        }
+                    }
+                }
+                args.iter()
+                    .find_map(|a| self.expr_contains_async_ext_call(a))
+            }
+            EventAction::Call { .. } | EventAction::Toast { .. } => None,
+        }
+    }
+
+    fn emit_missing_err_handler(
+        &mut self,
+        node_id: &str,
+        _event_name: &str,
+        message: String,
+        found: String,
+        span: Span,
+    ) {
+        self.diagnostics.push(
+            Diagnostic::error("E_MISSING_ERR_HANDLER", Phase::Checker, message, span)
+                .with_node_id(node_id)
+                .with_expected("@err->TOAST(\"...\")")
+                .with_found(found)
+                .with_fix_hint(format!("Append `@err->TOAST(\"Error\")` to node `{node_id}`."))
+                .with_suggested_patch(serde_json::json!({
+                    "op": "APPEND_EVENT",
+                    "id": node_id,
+                    "code": "@err->TOAST(\"Error\")"
+                })),
+        );
+    }
+
+    fn is_client_context(&self, node_id: &str, api_ctx: Option<&ApiNode>) -> bool {
+        if api_ctx.is_some() {
+            return false;
+        }
+        if let Some(node) = self.program.get(&NodeId::new(node_id)) {
+            return matches!(
+                node.kind,
+                NodeKind::Ui(_)
+                    | NodeKind::Action(_)
+                    | NodeKind::Signal(_)
+                    | NodeKind::Computed(_)
+            );
+        }
+        node_id.starts_with("#N")
+            || node_id.starts_with("#ACT")
+            || node_id.starts_with("#S")
+            || node_id.starts_with("#C")
+    }
+
     fn check_canvas_signal_inits(&mut self) {
         let canvas_ids: Vec<NodeId> = self.canvas_signals.iter().cloned().collect();
         let empty_locals = HashMap::new();
@@ -3058,11 +3189,47 @@ impl<'a> Checker<'a> {
 
                 for handler in &ui.events {
                     let mut event_locals = ui_locals.clone();
+                    if handler.event == "key" {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_INVALID_KEY_COMBO",
+                                Phase::Checker,
+                                format!(
+                                    "`@key` on `{}` requires a key combo in angle brackets (e.g. `@key<Ctrl+S>`)",
+                                    node.id
+                                ),
+                                handler.span,
+                            )
+                            .with_node_id(node.id.as_str())
+                            .with_expected("@key<Ctrl+S> | @key<Escape> | @key<Enter>")
+                            .with_found("@key")
+                            .with_fix_hint("Specify a valid shortcut combo such as `@key<Ctrl+S>` or `@key<Escape>`."),
+                        );
+                    } else if let Some(raw_combo) = handler.event.strip_prefix("key:") {
+                        if let Err(err_msg) = aion_ast::spec::normalize_key_combo(raw_combo) {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_INVALID_KEY_COMBO",
+                                    Phase::Checker,
+                                    format!(
+                                        "invalid keyboard shortcut `@key<{raw_combo}>` on `{}`: {err_msg}",
+                                        node.id
+                                    ),
+                                    handler.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_expected("@key<Ctrl+S> | @key<Ctrl+Shift+P> | @key<Escape> | @key<Enter>")
+                                .with_found(format!("@key<{raw_combo}>"))
+                                .with_fix_hint("Use canonical modifiers (`Ctrl`, `Alt`, `Shift`, `Meta`) plus a single key (`A`-`Z`, `0`-`9`, `F1`-`F12`, `Enter`, `Escape`, `Tab`, `Space`, `Backspace`, `Delete`, `ArrowUp`/`Down`/`Left`/`Right`)."),
+                            );
+                        }
+                    }
                     if let Some((alias, wspec)) = ext_widget_ctx {
                         let is_builtin_ev = matches!(
                             handler.event.as_str(),
-                            "err" | "loading" | "init" | "tap" | "change"
-                        ) || handler.event.starts_with("tick");
+                            "err" | "loading" | "init" | "tap" | "change" | "context"
+                        ) || handler.event.starts_with("tick")
+                            || handler.event.starts_with("key:");
                         if !wspec.events.is_empty()
                             && !is_builtin_ev
                             && !wspec.events.iter().any(|e| e == &handler.event)
@@ -3160,26 +3327,14 @@ impl<'a> Checker<'a> {
             }
             EventAction::Call { api, payload, bind } => {
                 if !has_err_handler {
-                    self.diagnostics.push(
-                        Diagnostic::error(
-                            "E_MISSING_ERR_HANDLER",
-                            Phase::Checker,
-                            format!(
-                                "UI node `{node_id}` invokes API `{api}` in `@{event_name}` without a mandatory `@err` handler"
-                            ),
-                            span,
-                        )
-                        .with_node_id(node_id)
-                        .with_expected("@err->TOAST(\"...\")")
-                        .with_found(format!("@{event_name}->CALL({api}, ...)"))
-                        .with_fix_hint(format!(
-                            "Append `@err->TOAST(\"Error\")` to node `{node_id}`."
-                        ))
-                        .with_suggested_patch(serde_json::json!({
-                            "op": "APPEND_EVENT",
-                            "id": node_id,
-                            "code": "@err->TOAST(\"Error\")"
-                        })),
+                    self.emit_missing_err_handler(
+                        node_id,
+                        event_name,
+                        format!(
+                            "UI node `{node_id}` invokes API `{api}` in `@{event_name}` without a mandatory `@err` handler"
+                        ),
+                        format!("@{event_name}->CALL({api}, ...)"),
+                        span,
                     );
                 }
 
@@ -3211,6 +3366,19 @@ impl<'a> Checker<'a> {
                 }
             }
             EventAction::Set { signal, value } => {
+                if !has_err_handler {
+                    if let Some(ext_call) = self.expr_contains_async_ext_call(value) {
+                        self.emit_missing_err_handler(
+                            node_id,
+                            event_name,
+                            format!(
+                                "UI node `{node_id}` invokes async `#EXT` call `{ext_call}` in `@{event_name}` without a mandatory `@err` handler"
+                            ),
+                            format!("@{event_name}->{signal}={ext_call}(...)"),
+                            span,
+                        );
+                    }
+                }
                 if self.computed.contains_key(signal) {
                     self.diagnostics.push(
                         Diagnostic::error(
@@ -3288,25 +3456,41 @@ impl<'a> Checker<'a> {
                 if name == "RUN" && !has_err_handler {
                     let mut visited = HashSet::new();
                     if self.action_contains_api_call(action, &mut visited) {
-                        self.diagnostics.push(
-                            Diagnostic::error(
-                                "E_MISSING_ERR_HANDLER",
-                                Phase::Checker,
+                        self.emit_missing_err_handler(
+                            node_id,
+                            event_name,
+                            format!(
+                                "UI node `{node_id}` runs an `#ACT` containing `CALL` in `@{event_name}` without a mandatory `@err` handler"
+                            ),
+                            format!("@{event_name}->RUN(...)"),
+                            span,
+                        );
+                    } else {
+                        let mut ext_visited = HashSet::new();
+                        if let Some(ext_call) = self.action_async_ext_call(action, &mut ext_visited)
+                        {
+                            self.emit_missing_err_handler(
+                                node_id,
+                                event_name,
                                 format!(
-                                    "UI node `{node_id}` runs an `#ACT` containing `CALL` in `@{event_name}` without a mandatory `@err` handler"
+                                    "UI node `{node_id}` runs an `#ACT` containing async `#EXT` call `{ext_call}` in `@{event_name}` without a mandatory `@err` handler"
                                 ),
+                                format!("@{event_name}->RUN(...)"),
                                 span,
-                            )
-                            .with_node_id(node_id)
-                            .with_expected("@err->TOAST(\"...\")")
-                            .with_fix_hint(format!(
-                                "Append `@err->TOAST(\"Error\")` to node `{node_id}`."
-                            ))
-                            .with_suggested_patch(serde_json::json!({
-                                "op": "APPEND_EVENT",
-                                "id": node_id,
-                                "code": "@err->TOAST(\"Error\")"
-                            })),
+                            );
+                        }
+                    }
+                } else if !has_err_handler && name.contains('.') {
+                    let mut ext_visited = HashSet::new();
+                    if let Some(ext_call) = self.action_async_ext_call(action, &mut ext_visited) {
+                        self.emit_missing_err_handler(
+                            node_id,
+                            event_name,
+                            format!(
+                                "UI node `{node_id}` invokes async `#EXT` call `{ext_call}` in `@{event_name}` without a mandatory `@err` handler"
+                            ),
+                            format!("@{event_name}->{ext_call}(...)"),
+                            span,
                         );
                     }
                 }
@@ -5639,6 +5823,45 @@ impl<'a> Checker<'a> {
             );
             return AionType::Unknown;
         };
+
+        let is_client = self.is_client_context(node_id, api_ctx);
+        if is_client && !sig.allows_client() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E_EXT_SERVER_ONLY",
+                    Phase::Ext,
+                    format!(
+                        "`{alias}.{method}` (`{}@{}`) is server-only and cannot be called from client node `{node_id}`",
+                        ext_node.module_id, manifest.ver
+                    ),
+                    span,
+                )
+                .with_node_id(node_id)
+                .with_expected("server context (#API, #MW, #FN, #JOB, #TASK)")
+                .with_found(format!("client node `{node_id}`"))
+                .with_fix_hint(format!(
+                    "Move `{alias}.{method}(...)` into an `#API` or `#MW` node and call it from UI via `CALL(#API_..., ...)`."
+                )),
+            );
+        } else if !is_client && !sig.allows_server() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E_EXT_CLIENT_ONLY",
+                    Phase::Ext,
+                    format!(
+                        "`{alias}.{method}` (`{}@{}`) is client-only and cannot be called from server node `{node_id}`",
+                        ext_node.module_id, manifest.ver
+                    ),
+                    span,
+                )
+                .with_node_id(node_id)
+                .with_expected("client context (#N, #ACT)")
+                .with_found(format!("server node `{node_id}`"))
+                .with_fix_hint(format!(
+                    "Invoke `{alias}.{method}(...)` inside a UI event handler or `#ACT` action instead of `{node_id}`."
+                )),
+            );
+        }
 
         let min_args = sig.args.iter().filter(|a| !a.opt).count();
         let max_args = sig.args.len();

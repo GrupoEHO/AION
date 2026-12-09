@@ -27,7 +27,8 @@
       ],
       "ret": "@FcmResult",
       "async": true,
-      "errs": ["unauthorized", "invalid_argument", "unregistered_token", "network_error"]
+      "errs": ["unauthorized", "invalid_argument", "unregistered_token", "network_error"],
+      "scope": ["server"]
     },
     "send_to_topic": {
       "args": [
@@ -40,7 +41,8 @@
       ],
       "ret": "@FcmResult",
       "async": true,
-      "errs": ["unauthorized", "invalid_argument", "network_error"]
+      "errs": ["unauthorized", "invalid_argument", "network_error"],
+      "scope": ["server"]
     },
     "send_data": {
       "args": [
@@ -51,7 +53,8 @@
       ],
       "ret": "@FcmResult",
       "async": true,
-      "errs": ["unauthorized", "invalid_argument", "unregistered_token", "network_error"]
+      "errs": ["unauthorized", "invalid_argument", "unregistered_token", "network_error"],
+      "scope": ["server"]
     }
   }
 }

@@ -15,8 +15,8 @@ pub use proto::{
     dynamic_msg_to_ext_value, ext_value_to_json, generate_proto3, json_to_ext_value, ProtoSchema,
 };
 pub use server::{
-    build_router, format_request_log, resolve_server_mode, serve, ServerMode, JSON_MIME,
-    PROTOBUF_MIME,
+    build_router, format_request_log, resolve_server_mode, resolve_web_dir, serve, ServerMode,
+    JSON_MIME, PROTOBUF_MIME,
 };
 
 /// Runtime environment/config bindings injected for `#CFG:ENV{...}` lookups.

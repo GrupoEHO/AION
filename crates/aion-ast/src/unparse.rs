@@ -263,7 +263,12 @@ fn format_ui_arg(a: &UiArg) -> String {
 }
 
 fn format_event_handler(ev: &EventHandler, out: &mut String) {
-    let _ = write!(out, "@{}", ev.event);
+    if let Some(combo) = ev.event.strip_prefix("key:") {
+        let canonical = crate::spec::normalize_key_combo(combo).unwrap_or_else(|_| combo.to_string());
+        let _ = write!(out, "@key<{canonical}>");
+    } else {
+        let _ = write!(out, "@{}", ev.event);
+    }
     if let Some(g) = &ev.guard {
         out.push_str(" if ");
         format_expr(g, out);

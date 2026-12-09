@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::{Component, Path as StdPath, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -7,7 +8,7 @@ use aion_ast::{ApiNode, HttpMethod, MwNode, NodeId, NodeKind, Program, PropValue
 use aion_ext::{ExtRegistry, ExtValue};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
@@ -61,6 +62,29 @@ pub fn resolve_server_mode(program: &Program, config: &RuntimeConfig) -> ServerM
     ServerMode::Debug
 }
 
+/// Resolves the static Web UI directory from `AION_WEB_DIR` (in [`RuntimeConfig`] or process env).
+///
+/// Returns `Some(canonical_dir)` when `AION_WEB_DIR` points to an existing directory containing
+/// `index.html`. Returns `None` when unset, empty, or explicitly disabled (`none`, `off`, `false`, `0`).
+pub fn resolve_web_dir(config: &RuntimeConfig) -> Option<PathBuf> {
+    let raw = config.get_env("AION_WEB_DIR")?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "none" | "off" | "false" | "0"
+        )
+    {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(trimmed).ok()?;
+    if canonical.is_dir() && canonical.join("index.html").is_file() {
+        Some(canonical)
+    } else {
+        None
+    }
+}
+
 #[derive(Clone)]
 struct AppState {
     program: Arc<Program>,
@@ -72,6 +96,7 @@ struct AppState {
     mode: ServerMode,
     timeout_ms: u64,
     cors_origin: Option<HeaderValue>,
+    web_dir: Option<PathBuf>,
 }
 
 fn extract_srv_security(program: &Program) -> (usize, u64, Option<HeaderValue>) {
@@ -152,6 +177,8 @@ pub fn build_router(
     }
 
     let mode = resolve_server_mode(&program, &config);
+    let web_dir = resolve_web_dir(&config);
+    let has_web_dir = web_dir.is_some();
     let (max_body, timeout_ms, cors_origin) = extract_srv_security(&program);
     let state = AppState {
         program: Arc::new(program),
@@ -163,6 +190,7 @@ pub fn build_router(
         mode,
         timeout_ms,
         cors_origin,
+        web_dir,
     };
 
     let mut router = Router::new().route("/__aion/schema.proto", get(serve_proto_schema));
@@ -188,6 +216,10 @@ pub fn build_router(
         router = router.route(&axum_path, method_router);
     }
 
+    if has_web_dir {
+        router = router.fallback(serve_static_fallback);
+    }
+
     let router = router
         .layer(DefaultBodyLimit::max(max_body))
         .layer(middleware::from_fn_with_state(
@@ -208,6 +240,7 @@ pub async fn serve(
 ) -> Result<(), RuntimeNetError> {
     let port = extract_server_port(&program).unwrap_or(8080);
     let mode = resolve_server_mode(&program, &config);
+    let web_dir = resolve_web_dir(&config);
     let router = build_router(program, registry, config)?;
     let addr = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&addr)
@@ -217,6 +250,12 @@ pub async fn serve(
         println!(
             "[AION-debug] Listening and serving HTTP on {addr} (set AION_MODE=prod or --prod to disable request logs)"
         );
+        if let Some(ref dir) = web_dir {
+            println!(
+                "[AION-debug] Serving static Web UI from {}",
+                dir.display()
+            );
+        }
     }
     axum::serve(
         listener,
@@ -399,6 +438,145 @@ async fn serve_proto_schema(State(state): State<AppState>) -> Response {
         state.schema.proto_text.clone(),
     )
         .into_response()
+}
+
+fn static_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, HeaderValue::from_static(JSON_MIME))],
+        r#"{"status":404,"error":"not_found"}"#,
+    )
+        .into_response()
+}
+
+fn mime_type_for_path(path: &StdPath) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("js" | "mjs") => "application/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("woff") => "font/woff",
+        Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
+        Some("otf") => "font/otf",
+        Some("proto" | "txt") => "text/plain; charset=utf-8",
+        Some("xml") => "application/xml; charset=utf-8",
+        Some("map") => "application/json; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn serve_file_response(file_path: &StdPath, is_head: bool) -> Response {
+    let bytes = match tokio::fs::read(file_path).await {
+        Ok(b) => b,
+        Err(_) => return static_not_found(),
+    };
+    let mime = mime_type_for_path(file_path);
+    let file_name = file_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let cache_control = if matches!(file_name, "index.html" | "version.json") {
+        "no-cache, no-store, must-revalidate"
+    } else {
+        "public, max-age=3600"
+    };
+    let len = bytes.len();
+    let mut resp = if is_head {
+        StatusCode::OK.into_response()
+    } else {
+        (StatusCode::OK, bytes).into_response()
+    };
+    let hdrs = resp.headers_mut();
+    hdrs.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    hdrs.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    if let Ok(cl) = HeaderValue::from_str(&len.to_string()) {
+        hdrs.insert(header::CONTENT_LENGTH, cl);
+    }
+    resp
+}
+
+async fn serve_static_fallback(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+) -> Response {
+    if method != Method::GET && method != Method::HEAD {
+        return static_not_found();
+    }
+    let Some(ref web_dir) = state.web_dir else {
+        return static_not_found();
+    };
+    let is_head = method == Method::HEAD;
+
+    let raw_path = uri.path();
+    if raw_path.contains('\0') || raw_path.contains('\\') {
+        return static_not_found();
+    }
+    let rel = raw_path.trim_start_matches('/');
+
+    if rel.is_empty() {
+        let index = web_dir.join("index.html");
+        if let Ok(canonical) = std::fs::canonicalize(&index) {
+            if canonical.starts_with(web_dir) && canonical.is_file() {
+                return serve_file_response(&canonical, is_head).await;
+            }
+        }
+        return static_not_found();
+    }
+
+    let mut safe_rel = PathBuf::new();
+    for comp in StdPath::new(rel).components() {
+        match comp {
+            Component::Normal(seg) => safe_rel.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return static_not_found();
+            }
+        }
+    }
+
+    let candidate = web_dir.join(&safe_rel);
+    if let Ok(canonical) = std::fs::canonicalize(&candidate) {
+        if !canonical.starts_with(web_dir) {
+            return static_not_found();
+        }
+        if canonical.is_file() {
+            return serve_file_response(&canonical, is_head).await;
+        }
+        if canonical.is_dir() {
+            let dir_index = canonical.join("index.html");
+            if let Ok(idx_canonical) = std::fs::canonicalize(&dir_index) {
+                if idx_canonical.starts_with(web_dir) && idx_canonical.is_file() {
+                    return serve_file_response(&idx_canonical, is_head).await;
+                }
+            }
+        }
+    }
+
+    // SPA fallback for extensionless client-side paths (excluding internal `/__aion/...`).
+    if !rel.starts_with("__aion/") && safe_rel.extension().is_none() {
+        let index = web_dir.join("index.html");
+        if let Ok(canonical) = std::fs::canonicalize(&index) {
+            if canonical.starts_with(web_dir) && canonical.is_file() {
+                return serve_file_response(&canonical, is_head).await;
+            }
+        }
+    }
+
+    static_not_found()
 }
 
 /// Converts Gin-style `:id` route parameters to Axum 0.8 `{id}` syntax.
@@ -652,5 +830,189 @@ mod tests {
             line,
             "[AION] 2026/11/30 - 16:32:59 | 200 |    1.24ms | 192.168.1.10    | POST    \"/v1/orders/created\""
         );
+    }
+
+    #[tokio::test]
+    async fn serves_static_web_ui_behind_api_routes_and_blocks_traversal() {
+        use axum::body::Body;
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("aion_static_web_test_{uniq}"));
+        let web_dir = base.join("web");
+        std::fs::create_dir_all(web_dir.join("pkg")).unwrap();
+        std::fs::write(base.join("secret.txt"), "top-secret").unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><h1>AION</h1>").unwrap();
+        std::fs::write(web_dir.join("aion_bundle.json"), r#"{"version":"1.0.0"}"#).unwrap();
+        std::fs::write(web_dir.join("version.json"), r#"{"version":"1.0.0+1"}"#).unwrap();
+        std::fs::write(web_dir.join("pkg").join("app.wasm"), b"\0asm\x01\0\0\0").unwrap();
+
+        // `resolve_web_dir` honors disabled values and missing index.html.
+        assert!(resolve_web_dir(&RuntimeConfig::new().with_env("AION_WEB_DIR", "none")).is_none());
+        assert!(resolve_web_dir(&RuntimeConfig::new().with_env("AION_WEB_DIR", "false")).is_none());
+        assert!(resolve_web_dir(
+            &RuntimeConfig::new().with_env("AION_WEB_DIR", base.display().to_string())
+        )
+        .is_none());
+        assert!(resolve_web_dir(
+            &RuntimeConfig::new().with_env("AION_WEB_DIR", web_dir.display().to_string())
+        )
+        .is_some());
+
+        let prog = parse_program(
+            r#"
+            #SRV_main:HTTP[port:6754, proto:on, mode:prod]
+            #API_ping:#SRV_main.GET["/api/ping"] OUT{ok:bool} {
+              {ok:true} -> RET
+            }
+            "#,
+        )
+        .unwrap();
+        let reg = Arc::new(ExtRegistry::new());
+        let cfg = RuntimeConfig::new().with_env("AION_WEB_DIR", web_dir.display().to_string());
+        let router = build_router(prog.clone(), Arc::clone(&reg), cfg).unwrap();
+
+        // 1. GET / serves index.html with no-cache headers.
+        let resp = router
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache, no-store, must-revalidate"
+        );
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"<!doctype html><h1>AION</h1>");
+
+        // 2. HEAD / returns 200 with Content-Length and empty body.
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::HEAD)
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_LENGTH).unwrap(),
+            &b"<!doctype html><h1>AION</h1>".len().to_string()
+        );
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.is_empty());
+
+        // 3. Static assets (JSON & WASM) get accurate Content-Type.
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/aion_bundle.json?v=1.0.0-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json; charset=utf-8"
+        );
+
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/pkg/app.wasm")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/wasm"
+        );
+
+        // 4. Explicit #API route takes precedence over static fallback.
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ping")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["ok"], serde_json::json!(true));
+
+        // 5. Extensionless client route falls back to index.html (SPA).
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/orders/history")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+
+        // 6. Missing asset with extension, non-GET method, and path traversal return 404.
+        for (method, uri) in [
+            (Method::GET, "/missing.js"),
+            (Method::POST, "/unknown"),
+            (Method::GET, "/../secret.txt"),
+        ] {
+            let resp = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "uri={uri}");
+        }
+
+        // 7. Disabled AION_WEB_DIR does not serve /.
+        let disabled_router = build_router(
+            prog,
+            reg,
+            RuntimeConfig::new().with_env("AION_WEB_DIR", "none"),
+        )
+        .unwrap();
+        let resp = disabled_router
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

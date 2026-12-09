@@ -1,41 +1,57 @@
-# `aion-ext-firestore` (WebAssembly `#EXT` Plugin for AION)
+# aion/firestore (`1.0.0`)
 
-Portable **Cloud Firestore** plugin (`aion/firestore@1.0.0`) compiled to WebAssembly (`AION WASM Plugin ABI v1`) over the official **Firestore REST API v1**, with automatic conversion between plain AION maps/values and Firestore's typed wire format.
+Hybrid `#EXT` plugin for **Cloud Firestore** document CRUD and queries — works both **directly from frontend clients (Web, Android, iOS)** without needing an intermediate Cloud Run server, and inside **server backends (`#API` / `#MW`)** via `plugin.wasm`.
 
-## Install from GitHub (Go-style)
+## Installation
 
 ```bash
-aion ext install github.com/GrupoEHO/aion-ext-firestore
-# Or globally:
-aion ext install github.com/GrupoEHO/aion-ext-firestore --global
+aion ext install dist/aion-ext-firestore
 ```
 
-## Functions (`aion/firestore@1.0.0`)
-- `fsdb.get_doc(project_id, collection, doc_id, token?) -> map<str, any>`
-- `fsdb.set_doc(project_id, collection, doc_id, data, token?) -> map<str, any>`
-- `fsdb.add_doc(project_id, collection, data, token?) -> map<str, any>`
-- `fsdb.update_doc(project_id, collection, doc_id, data, token?) -> map<str, any>`
-- `fsdb.delete_doc(project_id, collection, doc_id, token?) -> void`
-- `fsdb.list_docs(project_id, collection, limit?, token?) -> list<any>`
-- `fsdb.query_eq(project_id, collection, field, value, limit?, token?) -> list<any>`
+## Client Usage (Zero-Backend: Web / Android / iOS)
 
-Every returned document is a plain map with `"_id"` set to the Firestore document ID.
-
-## Usage in `.aion`
+Import `"aion/firestore"` in your app and call it directly from `#SCR` / `#CMP` / `#ACT` event handlers (or combine with `"aion/firebase-auth"` to pass the user's `id_token` so Firestore Security Rules apply):
 
 ```aion
-#CFG:ENV{FB_PROJ_ID}
-#EXT:fsdb = "aion/firestore@1.0"
+#EXT db FROM "aion/firestore"
 
-#SRV0:HTTP[port:8080, proto:on]
-
-#API_get_user:#SRV0.GET["/v1/users/:id"] OUT{uid:str, name:str} {
-  let doc = fsdb.get_doc(CFG.FB_PROJ_ID, "users", ctx.param("id"), ctx.hdr("Authorization")) ? ERR(404, "not_found")
-  {uid: doc._id, name: doc.name} -> RET
+#SCR NotesScreen {
+  @on_mount -> {
+    SET items = db.list_docs(FIREBASE_PROJECT_ID, "notes", 20, id_token)
+  } @err -> SET error_msg = "Failed to load notes"
 }
 ```
 
-## Optional Env Vars (Emulator / Custom DB)
-- `FIRESTORE_API_URL` (default `https://firestore.googleapis.com/v1`; set to `http://127.0.0.1:8080/v1` for Firebase Emulator)
-- `FIRESTORE_DATABASE_ID` (default `"(default)"`)
-- `FIRESTORE_AUTH_TOKEN` (optional fallback Bearer token when `token` arg is omitted)
+### Platform Runtimes
+
+- **Web (`web/firestore.js`)**: Executes Firestore REST API v1 calls directly from the browser / PWA runtime, with optional `[client_env]` fallback for `FIRESTORE_API_URL`, `FIRESTORE_DATABASE_ID`, and `FIRESTORE_AUTH_TOKEN`. Also ships `plugin.wasm` (`client_wasm: true`).
+- **Android (`android/AionFirestoreService.java`)**: Uses the native `com.google.firebase:firebase-firestore:25.1.1` Android SDK when `google-services.json` is present (and no custom token / emulator URL overrides it), with automatic Firestore REST API v1 fallback when an explicit `token` or `FIRESTORE_API_URL` is used.
+- **iOS (`ios/AionFirestoreService.swift`)**: Uses the native `FirebaseFirestore` Swift Package (`firebase-ios-sdk` `11.0.0`) when `GoogleService-Info.plist` is bundled, with automatic Firestore REST API v1 fallback when an explicit `token` or `FIRESTORE_API_URL` is used.
+
+> **Note:** Async `#EXT` calls from client code require an explicit `@err` handler on the triggering event or action (`E_MISSING_ERR_HANDLER`).
+
+## Configuration (`aion.toml`)
+
+```toml
+[client_env]
+FIRESTORE_DATABASE_ID = "(default)"
+# Optional emulator / custom REST endpoint:
+# FIRESTORE_API_URL = "http://127.0.0.1:8080/v1"
+```
+
+For server-side (`#API` / `#MW`) execution via `plugin.wasm`, export:
+- `FIRESTORE_AUTH_TOKEN` (optional default Bearer token when `token` arg is omitted)
+- `FIRESTORE_DATABASE_ID` (defaults to `(default)`)
+- `FIRESTORE_API_URL` (defaults to `https://firestore.googleapis.com/v1`)
+
+## Exported Functions (`scope: ["client", "server"]`)
+
+- `get_doc(project_id: str, collection: str, doc_id: str, token?: str) -> map<str, any>`
+- `set_doc(project_id: str, collection: str, doc_id: str, data: map<str, any>, token?: str) -> map<str, any>`
+- `add_doc(project_id: str, collection: str, data: map<str, any>, token?: str) -> map<str, any>`
+- `update_doc(project_id: str, collection: str, doc_id: str, data: map<str, any>, token?: str) -> map<str, any>`
+- `delete_doc(project_id: str, collection: str, doc_id: str, token?: str) -> void`
+- `list_docs(project_id: str, collection: str, limit?: i32, token?: str) -> list<any>`
+- `query_eq(project_id: str, collection: str, field: str, value: any, limit?: i32, token?: str) -> list<any>`
+
+All returned document maps include `"_id"` set to the Firestore document ID.

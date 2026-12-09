@@ -1,0 +1,44 @@
+#EXT:bio = "aion/biometrics@1.0"
+
+#S_status:map<str, any> = {}
+#S_auth:map<str, any> = {}
+#S_bio_type:str = "desconocido"
+#S_bio_state:str = "Sin verificar"
+#S_unlocked:bool = false
+
+#ACT_check_bio {
+  #S_status = bio.is_available();
+  #S_bio_type = #S_status.biometry_type;
+  #S_bio_state = #S_status.status_code
+}
+
+#ACT_unlock {
+  #S_auth = bio.authenticate("Desbloquear bóveda", "Usa tu huella o Face ID para continuar", "Cancelar");
+  #S_bio_type = #S_auth.biometry_type;
+  #S_unlocked = #S_auth.authenticated;
+  NAV(#N_vault)
+}
+
+#ACT_lock {
+  #S_unlocked = false;
+  NAV(#N_lock)
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_router}
+#N_router:ROUTER[initial:#N_lock]{#N_lock, #N_vault}
+
+#N_lock:FLEX[dir:col, gap:16, pad:20, bg:#FFFFFF, r:16, align:center, justify:center]{#N_icon_lock, #N_title_lock, #N_status_txt, #N_btn_check, #N_btn_unlock}
+#N_icon_lock:ICON[size:32, color:#2563EB]{"lock"}
+#N_title_lock:TXT[size:20, weight:700, color:#0F172A]{"Acceso Biométrico"}
+#N_status_txt:TXT[size:13, weight:400, color:#475569]{"Tipo: {#S_bio_type} · Estado: {#S_bio_state}"}
+#N_btn_check:BTN[w:240, h:44, r:10, bg:#E2E8F0]{#N_lbl_check} @tap->RUN(#ACT_check_bio) @err->TOAST("No se pudo verificar biometría")
+#N_lbl_check:TXT[size:14, weight:600, color:#0F172A]{"Verificar disponibilidad"}
+#N_btn_unlock:BTN[w:240, h:48, r:10, bg:#2563EB]{#N_lbl_unlock} @tap->RUN(#ACT_unlock) @err->TOAST("Autenticación biométrica cancelada o fallida")
+#N_lbl_unlock:TXT[size:15, weight:600, color:#FFFFFF]{"Desbloquear con biometría"}
+
+#N_vault:FLEX[dir:col, gap:16, pad:20, bg:#FFFFFF, r:16, align:center, justify:center]{#N_icon_ok, #N_title_vault, #N_sub_vault, #N_btn_lock}
+#N_icon_ok:ICON[size:32, color:#16A34A]{"check_circle"}
+#N_title_vault:TXT[size:20, weight:700, color:#0F172A]{"Bóveda desbloqueada"}
+#N_sub_vault:TXT[size:14, weight:400, color:#475569]{"Autenticado vía {#S_bio_type}"}
+#N_btn_lock:BTN[w:200, h:44, r:10, bg:#DC2626]{#N_lbl_lock} @tap->RUN(#ACT_lock)
+#N_lbl_lock:TXT[size:14, weight:600, color:#FFFFFF]{"Bloquear"}

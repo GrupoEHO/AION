@@ -250,11 +250,23 @@ fn tool_definitions() -> Value {
                     "steps": {
                         "type": "array",
                         "items": { "type": "object" },
-                        "description": "Ordered simulation steps: {event:'init'}, {tap:'#N_btn'}, {change:'#N_inp', value:'hi'}, {tick:3}, {run:'#ACT_reset'}, {set:'#S_x', value:10}, {nav:'#N_scr2'}."
+                        "description": "Ordered simulation steps: {event:'init'}, {tap:'#N_btn'}, {context:'#N_row'}, {key:'Ctrl+S', node?:'#N_inp'}, {change:'#N_inp', value:'hi'}, {tick:3}, {run:'#ACT_reset'}, {set:'#S_x', value:10}, {nav:'#N_scr2'}."
+                    },
+                    "desktop_mocks": {
+                        "type": "object",
+                        "description": "Optional deterministic mock replies for `aion/desktop` dialogs (`open_file`, `open_files`, `save_file`, `pick_dir`, `confirm`)."
+                    },
+                    "fs_mocks": {
+                        "type": "object",
+                        "description": "Optional in-memory virtual files (`{ \"path.txt\": \"contents\" }`) for headless `aion/fs` simulation."
+                    },
+                    "ext_mocks": {
+                        "type": "object",
+                        "description": "Optional deterministic mock replies or `{\"$err\": \"code\"}` errors keyed by `<alias>.<method>` or `<module_id>.<method>` (e.g. `auth.sign_in_email`) for client `#EXT` simulation."
                     },
                     "assert": {
                         "type": "object",
-                        "description": "Expected final values keyed by signal ID (#S_*, #C_*) or active_route / beeps / toasts_count / notifications_count."
+                        "description": "Expected final values keyed by signal ID (#S_*, #C_*), `fs:<path>`, `desktop_title`/`desktop_width`/`desktop_height`/`desktop_minimized`/`desktop_maximized`/`desktop_fullscreen`/`desktop_always_on_top`/`desktop_quit`, or active_route / beeps / toasts_count / notifications_count."
                     }
                 }
             }
@@ -351,8 +363,36 @@ fn tool_definitions() -> Value {
                     "width": { "type": "integer", "default": 1280 },
                     "height": { "type": "integer", "default": 820 },
                     "api_base_url": { "type": "string" },
+                    "embed_backend": { "type": "boolean", "default": true, "description": "Embed local #SRV/#API backend (including aion/sqlite & aion/fs) inside the desktop binary when api_base_url is not set." },
                     "out_dir": { "type": "string", "default": "build/windows" },
                     "debug": { "type": "boolean", "default": false },
+                    "generate_only": { "type": "boolean", "default": false }
+                }
+            }
+        },
+        {
+            "name": "aion_build_desktop",
+            "description": "Validate an AION program, generate a self-contained cross-platform native desktop project (Windows, macOS, Linux) via Rust + tao + wry, automatically embedding local #SRV/#API backends (with SQLite/FS) for local-first desktop execution, and optionally compile it. Accepts `file_path` or `source`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk." },
+                    "source": { "type": "string", "description": "Inline AION source code." },
+                    "platform": { "type": "string", "enum": ["auto", "windows", "macos", "linux"], "default": "auto" },
+                    "target": { "type": "string", "description": "Optional Cargo target triple for cross-compilation." },
+                    "app_name": { "type": "string", "default": "AION App" },
+                    "version_name": { "type": "string", "default": "0.1.0" },
+                    "build_number": { "type": "integer", "default": 1 },
+                    "width": { "type": "integer", "default": 1280 },
+                    "height": { "type": "integer", "default": 820 },
+                    "min_width": { "type": "integer", "default": 420 },
+                    "min_height": { "type": "integer", "default": 520 },
+                    "resizable": { "type": "boolean", "default": true },
+                    "api_base_url": { "type": "string" },
+                    "embed_backend": { "type": "boolean", "default": true },
+                    "out_dir": { "type": "string", "default": "build/desktop" },
+                    "debug": { "type": "boolean", "default": false },
+                    "offline": { "type": "boolean", "default": false },
                     "generate_only": { "type": "boolean", "default": false }
                 }
             }
@@ -794,6 +834,9 @@ fn call_tool(
             if let Some(v) = args.get("api_base_url").and_then(Value::as_str) {
                 opts.api_base_url = Some(v.to_string());
             }
+            if let Some(v) = args.get("embed_backend").and_then(Value::as_bool) {
+                opts.embed_backend = v;
+            }
             if let Some(v) = args.get("out_dir").and_then(Value::as_str) {
                 opts.out_dir = std::path::PathBuf::from(v);
             }
@@ -803,6 +846,69 @@ fn call_tool(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             match crate::windows::build_windows_exe(&prog, &opts) {
+                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
+            }
+        }
+        "aion_build_desktop" => {
+            let prog = match load_program_from_args(args)? {
+                Ok(p) => p,
+                Err(diags) => {
+                    let report = DiagnosticReport::from_diagnostics(diags);
+                    return Ok((serde_json::to_value(report).unwrap(), true));
+                }
+            };
+            let report = check_program(&prog, registry);
+            if !report.ok {
+                return Ok((serde_json::to_value(report).unwrap(), true));
+            }
+            let mut opts = crate::desktop::DesktopBuildOptions::default();
+            if let Some(v) = args.get("platform").and_then(Value::as_str) {
+                opts.platform = crate::desktop::DesktopPlatform::parse(v)?;
+            }
+            if let Some(v) = args.get("target").and_then(Value::as_str) {
+                opts.target = Some(v.to_string());
+            }
+            if let Some(v) = args.get("app_name").and_then(Value::as_str) {
+                opts.app_name = v.to_string();
+            }
+            if let Some(v) = args.get("version_name").and_then(Value::as_str) {
+                opts.version_name = v.to_string();
+            }
+            if let Some(v) = args.get("build_number").and_then(Value::as_u64) {
+                opts.build_number = v as u32;
+            }
+            if let Some(v) = args.get("width").and_then(Value::as_u64) {
+                opts.width = v as u32;
+            }
+            if let Some(v) = args.get("height").and_then(Value::as_u64) {
+                opts.height = v as u32;
+            }
+            if let Some(v) = args.get("min_width").and_then(Value::as_u64) {
+                opts.min_width = Some(v as u32);
+            }
+            if let Some(v) = args.get("min_height").and_then(Value::as_u64) {
+                opts.min_height = Some(v as u32);
+            }
+            if let Some(v) = args.get("resizable").and_then(Value::as_bool) {
+                opts.resizable = v;
+            }
+            if let Some(v) = args.get("api_base_url").and_then(Value::as_str) {
+                opts.api_base_url = Some(v.to_string());
+            }
+            if let Some(v) = args.get("embed_backend").and_then(Value::as_bool) {
+                opts.embed_backend = v;
+            }
+            if let Some(v) = args.get("out_dir").and_then(Value::as_str) {
+                opts.out_dir = std::path::PathBuf::from(v);
+            }
+            opts.debug = args.get("debug").and_then(Value::as_bool).unwrap_or(false);
+            opts.offline = args.get("offline").and_then(Value::as_bool).unwrap_or(false);
+            opts.generate_only = args
+                .get("generate_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match crate::desktop::build_desktop_app(&prog, &opts) {
                 Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }

@@ -1,12 +1,106 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use aion_ast::{NodeKind, Program, PropValue};
+use aion_ext::{ExtRegistry, IosPackageSpec};
 use aion_runtime_net::generate_proto3;
 use aion_runtime_ui::{compute_layout, SignalStore, Viewport};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+#[derive(Debug, Default)]
+struct IosPluginBundle {
+    min_ios: String,
+    spm_packages: Vec<IosPackageSpec>,
+    frameworks: Vec<String>,
+    source_files: Vec<PathBuf>,
+    resource_files: Vec<PathBuf>,
+    info_plist: BTreeMap<String, String>,
+    service_classes: BTreeMap<String, String>,
+    sqlite_aliases: Vec<String>,
+}
+
+fn collect_ios_ext_plugins(program: &Program, reg: &ExtRegistry) -> Result<IosPluginBundle, String> {
+    let mut out = IosPluginBundle {
+        min_ios: "16.0".to_string(),
+        ..Default::default()
+    };
+    let mut seen_pkgs: BTreeSet<String> = BTreeSet::new();
+    let mut seen_frameworks: BTreeSet<String> = BTreeSet::new();
+    let mut seen_resources: BTreeSet<String> = BTreeSet::new();
+
+    for node in &program.nodes {
+        let NodeKind::Ext(ext) = &node.kind else {
+            continue;
+        };
+        if ext.module_id == "aion/sqlite" {
+            out.sqlite_aliases.push(ext.alias.clone());
+        }
+        let Some(entry) = reg.resolve_entry(&ext.module_id, &ext.version_req) else {
+            continue;
+        };
+        let Some(ios) = &entry.manifest.ios else {
+            continue;
+        };
+        if let Some(ref min_ver) = ios.min_ios {
+            if min_ver.as_str() > out.min_ios.as_str() {
+                out.min_ios = min_ver.clone();
+            }
+        }
+        for pkg in &ios.spm_packages {
+            if seen_pkgs.insert(format!("{}@{}", pkg.url, pkg.version)) {
+                out.spm_packages.push(pkg.clone());
+            }
+        }
+        for fw in &ios.frameworks {
+            if seen_frameworks.insert(fw.clone()) {
+                out.frameworks.push(fw.clone());
+            }
+        }
+        for (plist_key, plist_val) in &ios.info_plist {
+            out.info_plist
+                .entry(plist_key.clone())
+                .or_insert_with(|| plist_val.clone());
+        }
+        for (key, cls_name) in &ios.service_classes {
+            if key == "default" {
+                out.service_classes.insert(ext.alias.clone(), cls_name.clone());
+            } else {
+                out.service_classes
+                    .insert(format!("{}.{key}", ext.alias), cls_name.clone());
+            }
+        }
+        if let Some(root_dir) = entry.backend.plugin_root_dir() {
+            for rel in &ios.sources {
+                let full = root_dir.join(rel);
+                if !full.is_file() {
+                    return Err(format!(
+                        "ios plugin `{}` is missing source file `{}`",
+                        entry.manifest.id,
+                        full.display()
+                    ));
+                }
+                out.source_files.push(full);
+            }
+        }
+        for res_rel in &ios.resources {
+            if seen_resources.insert(res_rel.clone()) {
+                let local_res = PathBuf::from(res_rel);
+                if local_res.is_file() {
+                    out.resource_files.push(local_res);
+                } else if let Some(root_dir) = entry.backend.plugin_root_dir() {
+                    let plugin_res = root_dir.join(res_rel);
+                    if plugin_res.is_file() {
+                        out.resource_files.push(plugin_res);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IosBuildOptions {
@@ -23,6 +117,8 @@ pub struct IosBuildOptions {
     pub team_id: Option<String>,
     pub export_method: String,
     pub generate_only: bool,
+    #[serde(default)]
+    pub ext_dir: Option<PathBuf>,
 }
 
 impl Default for IosBuildOptions {
@@ -41,6 +137,7 @@ impl Default for IosBuildOptions {
             team_id: None,
             export_method: "app-store-connect".to_string(),
             generate_only: false,
+            ext_dir: None,
         }
     }
 }
@@ -111,14 +208,19 @@ pub fn build_ios_app(
         .clone()
         .unwrap_or_else(|| format!("http://127.0.0.1:{default_port}"));
 
-    let reg = crate::build_registry(None).unwrap_or_default();
+    let reg = crate::build_registry_with_ext_dir(None, opts.ext_dir.as_deref()).unwrap_or_default();
+    let plugin_bundle = collect_ios_ext_plugins(program, &reg)?;
     let icons = aion_ext::collect_program_icons(program, &reg);
     let native_program = crate::native_args::native_program_json(program);
+    let project_meta = crate::web_build::ProjectMeta::load_from_dir(Path::new("."));
     let bundle_payload = json!({
         "apiBaseUrl": api_base_url,
         "program": native_program,
         "signals": initial_signals,
         "icons": icons,
+        "extServices": plugin_bundle.service_classes,
+        "sqliteAliases": plugin_bundle.sqlite_aliases,
+        "clientEnv": project_meta.client_env,
         "layout": layout,
         "proto": proto,
     });
@@ -129,14 +231,42 @@ pub fn build_ios_app(
     )
     .map_err(|e| format!("write aion_bundle.json: {e}"))?;
 
-    // 2. Write native SwiftUI runtime, Info.plist, project.pbxproj, and shared scheme.
+    // 2. Write native SwiftUI runtime, plugin sources/resources, Info.plist, project.pbxproj, and shared scheme.
+    let mut extra_swift_files = vec!["AionExtBridge.swift".to_string()];
+    for src_path in &plugin_bundle.source_files {
+        let fname = src_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| format!("invalid ios plugin source {}", src_path.display()))?
+            .to_string();
+        fs::copy(src_path, src_dir.join(&fname))
+            .map_err(|e| format!("copy ios plugin source {}: {e}", src_path.display()))?;
+        extra_swift_files.push(fname);
+    }
+    let mut extra_resource_files = Vec::new();
+    for res_path in &plugin_bundle.resource_files {
+        let fname = res_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| format!("invalid ios plugin resource {}", res_path.display()))?
+            .to_string();
+        fs::copy(res_path, src_dir.join(&fname))
+            .map_err(|e| format!("copy ios plugin resource {}: {e}", res_path.display()))?;
+        extra_resource_files.push(fname);
+    }
+
     fs::write(src_dir.join("AionApp.swift"), generate_swiftui_app())
         .map_err(|e| format!("write AionApp.swift: {e}"))?;
-    fs::write(src_dir.join("Info.plist"), generate_info_plist(opts))
+    fs::write(
+        src_dir.join("AionExtBridge.swift"),
+        generate_ios_ext_bridge_swift(&plugin_bundle),
+    )
+    .map_err(|e| format!("write AionExtBridge.swift: {e}"))?;
+    fs::write(src_dir.join("Info.plist"), generate_info_plist(opts, &plugin_bundle))
         .map_err(|e| format!("write Info.plist: {e}"))?;
     fs::write(
         xcodeproj_dir.join("project.pbxproj"),
-        generate_pbxproj(opts),
+        generate_pbxproj(opts, &plugin_bundle, &extra_swift_files, &extra_resource_files),
     )
     .map_err(|e| format!("write project.pbxproj: {e}"))?;
     fs::write(
@@ -479,10 +609,18 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn generate_info_plist(opts: &IosBuildOptions) -> String {
+fn generate_info_plist(opts: &IosBuildOptions, plugins: &IosPluginBundle) -> String {
     let display_name = xml_escape(&opts.app_name);
     let version = xml_escape(&opts.version_name);
     let build = opts.build_number;
+    let mut extra_entries = String::new();
+    for (k, v) in &plugins.info_plist {
+        extra_entries.push_str(&format!(
+            "\t<key>{}</key>\n\t<string>{}</string>\n",
+            xml_escape(k),
+            xml_escape(v)
+        ));
+    }
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -508,7 +646,7 @@ fn generate_info_plist(opts: &IosBuildOptions) -> String {
 	<string>{build}</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
-	<key>NSAppTransportSecurity</key>
+{extra_entries}	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
@@ -610,12 +748,117 @@ fn generate_xcscheme() -> String {
     .to_string()
 }
 
-fn generate_pbxproj(opts: &IosBuildOptions) -> String {
+fn generate_ios_ext_bridge_swift(plugins: &IosPluginBundle) -> String {
+    let mut reg_lines = String::new();
+    let mut seen_classes = BTreeSet::new();
+    for cls_name in plugins.service_classes.values() {
+        if seen_classes.insert(cls_name.clone()) {
+            reg_lines.push_str(&format!(
+                "    AionExtRegistry.shared.register(\"{cls_name}\", {cls_name}.self)\n"
+            ));
+        }
+    }
+    format!(
+        r#"import Foundation
+
+func registerAionExtServices() {{
+{reg_lines}}}
+"#
+    )
+}
+
+fn generate_pbxproj(
+    opts: &IosBuildOptions,
+    plugins: &IosPluginBundle,
+    extra_swift_files: &[String],
+    extra_resource_files: &[String],
+) -> String {
     let team_setting = opts
         .team_id
         .as_deref()
         .map(|t| format!("\t\t\t\tDEVELOPMENT_TEAM = \"{t}\";\n"))
         .unwrap_or_default();
+    let deployment_target = if plugins.min_ios.is_empty() {
+        "16.0"
+    } else {
+        plugins.min_ios.as_str()
+    };
+
+    let mut build_files = String::new();
+    let mut file_refs = String::new();
+    let mut group_children = String::new();
+    let mut sources_phase = String::new();
+    let mut resources_phase = String::new();
+
+    for (idx, fname) in extra_swift_files.iter().enumerate() {
+        let bf_id = format!("B1000000000000000000{:04}", idx + 1);
+        let fr_id = format!("B2000000000000000000{:04}", idx + 1);
+        build_files.push_str(&format!(
+            "\t\t{bf_id} /* {fname} in Sources */ = {{isa = PBXBuildFile; fileRef = {fr_id} /* {fname} */; }};\n"
+        ));
+        file_refs.push_str(&format!(
+            "\t\t{fr_id} /* {fname} */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = {fname}; sourceTree = \"<group>\"; }};\n"
+        ));
+        group_children.push_str(&format!("\t\t\t\t{fr_id} /* {fname} */,\n"));
+        sources_phase.push_str(&format!("\t\t\t\t{bf_id} /* {fname} in Sources */,\n"));
+    }
+
+    for (idx, rname) in extra_resource_files.iter().enumerate() {
+        let bf_id = format!("C1000000000000000000{:04}", idx + 1);
+        let fr_id = format!("C2000000000000000000{:04}", idx + 1);
+        let file_type = if rname.ends_with(".plist") {
+            "text.plist.xml"
+        } else {
+            "file"
+        };
+        build_files.push_str(&format!(
+            "\t\t{bf_id} /* {rname} in Resources */ = {{isa = PBXBuildFile; fileRef = {fr_id} /* {rname} */; }};\n"
+        ));
+        file_refs.push_str(&format!(
+            "\t\t{fr_id} /* {rname} */ = {{isa = PBXFileReference; lastKnownFileType = {file_type}; path = {rname}; sourceTree = \"<group>\"; }};\n"
+        ));
+        group_children.push_str(&format!("\t\t\t\t{fr_id} /* {rname} */,\n"));
+        resources_phase.push_str(&format!("\t\t\t\t{bf_id} /* {rname} in Resources */,\n"));
+    }
+
+    let mut spm_pkg_refs = String::new();
+    let mut spm_pkg_ref_ids = String::new();
+    let mut spm_prod_deps = String::new();
+    let mut spm_prod_dep_ids = String::new();
+    let mut spm_fw_build_files = String::new();
+    let mut spm_fw_phase = String::new();
+
+    for (pidx, pkg) in plugins.spm_packages.iter().enumerate() {
+        let pkg_id = format!("D1000000000000000000{:04}", pidx + 1);
+        spm_pkg_ref_ids.push_str(&format!("\t\t\t\t{pkg_id} /* XCRemoteSwiftPackageReference */,\n"));
+        spm_pkg_refs.push_str(&format!(
+            "\t\t{pkg_id} /* XCRemoteSwiftPackageReference */ = {{\n\t\t\tisa = XCRemoteSwiftPackageReference;\n\t\t\trepositoryURL = \"{}\";\n\t\t\trequirement = {{\n\t\t\t\tkind = upToNextMajorVersion;\n\t\t\t\tminimumVersion = {};\n\t\t\t}};\n\t\t}};\n",
+            pkg.url, pkg.version
+        ));
+        for (prod_idx, prod) in pkg.products.iter().enumerate() {
+            let dep_id = format!("D200000000000000{:04}{:04}", pidx + 1, prod_idx + 1);
+            let fw_id = format!("D300000000000000{:04}{:04}", pidx + 1, prod_idx + 1);
+            spm_prod_dep_ids.push_str(&format!("\t\t\t\t{dep_id} /* {prod} */,\n"));
+            spm_prod_deps.push_str(&format!(
+                "\t\t{dep_id} /* {prod} */ = {{\n\t\t\tisa = XCSwiftPackageProductDependency;\n\t\t\tpackage = {pkg_id} /* XCRemoteSwiftPackageReference */;\n\t\t\tproductName = {prod};\n\t\t}};\n"
+            ));
+            spm_fw_build_files.push_str(&format!(
+                "\t\t{fw_id} /* {prod} in Frameworks */ = {{isa = PBXBuildFile; productRef = {dep_id} /* {prod} */; }};\n"
+            ));
+            spm_fw_phase.push_str(&format!("\t\t\t\t{fw_id} /* {prod} in Frameworks */,\n"));
+        }
+    }
+
+    let pkg_refs_block = if spm_pkg_ref_ids.is_empty() {
+        String::new()
+    } else {
+        format!("\t\t\tpackageReferences = (\n{spm_pkg_ref_ids}\t\t\t);\n")
+    };
+    let pkg_deps_block = if spm_prod_dep_ids.is_empty() {
+        String::new()
+    } else {
+        format!("\t\t\tpackageProductDependencies = (\n{spm_prod_dep_ids}\t\t\t);\n")
+    };
 
     format!(
         r#"// !$*UTF8*$!
@@ -629,21 +872,21 @@ fn generate_pbxproj(opts: &IosBuildOptions) -> String {
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* AionApp.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000011 /* AionApp.swift */; }};
 		A10000000000000000000002 /* aion_bundle.json in Resources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000012 /* aion_bundle.json */; }};
-/* End PBXBuildFile section */
+{build_files}{spm_fw_build_files}/* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		A10000000000000000000010 /* AionApp.app */ = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AionApp.app; sourceTree = BUILT_PRODUCTS_DIR; }};
 		A10000000000000000000011 /* AionApp.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AionApp.swift; sourceTree = "<group>"; }};
 		A10000000000000000000012 /* aion_bundle.json */ = {{isa = PBXFileReference; lastKnownFileType = text.json; path = aion_bundle.json; sourceTree = "<group>"; }};
 		A10000000000000000000013 /* Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; }};
-/* End PBXFileReference section */
+{file_refs}/* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		A10000000000000000000020 /* Frameworks */ = {{
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-			);
+{spm_fw_phase}			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
 /* End PBXFrameworksBuildPhase section */
@@ -663,7 +906,7 @@ fn generate_pbxproj(opts: &IosBuildOptions) -> String {
 				A10000000000000000000011 /* AionApp.swift */,
 				A10000000000000000000012 /* aion_bundle.json */,
 				A10000000000000000000013 /* Info.plist */,
-			);
+{group_children}			);
 			path = AionApp;
 			sourceTree = "<group>";
 		}};
@@ -691,7 +934,7 @@ fn generate_pbxproj(opts: &IosBuildOptions) -> String {
 			dependencies = (
 			);
 			name = AionApp;
-			productName = AionApp;
+{pkg_deps_block}			productName = AionApp;
 			productReference = A10000000000000000000010 /* AionApp.app */;
 			productType = "com.apple.product-type.application";
 		}};
@@ -714,7 +957,7 @@ fn generate_pbxproj(opts: &IosBuildOptions) -> String {
 				Base,
 			);
 			mainGroup = A10000000000000000000030;
-			productRefGroup = A10000000000000000000032 /* Products */;
+{pkg_refs_block}			productRefGroup = A10000000000000000000032 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -729,7 +972,7 @@ fn generate_pbxproj(opts: &IosBuildOptions) -> String {
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000002 /* aion_bundle.json in Resources */,
-			);
+{resources_phase}			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
 /* End PBXResourcesBuildPhase section */
@@ -740,7 +983,7 @@ fn generate_pbxproj(opts: &IosBuildOptions) -> String {
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000001 /* AionApp.swift in Sources */,
-			);
+{sources_phase}			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
 /* End PBXSourcesBuildPhase section */
@@ -753,7 +996,7 @@ fn generate_pbxproj(opts: &IosBuildOptions) -> String {
 				CURRENT_PROJECT_VERSION = "{build_number}";
 {team_setting}				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = AionApp/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = {deployment_target};
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -775,7 +1018,7 @@ fn generate_pbxproj(opts: &IosBuildOptions) -> String {
 				CURRENT_PROJECT_VERSION = "{build_number}";
 {team_setting}				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = AionApp/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = {deployment_target};
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -795,7 +1038,7 @@ fn generate_pbxproj(opts: &IosBuildOptions) -> String {
 			buildSettings = {{
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = {deployment_target};
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 			}};
@@ -806,7 +1049,7 @@ fn generate_pbxproj(opts: &IosBuildOptions) -> String {
 			buildSettings = {{
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = {deployment_target};
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 				VALIDATE_PRODUCT = YES;
@@ -835,6 +1078,12 @@ fn generate_pbxproj(opts: &IosBuildOptions) -> String {
 			defaultConfigurationName = Release;
 		}};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+{spm_pkg_refs}/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+{spm_prod_deps}/* End XCSwiftPackageProductDependency section */
 	}};
 	rootObject = A10000000000000000000090 /* Project object */;
 }}
@@ -870,6 +1119,10 @@ final class AionNotificationDelegate: NSObject, UNUserNotificationCenterDelegate
 struct AionApplication: App {
     @StateObject private var store = AionStore()
 
+    init() {
+        registerAionExtServices()
+    }
+
     var body: some Scene {
         WindowGroup {
             AionStageView(store: store)
@@ -883,6 +1136,42 @@ struct AionBox {
     let width: CGFloat
     let height: CGFloat
     let parent: String?
+}
+
+protocol AionExtService {
+    static func invoke(
+        method: String,
+        args: [Any],
+        clientEnv: [String: String],
+        completion: @escaping (Result<Any, Error>) -> Void
+    )
+}
+
+final class AionExtRegistry {
+    static let shared = AionExtRegistry()
+    private var services: [String: AionExtService.Type] = [:]
+
+    func register(_ className: String, _ service: AionExtService.Type) {
+        services[className] = service
+    }
+
+    func invoke(
+        className: String,
+        method: String,
+        args: [Any],
+        clientEnv: [String: String],
+        completion: @escaping (Result<Any, Error>) -> Void
+    ) {
+        guard let svc = services[className] else {
+            completion(.failure(NSError(
+                domain: "AionExt",
+                code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "Client #EXT service `\(className)` not registered"]
+            )))
+            return
+        }
+        svc.invoke(method: method, args: args, clientEnv: clientEnv, completion: completion)
+    }
 }
 
 final class AionStore: ObservableObject {
@@ -907,6 +1196,10 @@ final class AionStore: ObservableObject {
     var nodeMap: [String: [String: Any]] = [:]
     var parentMap: [String: String] = [:]
     var sqliteDbs: [String: OpaquePointer] = [:]
+    var extServiceClasses: [String: String] = [:]
+    var sqliteAliases: Set<String> = []
+    var hasSqliteAliasesList: Bool = false
+    var clientEnv: [String: String] = [:]
     var rootBgHex: String = "#F8FAFC"
 
     private static let interpRegex = try! NSRegularExpression(
@@ -945,6 +1238,16 @@ final class AionStore: ObservableObject {
         }
         if let ic = root["icons"] as? [String: String] {
             icons = ic
+        }
+        if let extSvcs = root["extServices"] as? [String: String] {
+            extServiceClasses = extSvcs
+        }
+        if let sqAliases = root["sqliteAliases"] as? [String] {
+            sqliteAliases = Set(sqAliases)
+            hasSqliteAliasesList = true
+        }
+        if let env = root["clientEnv"] as? [String: String] {
+            clientEnv = env
         }
 
         if let program = root["program"] as? [String: Any],
@@ -1554,9 +1857,17 @@ final class AionStore: ObservableObject {
                     let alias = String(name[..<dot])
                     let method = String(name[name.index(after: dot)...])
                     let evArgs = actArgs.map { evalExpr($0, res: nil, item: item, index: index) }
-                    _ = invokeSqlite(alias: alias, method: method, evArgs: evArgs)
-                    idx += 1
-                    continue
+                    if isSqliteAlias(alias) {
+                        _ = invokeSqlite(alias: alias, method: method, evArgs: evArgs)
+                        idx += 1
+                        continue
+                    }
+                    dispatchExtServiceCall(
+                        ui: ui, events: events, chain: chain, idx: idx,
+                        targetSigId: nil, alias: alias, method: method, evArgs: evArgs,
+                        item: item, index: index, allowLoading: allowLoading
+                    )
+                    return
                 }
                 if name == "NAV", let first = actArgs.first,
                    let kind = first["kind"] as? [String: Any],
@@ -1675,7 +1986,17 @@ final class AionStore: ObservableObject {
                 continue
             }
             if actKind == "set", let sigId = act["signal"] as? String {
-                signals[sigId] = coerceSignalValue(sigId, evalExpr(act["value"] as? [String: Any], res: nil, item: item, index: index))
+                let valExpr = act["value"] as? [String: Any]
+                if let extCall = extractExtMemberCall(valExpr), !isSqliteAlias(extCall.alias) {
+                    let evArgs = extCall.args.map { evalExpr($0, res: nil, item: item, index: index) }
+                    dispatchExtServiceCall(
+                        ui: ui, events: events, chain: chain, idx: idx,
+                        targetSigId: sigId, alias: extCall.alias, method: extCall.method, evArgs: evArgs,
+                        item: item, index: index, allowLoading: allowLoading
+                    )
+                    return
+                }
+                signals[sigId] = coerceSignalValue(sigId, evalExpr(valExpr, res: nil, item: item, index: index))
                 recomputeComputedSignals()
                 savePersistedSignals()
                 idx += 1
@@ -1795,6 +2116,79 @@ final class AionStore: ObservableObject {
                 }
             }.resume()
             return
+        }
+    }
+
+    private func isSqliteAlias(_ alias: String) -> Bool {
+        guard !alias.isEmpty else { return false }
+        if sqliteAliases.contains(alias) || sqliteDbs[alias] != nil { return true }
+        if hasSqliteAliasesList { return false }
+        return extServiceClasses[alias] == nil
+    }
+
+    private func extractExtMemberCall(_ expr: [String: Any]?) -> (alias: String, method: String, args: [[String: Any]])? {
+        guard let kind = expr?["kind"] as? [String: Any],
+              (kind["expr_kind"] as? String) == "call",
+              let cv = kind["value"] as? [String: Any],
+              let callee = cv["callee"] as? [String: Any],
+              let ck = callee["kind"] as? [String: Any],
+              (ck["expr_kind"] as? String) == "member",
+              let mv = ck["value"] as? [String: Any],
+              let obj = mv["object"] as? [String: Any],
+              let ok = obj["kind"] as? [String: Any],
+              (ok["expr_kind"] as? String) == "ident",
+              let alias = ok["value"] as? String,
+              let method = mv["field"] as? String else {
+            return nil
+        }
+        let args = (cv["args"] as? [[String: Any]]) ?? []
+        return (alias: alias, method: method, args: args)
+    }
+
+    private func dispatchExtServiceCall(
+        ui: [String: Any],
+        events: [[String: Any]],
+        chain: [[String: Any]],
+        idx: Int,
+        targetSigId: String?,
+        alias: String,
+        method: String,
+        evArgs: [Any],
+        item: Any?,
+        index: Int?,
+        allowLoading: Bool
+    ) {
+        if allowLoading && events.contains(where: { ($0["event"] as? String) == "loading" }) {
+            runNodeEvent(ui, eventName: "loading", item: item, index: index)
+        }
+        let clsName = extServiceClasses["\(alias).\(method)"] ?? extServiceClasses[alias]
+        guard let resolvedCls = clsName, !resolvedCls.isEmpty else {
+            triggerErr(ui: ui, events: events, item: item, index: index, fallback: "Client #EXT `\(alias)` has no iOS service class")
+            return
+        }
+        let nextIdx = idx + 1
+        AionExtRegistry.shared.invoke(
+            className: resolvedCls,
+            method: method,
+            args: evArgs,
+            clientEnv: clientEnv
+        ) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                switch result {
+                case .success(let val):
+                    if let sigId = targetSigId, !sigId.isEmpty {
+                        self.signals[sigId] = self.coerceSignalValue(sigId, val)
+                        self.recomputeComputedSignals()
+                        self.savePersistedSignals()
+                    }
+                    if nextIdx < chain.count {
+                        self.runActionChain(ui: ui, events: events, chain: chain, startIdx: nextIdx, item: item, index: index, allowLoading: allowLoading)
+                    }
+                case .failure(let err):
+                    self.triggerErr(ui: ui, events: events, item: item, index: index, fallback: "Error: \(err.localizedDescription)")
+                }
+            }
         }
     }
 
