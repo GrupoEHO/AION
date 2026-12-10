@@ -2221,6 +2221,49 @@ impl<'a> Checker<'a> {
                                 );
                             }
                         }
+                        "cors" | "cors_env" | "cors_headers" => {
+                            if !matches!(&prop.value, PropValue::Str(_) | PropValue::Ident(_)) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!("server `{}` property `{}` must be a string", node.id, prop.key),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("str"),
+                                );
+                            }
+                        }
+                        "cors_credentials" => {
+                            if !matches!(&prop.value, PropValue::Bool(_)) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!("server `{}` property `cors_credentials` must be a bool", node.id),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("bool"),
+                                );
+                            }
+                        }
+                        "rate_limit" | "rate_window_ms" | "max_body" | "timeout_ms" => {
+                            let valid = matches!(&prop.value, PropValue::Int(n) if *n > 0);
+                            if !valid {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!("server `{}` property `{}` must be a positive integer", node.id, prop.key),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("positive i32"),
+                                );
+                            }
+                        }
                         other => {
                             self.diagnostics.push(
                                 Diagnostic::error(
@@ -2230,7 +2273,7 @@ impl<'a> Checker<'a> {
                                     prop.span,
                                 )
                                 .with_node_id(node.id.as_str())
-                                .with_expected("port, proto, mode")
+                                .with_expected("port, proto, mode, cors, cors_env, cors_credentials, cors_headers, rate_limit, rate_window_ms, max_body, timeout_ms")
                                 .with_found(other.to_string()),
                             );
                         }
