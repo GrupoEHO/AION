@@ -177,7 +177,7 @@ fn emit_c_expr(
                 sanitize_c_ident(field)
             )
         }
-        ExprKind::UnaryNot(inner) => {
+        ExprKind::Not(inner) => {
             format!("(!({}))", emit_c_expr(inner, ext_aliases, remote_apis))
         }
         ExprKind::Binary { op, left, right } => {
@@ -189,11 +189,11 @@ fn emit_c_expr(
                 BinaryOp::Mul => "*",
                 BinaryOp::Div => "/",
                 BinaryOp::Eq => "==",
-                BinaryOp::Neq => "!=",
+                BinaryOp::Ne => "!=",
                 BinaryOp::Lt => "<",
                 BinaryOp::Gt => ">",
-                BinaryOp::Lte => "<=",
-                BinaryOp::Gte => ">=",
+                BinaryOp::Le => "<=",
+                BinaryOp::Ge => ">=",
                 BinaryOp::And => "&&",
                 BinaryOp::Or => "||",
             };
@@ -328,16 +328,16 @@ fn emit_c_stmts(
                     ExprKind::Binary {
                         op:
                             BinaryOp::Eq
-                            | BinaryOp::Neq
+                            | BinaryOp::Ne
                             | BinaryOp::Lt
                             | BinaryOp::Gt
-                            | BinaryOp::Lte
-                            | BinaryOp::Gte
+                            | BinaryOp::Le
+                            | BinaryOp::Ge
                             | BinaryOp::And
                             | BinaryOp::Or,
                         ..
                     }
-                    | ExprKind::UnaryNot(_) => "bool",
+                    | ExprKind::Not(_) => "bool",
                     ExprKind::Binary {
                         op: BinaryOp::Mul | BinaryOp::Div | BinaryOp::Add | BinaryOp::Sub,
                         ..
@@ -409,8 +409,8 @@ pub fn generate_esp32_project(
     for node in &program.nodes {
         match &node.kind {
             NodeKind::Cfg(cfg) => {
-                for k in &cfg.keys {
-                    cfg_keys.push(k.clone());
+                for k in &cfg.vars {
+                    cfg_keys.push(k.name.clone());
                 }
             }
             NodeKind::Ext(ext) => {
