@@ -1,0 +1,51 @@
+{
+  "abi": 1,
+  "id": "aion/pdf",
+  "ver": "1.0.0",
+  "caps": [],
+  "types": {},
+  "errs": [
+    "bad_request",
+    "invalid_pdf",
+    "empty_input"
+  ],
+  "fns": {
+    "create_document": {
+      "args": [
+        { "n": "title", "t": "str" },
+        { "n": "lines", "t": "list<str>" },
+        { "n": "page_size", "t": "str", "opt": true }
+      ],
+      "ret": "bytes",
+      "async": false,
+      "errs": ["bad_request"]
+    },
+    "create_table": {
+      "args": [
+        { "n": "title", "t": "str" },
+        { "n": "headers", "t": "list<str>" },
+        { "n": "rows", "t": "list<list<str>>" },
+        { "n": "footer", "t": "str", "opt": true }
+      ],
+      "ret": "bytes",
+      "async": false,
+      "errs": ["bad_request"]
+    },
+    "page_count": {
+      "args": [
+        { "n": "pdf", "t": "bytes" }
+      ],
+      "ret": "i32",
+      "async": false,
+      "errs": ["invalid_pdf"]
+    },
+    "extract_text": {
+      "args": [
+        { "n": "pdf", "t": "bytes" }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["invalid_pdf"]
+    }
+  }
+}

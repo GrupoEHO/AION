@@ -80,6 +80,9 @@ pub fn format_flat_node(node: &FlatNode, out: &mut String) {
             for mw in &api.middlewares {
                 bracket_items.push(mw.to_string());
             }
+            for prop in &api.props {
+                bracket_items.push(format!("{}:{}", prop.key, format_prop_value(&prop.value)));
+            }
             let _ = write!(
                 out,
                 "{}:{}.{}[{}]",
@@ -239,6 +242,17 @@ fn format_prop_value(v: &PropValue) -> String {
         PropValue::Bool(b) => if *b { "on" } else { "off" }.to_string(),
         PropValue::Str(s) => escape_str(s),
         PropValue::Ident(s) => s.clone(),
+        PropValue::List(items) => {
+            let inner: Vec<String> = items.iter().map(format_prop_value).collect();
+            format!("[{}]", inner.join(", "))
+        }
+        PropValue::Map(entries) => {
+            let inner: Vec<String> = entries
+                .iter()
+                .map(|(k, val)| format!("{}: {}", escape_str(k), format_prop_value(val)))
+                .collect();
+            format!("{{{}}}", inner.join(", "))
+        }
     }
 }
 

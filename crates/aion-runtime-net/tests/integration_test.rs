@@ -461,3 +461,105 @@ async fn executes_regex_helpers_and_cancellation_aware_sleep() {
     assert_eq!(map.get("matched"), Some(&ExtValue::Bool(true)));
     assert_eq!(map.get("nums_len"), Some(&ExtValue::I32(2)));
 }
+
+#[tokio::test]
+async fn supports_dynamic_cors_rate_limiting_and_multipart_uploads() {
+    let src = r#"
+#SRV0:HTTP[port:8080, cors:"https://app.example.com,https://*.preview.example.com", cors_credentials:true, rate_limit:2, rate_window_ms:60000]
+#M_UploadRes:UploadRes{ title:str, has_doc:bool, filename:str, content_type:str, size:i32 }
+#API_upload:#SRV0.POST["/v1/upload"] OUT{#M_UploadRes} {
+  let title = ctx.form_field("title")
+  let has_doc = ctx.has_file("doc")
+  let filename = ctx.file_name("doc")
+  let ct = ctx.file_content_type("doc")
+  let data = ctx.file_bytes("doc")
+  {title: title, has_doc: has_doc, filename: filename, content_type: ct, size: LEN(data)} -> RET
+}
+"#;
+    let prog = parse_program(src).unwrap();
+    let reg = Arc::new(ExtRegistry::new());
+    let cfg = RuntimeConfig::new();
+    let router = build_router(prog, reg, cfg).unwrap();
+
+    // 1. Allowed wildcard subdomain origin + multipart/form-data upload
+    let boundary = "----AionTestBoundary";
+    let mut mp_body = Vec::new();
+    mp_body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    mp_body.extend_from_slice(b"Content-Disposition: form-data; name=\"title\"\r\n\r\n");
+    mp_body.extend_from_slice(b"CFDI 4.0\r\n");
+    mp_body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    mp_body.extend_from_slice(
+        b"Content-Disposition: form-data; name=\"doc\"; filename=\"factura.pdf\"\r\n",
+    );
+    mp_body.extend_from_slice(b"Content-Type: application/pdf\r\n\r\n");
+    mp_body.extend_from_slice(&[0x25, 0x50, 0x44, 0x46, 0x2D, 0x31]);
+    mp_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let req1 = Request::builder()
+        .method("POST")
+        .uri("/v1/upload")
+        .header("origin", "https://pr-42.preview.example.com")
+        .header("x-forwarded-for", "10.0.0.5")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(mp_body.clone()))
+        .unwrap();
+    let resp1 = router.clone().oneshot(req1).await.unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    assert_eq!(
+        resp1.headers().get("access-control-allow-origin").unwrap(),
+        "https://pr-42.preview.example.com"
+    );
+    assert_eq!(
+        resp1.headers().get("access-control-allow-credentials").unwrap(),
+        "true"
+    );
+    assert_eq!(resp1.headers().get("x-ratelimit-limit").unwrap(), "2");
+    assert_eq!(resp1.headers().get("x-ratelimit-remaining").unwrap(), "1");
+    let body1 = resp1.into_body().collect().await.unwrap().to_bytes();
+    let json1: serde_json::Value = serde_json::from_slice(&body1).unwrap();
+    assert_eq!(json1["title"], "CFDI 4.0");
+    assert_eq!(json1["has_doc"], true);
+    assert_eq!(json1["filename"], "factura.pdf");
+    assert_eq!(json1["content_type"], "application/pdf");
+    assert_eq!(json1["size"], 6);
+
+    // 2. Disallowed origin gets no Access-Control-Allow-Origin, consumes 2nd rate-limit slot
+    let req2 = Request::builder()
+        .method("POST")
+        .uri("/v1/upload")
+        .header("origin", "https://evil.example.org")
+        .header("x-forwarded-for", "10.0.0.5")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(mp_body.clone()))
+        .unwrap();
+    let resp2 = router.clone().oneshot(req2).await.unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+    assert!(resp2.headers().get("access-control-allow-origin").is_none());
+    assert_eq!(resp2.headers().get("x-ratelimit-remaining").unwrap(), "0");
+
+    // 3. Third request from same IP hits rate_limit -> 429 Too Many Requests
+    let req3 = Request::builder()
+        .method("POST")
+        .uri("/v1/upload")
+        .header("origin", "https://app.example.com")
+        .header("x-forwarded-for", "10.0.0.5")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(mp_body))
+        .unwrap();
+    let resp3 = router.oneshot(req3).await.unwrap();
+    assert_eq!(resp3.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        resp3.headers().get("access-control-allow-origin").unwrap(),
+        "https://app.example.com"
+    );
+    assert!(resp3.headers().get("retry-after").is_some());
+}

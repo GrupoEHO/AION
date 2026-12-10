@@ -1,0 +1,31 @@
+{
+  "abi": 1,
+  "id": "aion/esp32-wifi",
+  "ver": "1.0.0",
+  "caps": ["net"],
+  "types": {},
+  "errs": ["wifi_connect_failed", "wifi_disconnected"],
+  "fns": {
+    "connect": {
+      "args": [
+        { "n": "ssid", "t": "str" },
+        { "n": "password", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "errs": ["wifi_connect_failed"]
+    },
+    "is_connected": {
+      "args": [],
+      "ret": "bool"
+    },
+    "ip": {
+      "args": [],
+      "ret": "str"
+    },
+    "rssi": {
+      "args": [],
+      "ret": "i32"
+    }
+  }
+}

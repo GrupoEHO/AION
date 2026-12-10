@@ -819,11 +819,8 @@ impl<'a> SimContext<'a> {
                     {
                         let field_name = self.signals.eval_expr(field_expr, locals).to_string();
                         let match_val = self.signals.eval_expr(match_expr, locals);
-                        let patch_val = self.signals.eval_expr(patch_expr, locals);
-                        if let (
-                            Some(SignalValue::List(mut list)),
-                            SignalValue::Map(patch_map),
-                        ) = (self.signals.get(sig_id).cloned(), patch_val)
+                        if let Some(SignalValue::List(mut list)) =
+                            self.signals.get(sig_id).cloned()
                         {
                             for elem in &mut list {
                                 if let SignalValue::Map(obj) = elem {
@@ -832,8 +829,17 @@ impl<'a> SimContext<'a> {
                                         .map(|v| signal_values_equal(v, &match_val))
                                         .unwrap_or(false);
                                     if is_match {
-                                        for (k, v) in &patch_map {
-                                            obj.insert(k.clone(), v.clone());
+                                        let mut cur_locals = locals.clone();
+                                        cur_locals.insert(
+                                            "cur".to_string(),
+                                            SignalValue::Map(obj.clone()),
+                                        );
+                                        if let SignalValue::Map(patch_map) =
+                                            self.signals.eval_expr(patch_expr, &cur_locals)
+                                        {
+                                            for (k, v) in patch_map {
+                                                obj.insert(k, v);
+                                            }
                                         }
                                     }
                                 }

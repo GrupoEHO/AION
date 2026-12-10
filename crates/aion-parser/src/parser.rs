@@ -544,23 +544,41 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             })
         });
 
-    let prop_val = choice((
-        select! { Token::Int(n) => PropValue::Int(n) },
-        select! { Token::Float(s) => s }.try_map(|s, span| {
-            s.parse::<f64>()
-                .map(PropValue::Float)
-                .map_err(|e| Simple::custom(span, format!("invalid float `{s}`: {e}")))
-        }),
-        select! { Token::Bool(b) => PropValue::Bool(b) },
-        select! { Token::NodeTag(t) => PropValue::Ident(t) },
-        string_parser().map(PropValue::Str),
-        ident_parser().map(|s| match s.as_str() {
-            "on" => PropValue::Bool(true),
-            "off" => PropValue::Bool(false),
-            _ => PropValue::Ident(s),
-        }),
-        node_tag_parser().map(PropValue::Ident),
-    ));
+    let prop_val = recursive(|prop_val| {
+        let list = prop_val
+            .clone()
+            .separated_by(just(Token::Comma))
+            .allow_trailing()
+            .delimited_by(just(Token::LBracket), just(Token::RBracket))
+            .map(PropValue::List);
+        let map_key = choice((string_parser(), ident_parser()));
+        let map = map_key
+            .then_ignore(just(Token::Colon))
+            .then(prop_val)
+            .separated_by(just(Token::Comma))
+            .allow_trailing()
+            .delimited_by(just(Token::LBrace), just(Token::RBrace))
+            .map(|pairs| PropValue::Map(pairs.into_iter().collect()));
+        choice((
+            list,
+            map,
+            select! { Token::Int(n) => PropValue::Int(n) },
+            select! { Token::Float(s) => s }.try_map(|s, span| {
+                s.parse::<f64>()
+                    .map(PropValue::Float)
+                    .map_err(|e| Simple::custom(span, format!("invalid float `{s}`: {e}")))
+            }),
+            select! { Token::Bool(b) => PropValue::Bool(b) },
+            select! { Token::NodeTag(t) => PropValue::Ident(t) },
+            string_parser().map(PropValue::Str),
+            ident_parser().map(|s| match s.as_str() {
+                "on" => PropValue::Bool(true),
+                "off" => PropValue::Bool(false),
+                _ => PropValue::Ident(s),
+            }),
+            node_tag_parser().map(PropValue::Ident),
+        ))
+    });
 
     let srv_prop = ident_parser()
         .then_ignore(just(Token::Colon))
@@ -649,6 +667,17 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         )
         .or_not();
 
+    #[derive(Clone)]
+    enum ApiBracketItem {
+        Mw(String),
+        Prop(SrvProp),
+    }
+
+    let api_bracket_item = choice((
+        srv_prop.clone().map(ApiBracketItem::Prop),
+        node_tag_parser().map(ApiBracketItem::Mw),
+    ));
+
     let api_node = select! { Token::NodeTag(t) if t.starts_with("#API") => t }
         .then_ignore(just(Token::Colon))
         .then(node_tag_parser())
@@ -663,7 +692,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         }))
         .then(
             string_parser()
-                .then(just(Token::Comma).ignore_then(node_tag_parser()).repeated())
+                .then(just(Token::Comma).ignore_then(api_bracket_item).repeated())
                 .delimited_by(just(Token::LBracket), just(Token::RBracket)),
         )
         .then(api_in)
@@ -675,7 +704,15 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                 .or_not(),
         )
         .map_with_span(
-            move |((((((id, srv_ref), method), (path, mws)), input_fields), output), body), range| {
+            move |((((((id, srv_ref), method), (path, items)), input_fields), output), body), range| {
+                let mut middlewares = Vec::new();
+                let mut props = Vec::new();
+                for it in items {
+                    match it {
+                        ApiBracketItem::Mw(m) => middlewares.push(NodeId::new(m)),
+                        ApiBracketItem::Prop(p) => props.push(p),
+                    }
+                }
                 FlatNode {
                     id: NodeId::new(id),
                     span: to_span(src, range),
@@ -684,7 +721,8 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                         srv_ref: NodeId::new(srv_ref),
                         method,
                         path,
-                        middlewares: mws.into_iter().map(NodeId::new).collect(),
+                        middlewares,
+                        props,
                         input_fields: input_fields.unwrap_or_default(),
                         output,
                         body: body.unwrap_or_default(),

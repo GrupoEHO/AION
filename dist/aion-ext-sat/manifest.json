@@ -1,0 +1,115 @@
+{
+  "abi": 1,
+  "id": "aion/sat",
+  "ver": "1.0.0",
+  "caps": ["net", "env", "clock"],
+  "types": {},
+  "errs": [
+    "bad_request",
+    "invalid_key",
+    "sign_error",
+    "http_error",
+    "xml_error",
+    "zip_error"
+  ],
+  "fns": {
+    "autenticar": {
+      "args": [
+        { "n": "cer_bytes", "t": "bytes" },
+        { "n": "key_bytes", "t": "bytes" },
+        { "n": "password", "t": "str" },
+        { "n": "endpoint", "t": "str", "opt": true }
+      ],
+      "ret": "str",
+      "async": true,
+      "errs": ["bad_request", "invalid_key", "sign_error", "http_error", "xml_error"]
+    },
+    "solicitar_descarga": {
+      "args": [
+        { "n": "token", "t": "str" },
+        { "n": "cer_bytes", "t": "bytes" },
+        { "n": "key_bytes", "t": "bytes" },
+        { "n": "password", "t": "str" },
+        { "n": "rfc", "t": "str" },
+        { "n": "fecha_inicio", "t": "str" },
+        { "n": "fecha_fin", "t": "str" },
+        { "n": "tipo_solicitud", "t": "str", "opt": true },
+        { "n": "endpoint", "t": "str", "opt": true }
+      ],
+      "ret": "map<str,str>",
+      "async": true,
+      "errs": ["bad_request", "invalid_key", "sign_error", "http_error", "xml_error"]
+    },
+    "verificar_solicitud": {
+      "args": [
+        { "n": "token", "t": "str" },
+        { "n": "cer_bytes", "t": "bytes" },
+        { "n": "key_bytes", "t": "bytes" },
+        { "n": "password", "t": "str" },
+        { "n": "rfc", "t": "str" },
+        { "n": "id_solicitud", "t": "str" },
+        { "n": "endpoint", "t": "str", "opt": true }
+      ],
+      "ret": "map<str,any>",
+      "async": true,
+      "errs": ["bad_request", "invalid_key", "sign_error", "http_error", "xml_error"]
+    },
+    "descargar_paquete": {
+      "args": [
+        { "n": "token", "t": "str" },
+        { "n": "cer_bytes", "t": "bytes" },
+        { "n": "key_bytes", "t": "bytes" },
+        { "n": "password", "t": "str" },
+        { "n": "rfc", "t": "str" },
+        { "n": "id_paquete", "t": "str" },
+        { "n": "endpoint", "t": "str", "opt": true }
+      ],
+      "ret": "map<str,str>",
+      "async": true,
+      "errs": ["bad_request", "invalid_key", "sign_error", "http_error", "xml_error"]
+    },
+    "extraer_cfdis_zip": {
+      "args": [
+        { "n": "paquete_base64", "t": "str" }
+      ],
+      "ret": "list<map<str,str>>",
+      "async": false,
+      "errs": ["bad_request", "zip_error"]
+    },
+    "parse_cfdi_summary": {
+      "args": [
+        { "n": "xml", "t": "str" }
+      ],
+      "ret": "map<str,str>",
+      "async": false,
+      "errs": ["bad_request", "xml_error"]
+    },
+    "xml_get_tag": {
+      "args": [
+        { "n": "xml", "t": "str" },
+        { "n": "tag", "t": "str" }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["bad_request"]
+    },
+    "xml_get_attr": {
+      "args": [
+        { "n": "xml", "t": "str" },
+        { "n": "tag", "t": "str" },
+        { "n": "attr", "t": "str" }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["bad_request"]
+    },
+    "validate_rfc": {
+      "args": [
+        { "n": "rfc", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "errs": ["bad_request"]
+    }
+  }
+}

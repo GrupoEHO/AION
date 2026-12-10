@@ -840,7 +840,7 @@ mod tests {
 
         // 1. Combining @sensitive and @persist is a hard error with deterministic UPSERT patch
         let bad_combo = r##"
-#S_token:str = "" @sensitive @persist
+#S_token:str = "" @sensitive @sensitive @persist
 #N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{}
 "##;
         let rep = check_program(&parse_program(bad_combo).expect("parse"), &reg);
@@ -889,7 +889,7 @@ mod tests {
         // 4. Clean opt-in @persist + @sensitive passes with 0 errors, 0 warnings, and roundtrips
         let clean = r##"
 #S_theme:str = "dark" @persist
-#S_token:str = "" @sensitive
+#S_token:str = "" @sensitive @sensitive
 #S_draft:str = ""
 #N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{}
 "##;
@@ -1573,5 +1573,34 @@ mod tests {
                 .any(|d| d.code == "E_EXT_CLIENT_ONLY"),
             "got: {rep_cli:?}"
         );
+    }
+
+    #[test]
+    fn pos_remote_headers_proto_accept_status_find_at_update_where_cur_and_network() {
+        let src = r#"
+#S_token:str = "" @sensitive
+#S_cid:str = "c1"
+#S_uuid:str = "u1"
+#S_online:bool = true
+#S_last_err:str = ""
+#S_status:str = ""
+#M_Handshake:Handshake{status:str, pairing_pin:str}
+#M_Item:Item{sku:str, qty:i32, unit_price:f64, line_total:f64}
+#S_cart:list<#M_Item> = []
+#C_found:#M_Item = FIND(#S_cart, "sku", "A1")
+#C_first:#M_Item = AT(#S_cart, 0)
+#SRV_pos:REMOTE[url:"https://pos.example.com", auth:#S_token, headers:{"X-Company-ID": #S_cid, "X-Device-UUID": #S_uuid}, proto:on]
+#API_handshake:#SRV_pos.POST["/pos/device/handshake", accept_status:[200, 403]] IN{device_uuid:str} OUT{#M_Handshake}
+#N_root:ROOT[w:390, h:800, bg:#FFFFFF]{#N_btn} @online->#S_online=true @offline->#S_online=false
+#N_lbl:TXT[color:#FFFFFF, size:14, weight:600]{"Sync"}
+#N_btn:BTN[w:160, h:44, r:8, bg:#2563EB]{#N_lbl}
+  @tap->CALL(#API_handshake, {device_uuid: #S_uuid})=>#S_status=res.status
+  @tap->UPDATE_WHERE(#S_cart, "sku", "A1", {qty: cur.qty + 1, line_total: (cur.qty + 1) * cur.unit_price})
+  @err->#S_last_err=TO_STR(err.status)
+"#;
+        let prog = parse_program(src).expect("should parse");
+        let reg = ExtRegistry::new();
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "expected valid POS program, got: {rep:?}");
     }
 }

@@ -657,10 +657,138 @@ pub(crate) fn client_ext_runtime_js() -> &'static str {
       throw new Error('Client #EXT `' + moduleId + '` has no web runtime loaded');
     }
 
+    function _pbWriteVarint(out, n) {
+      let v = BigInt.asUintN(64, BigInt(Math.trunc(Number(n) || 0)));
+      while (v >= 0x80n) { out.push(Number((v & 0x7fn) | 0x80n)); v >>= 7n; }
+      out.push(Number(v));
+    }
+    function _pbReadVarint(buf, pos) {
+      let res = 0n, shift = 0n;
+      while (pos < buf.length) {
+        const b = BigInt(buf[pos++]);
+        res |= (b & 0x7fn) << shift;
+        if ((b & 0x80n) === 0n) break;
+        shift += 7n;
+      }
+      return [Number(res), pos];
+    }
+    function _pbResolveFields(typeRef, nodeMap) {
+      if (!typeRef) return [];
+      if (Array.isArray(typeRef)) return typeRef;
+      if (typeRef.out_kind === 'fields' && Array.isArray(typeRef.value)) return typeRef.value;
+      if (typeRef.out_kind === 'model_ref' && nodeMap?.[typeRef.value]?.fields) return nodeMap[typeRef.value].fields;
+      if (typeof typeRef === 'string' && nodeMap?.[typeRef]?.fields) return nodeMap[typeRef].fields;
+      return [];
+    }
+    function encodeProtoMessage(obj, fields, nodeMap) {
+      const out = [];
+      const enc = new TextEncoder();
+      const flds = _pbResolveFields(fields, nodeMap);
+      for (let i = 0; i < flds.length; i++) {
+        const f = flds[i];
+        const tag = i + 1;
+        const val = obj ? obj[f.name] : undefined;
+        if (val === undefined || val === null) continue;
+        const ty = f.ty;
+        if (ty === 'i32' || ty === 'bool') {
+          _pbWriteVarint(out, (tag << 3) | 0);
+          _pbWriteVarint(out, ty === 'bool' ? (val ? 1 : 0) : val);
+        } else if (ty === 'f64') {
+          _pbWriteVarint(out, (tag << 3) | 1);
+          const dv = new DataView(new ArrayBuffer(8));
+          dv.setFloat64(0, Number(val) || 0, true);
+          for (let j = 0; j < 8; j++) out.push(dv.getUint8(j));
+        } else if (ty === 'str' || ty === 'ts') {
+          const bytes = enc.encode(String(val));
+          _pbWriteVarint(out, (tag << 3) | 2);
+          _pbWriteVarint(out, bytes.length);
+          for (const b of bytes) out.push(b);
+        } else if (ty && typeof ty === 'object' && ty.model_ref) {
+          const sub = encodeProtoMessage(val, ty.model_ref, nodeMap);
+          _pbWriteVarint(out, (tag << 3) | 2);
+          _pbWriteVarint(out, sub.length);
+          for (const b of sub) out.push(b);
+        } else if (ty && typeof ty === 'object' && ty.list && Array.isArray(val)) {
+          for (const el of val) {
+            if (typeof ty.list === 'object' && ty.list.model_ref) {
+              const sub = encodeProtoMessage(el, ty.list.model_ref, nodeMap);
+              _pbWriteVarint(out, (tag << 3) | 2);
+              _pbWriteVarint(out, sub.length);
+              for (const b of sub) out.push(b);
+            } else {
+              const bytes = enc.encode(String(el));
+              _pbWriteVarint(out, (tag << 3) | 2);
+              _pbWriteVarint(out, bytes.length);
+              for (const b of bytes) out.push(b);
+            }
+          }
+        }
+      }
+      return new Uint8Array(out);
+    }
+    function decodeProtoMessage(u8, fields, nodeMap) {
+      const dec = new TextDecoder();
+      const flds = _pbResolveFields(fields, nodeMap);
+      const res = {};
+      for (const f of flds) {
+        if (f.ty && typeof f.ty === 'object' && f.ty.list) res[f.name] = [];
+      }
+      let pos = 0;
+      while (pos < u8.length) {
+        let key;
+        [key, pos] = _pbReadVarint(u8, pos);
+        const fieldNum = key >>> 3;
+        const wireType = key & 7;
+        const f = flds[fieldNum - 1];
+        if (wireType === 0) {
+          let v; [v, pos] = _pbReadVarint(u8, pos);
+          if (f) res[f.name] = (f.ty === 'bool') ? Boolean(v) : v;
+        } else if (wireType === 1) {
+          const dv = new DataView(u8.buffer, u8.byteOffset + pos, 8);
+          const v = dv.getFloat64(0, true);
+          pos += 8;
+          if (f) res[f.name] = v;
+        } else if (wireType === 2) {
+          let len; [len, pos] = _pbReadVarint(u8, pos);
+          const slice = u8.subarray(pos, pos + len);
+          pos += len;
+          if (f) {
+            if (f.ty && typeof f.ty === 'object' && f.ty.list) {
+              if (typeof f.ty.list === 'object' && f.ty.list.model_ref) {
+                res[f.name].push(decodeProtoMessage(slice, f.ty.list.model_ref, nodeMap));
+              } else {
+                res[f.name].push(dec.decode(slice));
+              }
+            } else if (f.ty && typeof f.ty === 'object' && f.ty.model_ref) {
+              res[f.name] = decodeProtoMessage(slice, f.ty.model_ref, nodeMap);
+            } else {
+              res[f.name] = dec.decode(slice);
+            }
+          }
+        } else if (wireType === 5) {
+          const dv = new DataView(u8.buffer, u8.byteOffset + pos, 4);
+          const v = dv.getFloat32(0, true);
+          pos += 4;
+          if (f) res[f.name] = v;
+        } else {
+          break;
+        }
+      }
+      return res;
+    }
+
     async function triggerErrHandler(ui, evName, err, itemCtx) {
       const hasErr = evName !== 'err' && (ui.events || []).some(e => e.event === 'err');
       if (hasErr) {
-        await runNodeEvent(ui, 'err', itemCtx);
+        const errCtx = {
+          ...(itemCtx || {}),
+          err: {
+            status: (err && typeof err.status === 'number') ? err.status : 0,
+            body: (err && err.body !== undefined) ? err.body : null,
+            message: String((err && err.message) ? err.message : err)
+          }
+        };
+        await runNodeEvent(ui, 'err', errCtx);
       } else {
         showToast('Error: ' + (err?.message || String(err)));
       }
@@ -1167,6 +1295,8 @@ fn generate_wasm_index_html(
         if (v === 'res') return resObj;
         if (v === 'item') return itemCtx?.item;
         if (v === 'index') return itemCtx?.index;
+        if (v === 'cur') return itemCtx?.cur;
+        if (v === 'err') return itemCtx?.err;
         return null;
       }}
       if (k === 'member') {{
@@ -1222,6 +1352,20 @@ fn generate_wasm_index_html(
           const mv = evArgs[2];
           return arr.filter(el => el && typeof el === 'object' && el[wf] == mv);
         }}
+        if (cn === 'FIND') {{
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const wf = String(evArgs[1] ?? '');
+          const mv = evArgs[2];
+          const found = arr.find(el => el && typeof el === 'object' && el[wf] == mv);
+          return found !== undefined ? found : null;
+        }}
+        if (cn === 'AT') {{
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const idx = Math.trunc(Number(evArgs[1] ?? -1));
+          return (idx >= 0 && idx < arr.length) ? arr[idx] : null;
+        }}
+        if (cn.endsWith('.is_online')) return typeof navigator !== 'undefined' ? Boolean(navigator.onLine) : true;
+        if (cn.endsWith('.status')) return (typeof navigator !== 'undefined' && !navigator.onLine) ? 'offline' : 'online';
         if (cn === 'FILTER_CONTAINS') {{
           const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
           const fld = String(evArgs[1] ?? '');
@@ -1399,15 +1543,18 @@ fn generate_wasm_index_html(
             const sigId = act.args?.[0]?.kind?.value;
             const field = String(evalExpr(act.args?.[1], null, signals, itemCtx) ?? '');
             const matchVal = evalExpr(act.args?.[2], null, signals, itemCtx);
-            const patch = evalExpr(act.args?.[3], null, signals, itemCtx);
-            if (sigId && Array.isArray(signals[sigId]) && patch && typeof patch === 'object') {{
-              const cur = signals[sigId].map((el) => {{
+            if (sigId && Array.isArray(signals[sigId])) {{
+              const curList = signals[sigId].map((el) => {{
                 if (el && typeof el === 'object' && el[field] === matchVal) {{
-                  return {{ ...el, ...patch }};
+                  const curCtx = {{ ...(itemCtx || {{}}), cur: el }};
+                  const patch = evalExpr(act.args?.[3], null, signals, curCtx);
+                  if (patch && typeof patch === 'object') {{
+                    return {{ ...el, ...patch }};
+                  }}
                 }}
                 return el;
               }});
-              wasmApp.set_signal(sigId, JSON.stringify(cur));
+              wasmApp.set_signal(sigId, JSON.stringify(curList));
               needsRender = true;
             }}
             continue;
@@ -1480,6 +1627,24 @@ fn generate_wasm_index_html(
                 if (resolvedAuth) headers['Authorization'] = resolvedAuth;
               }}
             }}
+            const applyHdrs = (propsList) => {{
+              const hMap = (propsList || []).find(p => p.key === 'headers')?.value;
+              if (hMap && typeof hMap === 'object' && !Array.isArray(hMap)) {{
+                const curSigs = currentSignals();
+                for (const [hk, hv] of Object.entries(hMap)) {{
+                  if (typeof hv === 'string' && (hv.startsWith('#S') || hv.startsWith('#C'))) {{
+                    const v = curSigs[hv];
+                    if (v !== undefined && v !== null && String(v) !== '') headers[hk] = String(v);
+                  }} else if (typeof hv === 'string') {{
+                    headers[hk] = resolveText(hv, curSigs, itemCtx);
+                  }} else if (hv !== undefined && hv !== null) {{
+                    headers[hk] = String(hv);
+                  }}
+                }}
+              }}
+            }};
+            applyHdrs(srvNode.props);
+            applyHdrs(apiNode.props);
           }}
           const remaining = {{ ...payload }};
           let resolvedPath = String(apiNode.path || '');
@@ -1503,13 +1668,34 @@ fn generate_wasm_index_html(
             if (qstr) finalUrl += (finalUrl.includes('?') ? '&' : '?') + qstr;
           }}
           try {{
+            const isProto = Boolean(
+              (apiNode.props || []).find(p => p.key === 'proto')?.value
+              ?? (srvNode && srvNode.props || []).find(p => p.key === 'proto')?.value
+            );
+            if (isProto) {{
+              headers['Content-Type'] = 'application/x-protobuf';
+              headers['Accept'] = 'application/x-protobuf';
+            }}
+            const reqBody = (method === 'GET' || method === 'DELETE')
+              ? undefined
+              : (isProto ? encodeProtoMessage(remaining, apiNode.input_fields, nodeMap) : JSON.stringify(remaining));
             const resp = await fetch(finalUrl, {{
               method,
               headers,
-              body: (method === 'GET' || method === 'DELETE') ? undefined : JSON.stringify(remaining)
+              body: reqBody
             }});
-            const data = await resp.json();
-            if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+            const ct = (resp.headers.get('content-type') || '').toLowerCase();
+            const data = (isProto && ct.includes('protobuf'))
+              ? decodeProtoMessage(new Uint8Array(await resp.arrayBuffer()), apiNode.output, nodeMap)
+              : await resp.json().catch(() => ({{}}));
+            const acceptStatus = (apiNode.props || []).find(p => p.key === 'accept_status')?.value;
+            const isAccepted = resp.ok || (Array.isArray(acceptStatus) && acceptStatus.includes(resp.status));
+            if (!isAccepted) {{
+              const httpErr = new Error((data && data.error) || ('HTTP ' + resp.status));
+              httpErr.status = resp.status;
+              httpErr.body = data;
+              throw httpErr;
+            }}
             if (act.bind) {{
               const nextVal = evalExpr(act.bind.value, data, currentSignals(), itemCtx);
               wasmApp.set_signal(act.bind.signal, JSON.stringify(nextVal));
@@ -2118,6 +2304,15 @@ fn generate_wasm_index_html(
       }}
       startTicks();
       startKeyShortcuts();
+      const dispatchNetEvent = (ev) => {{
+        for (const n of bundle.program.nodes) {{
+          if (n.kind?.node_type === 'ui' && (n.kind.events || []).some(e => e.event === ev)) {{
+            runNodeEvent(n.kind, ev, null);
+          }}
+        }}
+      }};
+      window.addEventListener('online', () => dispatchNetEvent('online'));
+      window.addEventListener('offline', () => dispatchNetEvent('offline'));
       window.addEventListener('resize', handleViewportResize);
       document.addEventListener('focusout', handleFocusOutAfterResize);
     }})();
@@ -2645,6 +2840,8 @@ fn generate_prod_index_html(
         if (v === 'res') return resObj;
         if (v === 'item') return itemCtx?.item;
         if (v === 'index') return itemCtx?.index;
+        if (v === 'cur') return itemCtx?.cur;
+        if (v === 'err') return itemCtx?.err;
         return null;
       }}
       if (k === 'member') {{
@@ -2700,6 +2897,20 @@ fn generate_prod_index_html(
           const mv = evArgs[2];
           return arr.filter(el => el && typeof el === 'object' && el[wf] == mv);
         }}
+        if (cn === 'FIND') {{
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const wf = String(evArgs[1] ?? '');
+          const mv = evArgs[2];
+          const found = arr.find(el => el && typeof el === 'object' && el[wf] == mv);
+          return found !== undefined ? found : null;
+        }}
+        if (cn === 'AT') {{
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const idx = Math.trunc(Number(evArgs[1] ?? -1));
+          return (idx >= 0 && idx < arr.length) ? arr[idx] : null;
+        }}
+        if (cn.endsWith('.is_online')) return typeof navigator !== 'undefined' ? Boolean(navigator.onLine) : true;
+        if (cn.endsWith('.status')) return (typeof navigator !== 'undefined' && !navigator.onLine) ? 'offline' : 'online';
         if (cn === 'FILTER_CONTAINS') {{
           const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
           const fld = String(evArgs[1] ?? '');
@@ -2894,11 +3105,14 @@ fn generate_prod_index_html(
             const sigId = act.args?.[0]?.kind?.value;
             const field = String(evalExpr(act.args?.[1], null, itemCtx) ?? '');
             const matchVal = evalExpr(act.args?.[2], null, itemCtx);
-            const patch = evalExpr(act.args?.[3], null, itemCtx);
-            if (sigId && Array.isArray(signals[sigId]) && patch && typeof patch === 'object') {{
+            if (sigId && Array.isArray(signals[sigId])) {{
               signals[sigId] = signals[sigId].map((el) => {{
                 if (el && typeof el === 'object' && el[field] === matchVal) {{
-                  return {{ ...el, ...patch }};
+                  const curCtx = {{ ...(itemCtx || {{}}), cur: el }};
+                  const patch = evalExpr(act.args?.[3], null, curCtx);
+                  if (patch && typeof patch === 'object') {{
+                    return {{ ...el, ...patch }};
+                  }}
                 }}
                 return el;
               }});
@@ -2976,6 +3190,23 @@ fn generate_prod_index_html(
                 if (resolvedAuth) headers['Authorization'] = resolvedAuth;
               }}
             }}
+            const applyHdrs = (propsList) => {{
+              const hMap = (propsList || []).find(p => p.key === 'headers')?.value;
+              if (hMap && typeof hMap === 'object' && !Array.isArray(hMap)) {{
+                for (const [hk, hv] of Object.entries(hMap)) {{
+                  if (typeof hv === 'string' && (hv.startsWith('#S') || hv.startsWith('#C'))) {{
+                    const v = signals[hv];
+                    if (v !== undefined && v !== null && String(v) !== '') headers[hk] = String(v);
+                  }} else if (typeof hv === 'string') {{
+                    headers[hk] = resolveText(hv, itemCtx);
+                  }} else if (hv !== undefined && hv !== null) {{
+                    headers[hk] = String(hv);
+                  }}
+                }}
+              }}
+            }};
+            applyHdrs(srvNode.props);
+            applyHdrs(apiNode.props);
           }}
           const remaining = {{ ...payload }};
           let resolvedPath = String(apiNode.path || '');
@@ -2999,13 +3230,34 @@ fn generate_prod_index_html(
             if (qstr) finalUrl += (finalUrl.includes('?') ? '&' : '?') + qstr;
           }}
           try {{
+            const isProto = Boolean(
+              (apiNode.props || []).find(p => p.key === 'proto')?.value
+              ?? (srvNode && srvNode.props || []).find(p => p.key === 'proto')?.value
+            );
+            if (isProto) {{
+              headers['Content-Type'] = 'application/x-protobuf';
+              headers['Accept'] = 'application/x-protobuf';
+            }}
+            const reqBody = (method === 'GET' || method === 'DELETE')
+              ? undefined
+              : (isProto ? encodeProtoMessage(remaining, apiNode.input_fields, nodeMap) : JSON.stringify(remaining));
             const resp = await fetch(finalUrl, {{
               method,
               headers,
-              body: (method === 'GET' || method === 'DELETE') ? undefined : JSON.stringify(remaining)
+              body: reqBody
             }});
-            const data = await resp.json();
-            if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+            const ct = (resp.headers.get('content-type') || '').toLowerCase();
+            const data = (isProto && ct.includes('protobuf'))
+              ? decodeProtoMessage(new Uint8Array(await resp.arrayBuffer()), apiNode.output, nodeMap)
+              : await resp.json().catch(() => ({{}}));
+            const acceptStatus = (apiNode.props || []).find(p => p.key === 'accept_status')?.value;
+            const isAccepted = resp.ok || (Array.isArray(acceptStatus) && acceptStatus.includes(resp.status));
+            if (!isAccepted) {{
+              const httpErr = new Error((data && data.error) || ('HTTP ' + resp.status));
+              httpErr.status = resp.status;
+              httpErr.body = data;
+              throw httpErr;
+            }}
             if (act.bind) {{
               signals[act.bind.signal] = evalExpr(act.bind.value, data, itemCtx);
               needsRender = true;
@@ -3621,6 +3873,15 @@ fn generate_prod_index_html(
       }}
       startTicks();
       startKeyShortcuts();
+      const dispatchNetEvent = (ev) => {{
+        for (const n of bundle.program.nodes) {{
+          if (n.kind?.node_type === 'ui' && (n.kind.events || []).some(e => e.event === ev)) {{
+            runNodeEvent(n.kind, ev, null);
+          }}
+        }}
+      }};
+      window.addEventListener('online', () => dispatchNetEvent('online'));
+      window.addEventListener('offline', () => dispatchNetEvent('offline'));
       window.addEventListener('resize', handleViewportResize);
       document.addEventListener('focusout', handleFocusOutAfterResize);
     }})();

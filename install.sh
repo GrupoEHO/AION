@@ -3,13 +3,14 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_PATH="$REPO_DIR/target/release/aion"
+STUB_PATH="$REPO_DIR/target/release/aion-server-stub"
 MANIFESTS_DIR="$REPO_DIR/manifests"
 SKILL_SRC="$REPO_DIR/.agents/skills/aion-language/SKILL.md"
 SKILL_DEST="$HOME/.gemini/config/skills/aion-language/SKILL.md"
 MCP_CONFIG="$HOME/.gemini/config/mcp_config.json"
 
-echo "==> 1/4 Compilando binario aion (release)..."
-cargo build --release --bin aion --manifest-path "$REPO_DIR/Cargo.toml"
+echo "==> 1/4 Compilando binarios aion y aion-server-stub (release)..."
+cargo build --release --bin aion --bin aion-server-stub --manifest-path "$REPO_DIR/Cargo.toml"
 
 echo "==> 2/4 Instalando 'aion' en PATH..."
 if [ -d "/opt/homebrew/bin" ] && [ -w "/opt/homebrew/bin" ]; then
@@ -22,7 +23,9 @@ else
   echo "    Nota: Asegúrate de tener \$HOME/.local/bin en tu PATH."
 fi
 ln -sf "$BIN_PATH" "$TARGET_BIN"
+ln -sf "$STUB_PATH" "$(dirname "$TARGET_BIN")/aion-server-stub"
 echo "    Enlazado: $TARGET_BIN -> $BIN_PATH"
+echo "    Enlazado: $(dirname "$TARGET_BIN")/aion-server-stub -> $STUB_PATH"
 
 echo "==> 3/4 Instalando Skill global 'aion-language' para Antigravity..."
 mkdir -p "$(dirname "$SKILL_DEST")"

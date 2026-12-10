@@ -4,9 +4,14 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use aion_ast::{NodeKind, Program};
+use aion_runtime_net::{write_bundled_binary, DesktopBundleConfig, ServerBundleInput};
 use serde::{Deserialize, Serialize};
 
-use crate::server_build::{generate_embedded_server_module, has_local_http_backend};
+use crate::server_build::{
+    collect_dir_files_recursive, collect_wasm_exts_for_program, current_host_triple,
+    download_named_stub_to_cache, generate_embedded_server_module, has_local_http_backend,
+    stubs_cache_dir, target_exe_suffix,
+};
 use crate::web_build::{build_web_bundle, WebBuildOptions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +98,8 @@ pub struct DesktopBuildOptions {
     pub debug: bool,
     pub generate_only: bool,
     pub offline: bool,
+    pub codegen_rust: bool,
+    pub stub_path: Option<PathBuf>,
     pub ext_dir: Option<PathBuf>,
 }
 
@@ -116,6 +123,8 @@ impl Default for DesktopBuildOptions {
             debug: false,
             generate_only: false,
             offline: false,
+            codegen_rust: false,
+            stub_path: None,
             ext_dir: None,
         }
     }
@@ -1037,10 +1046,169 @@ pub fn start_desktop_ipc(
 /// using Rust + `tao` + `wry` (system WebView) and optionally embeds the compiled AION `#SRV`/`#API`
 /// backend (`axum` + `tokio` + `aion/sqlite` + `aion/fs` + native `#EXT` plugins) in-process for
 /// 100% local-first desktop execution.
+fn resolve_desktop_target_triple(platform: DesktopPlatform, target: Option<&str>) -> String {
+    if let Some(t) = target {
+        return t.to_string();
+    }
+    match platform {
+        DesktopPlatform::Windows => "x86_64-pc-windows-msvc".to_string(),
+        DesktopPlatform::Macos => "aarch64-apple-darwin".to_string(),
+        DesktopPlatform::Linux => "x86_64-unknown-linux-gnu".to_string(),
+        DesktopPlatform::Auto => current_host_triple().to_string(),
+    }
+}
+
+fn resolve_desktop_stub(
+    opts: &DesktopBuildOptions,
+    resolved_platform: DesktopPlatform,
+) -> Result<PathBuf, String> {
+    if let Some(ref p) = opts.stub_path {
+        if p.is_file() {
+            return Ok(p.clone());
+        }
+        return Err(format!("specified --stub `{}` does not exist", p.display()));
+    }
+    if let Ok(env_stub) = std::env::var("AION_DESKTOP_STUB") {
+        let p = PathBuf::from(env_stub.trim());
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+
+    let target_name = resolve_desktop_target_triple(resolved_platform, opts.target.as_deref());
+    let suffix = target_exe_suffix(Some(&target_name));
+
+    let cached_candidate = stubs_cache_dir()
+        .map(|cache| cache.join(format!("aion-desktop-stub-{target_name}{suffix}")));
+    if let Some(ref candidate) = cached_candidate {
+        if candidate.is_file() {
+            return Ok(candidate.clone());
+        }
+    }
+
+    if target_name.eq_ignore_ascii_case(current_host_triple()) {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let sibling = dir.join(format!("aion-desktop-stub{suffix}"));
+                if sibling.is_file() {
+                    return Ok(sibling);
+                }
+            }
+        }
+    }
+
+    if !opts.offline {
+        if let Some(ref dest) = cached_candidate {
+            if let Ok(downloaded) =
+                download_named_stub_to_cache("aion-desktop-stub", &target_name, suffix, dest)
+            {
+                return Ok(downloaded);
+            }
+        }
+    }
+
+    let expected = cached_candidate
+        .map(|c| c.display().to_string())
+        .unwrap_or_else(|| format!("~/.aion/stubs/aion-desktop-stub-{target_name}{suffix}"));
+    Err(format!(
+        "no prebuilt desktop stub found for target `{target_name}`. Place `aion-desktop-stub-{target_name}{suffix}` at `{expected}`, pass `--stub <path>`, or use `--codegen-rust`."
+    ))
+}
+
+/// Packages a cross-platform AION desktop app directly into a standalone executable via `AIONBIN1`
+/// using a prebuilt `aion-desktop-stub`, requiring zero `rustc` or `cargo` on the build machine.
+pub fn build_desktop_standalone(
+    program: &Program,
+    opts: &DesktopBuildOptions,
+) -> Result<DesktopBuildResult, String> {
+    let resolved_platform = opts.platform.resolve(opts.target.as_deref());
+    let stub = resolve_desktop_stub(opts, resolved_platform)?;
+    let target_name = resolve_desktop_target_triple(resolved_platform, opts.target.as_deref());
+    let suffix = target_exe_suffix(Some(&target_name));
+    let exe_stem = sanitize_exe_stem(&opts.app_name);
+    let bin_path = opts.out_dir.join(format!("{exe_stem}{suffix}"));
+
+    let uniq = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_web_dir = std::env::temp_dir().join(format!("aion_desktop_web_{uniq}"));
+    let web_opts = WebBuildOptions {
+        app_name: opts.app_name.clone(),
+        version_name: opts.version_name.clone(),
+        build_number: opts.build_number,
+        aion_version: opts.aion_version.clone(),
+        api_base_url: opts.api_base_url.clone(),
+        out_dir: tmp_web_dir.clone(),
+        release: !opts.debug,
+        wasm: false,
+        ..Default::default()
+    };
+    build_web_bundle(program, &web_opts)?;
+    let mut web_assets = Vec::new();
+    collect_dir_files_recursive(&tmp_web_dir, &tmp_web_dir, &mut web_assets)?;
+    let _ = fs::remove_dir_all(&tmp_web_dir);
+
+    let wasm_exts = collect_wasm_exts_for_program(program, opts.ext_dir.as_deref())?;
+    let should_embed =
+        opts.embed_backend && opts.api_base_url.is_none() && has_local_http_backend(program);
+    let embedded_routes = if should_embed {
+        program
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, NodeKind::Api(_)))
+            .count()
+    } else {
+        0
+    };
+
+    let bundle_input = ServerBundleInput {
+        app_name: opts.app_name.clone(),
+        version: format!("{}+{}", opts.version_name, opts.build_number),
+        default_mode: Some(if opts.debug { "debug" } else { "prod" }.to_string()),
+        desktop: Some(DesktopBundleConfig {
+            title: opts.app_name.clone(),
+            width: opts.width,
+            height: opts.height,
+            min_width: opts.min_width,
+            min_height: opts.min_height,
+            resizable: opts.resizable,
+            embed_backend: should_embed,
+            api_base_url: opts.api_base_url.clone(),
+        }),
+        program: program.clone(),
+        wasm_exts,
+        web_assets,
+    };
+
+    let info = write_bundled_binary(&stub, &bin_path, &bundle_input)?;
+
+    Ok(DesktopBuildResult {
+        ok: true,
+        platform: resolved_platform.as_str().to_string(),
+        app_name: opts.app_name.clone(),
+        version: opts.version_name.clone(),
+        build_number: opts.build_number,
+        mode: if opts.debug { "debug" } else { "release" }.to_string(),
+        embedded_backend: should_embed,
+        embedded_routes,
+        desktop_ipc: program_uses_ext(program, "aion/desktop"),
+        project_dir: opts.out_dir.display().to_string(),
+        generate_only: false,
+        binary_path: Some(bin_path.display().to_string()),
+        bundle_path: None,
+        binary_size_bytes: Some(info.total_size),
+        cargo_log: None,
+    })
+}
+
 pub fn build_desktop_app(
     program: &Program,
     opts: &DesktopBuildOptions,
 ) -> Result<DesktopBuildResult, String> {
+    if !opts.generate_only && !opts.codegen_rust {
+        return build_desktop_standalone(program, opts);
+    }
     let resolved_platform = opts.platform.resolve(opts.target.as_deref());
     let project_dir = &opts.out_dir;
     let assets_dir = project_dir.join("assets");

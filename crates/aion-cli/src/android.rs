@@ -2149,10 +2149,8 @@ public class MainActivity extends Activity {{
                     Object fieldObj = evalExpr(gArgs.optJSONObject(1), null, itemCtx, indexCtx);
                     String fieldName = fieldObj == null ? "" : String.valueOf(fieldObj);
                     Object matchVal = evalExpr(gArgs.optJSONObject(2), null, itemCtx, indexCtx);
-                    Object patchObj = evalExpr(gArgs.optJSONObject(3), null, itemCtx, indexCtx);
-                    if (sigId != null && signals.get(sigId) instanceof JSONArray && patchObj instanceof JSONObject) {{
+                    if (sigId != null && signals.get(sigId) instanceof JSONArray) {{
                         JSONArray cur = (JSONArray) signals.get(sigId);
-                        JSONObject patch = (JSONObject) patchObj;
                         JSONArray next = new JSONArray();
                         for (int i = 0; i < cur.length(); i++) {{
                             Object el = cur.opt(i);
@@ -2160,18 +2158,27 @@ public class MainActivity extends Activity {{
                                 JSONObject obj = (JSONObject) el;
                                 Object curVal = obj.opt(fieldName);
                                 if (valuesEqual(curVal, matchVal)) {{
-                                    JSONObject copy = new JSONObject();
-                                    java.util.Iterator<String> it = obj.keys();
-                                    while (it.hasNext()) {{
-                                        String k = it.next();
-                                        try {{ copy.put(k, obj.opt(k)); }} catch (Exception ignored) {{}}
+                                    Object prevCur = currentUpdateItem;
+                                    currentUpdateItem = obj;
+                                    Object patchObj = evalExpr(gArgs.optJSONObject(3), null, itemCtx, indexCtx);
+                                    currentUpdateItem = prevCur;
+                                    if (patchObj instanceof JSONObject) {{
+                                        JSONObject patch = (JSONObject) patchObj;
+                                        JSONObject copy = new JSONObject();
+                                        java.util.Iterator<String> it = obj.keys();
+                                        while (it.hasNext()) {{
+                                            String k = it.next();
+                                            try {{ copy.put(k, obj.opt(k)); }} catch (Exception ignored) {{}}
+                                        }}
+                                        java.util.Iterator<String> pit = patch.keys();
+                                        while (pit.hasNext()) {{
+                                            String pk = pit.next();
+                                            try {{ copy.put(pk, patch.opt(pk)); }} catch (Exception ignored) {{}}
+                                        }}
+                                        next.put(copy);
+                                    }} else {{
+                                        next.put(el);
                                     }}
-                                    java.util.Iterator<String> pit = patch.keys();
-                                    while (pit.hasNext()) {{
-                                        String pk = pit.next();
-                                        try {{ copy.put(pk, patch.opt(pk)); }} catch (Exception ignored) {{}}
-                                    }}
-                                    next.put(copy);
                                 }} else {{
                                     next.put(obj);
                                 }}
@@ -2255,6 +2262,7 @@ public class MainActivity extends Activity {{
             JSONObject srvNode = !srvRef.isEmpty() ? nodeMap.get(srvRef) : null;
             String base = apiBaseUrl.replaceAll("/+$", "");
             String authHeader = null;
+            final java.util.Map<String, String> extraHeaders = new java.util.LinkedHashMap<>();
             if (srvNode != null && "srv".equals(srvNode.optString("node_type"))
                     && "REMOTE".equalsIgnoreCase(srvNode.optString("protocol", ""))) {{
                 String remoteUrl = getSrvProp(srvNode, "url");
@@ -2267,6 +2275,64 @@ public class MainActivity extends Activity {{
                     }} else {{
                         String resolvedAuth = resolveText(authProp, itemCtx);
                         if (!resolvedAuth.isEmpty()) authHeader = resolvedAuth;
+                    }}
+                }}
+                JSONArray srvProps = srvNode.optJSONArray("props");
+                if (srvProps != null) {{
+                    for (int pi = 0; pi < srvProps.length(); pi++) {{
+                        JSONObject p = srvProps.optJSONObject(pi);
+                        if (p != null && "headers".equals(p.optString("key"))) {{
+                            JSONObject hm = p.optJSONObject("value");
+                            if (hm != null) {{
+                                Iterator<String> hkIt = hm.keys();
+                                while (hkIt.hasNext()) {{
+                                    String hk = hkIt.next();
+                                    Object hv = hm.opt(hk);
+                                    if (hv instanceof String && (((String) hv).startsWith("#S") || ((String) hv).startsWith("#C"))) {{
+                                        Object sv = signals.get((String) hv);
+                                        if (sv != null && !String.valueOf(sv).isEmpty()) extraHeaders.put(hk, String.valueOf(sv));
+                                    }} else if (hv instanceof String) {{
+                                        extraHeaders.put(hk, resolveText((String) hv, itemCtx));
+                                    }} else if (hv != null && hv != JSONObject.NULL) {{
+                                        extraHeaders.put(hk, String.valueOf(hv));
+                                    }}
+                                }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+            final java.util.Set<Integer> acceptStatuses = new java.util.HashSet<>();
+            JSONArray apiProps = apiNode.optJSONArray("props");
+            if (apiProps != null) {{
+                for (int pi = 0; pi < apiProps.length(); pi++) {{
+                    JSONObject p = apiProps.optJSONObject(pi);
+                    if (p == null) continue;
+                    if ("headers".equals(p.optString("key"))) {{
+                        JSONObject hm = p.optJSONObject("value");
+                        if (hm != null) {{
+                            Iterator<String> hkIt = hm.keys();
+                            while (hkIt.hasNext()) {{
+                                String hk = hkIt.next();
+                                Object hv = hm.opt(hk);
+                                if (hv instanceof String && (((String) hv).startsWith("#S") || ((String) hv).startsWith("#C"))) {{
+                                    Object sv = signals.get((String) hv);
+                                    if (sv != null && !String.valueOf(sv).isEmpty()) extraHeaders.put(hk, String.valueOf(sv));
+                                }} else if (hv instanceof String) {{
+                                    extraHeaders.put(hk, resolveText((String) hv, itemCtx));
+                                }} else if (hv != null && hv != JSONObject.NULL) {{
+                                    extraHeaders.put(hk, String.valueOf(hv));
+                                }}
+                            }}
+                        }}
+                    }} else if ("accept_status".equals(p.optString("key"))) {{
+                        JSONArray arr = p.optJSONArray("value");
+                        if (arr != null) {{
+                            for (int ai = 0; ai < arr.length(); ai++) {{
+                                Object codeObj = arr.opt(ai);
+                                if (codeObj instanceof Number) acceptStatuses.add(((Number) codeObj).intValue());
+                            }}
+                        }}
                     }}
                 }}
             }}
@@ -2315,6 +2381,9 @@ public class MainActivity extends Activity {{
                     conn.setRequestProperty("Content-Type", "application/json");
                     conn.setRequestProperty("Accept", "application/json");
                     if (reqAuth != null) conn.setRequestProperty("Authorization", reqAuth);
+                    for (java.util.Map.Entry<String, String> he : extraHeaders.entrySet()) {{
+                        conn.setRequestProperty(he.getKey(), he.getValue());
+                    }}
                     if (!"GET".equals(method) && !"DELETE".equals(method)) {{
                         conn.setDoOutput(true);
                         try (OutputStream os = conn.getOutputStream()) {{
@@ -2324,10 +2393,35 @@ public class MainActivity extends Activity {{
                     int status = conn.getResponseCode();
                     InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
                     String respText = is != null ? readStream(is) : "{{}}";
-                    if (status < 200 || status >= 300) {{
-                        throw new RuntimeException("HTTP " + status);
+                    Object parsedTmp;
+                    try {{
+                        parsedTmp = new JSONTokener(respText).nextValue();
+                    }} catch (Exception parseEx) {{
+                        parsedTmp = new JSONObject();
                     }}
-                    Object data = new JSONTokener(respText).nextValue();
+                    final Object data = parsedTmp;
+                    boolean accepted = (status >= 200 && status < 300) || acceptStatuses.contains(status);
+                    if (!accepted) {{
+                        final int errStatus = status;
+                        final Object errBody = data;
+                        mainHandler.post(() -> {{
+                            JSONObject errMap = new JSONObject();
+                            try {{
+                                errMap.put("status", errStatus);
+                                errMap.put("body", errBody);
+                                errMap.put("message", "HTTP " + errStatus);
+                            }} catch (Exception ignored) {{}}
+                            Object prevErr = currentErrObj;
+                            currentErrObj = errMap;
+                            if (findEvent(events, "err") != null) {{
+                                runNodeEvent(ui, "err", itemCtx, indexCtx);
+                            }} else {{
+                                Toast.makeText(MainActivity.this, "HTTP " + errStatus, Toast.LENGTH_SHORT).show();
+                            }}
+                            currentErrObj = prevErr;
+                        }});
+                        return;
+                    }}
                     mainHandler.post(() -> {{
                         JSONObject bind = act.optJSONObject("bind");
                         if (bind != null) {{
@@ -2609,6 +2703,9 @@ public class MainActivity extends Activity {{
         return null;
     }}
 
+    private Object currentUpdateItem = null;
+    private Object currentErrObj = null;
+
     private Object evalExpr(JSONObject expr, Object resObj, Object itemCtx, int indexCtx) {{
         if (expr == null) return null;
         JSONObject kind = expr.optJSONObject("kind");
@@ -2625,6 +2722,8 @@ public class MainActivity extends Activity {{
             if ("res".equals(idName)) return resObj;
             if ("item".equals(idName)) return itemCtx;
             if ("index".equals(idName)) return indexCtx;
+            if ("cur".equals(idName)) return currentUpdateItem;
+            if ("err".equals(idName)) return currentErrObj;
             return null;
         }}
         if ("member".equals(k)) {{
@@ -2772,6 +2871,28 @@ public class MainActivity extends Activity {{
                     }}
                 }}
                 return out;
+            }}
+            if ("FIND".equals(cn)) {{
+                Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                String wf = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : "");
+                String mv = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx) : "");
+                if (arrO instanceof JSONArray) {{
+                    JSONArray ja = (JSONArray) arrO;
+                    for (int i = 0; i < ja.length(); i++) {{
+                        Object el = ja.opt(i);
+                        if (el instanceof JSONObject && mv.equals(String.valueOf(((JSONObject) el).opt(wf)))) return el;
+                    }}
+                }}
+                return null;
+            }}
+            if ("AT".equals(cn)) {{
+                Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                Object idxO = (cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : null;
+                int idx = idxO instanceof Number ? ((Number) idxO).intValue() : -1;
+                if (arrO instanceof JSONArray && idx >= 0 && idx < ((JSONArray) arrO).length()) {{
+                    return ((JSONArray) arrO).opt(idx);
+                }}
+                return null;
             }}
             if ("FILTER_CONTAINS".equals(cn)) {{
                 Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;

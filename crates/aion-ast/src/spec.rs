@@ -383,6 +383,20 @@ pub const STD_FUNCTIONS: &[StdFnSpec] = &[
         ret: "list<T>",
     },
     StdFnSpec {
+        name: "FIND",
+        min_args: 3,
+        max_args: 3,
+        signature: "FIND(#S_list, where_field: str, match_val: any) -> T",
+        ret: "T",
+    },
+    StdFnSpec {
+        name: "AT",
+        min_args: 2,
+        max_args: 2,
+        signature: "AT(#S_list, index: i32) -> T",
+        ret: "T",
+    },
+    StdFnSpec {
         name: "SORT_BY",
         min_args: 2,
         max_args: 3,
@@ -921,6 +935,11 @@ pub fn build_spec_json(version: &str) -> Value {
             "ctx.query(name) -> str",
             "ctx.raw_body() -> bytes",
             "ctx.raw_body_str() -> str",
+            "ctx.form_field(name) -> str",
+            "ctx.file_bytes(name) -> bytes",
+            "ctx.file_name(name) -> str",
+            "ctx.file_content_type(name) -> str",
+            "ctx.has_file(name) -> bool",
             "ctx.is_cancelled() -> bool"
         ],
         "backend_control_flow": [
@@ -949,6 +968,8 @@ pub fn build_spec_json(version: &str) -> Value {
             "@change",
             "@init",
             "@tick (1000ms) / @tick<ms> (e.g. @tick500)",
+            "@online (network connectivity restored)",
+            "@offline (network connectivity lost)",
             "@loading",
             "@err",
             "optional boolean guard: @event if <bool_expr> -> <action>",
@@ -963,7 +984,7 @@ pub fn build_spec_json(version: &str) -> Value {
             "PUSH(#S_list, value)",
             "SETAT(#S_list, index, value)",
             "REMOVE(#S_list, index)",
-            "UPDATE_WHERE(#S_list, \"field\", match_val, { field: val, ... })",
+            "UPDATE_WHERE(#S_list, \"field\", match_val, { field: val_or_cur_expr, ... }) (exposes `cur` for matched element)",
             "REMOVE_WHERE(#S_list, \"field\", match_val)",
             "BEEP()",
             "NOTIFY(title, body)"
@@ -981,7 +1002,10 @@ pub fn build_spec_json(version: &str) -> Value {
             "aion_build_android",
             "aion_build_ios",
             "aion_build_windows",
-            "aion_build_desktop"
+            "aion_build_desktop",
+            "aion_build_server",
+            "aion_build_esp32",
+            "aion_build_embedded"
         ],
         "diagnostics": {
             "W_POSITIONAL_UI_ARGS": "Deprecated positional UI arguments on base primitives; includes deterministic UPSERT suggested_patch in canonical key:value form.",

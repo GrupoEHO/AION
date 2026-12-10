@@ -2,6 +2,8 @@ pub mod android;
 pub mod android_dev;
 pub mod conformance;
 pub mod desktop;
+pub mod embedded;
+pub mod esp32;
 pub mod ext_pkg;
 pub mod ios;
 pub mod mcp;
@@ -39,6 +41,21 @@ pub fn global_ext_dir() -> Option<PathBuf> {
 /// Project-local external WASM plugin directory (`./.aion/ext`).
 pub fn local_ext_dir() -> PathBuf {
     PathBuf::from(".aion").join("ext")
+}
+
+/// Builds a minimal [`ExtRegistry`] containing only the 4 built-in SDK plugins
+/// (`aion/crypto`, `aion/http`, `aion/fs`, `aion/sqlite`), without scanning host directories.
+pub fn build_sdk_registry() -> Result<ExtRegistry, String> {
+    let mut reg = ExtRegistry::new();
+    reg.register_plugin(Arc::new(CryptoPlugin::new()))
+        .map_err(|e| format!("failed to register crypto plugin: {e}"))?;
+    reg.register_plugin(Arc::new(HttpPlugin::new()))
+        .map_err(|e| format!("failed to register http plugin: {e}"))?;
+    reg.register_plugin(Arc::new(FsPlugin::new()))
+        .map_err(|e| format!("failed to register fs plugin: {e}"))?;
+    reg.register_plugin(Arc::new(SqlitePlugin::new()))
+        .map_err(|e| format!("failed to register sqlite plugin: {e}"))?;
+    Ok(reg)
 }
 
 /// Builds an [`ExtRegistry`] preloaded with built-in plugins, any `.json` ABI manifests in
@@ -724,7 +741,10 @@ mod tests {
                 "aion_build_web",
                 "aion_build_ios",
                 "aion_build_windows",
-                "aion_build_desktop"
+                "aion_build_desktop",
+                "aion_build_server",
+                "aion_build_esp32",
+                "aion_build_embedded"
             ]
         );
 

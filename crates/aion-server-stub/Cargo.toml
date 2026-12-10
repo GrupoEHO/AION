@@ -1,0 +1,17 @@
+[package]
+name = "aion-server-stub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aion-server-stub"
+path = "src/main.rs"
+
+[dependencies]
+aion-ext.workspace = true
+aion-runtime-net = { path = "../aion-runtime-net" }
+aion-ext-crypto = { path = "../../plugins/aion-ext-crypto" }
+aion-ext-fs = { path = "../../plugins/aion-ext-fs" }
+aion-ext-http = { path = "../../plugins/aion-ext-http" }
+aion-ext-sqlite = { path = "../../plugins/aion-ext-sqlite" }

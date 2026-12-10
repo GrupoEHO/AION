@@ -511,6 +511,41 @@ pub fn eval_signal_expr(
                         }
                         return SignalValue::List(out);
                     }
+                    "FIND" => {
+                        let where_field = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        let target_val = eval_args.get(2);
+                        if let (Some(SignalValue::List(items)), Some(tv)) =
+                            (eval_args.first(), target_val)
+                        {
+                            for item in items {
+                                if let SignalValue::Map(m) = item {
+                                    if m.get(&where_field).map(|v| signal_eq(v, tv)).unwrap_or(false) {
+                                        return item.clone();
+                                    }
+                                }
+                            }
+                        }
+                        return SignalValue::Null;
+                    }
+                    "AT" => {
+                        let idx = eval_args
+                            .get(1)
+                            .and_then(|v| match v {
+                                SignalValue::I32(n) => Some(*n),
+                                SignalValue::F64(f) => Some(*f as i32),
+                                SignalValue::Str(s) => s.parse::<i32>().ok(),
+                                _ => None,
+                            })
+                            .unwrap_or(-1);
+                        if idx >= 0 {
+                            if let Some(SignalValue::List(items)) = eval_args.first() {
+                                if let Some(found) = items.get(idx as usize) {
+                                    return found.clone();
+                                }
+                            }
+                        }
+                        return SignalValue::Null;
+                    }
                     "FILTER_CONTAINS" => {
                         let field = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
                         let query = eval_args

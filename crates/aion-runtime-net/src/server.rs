@@ -85,6 +85,99 @@ pub fn resolve_web_dir(config: &RuntimeConfig) -> Option<PathBuf> {
     }
 }
 
+#[derive(Clone, Debug)]
+struct CorsPolicy {
+    origins: Vec<String>,
+    credentials: bool,
+    allow_headers: HeaderValue,
+}
+
+impl CorsPolicy {
+    fn resolve_origin(&self, req_origin: Option<&str>) -> Option<HeaderValue> {
+        if self.origins.is_empty() {
+            return None;
+        }
+        for pattern in &self.origins {
+            if pattern == "*" {
+                if self.credentials {
+                    if let Some(orig) = req_origin {
+                        if let Ok(hv) = HeaderValue::from_str(orig) {
+                            return Some(hv);
+                        }
+                    }
+                    return None;
+                }
+                return Some(HeaderValue::from_static("*"));
+            }
+        }
+        let req_orig = req_origin?;
+        for pattern in &self.origins {
+            if origin_matches(pattern, req_orig) {
+                if let Ok(hv) = HeaderValue::from_str(req_orig) {
+                    return Some(hv);
+                }
+            }
+        }
+        None
+    }
+
+    fn is_wildcard_only(&self) -> bool {
+        self.origins.len() == 1 && self.origins[0] == "*" && !self.credentials
+    }
+}
+
+fn origin_matches(pattern: &str, origin: &str) -> bool {
+    if pattern == origin {
+        return true;
+    }
+    if let Some((prefix, suffix)) = pattern.split_once('*') {
+        return origin.starts_with(prefix)
+            && origin.ends_with(suffix)
+            && origin.len() >= prefix.len() + suffix.len();
+    }
+    false
+}
+
+#[derive(Clone)]
+struct RateLimiter {
+    max_requests: u32,
+    window: Duration,
+    buckets: Arc<std::sync::Mutex<HashMap<String, (u32, Instant)>>>,
+}
+
+impl RateLimiter {
+    fn new(max_requests: u32, window_ms: u64) -> Self {
+        Self {
+            max_requests,
+            window: Duration::from_millis(window_ms.max(1)),
+            buckets: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Returns `(allowed, remaining, retry_after_secs)`.
+    fn check(&self, key: &str) -> (bool, u32, u64) {
+        let now = Instant::now();
+        let mut guard = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() > 4096 {
+            guard.retain(|_, (_, started)| now.duration_since(*started) < self.window);
+        }
+        let entry = guard.entry(key.to_string()).or_insert((0, now));
+        if now.duration_since(entry.1) >= self.window {
+            entry.0 = 0;
+            entry.1 = now;
+        }
+        if entry.0 >= self.max_requests {
+            let elapsed = now.duration_since(entry.1);
+            let remaining_dur = self.window.saturating_sub(elapsed);
+            let retry_after = remaining_dur.as_secs().max(1);
+            return (false, 0, retry_after);
+        }
+        entry.0 += 1;
+        let remaining = self.max_requests.saturating_sub(entry.0);
+        (true, remaining, 0)
+    }
+}
+
 #[derive(Clone)]
 struct AppState {
     program: Arc<Program>,
@@ -95,14 +188,29 @@ struct AppState {
     apis: Arc<HashMap<NodeId, ApiNode>>,
     mode: ServerMode,
     timeout_ms: u64,
-    cors_origin: Option<HeaderValue>,
+    cors_policy: Option<CorsPolicy>,
+    rate_limiter: Option<RateLimiter>,
     web_dir: Option<PathBuf>,
+    embedded_web: Option<Arc<HashMap<String, Vec<u8>>>>,
 }
 
-fn extract_srv_security(program: &Program) -> (usize, u64, Option<HeaderValue>) {
+struct SrvSecurityConfig {
+    max_body: usize,
+    timeout_ms: u64,
+    cors_policy: Option<CorsPolicy>,
+    rate_limiter: Option<RateLimiter>,
+}
+
+fn extract_srv_security(program: &Program, config: &RuntimeConfig) -> SrvSecurityConfig {
     let mut max_body: usize = 2 * 1024 * 1024;
     let mut timeout_ms: u64 = 30_000;
-    let mut cors: Option<HeaderValue> = None;
+    let mut cors_raw: Option<String> = None;
+    let mut cors_env: Option<String> = None;
+    let mut cors_credentials = false;
+    let mut cors_headers_raw: Option<String> = None;
+    let mut rate_limit: Option<u32> = None;
+    let mut rate_window_ms: u64 = 60_000;
+
     for node in &program.nodes {
         if let NodeKind::Srv(srv) = &node.kind {
             if !srv.protocol.eq_ignore_ascii_case("REMOTE") {
@@ -124,8 +232,35 @@ fn extract_srv_security(program: &Program) -> (usize, u64, Option<HeaderValue>) 
                         }
                         "cors" => {
                             if let PropValue::Str(ref s) = prop.value {
-                                if let Ok(hv) = HeaderValue::from_str(s.trim()) {
-                                    cors = Some(hv);
+                                cors_raw = Some(s.trim().to_string());
+                            }
+                        }
+                        "cors_env" => {
+                            if let PropValue::Str(ref s) = prop.value {
+                                cors_env = Some(s.trim().to_string());
+                            }
+                        }
+                        "cors_credentials" => {
+                            if let PropValue::Bool(b) = prop.value {
+                                cors_credentials = b;
+                            }
+                        }
+                        "cors_headers" => {
+                            if let PropValue::Str(ref s) = prop.value {
+                                cors_headers_raw = Some(s.trim().to_string());
+                            }
+                        }
+                        "rate_limit" => {
+                            if let PropValue::Int(n) = prop.value {
+                                if n > 0 {
+                                    rate_limit = Some(n as u32);
+                                }
+                            }
+                        }
+                        "rate_window_ms" => {
+                            if let PropValue::Int(n) = prop.value {
+                                if n > 0 {
+                                    rate_window_ms = n as u64;
                                 }
                             }
                         }
@@ -136,7 +271,44 @@ fn extract_srv_security(program: &Program) -> (usize, u64, Option<HeaderValue>) 
             }
         }
     }
-    (max_body, timeout_ms, cors)
+
+    let env_origins = cors_env
+        .as_deref()
+        .and_then(|var| config.get_env(var))
+        .or_else(|| config.get_env("AION_CORS_ORIGINS"));
+    let effective_cors = env_origins.or(cors_raw);
+    let cors_policy = effective_cors.and_then(|raw| {
+        let origins: Vec<String> = raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if origins.is_empty() {
+            return None;
+        }
+        let allow_headers = cors_headers_raw
+            .as_deref()
+            .and_then(|h| HeaderValue::from_str(h).ok())
+            .unwrap_or_else(|| {
+                HeaderValue::from_static(
+                    "Content-Type, Authorization, X-User, X-Timestamp, X-Signature",
+                )
+            });
+        Some(CorsPolicy {
+            origins,
+            credentials: cors_credentials,
+            allow_headers,
+        })
+    });
+
+    let rate_limiter = rate_limit.map(|max| RateLimiter::new(max, rate_window_ms));
+
+    SrvSecurityConfig {
+        max_body,
+        timeout_ms,
+        cors_policy,
+        rate_limiter,
+    }
 }
 
 /// Builds a dynamic `axum::Router` from the `#SRV`, `#MW`, `#M`, and `#API` nodes of `program`.
@@ -178,8 +350,10 @@ pub fn build_router(
 
     let mode = resolve_server_mode(&program, &config);
     let web_dir = resolve_web_dir(&config);
-    let has_web_dir = web_dir.is_some();
-    let (max_body, timeout_ms, cors_origin) = extract_srv_security(&program);
+    let embedded_web = config.embedded_web.clone();
+    let has_static_web = web_dir.is_some() || embedded_web.is_some();
+    let sec = extract_srv_security(&program, &config);
+    let max_body = sec.max_body;
     let state = AppState {
         program: Arc::new(program),
         registry,
@@ -188,9 +362,11 @@ pub fn build_router(
         middlewares: Arc::new(middlewares),
         apis: Arc::new(apis),
         mode,
-        timeout_ms,
-        cors_origin,
+        timeout_ms: sec.timeout_ms,
+        cors_policy: sec.cors_policy,
+        rate_limiter: sec.rate_limiter,
         web_dir,
+        embedded_web,
     };
 
     let mut router = Router::new().route("/__aion/schema.proto", get(serve_proto_schema));
@@ -216,7 +392,7 @@ pub fn build_router(
         router = router.route(&axum_path, method_router);
     }
 
-    if has_web_dir {
+    if has_static_web {
         router = router.fallback(serve_static_fallback);
     }
 
@@ -238,7 +414,12 @@ pub async fn serve(
     registry: Arc<ExtRegistry>,
     config: RuntimeConfig,
 ) -> Result<(), RuntimeNetError> {
-    let port = extract_server_port(&program).unwrap_or(8080);
+    let port = config
+        .get_env("AION_PORT")
+        .or_else(|| config.get_env("PORT"))
+        .and_then(|raw| raw.trim().parse::<u16>().ok())
+        .or_else(|| extract_server_port(&program))
+        .unwrap_or(8080);
     let mode = resolve_server_mode(&program, &config);
     let web_dir = resolve_web_dir(&config);
     let router = build_router(program, registry, config)?;
@@ -265,7 +446,11 @@ pub async fn serve(
     .map_err(|e| RuntimeNetError::Io(format!("server error: {e}")))
 }
 
-fn apply_security_headers(resp: &mut Response, cors_origin: &Option<HeaderValue>) {
+fn apply_security_headers(
+    resp: &mut Response,
+    cors_policy: &Option<CorsPolicy>,
+    req_origin: Option<&str>,
+) {
     let hdrs = resp.headers_mut();
     hdrs.insert(
         header::HeaderName::from_static("x-content-type-options"),
@@ -279,16 +464,27 @@ fn apply_security_headers(resp: &mut Response, cors_origin: &Option<HeaderValue>
         header::HeaderName::from_static("referrer-policy"),
         HeaderValue::from_static("no-referrer"),
     );
-    if let Some(origin) = cors_origin {
-        hdrs.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
-        hdrs.insert(
-            header::ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
-        );
-        hdrs.insert(
-            header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("Content-Type, Authorization, X-User, X-Timestamp, X-Signature"),
-        );
+    if let Some(policy) = cors_policy {
+        if let Some(allowed_origin) = policy.resolve_origin(req_origin) {
+            hdrs.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed_origin);
+            hdrs.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+            );
+            hdrs.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                policy.allow_headers.clone(),
+            );
+            if policy.credentials {
+                hdrs.insert(
+                    header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+                    HeaderValue::from_static("true"),
+                );
+            }
+            if !policy.is_wildcard_only() {
+                hdrs.append(header::VARY, HeaderValue::from_static("Origin"));
+            }
+        }
     }
 }
 
@@ -297,11 +493,46 @@ async fn request_logger_middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    if req.method() == Method::OPTIONS && state.cors_origin.is_some() {
+    let req_origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    if req.method() == Method::OPTIONS && state.cors_policy.is_some() {
         let mut resp = StatusCode::NO_CONTENT.into_response();
-        apply_security_headers(&mut resp, &state.cors_origin);
+        apply_security_headers(&mut resp, &state.cors_policy, req_origin.as_deref());
         return resp;
     }
+
+    let rate_limit_headers: Option<(u32, u32)> = if let Some(ref limiter) = state.rate_limiter {
+        let ip = extract_client_ip(&req);
+        let (allowed, remaining, retry_after) = limiter.check(&ip);
+        if !allowed {
+            let mut resp = (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::CONTENT_TYPE, HeaderValue::from_static(JSON_MIME))],
+                r#"{"status":429,"error":"rate_limit_exceeded"}"#,
+            )
+                .into_response();
+            if let Ok(hv) = HeaderValue::from_str(&retry_after.to_string()) {
+                resp.headers_mut().insert(header::RETRY_AFTER, hv);
+            }
+            if let Ok(hv) = HeaderValue::from_str(&limiter.max_requests.to_string()) {
+                resp.headers_mut()
+                    .insert(header::HeaderName::from_static("x-ratelimit-limit"), hv);
+            }
+            resp.headers_mut().insert(
+                header::HeaderName::from_static("x-ratelimit-remaining"),
+                HeaderValue::from_static("0"),
+            );
+            apply_security_headers(&mut resp, &state.cors_policy, req_origin.as_deref());
+            return resp;
+        }
+        Some((limiter.max_requests, remaining))
+    } else {
+        None
+    };
 
     let is_prod = state.mode == ServerMode::Prod;
     let (method, path, client_ip, started) = if is_prod {
@@ -332,7 +563,20 @@ async fn request_logger_middleware(
             .into_response(),
     };
 
-    apply_security_headers(&mut resp, &state.cors_origin);
+    if let Some((limit, remaining)) = rate_limit_headers {
+        if let Ok(hv) = HeaderValue::from_str(&limit.to_string()) {
+            resp.headers_mut()
+                .insert(header::HeaderName::from_static("x-ratelimit-limit"), hv);
+        }
+        if let Ok(hv) = HeaderValue::from_str(&remaining.to_string()) {
+            resp.headers_mut().insert(
+                header::HeaderName::from_static("x-ratelimit-remaining"),
+                hv,
+            );
+        }
+    }
+
+    apply_security_headers(&mut resp, &state.cors_policy, req_origin.as_deref());
 
     if let Some(started) = started {
         let status = resp.status().as_u16();
@@ -508,6 +752,33 @@ async fn serve_file_response(file_path: &StdPath, is_head: bool) -> Response {
     resp
 }
 
+fn serve_embedded_bytes_response(rel_path: &str, bytes: &[u8], is_head: bool) -> Response {
+    let path = StdPath::new(rel_path);
+    let mime = mime_type_for_path(path);
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let cache_control = if matches!(file_name, "index.html" | "version.json") {
+        "no-cache, no-store, must-revalidate"
+    } else {
+        "public, max-age=3600"
+    };
+    let len = bytes.len();
+    let mut resp = if is_head {
+        StatusCode::OK.into_response()
+    } else {
+        (StatusCode::OK, bytes.to_vec()).into_response()
+    };
+    let hdrs = resp.headers_mut();
+    hdrs.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    hdrs.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    if let Ok(cl) = HeaderValue::from_str(&len.to_string()) {
+        hdrs.insert(header::CONTENT_LENGTH, cl);
+    }
+    resp
+}
+
 async fn serve_static_fallback(
     State(state): State<AppState>,
     method: Method,
@@ -516,9 +787,6 @@ async fn serve_static_fallback(
     if method != Method::GET && method != Method::HEAD {
         return static_not_found();
     }
-    let Some(ref web_dir) = state.web_dir else {
-        return static_not_found();
-    };
     let is_head = method == Method::HEAD;
 
     let raw_path = uri.path();
@@ -527,15 +795,33 @@ async fn serve_static_fallback(
     }
     let rel = raw_path.trim_start_matches('/');
 
-    if rel.is_empty() {
-        let index = web_dir.join("index.html");
-        if let Ok(canonical) = std::fs::canonicalize(&index) {
-            if canonical.starts_with(web_dir) && canonical.is_file() {
-                return serve_file_response(&canonical, is_head).await;
+    if let Some(ref web_dir) = state.web_dir {
+        if rel.is_empty() {
+            let index = web_dir.join("index.html");
+            if let Ok(canonical) = std::fs::canonicalize(&index) {
+                if canonical.starts_with(web_dir) && canonical.is_file() {
+                    return serve_file_response(&canonical, is_head).await;
+                }
             }
+            return static_not_found();
+        }
+    } else if let Some(ref embedded) = state.embedded_web {
+        let key = if rel.is_empty() { "index.html" } else { rel };
+        if key.split('/').any(|seg| seg == ".." || seg.is_empty()) {
+            return static_not_found();
+        }
+        if let Some(bytes) = embedded.get(key) {
+            return serve_embedded_bytes_response(key, bytes, is_head);
+        }
+        if let Some(bytes) = embedded.get("index.html") {
+            return serve_embedded_bytes_response("index.html", bytes, is_head);
         }
         return static_not_found();
+    } else {
+        return static_not_found();
     }
+
+    let web_dir = state.web_dir.as_ref().unwrap();
 
     let mut safe_rel = PathBuf::new();
     for comp in StdPath::new(rel).components() {
@@ -652,7 +938,14 @@ async fn handle_api_request(
     }
 
     // 2. Decode request body (`IN{...}`).
-    let input_map = if req_is_proto {
+    let is_multipart = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().starts_with("multipart/form-data"))
+        .unwrap_or(false);
+    let input_map = if api.input_fields.is_empty() && is_multipart {
+        std::collections::BTreeMap::new()
+    } else if req_is_proto {
         match state.schema.decode_input(&api_id, &body) {
             Ok(m) => m,
             Err(err) => {

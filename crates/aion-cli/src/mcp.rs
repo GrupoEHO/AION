@@ -393,7 +393,68 @@ fn tool_definitions() -> Value {
                     "out_dir": { "type": "string", "default": "build/desktop" },
                     "debug": { "type": "boolean", "default": false },
                     "offline": { "type": "boolean", "default": false },
+                    "stub_path": { "type": "string", "description": "Optional path to a prebuilt aion-desktop-stub binary." },
+                    "codegen_rust": { "type": "boolean", "default": false, "description": "Opt-in: use legacy Rust/Cargo codegen instead of standalone AIONBIN1 bundling." },
                     "generate_only": { "type": "boolean", "default": false }
+                }
+            }
+        },
+        {
+            "name": "aion_build_server",
+            "description": "Validate and compile an AION backend (#SRV:HTTP, #M, #MW, #API, #FN, #JOB, #TASK, #EXT WASM) into a standalone native executable via AIONBIN1 without requiring rustc or cargo (opt-in --embed-web / --codegen-rust). Accepts `file_path` or `source`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk." },
+                    "source": { "type": "string", "description": "Inline AION source code." },
+                    "app_name": { "type": "string", "default": "aion_server" },
+                    "app_version": { "type": "string", "default": "0.1.0+1" },
+                    "out_dir": { "type": "string", "default": "dist/server" },
+                    "target": { "type": "string", "description": "Optional target triple (e.g. x86_64-unknown-linux-musl, aarch64-apple-darwin)." },
+                    "stub_path": { "type": "string", "description": "Optional path to a prebuilt aion-server-stub binary." },
+                    "embed_web": { "type": "boolean", "default": false, "description": "Opt-in: embed static Web UI assets inside the single binary." },
+                    "codegen_rust": { "type": "boolean", "default": false, "description": "Opt-in: use legacy Rust/Axum Cargo codegen instead of standalone AIONBIN1 bundling." },
+                    "debug": { "type": "boolean", "default": false },
+                    "offline": { "type": "boolean", "default": false },
+                    "stub_path": { "type": "string", "description": "Optional path to a prebuilt aion-desktop-stub binary." },
+                    "codegen_rust": { "type": "boolean", "default": false, "description": "Opt-in: use legacy Rust/Cargo codegen instead of standalone AIONBIN1 bundling." },
+                    "generate_only": { "type": "boolean", "default": false }
+                }
+            }
+        },
+        {
+            "name": "aion_build_esp32",
+            "description": "Validate and generate an ESP-IDF C IoT firmware project for ESP32/C3/C6/S3 (#JOB:EVERY FreeRTOS tasks, #SRV:REMOTE esp_http_client, #EXT esp32-wifi/gpio/adc/i2c/mqtt). Accepts `file_path` or `source`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk." },
+                    "source": { "type": "string", "description": "Inline AION source code." },
+                    "app_name": { "type": "string", "default": "aion_esp32_iot" },
+                    "chip": { "type": "string", "enum": ["esp32", "esp32c3", "esp32c6", "esp32s3"], "default": "esp32" },
+                    "out_dir": { "type": "string", "default": "build/esp32" },
+                    "generate_only": { "type": "boolean", "default": true },
+                    "flash": { "type": "boolean", "default": false },
+                    "port": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "aion_build_embedded",
+            "description": "Validate and package an AION UI app directly into a bare-GPU standalone executable (wgpu + taffy + Signals, zero WebView, zero Rust/Cargo on build host) via AIONBIN1. Accepts `file_path` or `source`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk." },
+                    "source": { "type": "string", "description": "Inline AION source code." },
+                    "app_name": { "type": "string", "default": "aion_embedded" },
+                    "width": { "type": "integer", "default": 800 },
+                    "height": { "type": "integer", "default": 480 },
+                    "fullscreen": { "type": "boolean", "default": false },
+                    "target": { "type": "string" },
+                    "stub_path": { "type": "string" },
+                    "out_dir": { "type": "string", "default": "dist/embedded" },
+                    "offline": { "type": "boolean", "default": false }
                 }
             }
         }
@@ -904,11 +965,148 @@ fn call_tool(
             }
             opts.debug = args.get("debug").and_then(Value::as_bool).unwrap_or(false);
             opts.offline = args.get("offline").and_then(Value::as_bool).unwrap_or(false);
+            if let Some(v) = args.get("stub_path").and_then(Value::as_str) {
+                opts.stub_path = Some(std::path::PathBuf::from(v));
+            }
+            opts.codegen_rust = args
+                .get("codegen_rust")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             opts.generate_only = args
                 .get("generate_only")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             match crate::desktop::build_desktop_app(&prog, &opts) {
+                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
+            }
+        }
+        "aion_build_server" => {
+            let prog = match load_program_from_args(args)? {
+                Ok(p) => p,
+                Err(diags) => {
+                    let report = DiagnosticReport::from_diagnostics(diags);
+                    return Ok((serde_json::to_value(report).unwrap(), true));
+                }
+            };
+            let report = check_program(&prog, registry);
+            if !report.ok {
+                return Ok((serde_json::to_value(report).unwrap(), true));
+            }
+            let mut opts = crate::server_build::ServerBuildOptions::default();
+            if let Some(v) = args.get("app_name").and_then(Value::as_str) {
+                opts.app_name = v.to_string();
+            }
+            if let Some(v) = args.get("app_version").and_then(Value::as_str) {
+                opts.app_version = v.to_string();
+            }
+            if let Some(v) = args.get("out_dir").and_then(Value::as_str) {
+                opts.out_dir = std::path::PathBuf::from(v);
+            }
+            if let Some(v) = args.get("target").and_then(Value::as_str) {
+                opts.target = Some(v.to_string());
+            }
+            if let Some(v) = args.get("stub_path").and_then(Value::as_str) {
+                opts.stub_path = Some(std::path::PathBuf::from(v));
+            }
+            opts.embed_web = args
+                .get("embed_web")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            opts.codegen_rust = args
+                .get("codegen_rust")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            opts.debug = args.get("debug").and_then(Value::as_bool).unwrap_or(false);
+            opts.offline = args.get("offline").and_then(Value::as_bool).unwrap_or(false);
+            if let Some(v) = args.get("stub_path").and_then(Value::as_str) {
+                opts.stub_path = Some(std::path::PathBuf::from(v));
+            }
+            opts.codegen_rust = args
+                .get("codegen_rust")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            opts.generate_only = args
+                .get("generate_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match crate::server_build::build_server(&prog, &opts) {
+                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
+            }
+        }
+        "aion_build_esp32" => {
+            let prog = match load_program_from_args(args)? {
+                Ok(p) => p,
+                Err(diags) => {
+                    let report = DiagnosticReport::from_diagnostics(diags);
+                    return Ok((serde_json::to_value(report).unwrap(), true));
+                }
+            };
+            let report = check_program(&prog, registry);
+            if !report.ok {
+                return Ok((serde_json::to_value(report).unwrap(), true));
+            }
+            let mut opts = crate::esp32::Esp32BuildOptions::default();
+            if let Some(v) = args.get("app_name").and_then(Value::as_str) {
+                opts.app_name = v.to_string();
+            }
+            if let Some(v) = args.get("chip").and_then(Value::as_str) {
+                opts.chip = crate::esp32::Esp32Chip::parse(v)?;
+            }
+            if let Some(v) = args.get("out_dir").and_then(Value::as_str) {
+                opts.out_dir = std::path::PathBuf::from(v);
+            }
+            if let Some(v) = args.get("port").and_then(Value::as_str) {
+                opts.port = Some(v.to_string());
+            }
+            opts.generate_only = args
+                .get("generate_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            opts.flash = args.get("flash").and_then(Value::as_bool).unwrap_or(false);
+            match crate::esp32::generate_esp32_project(&prog, &opts) {
+                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
+            }
+        }
+        "aion_build_embedded" => {
+            let prog = match load_program_from_args(args)? {
+                Ok(p) => p,
+                Err(diags) => {
+                    let report = DiagnosticReport::from_diagnostics(diags);
+                    return Ok((serde_json::to_value(report).unwrap(), true));
+                }
+            };
+            let report = check_program(&prog, registry);
+            if !report.ok {
+                return Ok((serde_json::to_value(report).unwrap(), true));
+            }
+            let mut opts = crate::embedded::EmbeddedBuildOptions::default();
+            if let Some(v) = args.get("app_name").and_then(Value::as_str) {
+                opts.app_name = v.to_string();
+            }
+            if let Some(v) = args.get("width").and_then(Value::as_u64) {
+                opts.width = v as u32;
+            }
+            if let Some(v) = args.get("height").and_then(Value::as_u64) {
+                opts.height = v as u32;
+            }
+            if let Some(v) = args.get("target").and_then(Value::as_str) {
+                opts.target = Some(v.to_string());
+            }
+            if let Some(v) = args.get("stub_path").and_then(Value::as_str) {
+                opts.stub_path = Some(std::path::PathBuf::from(v));
+            }
+            if let Some(v) = args.get("out_dir").and_then(Value::as_str) {
+                opts.out_dir = std::path::PathBuf::from(v);
+            }
+            opts.fullscreen = args
+                .get("fullscreen")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            opts.offline = args.get("offline").and_then(Value::as_bool).unwrap_or(false);
+            match crate::embedded::build_embedded_standalone(&prog, &opts) {
                 Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }

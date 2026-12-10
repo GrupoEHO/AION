@@ -1945,12 +1945,17 @@ final class AionStore: ObservableObject {
                    let sigId = firstKind["value"] as? String {
                     let fieldName = stringifyValue(evalExpr(actArgs[1], res: nil, item: item, index: index))
                     let matchVal = evalExpr(actArgs[2], res: nil, item: item, index: index)
-                    let patchVal = evalExpr(actArgs[3], res: nil, item: item, index: index)
-                    if let cur = signals[sigId] as? [Any], let patch = patchVal as? [String: Any] {
+                    if let cur = signals[sigId] as? [Any] {
                         let next: [Any] = cur.map { el in
                             if var obj = el as? [String: Any], valuesEqual(obj[fieldName] ?? NSNull(), matchVal) {
-                                for (k, v) in patch {
-                                    obj[k] = v
+                                let prevCur = self.currentUpdateItem
+                                self.currentUpdateItem = obj
+                                let patchVal = evalExpr(actArgs[3], res: nil, item: item, index: index)
+                                self.currentUpdateItem = prevCur
+                                if let patch = patchVal as? [String: Any] {
+                                    for (k, v) in patch {
+                                        obj[k] = v
+                                    }
                                 }
                                 return obj
                             }
@@ -2023,6 +2028,7 @@ final class AionStore: ObservableObject {
             let rawPath = apiNode["path"] as? String ?? "/"
             var base = apiBaseUrl.hasSuffix("/") ? String(apiBaseUrl.dropLast()) : apiBaseUrl
             var authHeader: String? = nil
+            var extraHeaders: [String: String] = [:]
             if let srvRef = apiNode["srv_ref"] as? String,
                let srvNode = nodeMap[srvRef],
                (srvNode["node_type"] as? String) == "srv",
@@ -2037,6 +2043,46 @@ final class AionStore: ObservableObject {
                     } else {
                         let resolved = resolveText(authProp, item: item)
                         if !resolved.isEmpty { authHeader = resolved }
+                    }
+                }
+                if let srvProps = srvNode["props"] as? [[String: Any]] {
+                    for p in srvProps where (p["key"] as? String) == "headers" {
+                        if let hm = p["value"] as? [String: Any] {
+                            for (hk, hv) in hm {
+                                if let s = hv as? String, (s.hasPrefix("#S") || s.hasPrefix("#C")) {
+                                    let sv = signalString(s)
+                                    if !sv.isEmpty { extraHeaders[hk] = sv }
+                                } else if let s = hv as? String {
+                                    extraHeaders[hk] = resolveText(s, item: item)
+                                } else {
+                                    extraHeaders[hk] = stringifyValue(hv)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            var acceptStatuses: Set<Int> = []
+            if let apiProps = apiNode["props"] as? [[String: Any]] {
+                for p in apiProps {
+                    let pk = p["key"] as? String ?? ""
+                    if pk == "headers", let hm = p["value"] as? [String: Any] {
+                        for (hk, hv) in hm {
+                            if let s = hv as? String, (s.hasPrefix("#S") || s.hasPrefix("#C")) {
+                                let sv = signalString(s)
+                                if !sv.isEmpty { extraHeaders[hk] = sv }
+                            } else if let s = hv as? String {
+                                extraHeaders[hk] = resolveText(s, item: item)
+                            } else {
+                                extraHeaders[hk] = stringifyValue(hv)
+                            }
+                        }
+                    } else if pk == "accept_status", let arr = p["value"] as? [Any] {
+                        for el in arr {
+                            if let n = (el as? NSNumber)?.intValue {
+                                acceptStatuses.insert(n)
+                            }
+                        }
                     }
                 }
             }
@@ -2080,6 +2126,9 @@ final class AionStore: ObservableObject {
             if let auth = authHeader {
                 req.setValue(auth, forHTTPHeaderField: "Authorization")
             }
+            for (hk, hv) in extraHeaders {
+                req.setValue(hv, forHTTPHeaderField: hk)
+            }
             if method != "GET" && method != "DELETE",
                let bodyData = try? JSONSerialization.data(withJSONObject: remaining) {
                 req.httpBody = bodyData
@@ -2091,17 +2140,24 @@ final class AionStore: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     if let error = error {
+                        let prevErr = self.currentErrObj
+                        self.currentErrObj = ["status": 0, "body": [:], "message": error.localizedDescription]
                         self.triggerErr(ui: ui, events: events, item: item, index: index, fallback: error.localizedDescription)
+                        self.currentErrObj = prevErr
                         return
                     }
                     let status = (response as? HTTPURLResponse)?.statusCode ?? 500
-                    if status < 200 || status >= 300 {
-                        self.triggerErr(ui: ui, events: events, item: item, index: index, fallback: "HTTP \(status)")
-                        return
-                    }
                     var parsedRes: Any = [:]
                     if let data = data, let json = try? JSONSerialization.jsonObject(with: data) {
                         parsedRes = json
+                    }
+                    let isAccepted = (status >= 200 && status < 300) || acceptStatuses.contains(status)
+                    if !isAccepted {
+                        let prevErr = self.currentErrObj
+                        self.currentErrObj = ["status": status, "body": parsedRes, "message": "HTTP \(status)"]
+                        self.triggerErr(ui: ui, events: events, item: item, index: index, fallback: "HTTP \(status)")
+                        self.currentErrObj = prevErr
+                        return
                     }
                     if let bind = bindDict,
                        let target = bind["signal"] as? String,
@@ -2224,6 +2280,9 @@ final class AionStore: ObservableObject {
         }
     }
 
+    private var currentUpdateItem: Any? = nil
+    private var currentErrObj: Any? = nil
+
     private func evalExpr(_ expr: [String: Any]?, res: Any?, item: Any?, index: Int?) -> Any {
         guard let expr = expr, let kind = expr["kind"] as? [String: Any] else { return "" }
         let ek = kind["expr_kind"] as? String ?? ""
@@ -2240,6 +2299,8 @@ final class AionStore: ObservableObject {
             if name == "res" { return res ?? [:] }
             if name == "item" { return item ?? [:] }
             if name == "index" { return index ?? 0 }
+            if name == "cur" { return currentUpdateItem ?? [:] }
+            if name == "err" { return currentErrObj ?? [:] }
             return name
         case "member":
             if let val = kind["value"] as? [String: Any],
@@ -2364,6 +2425,25 @@ final class AionStore: ObservableObject {
                         if let dict = el as? [String: Any], let wv = dict[wf] { return stringifyValue(wv) == mv }
                         return false
                     }
+                }
+                if cn == "FIND" {
+                    let arr = (evArgs.first as? [Any]) ?? []
+                    let wf = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""
+                    let mv = evArgs.count > 2 ? stringifyValue(evArgs[2]) : ""
+                    for el in arr {
+                        if let dict = el as? [String: Any], let wv = dict[wf], stringifyValue(wv) == mv {
+                            return el
+                        }
+                    }
+                    return NSNull()
+                }
+                if cn == "AT" {
+                    let arr = (evArgs.first as? [Any]) ?? []
+                    let idx = evArgs.count > 1 ? ((evArgs[1] as? NSNumber)?.intValue ?? Int(stringifyValue(evArgs[1])) ?? -1) : -1
+                    if idx >= 0 && idx < arr.count {
+                        return arr[idx]
+                    }
+                    return NSNull()
                 }
                 if cn == "FILTER_CONTAINS" {
                     let arr = (evArgs.first as? [Any]) ?? []

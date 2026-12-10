@@ -1,0 +1,19 @@
+[package]
+name = "aion-embedded-stub"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[[bin]]
+name = "aion-embedded-stub"
+path = "src/main.rs"
+
+[dependencies]
+aion-ast = { path = "../aion-ast" }
+aion-ext = { path = "../aion-ext" }
+aion-runtime-net = { path = "../aion-runtime-net" }
+aion-runtime-ui = { path = "../aion-runtime-ui", features = ["gpu"] }
+pollster = "0.4"
+serde_json = "1.0"
+wgpu = "24"
+winit = "0.30"

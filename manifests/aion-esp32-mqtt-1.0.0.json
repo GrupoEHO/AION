@@ -1,0 +1,28 @@
+{
+  "abi": 1,
+  "id": "aion/esp32-mqtt",
+  "ver": "1.0.0",
+  "caps": ["net"],
+  "types": {},
+  "errs": ["mqtt_connect_failed", "mqtt_publish_failed"],
+  "fns": {
+    "connect": {
+      "args": [
+        { "n": "broker_url", "t": "str" },
+        { "n": "client_id", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "errs": ["mqtt_connect_failed"]
+    },
+    "publish": {
+      "args": [
+        { "n": "topic", "t": "str" },
+        { "n": "payload", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "errs": ["mqtt_publish_failed"]
+    }
+  }
+}

@@ -11,21 +11,23 @@ use aion_cli::android::{build_android_aab, AndroidBuildOptions};
 use aion_cli::android_dev::{list_android_devices, run_android_dev, AndroidDevOptions};
 use aion_cli::conformance::run_conformance_suite;
 use aion_cli::desktop::{build_desktop_app, DesktopBuildOptions, DesktopPlatform};
+use aion_cli::embedded::{build_embedded_standalone, EmbeddedBuildOptions};
+use aion_cli::esp32::{generate_esp32_project, Esp32BuildOptions, Esp32Chip};
 use aion_cli::ios::{build_ios_app, IosBuildOptions};
 use aion_cli::mcp::{auto_fix_source, serve_mcp_stdio};
 use aion_cli::web::serve_web;
-use aion_cli::server_build::{build_server_native, ServerBuildOptions};
+use aion_cli::server_build::{build_server, ServerBuildOptions};
 use aion_cli::web_build::{build_web_bundle, ProjectMeta, WebBuildOptions};
 use aion_cli::windows::{build_windows_exe, WindowsBuildOptions};
 use aion_cli::ext_pkg::{install_remote_ext, is_remote_ext_source, sync_ext_from_toml};
 use aion_cli::{
-    build_registry_with_ext_dir, cmd_create, cmd_ext_inspect, cmd_ext_install, cmd_ext_list,
-    cmd_ext_remove, cmd_patch, global_ext_dir, local_ext_dir,
+    build_registry_with_ext_dir, build_sdk_registry, cmd_create, cmd_ext_inspect, cmd_ext_install,
+    cmd_ext_list, cmd_ext_remove, cmd_patch, global_ext_dir, local_ext_dir,
 };
 use aion_parser::{parse_file_with_includes, parse_program};
 use aion_runtime_net::{
-    ext_value_to_json, list_cli_tasks, run_task_by_flag, serve, spawn_job_scheduler, EvalOutcome,
-    RuntimeConfig,
+    ext_value_to_json, list_cli_tasks, read_self_bundle, run_bundled_server_cli, run_task_by_flag,
+    serve, spawn_job_scheduler, EvalOutcome, RuntimeConfig,
 };
 
 fn find_manifests_dir(args: &[String]) -> PathBuf {
@@ -155,6 +157,31 @@ fn read_file_or_exit(path: &Path) -> String {
 }
 
 fn main() {
+    // Self-stub fallback: if this `aion` executable carries an appended AIONBIN1 bundle,
+    // immediately boot the embedded backend server instead of running CLI subcommands.
+    match read_self_bundle() {
+        Ok(Some(bundle)) => {
+            let cli_args: Vec<String> = env::args().skip(1).collect();
+            let reg = match build_sdk_registry() {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
+                    process::exit(1);
+                }
+            };
+            if let Err(e) = run_bundled_server_cli(bundle, reg, &cli_args) {
+                eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
+                process::exit(1);
+            }
+            return;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
+            process::exit(1);
+        }
+    }
+
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!(
@@ -698,6 +725,9 @@ fn main() {
                     if let Some(v) = find_flag(&args, "--target") {
                         opts.target = Some(v);
                     }
+                    if let Some(v) = find_flag(&args, "--stub") {
+                        opts.stub_path = Some(PathBuf::from(v));
+                    }
                     if let Some(v) = find_flag(&args, "--out") {
                         opts.out_dir = PathBuf::from(v);
                     } else if target == "macos" || target == "mac" {
@@ -708,6 +738,7 @@ fn main() {
                     opts.ext_dir = find_ext_dir(&args);
                     opts.debug = is_debug;
                     opts.offline = args.iter().any(|a| a == "--offline");
+                    opts.codegen_rust = args.iter().any(|a| a == "--codegen-rust");
                     opts.generate_only = args.iter().any(|a| a == "--generate-only");
 
                     match build_desktop_app(&prog, &opts) {
@@ -730,6 +761,9 @@ fn main() {
                     if let Some(ref name) = meta.name {
                         opts.app_name = name.clone();
                     }
+                    if let Some(ref ver) = meta.version {
+                        opts.app_version = ver.clone();
+                    }
                     if let Some(v) = find_flag(&args, "--name") {
                         opts.app_name = v;
                     }
@@ -739,12 +773,107 @@ fn main() {
                     if let Some(v) = find_flag(&args, "--target") {
                         opts.target = Some(v);
                     }
+                    if let Some(v) = find_flag(&args, "--stub") {
+                        opts.stub_path = Some(PathBuf::from(v));
+                    }
                     opts.debug = is_debug;
                     opts.generate_only = args.iter().any(|a| a == "--generate-only");
                     opts.offline = args.iter().any(|a| a == "--offline");
+                    opts.embed_web = args.iter().any(|a| a == "--embed-web");
+                    opts.codegen_rust = args.iter().any(|a| a == "--codegen-rust");
                     opts.ext_dir = ext_dir.clone();
 
-                    match build_server_native(&prog, &opts) {
+                    match build_server(&prog, &opts) {
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Err(err) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "ok": false,
+                                    "error": err
+                                }))
+                                .unwrap()
+                            );
+                            process::exit(1);
+                        }
+                    }
+                }
+                "esp32" => {
+                    let mut opts = Esp32BuildOptions::default();
+                    if let Some(ref name) = meta.name {
+                        opts.app_name = name.clone();
+                    }
+                    if let Some(v) = find_flag(&args, "--name") {
+                        opts.app_name = v;
+                    }
+                    if let Some(v) = find_flag(&args, "--chip") {
+                        opts.chip = Esp32Chip::parse(&v).unwrap_or_else(|err| {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "ok": false,
+                                    "error": err
+                                }))
+                                .unwrap()
+                            );
+                            process::exit(1);
+                        });
+                    }
+                    if let Some(v) = find_flag(&args, "--out") {
+                        opts.out_dir = PathBuf::from(v);
+                    }
+                    if let Some(v) = find_flag(&args, "--port") {
+                        opts.port = Some(v);
+                    }
+                    opts.generate_only = args.iter().any(|a| a == "--generate-only");
+                    opts.flash = args.iter().any(|a| a == "--flash");
+
+                    match generate_esp32_project(&prog, &opts) {
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Err(err) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "ok": false,
+                                    "error": err
+                                }))
+                                .unwrap()
+                            );
+                            process::exit(1);
+                        }
+                    }
+                }
+                "embedded" => {
+                    let mut opts = EmbeddedBuildOptions::default();
+                    if let Some(ref name) = meta.name {
+                        opts.app_name = name.clone();
+                    }
+                    if let Some(ref ver) = meta.version {
+                        opts.app_version = ver.clone();
+                    }
+                    if let Some(v) = find_flag(&args, "--name") {
+                        opts.app_name = v;
+                    }
+                    if let Some(v) = find_flag(&args, "--width") {
+                        opts.width = v.parse().unwrap_or(800);
+                    }
+                    if let Some(v) = find_flag(&args, "--height") {
+                        opts.height = v.parse().unwrap_or(480);
+                    }
+                    if let Some(v) = find_flag(&args, "--target") {
+                        opts.target = Some(v);
+                    }
+                    if let Some(v) = find_flag(&args, "--stub") {
+                        opts.stub_path = Some(PathBuf::from(v));
+                    }
+                    if let Some(v) = find_flag(&args, "--out") {
+                        opts.out_dir = PathBuf::from(v);
+                    }
+                    opts.fullscreen = args.iter().any(|a| a == "--fullscreen");
+                    opts.offline = args.iter().any(|a| a == "--offline");
+                    opts.ext_dir = ext_dir.clone();
+
+                    match build_embedded_standalone(&prog, &opts) {
                         Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
                         Err(err) => {
                             println!(

@@ -385,6 +385,8 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
         if (v === 'res') return resObj;
         if (v === 'item') return itemCtx?.item;
         if (v === 'index') return itemCtx?.index;
+        if (v === 'cur') return itemCtx?.cur;
+        if (v === 'err') return itemCtx?.err;
         return null;
       }
       if (k === 'member') {
@@ -441,6 +443,18 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           const wf = String(evArgs[1] ?? '');
           const mv = evArgs[2];
           return arr.filter(el => el && typeof el === 'object' && el[wf] == mv);
+        }
+        if (cn === 'FIND') {
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const wf = String(evArgs[1] ?? '');
+          const mv = evArgs[2];
+          const found = arr.find(el => el && typeof el === 'object' && el[wf] == mv);
+          return found !== undefined ? found : null;
+        }
+        if (cn === 'AT') {
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const idx = Math.trunc(Number(evArgs[1] ?? -1));
+          return (idx >= 0 && idx < arr.length) ? arr[idx] : null;
         }
         if (cn === 'FILTER_CONTAINS') {
           const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
@@ -628,11 +642,14 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
             const sigId = act.args?.[0]?.kind?.value;
             const field = String(evalExpr(act.args?.[1], null, itemCtx) ?? '');
             const matchVal = evalExpr(act.args?.[2], null, itemCtx);
-            const patch = evalExpr(act.args?.[3], null, itemCtx);
-            if (sigId && Array.isArray(signals[sigId]) && patch && typeof patch === 'object') {
+            if (sigId && Array.isArray(signals[sigId])) {
               signals[sigId] = signals[sigId].map((el) => {
                 if (el && typeof el === 'object' && el[field] === matchVal) {
-                  return { ...el, ...patch };
+                  const curCtx = { ...(itemCtx || {}), cur: el };
+                  const patch = evalExpr(act.args?.[3], null, curCtx);
+                  if (patch && typeof patch === 'object') {
+                    return { ...el, ...patch };
+                  }
                 }
                 return el;
               });
@@ -710,6 +727,23 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
                 if (resolvedAuth) headers['Authorization'] = resolvedAuth;
               }
             }
+            const applyHdrs = (propsList) => {
+              const hMap = (propsList || []).find(p => p.key === 'headers')?.value;
+              if (hMap && typeof hMap === 'object' && !Array.isArray(hMap)) {
+                for (const [hk, hv] of Object.entries(hMap)) {
+                  if (typeof hv === 'string' && (hv.startsWith('#S') || hv.startsWith('#C'))) {
+                    const v = signals[hv];
+                    if (v !== undefined && v !== null && String(v) !== '') headers[hk] = String(v);
+                  } else if (typeof hv === 'string') {
+                    headers[hk] = resolveText(hv, itemCtx);
+                  } else if (hv !== undefined && hv !== null) {
+                    headers[hk] = String(hv);
+                  }
+                }
+              }
+            };
+            applyHdrs(srvNode.props);
+            applyHdrs(apiNode.props);
           }
           const remaining = { ...payload };
           let resolvedPath = String(apiNode.path || '');
@@ -738,9 +772,16 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
               headers,
               body: (method === 'GET' || method === 'DELETE') ? undefined : JSON.stringify(remaining)
             });
-            const data = await resp.json();
+            const data = await resp.json().catch(() => ({}));
             document.getElementById('api-view').textContent = JSON.stringify(data, null, 2);
-            if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+            const acceptStatus = (apiNode.props || []).find(p => p.key === 'accept_status')?.value;
+            const isAccepted = resp.ok || (Array.isArray(acceptStatus) && acceptStatus.includes(resp.status));
+            if (!isAccepted) {
+              const httpErr = new Error((data && data.error) || ('HTTP ' + resp.status));
+              httpErr.status = resp.status;
+              httpErr.body = data;
+              throw httpErr;
+            }
             if (act.bind) {
               signals[act.bind.signal] = evalExpr(act.bind.value, data, itemCtx);
               needsRender = true;
