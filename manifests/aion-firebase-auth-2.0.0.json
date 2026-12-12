@@ -24,7 +24,8 @@
       ],
       "ret": "@AuthUser",
       "async": true,
-      "errs": ["invalid_token", "expired_token", "network_error"]
+      "errs": ["invalid_token", "expired_token", "network_error"],
+      "scope": ["server"]
     },
     "revoke": {
       "args": [
@@ -32,7 +33,8 @@
       ],
       "ret": "void",
       "async": true,
-      "errs": ["unauthorized", "network_error"]
+      "errs": ["unauthorized", "network_error"],
+      "scope": ["server"]
     }
   }
 }

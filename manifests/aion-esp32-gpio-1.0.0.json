@@ -1,0 +1,30 @@
+{
+  "abi": 1,
+  "id": "aion/esp32-gpio",
+  "ver": "1.0.0",
+  "caps": [],
+  "types": {},
+  "errs": ["invalid_pin"],
+  "fns": {
+    "mode": {
+      "args": [
+        { "n": "pin", "t": "i32" },
+        { "n": "dir", "t": "str" }
+      ],
+      "ret": "void"
+    },
+    "read": {
+      "args": [
+        { "n": "pin", "t": "i32" }
+      ],
+      "ret": "bool"
+    },
+    "write": {
+      "args": [
+        { "n": "pin", "t": "i32" },
+        { "n": "high", "t": "bool" }
+      ],
+      "ret": "void"
+    }
+  }
+}

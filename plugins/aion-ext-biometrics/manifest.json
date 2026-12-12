@@ -1,0 +1,80 @@
+{
+  "abi": 1,
+  "id": "aion/biometrics",
+  "ver": "1.0.0",
+  "caps": ["biometrics"],
+  "types": {
+    "BiometricStatus": {
+      "available": "bool",
+      "enrolled": "bool",
+      "biometry_type": "str",
+      "status_code": "str"
+    },
+    "BiometricResult": {
+      "authenticated": "bool",
+      "biometry_type": "str"
+    }
+  },
+  "errs": [
+    "not_available",
+    "not_enrolled",
+    "user_cancelled",
+    "auth_failed",
+    "lockout",
+    "system_error"
+  ],
+  "fns": {
+    "is_available": {
+      "args": [],
+      "ret": "@BiometricStatus",
+      "async": true,
+      "errs": ["system_error"],
+      "scope": ["android", "ios"]
+    },
+    "authenticate": {
+      "args": [
+        { "n": "title", "t": "str" },
+        { "n": "subtitle", "t": "str", "opt": true },
+        { "n": "cancel_label", "t": "str", "opt": true }
+      ],
+      "ret": "@BiometricResult",
+      "async": true,
+      "errs": [
+        "not_available",
+        "not_enrolled",
+        "user_cancelled",
+        "auth_failed",
+        "lockout",
+        "system_error"
+      ],
+      "scope": ["android", "ios"]
+    }
+  },
+  "android": {
+    "min_sdk": 28,
+    "permissions": [
+      "android.permission.USE_BIOMETRIC"
+    ],
+    "sources": [
+      "android/AionBiometricsService.java"
+    ],
+    "service_classes": {
+      "default": "dev.aion.ext.biometrics.AionBiometricsService"
+    }
+  },
+  "ios": {
+    "min_ios": "15.0",
+    "frameworks": [
+      "LocalAuthentication"
+    ],
+    "info_plist": {
+      "NSFaceIDUsageDescription": "Use Face ID to authenticate securely."
+    },
+    "sources": [
+      "ios/AionBiometricsService.swift"
+    ],
+    "service_classes": {
+      "default": "AionBiometricsService"
+    }
+  }
+}

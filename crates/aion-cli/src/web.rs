@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 
 use aion_ast::{DiagnosticReport, NodeKind, Program, PropValue};
@@ -11,7 +11,7 @@ use aion_parser::parse_file_with_includes;
 use aion_runtime_net::{build_router, generate_proto3, RuntimeConfig};
 use aion_runtime_ui::{compute_layout, SignalStore, Viewport};
 use axum::body::Body;
-use axum::extract::{Query, Request, State};
+use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -385,6 +385,8 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
         if (v === 'res') return resObj;
         if (v === 'item') return itemCtx?.item;
         if (v === 'index') return itemCtx?.index;
+        if (v === 'cur') return itemCtx?.cur;
+        if (v === 'err') return itemCtx?.err;
         return null;
       }
       if (k === 'member') {
@@ -441,6 +443,18 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           const wf = String(evArgs[1] ?? '');
           const mv = evArgs[2];
           return arr.filter(el => el && typeof el === 'object' && el[wf] == mv);
+        }
+        if (cn === 'FIND') {
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const wf = String(evArgs[1] ?? '');
+          const mv = evArgs[2];
+          const found = arr.find(el => el && typeof el === 'object' && el[wf] == mv);
+          return found !== undefined ? found : null;
+        }
+        if (cn === 'AT') {
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const idx = Math.trunc(Number(evArgs[1] ?? -1));
+          return (idx >= 0 && idx < arr.length) ? arr[idx] : null;
         }
         if (cn === 'FILTER_CONTAINS') {
           const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
@@ -554,6 +568,8 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
       return [act];
     }
 
+/*__AION_CLIENT_EXT_JS__*/
+
     async function runNodeEvent(ui, evName, itemCtx) {
       const handlers = (ui.events || []).filter(e => e.event === evName);
       if (!handlers.length) return;
@@ -626,11 +642,14 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
             const sigId = act.args?.[0]?.kind?.value;
             const field = String(evalExpr(act.args?.[1], null, itemCtx) ?? '');
             const matchVal = evalExpr(act.args?.[2], null, itemCtx);
-            const patch = evalExpr(act.args?.[3], null, itemCtx);
-            if (sigId && Array.isArray(signals[sigId]) && patch && typeof patch === 'object') {
+            if (sigId && Array.isArray(signals[sigId])) {
               signals[sigId] = signals[sigId].map((el) => {
                 if (el && typeof el === 'object' && el[field] === matchVal) {
-                  return { ...el, ...patch };
+                  const curCtx = { ...(itemCtx || {}), cur: el };
+                  const patch = evalExpr(act.args?.[3], null, curCtx);
+                  if (patch && typeof patch === 'object') {
+                    return { ...el, ...patch };
+                  }
                 }
                 return el;
               });
@@ -650,13 +669,39 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
             }
             continue;
           }
+          if (act.name && act.name.includes('.')) {
+            const dotIdx = act.name.indexOf('.');
+            const alias = act.name.slice(0, dotIdx);
+            const method = act.name.slice(dotIdx + 1);
+            const evArgs = (act.args || []).map(a => evalExpr(a, null, itemCtx));
+            try {
+              await invokeClientExt(alias, method, evArgs);
+            } catch (err) {
+              await triggerErrHandler(ui, evName, err, itemCtx);
+              break;
+            }
+            continue;
+          }
         }
         if (act.action_kind === 'toast') {
           showToast(resolveText(String(evalExpr(act.message, null, itemCtx) ?? ''), itemCtx));
           continue;
         }
         if (act.action_kind === 'set') {
-          signals[act.signal] = coerceSignalValue(act.signal, evalExpr(act.value, null, itemCtx));
+          const extCall = extractExtMemberCall(act.value);
+          let nextVal;
+          if (extCall) {
+            const evArgs = extCall.args.map(a => evalExpr(a, null, itemCtx));
+            try {
+              nextVal = await invokeClientExt(extCall.alias, extCall.method, evArgs);
+            } catch (err) {
+              await triggerErrHandler(ui, evName, err, itemCtx);
+              break;
+            }
+          } else {
+            nextVal = evalExpr(act.value, null, itemCtx);
+          }
+          signals[act.signal] = coerceSignalValue(act.signal, nextVal);
           recomputeComputedSignals();
           needsRender = true;
           continue;
@@ -682,6 +727,23 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
                 if (resolvedAuth) headers['Authorization'] = resolvedAuth;
               }
             }
+            const applyHdrs = (propsList) => {
+              const hMap = (propsList || []).find(p => p.key === 'headers')?.value;
+              if (hMap && typeof hMap === 'object' && !Array.isArray(hMap)) {
+                for (const [hk, hv] of Object.entries(hMap)) {
+                  if (typeof hv === 'string' && (hv.startsWith('#S') || hv.startsWith('#C'))) {
+                    const v = signals[hv];
+                    if (v !== undefined && v !== null && String(v) !== '') headers[hk] = String(v);
+                  } else if (typeof hv === 'string') {
+                    headers[hk] = resolveText(hv, itemCtx);
+                  } else if (hv !== undefined && hv !== null) {
+                    headers[hk] = String(hv);
+                  }
+                }
+              }
+            };
+            applyHdrs(srvNode.props);
+            applyHdrs(apiNode.props);
           }
           const remaining = { ...payload };
           let resolvedPath = String(apiNode.path || '');
@@ -710,21 +772,23 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
               headers,
               body: (method === 'GET' || method === 'DELETE') ? undefined : JSON.stringify(remaining)
             });
-            const data = await resp.json();
+            const data = await resp.json().catch(() => ({}));
             document.getElementById('api-view').textContent = JSON.stringify(data, null, 2);
-            if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+            const acceptStatus = (apiNode.props || []).find(p => p.key === 'accept_status')?.value;
+            const isAccepted = resp.ok || (Array.isArray(acceptStatus) && acceptStatus.includes(resp.status));
+            if (!isAccepted) {
+              const httpErr = new Error((data && data.error) || ('HTTP ' + resp.status));
+              httpErr.status = resp.status;
+              httpErr.body = data;
+              throw httpErr;
+            }
             if (act.bind) {
               signals[act.bind.signal] = evalExpr(act.bind.value, data, itemCtx);
               needsRender = true;
             }
             showToast('Respuesta OK de ' + act.api);
           } catch (err) {
-            const errHandler = (ui.events || []).find(e => e.event === 'err');
-            if (errHandler && errHandler.action.action_kind === 'toast') {
-              showToast(evalExpr(errHandler.action.message, null, itemCtx) || String(err));
-            } else {
-              showToast('Error: ' + err.message);
-            }
+            await triggerErrHandler(ui, evName, err, itemCtx);
             break;
           }
         }
@@ -810,7 +874,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
 
     function renderStage() {
       recomputeComputedSignals();
-      if (window.__aionTicking && ['INPUT', 'SELECT'].includes(document.activeElement?.tagName)) {
+      if (window.__aionTicking && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
         updateSignalsUI();
         return;
       }
@@ -1594,6 +1658,7 @@ pub fn build_web_router(state: WebState) -> Router {
         .route("/__aion/reload", post(handle_hot_reload))
         .route("/__aion/restart", post(handle_hot_restart))
         .route("/__aion/shutdown", post(handle_shutdown))
+        .route("/ext/{*path}", get(serve_ext_asset))
         .fallback(forward_to_live_api)
         .with_state(state)
 }
@@ -1738,7 +1803,47 @@ fn extract_port(program: &Program) -> Option<u16> {
 }
 
 async fn serve_index() -> Html<&'static str> {
-    Html(WEB_SHELL_HTML)
+    static SHELL: OnceLock<String> = OnceLock::new();
+    let html = SHELL.get_or_init(|| {
+        WEB_SHELL_HTML.replace(
+            "/*__AION_CLIENT_EXT_JS__*/",
+            crate::web_build::client_ext_runtime_js(),
+        )
+    });
+    Html(html.as_str())
+}
+
+async fn serve_ext_asset(
+    State(state): State<WebState>,
+    AxumPath(rel_path): AxumPath<String>,
+) -> Response {
+    let parts: Vec<&str> = rel_path.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 4 || parts.iter().any(|p| *p == ".." || p.contains('\\')) {
+        return (StatusCode::BAD_REQUEST, "invalid ext asset path").into_response();
+    }
+    let module_id = format!("{}/{}", parts[0], parts[1]);
+    let ver = parts[2];
+    let file_rel = parts[3..].join("/");
+    let Some(entry) = state.registry.resolve_entry(&module_id, ver) else {
+        return (StatusCode::NOT_FOUND, "ext module not found").into_response();
+    };
+    let Some(root_dir) = entry.backend.plugin_root_dir() else {
+        return (StatusCode::NOT_FOUND, "ext module has no local root").into_response();
+    };
+    let candidate = root_dir.join(&file_rel);
+    let Ok(bytes) = fs::read(&candidate) else {
+        return (StatusCode::NOT_FOUND, "ext asset not found").into_response();
+    };
+    let mime = if file_rel.ends_with(".wasm") {
+        "application/wasm"
+    } else if file_rel.ends_with(".js") || file_rel.ends_with(".mjs") {
+        "application/javascript; charset=utf-8"
+    } else if file_rel.ends_with(".json") {
+        "application/json; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    };
+    (StatusCode::OK, [(header::CONTENT_TYPE, mime)], bytes).into_response()
 }
 
 async fn handle_hot_reload(State(state): State<WebState>) -> Response {
@@ -1854,11 +1959,17 @@ async fn serve_bundle(
         Ok(layout) => {
             let overflows = layout.detect_overflows();
             let icons = aion_ext::collect_program_icons(&program, &state.registry);
+            let ext_plugins =
+                crate::web_build::collect_web_ext_plugins_inner(&program, &state.registry, None)
+                    .unwrap_or_default();
+            let project_meta = crate::web_build::ProjectMeta::load_from_dir(Path::new("."));
             let payload = json!({
                 "revision": revision,
                 "program": program,
                 "signals": initial_signals,
                 "icons": icons,
+                "extPlugins": ext_plugins,
+                "clientEnv": project_meta.client_env,
                 "layout": layout,
                 "overflows": overflows,
                 "proto": proto,

@@ -1,0 +1,22 @@
+{
+  "abi": 1,
+  "id": "aion/network",
+  "ver": "1.0.0",
+  "caps": ["net"],
+  "types": {},
+  "errs": ["unavailable"],
+  "fns": {
+    "is_online": {
+      "args": [],
+      "ret": "bool",
+      "async": false,
+      "errs": []
+    },
+    "status": {
+      "args": [],
+      "ret": "str",
+      "async": false,
+      "errs": []
+    }
+  }
+}

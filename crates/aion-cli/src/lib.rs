@@ -1,6 +1,9 @@
 pub mod android;
 pub mod android_dev;
 pub mod conformance;
+pub mod desktop;
+pub mod embedded;
+pub mod esp32;
 pub mod ext_pkg;
 pub mod ios;
 pub mod mcp;
@@ -38,6 +41,21 @@ pub fn global_ext_dir() -> Option<PathBuf> {
 /// Project-local external WASM plugin directory (`./.aion/ext`).
 pub fn local_ext_dir() -> PathBuf {
     PathBuf::from(".aion").join("ext")
+}
+
+/// Builds a minimal [`ExtRegistry`] containing only the 4 built-in SDK plugins
+/// (`aion/crypto`, `aion/http`, `aion/fs`, `aion/sqlite`), without scanning host directories.
+pub fn build_sdk_registry() -> Result<ExtRegistry, String> {
+    let mut reg = ExtRegistry::new();
+    reg.register_plugin(Arc::new(CryptoPlugin::new()))
+        .map_err(|e| format!("failed to register crypto plugin: {e}"))?;
+    reg.register_plugin(Arc::new(HttpPlugin::new()))
+        .map_err(|e| format!("failed to register http plugin: {e}"))?;
+    reg.register_plugin(Arc::new(FsPlugin::new()))
+        .map_err(|e| format!("failed to register fs plugin: {e}"))?;
+    reg.register_plugin(Arc::new(SqlitePlugin::new()))
+        .map_err(|e| format!("failed to register sqlite plugin: {e}"))?;
+    Ok(reg)
 }
 
 /// Builds an [`ExtRegistry`] preloaded with built-in plugins, any `.json` ABI manifests in
@@ -136,10 +154,20 @@ pub fn cmd_ext_install(source_dir: &Path, target_root: &Path) -> Result<Value, S
         .map_err(|e| format!("invalid manifest.json in {}: {e}", source_dir.display()))?;
 
     let has_wasm = wasm_src.is_file();
+    let has_web = manifest
+        .web
+        .as_ref()
+        .map(|w| !w.sources.is_empty() || w.entry.is_some())
+        .unwrap_or(false);
     let has_android = manifest
         .android
         .as_ref()
         .map(|a| !a.sources.is_empty())
+        .unwrap_or(false);
+    let has_ios = manifest
+        .ios
+        .as_ref()
+        .map(|i| !i.sources.is_empty())
         .unwrap_or(false);
     let has_rust = manifest
         .rust
@@ -147,9 +175,9 @@ pub fn cmd_ext_install(source_dir: &Path, target_root: &Path) -> Result<Value, S
         .map(|r| !r.sources.is_empty())
         .unwrap_or(false);
 
-    if !has_wasm && !has_android && !has_rust {
+    if !has_wasm && !has_web && !has_android && !has_ios && !has_rust {
         return Err(format!(
-            "missing plugin.wasm (and no android.sources/rust.sources declared in manifest.json) in {}",
+            "missing plugin.wasm (and no web/android/ios/rust sources declared in manifest.json) in {}",
             source_dir.display()
         ));
     }
@@ -159,12 +187,43 @@ pub fn cmd_ext_install(source_dir: &Path, target_root: &Path) -> Result<Value, S
         let _ = WasmExtPlugin::from_files(&manifest_src, &wasm_src)?;
     }
 
+    if let Some(web) = &manifest.web {
+        for rel in &web.sources {
+            let src_file = source_dir.join(rel);
+            if !src_file.is_file() {
+                return Err(format!(
+                    "missing declared web source `{rel}` in {}",
+                    source_dir.display()
+                ));
+            }
+        }
+        if let Some(entry) = &web.entry {
+            let entry_file = source_dir.join(entry);
+            if !entry_file.is_file() {
+                return Err(format!(
+                    "missing declared web entry `{entry}` in {}",
+                    source_dir.display()
+                ));
+            }
+        }
+    }
     if let Some(android) = &manifest.android {
         for rel in &android.sources {
             let src_file = source_dir.join(rel);
             if !src_file.is_file() {
                 return Err(format!(
                     "missing declared android source `{rel}` in {}",
+                    source_dir.display()
+                ));
+            }
+        }
+    }
+    if let Some(ios) = &manifest.ios {
+        for rel in &ios.sources {
+            let src_file = source_dir.join(rel);
+            if !src_file.is_file() {
+                return Err(format!(
+                    "missing declared ios source `{rel}` in {}",
                     source_dir.display()
                 ));
             }
@@ -198,34 +257,61 @@ pub fn cmd_ext_install(source_dir: &Path, target_root: &Path) -> Result<Value, S
             .map_err(|e| format!("failed to copy plugin.wasm: {e}"))?;
     }
 
-    let mut copied_android_sources = Vec::new();
-    if let Some(android) = &manifest.android {
-        for rel in &android.sources {
+    let copy_rel_files = |rels: &[String]| -> Result<Vec<String>, String> {
+        let mut copied = Vec::new();
+        for rel in rels {
             let src_file = source_dir.join(rel);
             let dst_file = dest_dir.join(rel);
             if let Some(parent) = dst_file.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
             }
-            fs::copy(&src_file, &dst_file)
-                .map_err(|e| format!("failed to copy {rel}: {e}"))?;
-            copied_android_sources.push(rel.clone());
+            fs::copy(&src_file, &dst_file).map_err(|e| format!("failed to copy {rel}: {e}"))?;
+            copied.push(rel.clone());
         }
+        Ok(copied)
+    };
+
+    let copy_optional_rel_files = |rels: &[String]| -> Result<(), String> {
+        for rel in rels {
+            let src_file = source_dir.join(rel);
+            if !src_file.is_file() {
+                continue;
+            }
+            let dst_file = dest_dir.join(rel);
+            if let Some(parent) = dst_file.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+            }
+            fs::copy(&src_file, &dst_file).map_err(|e| format!("failed to copy {rel}: {e}"))?;
+        }
+        Ok(())
+    };
+
+    if let Some(web) = &manifest.web {
+        let _ = copy_rel_files(&web.sources)?;
+        if let Some(entry) = &web.entry {
+            if !web.sources.contains(entry) {
+                let _ = copy_rel_files(std::slice::from_ref(entry))?;
+            }
+        }
+    }
+    let copied_android_sources = if let Some(android) = &manifest.android {
+        copy_optional_rel_files(&android.config_files)?;
+        copy_rel_files(&android.sources)?
+    } else {
+        Vec::new()
+    };
+    if let Some(ios) = &manifest.ios {
+        let _ = copy_rel_files(&ios.sources)?;
+        copy_optional_rel_files(&ios.resources)?;
     }
     if let Some(rust) = &manifest.rust {
-        for rel in &rust.sources {
-            let src_file = source_dir.join(rel);
-            let dst_file = dest_dir.join(rel);
-            if let Some(parent) = dst_file.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
-            }
-            fs::copy(&src_file, &dst_file)
-                .map_err(|e| format!("failed to copy {rel}: {e}"))?;
-        }
+        let _ = copy_rel_files(&rust.sources)?;
     }
 
-    let backend = if has_wasm && has_android {
+    let has_native = has_web || has_android || has_ios || has_rust;
+    let backend = if has_wasm && has_native {
         "wasm+native-platform"
     } else if has_wasm {
         "wasm"
@@ -654,7 +740,11 @@ mod tests {
                 "aion_build_android",
                 "aion_build_web",
                 "aion_build_ios",
-                "aion_build_windows"
+                "aion_build_windows",
+                "aion_build_desktop",
+                "aion_build_server",
+                "aion_build_esp32",
+                "aion_build_embedded"
             ]
         );
 
@@ -832,6 +922,33 @@ entry = "app.aion"
         assert!(bundle_raw.contains("https://api.nidox.app"));
         assert!(bundle_raw.contains("\"mobile\""));
         assert!(bundle_raw.contains("\"desktop\""));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn web_build_resize_preserves_focused_form_controls() {
+        let prog = parse_program(EXAMPLE_AION).unwrap();
+        let tmp = std::env::temp_dir().join(format!("aion_web_resize_guard_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let opts = crate::web_build::WebBuildOptions {
+            out_dir: tmp.clone(),
+            wasm: false,
+            ..Default::default()
+        };
+        let res = crate::web_build::build_web_bundle(&prog, &opts).unwrap();
+        assert!(res.ok);
+
+        let html = fs::read_to_string(tmp.join("index.html")).unwrap();
+        assert!(
+            !html.contains("window.addEventListener('resize', renderStage)"),
+            "resize must not unconditionally call renderStage() and wipe focused inputs"
+        );
+        assert!(html.contains("function isFormControlFocused()"));
+        assert!(html.contains("['INPUT', 'TEXTAREA', 'SELECT']"));
+        assert!(html.contains("window.addEventListener('resize', handleViewportResize)"));
+        assert!(html.contains("document.addEventListener('focusout', handleFocusOutAfterResize)"));
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -2409,5 +2526,642 @@ entry = "app.aion"
             skill.contains("UPDATE_WHERE") && skill.contains("REMOVE_WHERE"),
             "SKILL.md must document UPDATE_WHERE and REMOVE_WHERE"
         );
+    }
+
+    #[test]
+    fn client_firebase_ext_checks_and_simulates_success_and_err_with_ext_mocks() {
+        let src = r#"
+#EXT:auth = "aion/firebase-auth@2.1"
+#EXT:db = "aion/firestore@1.0"
+
+#S_email:str = "user@example.com"
+#S_pass:str = "secret123" @sensitive
+#S_api_key:str = "AIzaSyDemoKey" @sensitive
+#S_sess:map<str, any> = {}
+#S_uid:str = "" @persist
+#S_profile:map<str, any> = {}
+
+#ACT_login {
+  #S_sess = auth.sign_in_email(#S_email, #S_pass, #S_api_key);
+  #S_uid = #S_sess.uid;
+  #S_profile = db.get_doc("demo-proj", "users", #S_uid);
+  NAV(#N_home)
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_router}
+#N_router:ROUTER[initial:#N_login]{#N_login, #N_home}
+#N_login:FLEX[dir:col, gap:12]{#N_btn_login}
+#N_btn_login:BTN[w:180, h:44, r:8, bg:#2563EB]{#N_lbl_login} @tap->RUN(#ACT_login) @err->TOAST("Auth failed")
+#N_lbl_login:TXT[size:14, weight:600, color:#FFFFFF]{"Entrar"}
+#N_home:FLEX[dir:col, gap:12]{#N_lbl_home}
+#N_lbl_home:TXT[size:16, weight:600, color:#0F172A]{"Hola {#S_uid}"}
+"#;
+
+        let reg = build_registry(None).unwrap();
+        let prog = parse_program_with_stdlib(src).expect("parse firebase client app");
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "expected check ok, got: {:?}", rep.diagnostics);
+
+        // 1. Happy path with queued ext_mocks
+        let sim_ok = crate::sim::run_sim(
+            &prog,
+            &json!({
+                "ext_mocks": {
+                    "auth.sign_in_email": [
+                        { "uid": "uid_42", "email": "user@example.com", "id_token": "tok_1", "refresh_token": "ref_1", "expires_in": 3600 }
+                    ],
+                    "db.get_doc": { "name": "Luis", "plan": "pro" }
+                },
+                "steps": [
+                    { "tap": "#N_btn_login" }
+                ],
+                "assert": {
+                    "#S_uid": "uid_42",
+                    "active_route": "#N_home",
+                    "toasts_count": 0
+                }
+            }),
+        )
+        .expect("sim_ok should run");
+        assert!(sim_ok.0["ok"].as_bool().unwrap(), "sim_ok failed: {}", sim_ok.0);
+        assert_eq!(sim_ok.0["ext_calls"].as_array().unwrap().len(), 2);
+
+        // 2. Error path triggers @err handler and aborts NAV(#N_home)
+        let sim_err = crate::sim::run_sim(
+            &prog,
+            &json!({
+                "ext_mocks": {
+                    "auth.sign_in_email": { "$err": "invalid_credentials" }
+                },
+                "steps": [
+                    { "tap": "#N_btn_login" }
+                ],
+                "assert": {
+                    "#S_uid": "",
+                    "active_route": "#N_login",
+                    "toasts_count": 1
+                }
+            }),
+        )
+        .expect("sim_err should handle @err");
+        assert!(sim_err.0["ok"].as_bool().unwrap(), "sim_err failed: {}", sim_err.0);
+        assert_eq!(sim_err.0["toasts"][0], "Auth failed");
+    }
+
+    #[test]
+    fn hybrid_client_ext_generates_web_android_and_ios_bundles_end_to_end() {
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_hybrid_ext_e2e_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let plugin_src = tmp.join("plugin_src");
+        let ext_root = tmp.join(".aion/ext");
+        fs::create_dir_all(plugin_src.join("web")).unwrap();
+        fs::create_dir_all(plugin_src.join("android")).unwrap();
+        fs::create_dir_all(plugin_src.join("ios")).unwrap();
+
+        let manifest_json = r#"{
+            "abi": 1,
+            "id": "aion/fb-hybrid-demo",
+            "ver": "1.0.0",
+            "caps": ["net", "env"],
+            "types": {
+                "Session": { "uid": "str", "token": "str" }
+            },
+            "errs": ["invalid_credentials", "network_error"],
+            "fns": {
+                "sign_in": {
+                    "args": [
+                        { "n": "email", "t": "str" },
+                        { "n": "password", "t": "str" }
+                    ],
+                    "ret": "@Session",
+                    "async": true,
+                    "errs": ["invalid_credentials"],
+                    "scope": ["client", "server"]
+                },
+                "verify_admin": {
+                    "args": [{ "n": "token", "t": "str" }],
+                    "ret": "bool",
+                    "async": true,
+                    "errs": [],
+                    "scope": ["server"]
+                }
+            },
+            "web": {
+                "dependencies": { "firebase": "^11.0.0" },
+                "sources": ["web/fb_auth.js"],
+                "entry": "web/fb_auth.js",
+                "client_wasm": true
+            },
+            "android": {
+                "min_sdk": 24,
+                "dependencies": ["com.google.firebase:firebase-auth:23.1.0"],
+                "gradle_plugins": ["com.google.gms.google-services"],
+                "config_files": ["google-services.json"],
+                "sources": ["android/AionFbAuthService.java"],
+                "service_classes": { "default": "dev.aion.ext.fb.AionFbAuthService" }
+            },
+            "ios": {
+                "min_ios": "15.0",
+                "spm_packages": [
+                    {
+                        "url": "https://github.com/firebase/firebase-ios-sdk.git",
+                        "version": "11.0.0",
+                        "products": ["FirebaseAuth"]
+                    }
+                ],
+                "sources": ["ios/AionFbAuthService.swift"],
+                "resources": ["ios/GoogleService-Info.plist"],
+                "service_classes": { "default": "AionFbAuthService" }
+            }
+        }"#;
+        fs::write(plugin_src.join("manifest.json"), manifest_json).unwrap();
+        fs::write(
+            plugin_src.join("web/fb_auth.js"),
+            "export async function sign_in(email, password) { return { uid: 'u1', token: 't1' }; }\n",
+        )
+        .unwrap();
+        fs::write(
+            plugin_src.join("android/AionFbAuthService.java"),
+            "package dev.aion.ext.fb;\nimport dev.aion.ext.AionExtHost;\nimport org.json.*;\npublic class AionFbAuthService {\n  public static Object invoke(AionExtHost host, String method, JSONArray args) throws Exception { return new JSONObject(); }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            plugin_src.join("ios/AionFbAuthService.swift"),
+            "import Foundation\nfinal class AionFbAuthService: AionExtService {\n  static func invoke(method: String, args: [Any], clientEnv: [String: String], completion: @escaping (Result<Any, Error>) -> Void) { completion(.success([:])) }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            plugin_src.join("ios/GoogleService-Info.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict/></plist>\n",
+        )
+        .unwrap();
+
+        let install_res = cmd_ext_install(&plugin_src, &ext_root).unwrap();
+        assert_eq!(install_res["ok"], true);
+
+        let src = r#"
+#EXT:auth = "aion/fb-hybrid-demo@1.0"
+
+#S_email:str = "demo@aion.dev"
+#S_pass:str = "pass1234" @sensitive
+#S_sess:map<str, any> = {}
+#S_err_msg:str = ""
+
+#ACT_login {
+  #S_sess = auth.sign_in(#S_email, #S_pass);
+  NAV(#N_home)
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_router}
+#N_router:ROUTER[initial:#N_login]{#N_login, #N_home}
+#N_login:FLEX[dir:col, gap:12]{#N_btn}
+#N_btn:BTN[w:180, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->RUN(#ACT_login) @err->#S_err_msg="Login error"
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Entrar"}
+#N_home:FLEX[dir:col, gap:12]{#N_ok}
+#N_ok:TXT[size:16, weight:600, color:#0F172A]{"Bienvenido"}
+"#;
+
+        let reg = build_registry_with_ext_dir(None, Some(&ext_root)).unwrap();
+        let prog = parse_program_with_stdlib(src).expect("parse hybrid app");
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "expected check ok, got: {:?}", rep.diagnostics);
+
+        // Parse [client_env] in aion.toml
+        let meta = crate::web_build::ProjectMeta::parse_toml_str(
+            "[project]\nname = \"Demo\"\n[client_env]\nFIREBASE_PROJECT_ID = \"demo-123\"\n",
+        );
+        assert_eq!(
+            meta.client_env.get("FIREBASE_PROJECT_ID").map(String::as_str),
+            Some("demo-123")
+        );
+
+        // 1. Web build
+        let web_out = tmp.join("build/web");
+        let web_res = crate::web_build::build_web_bundle(
+            &prog,
+            &crate::web_build::WebBuildOptions {
+                out_dir: web_out.clone(),
+                ext_dir: Some(ext_root.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(web_res.ok);
+        assert!(web_out.join("ext/aion/fb-hybrid-demo/1.0.0/web/fb_auth.js").is_file());
+        let web_bundle: Value =
+            serde_json::from_str(&fs::read_to_string(web_out.join("aion_bundle.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            web_bundle["extPlugins"]["auth"]["entry"],
+            "ext/aion/fb-hybrid-demo/1.0.0/web/fb_auth.js"
+        );
+        let web_html = fs::read_to_string(web_out.join("index.html")).unwrap();
+        assert!(web_html.contains("invokeClientExt("));
+        assert!(web_html.contains("invokeWasmClientExt("));
+        assert!(web_html.contains("triggerErrHandler("));
+
+        // 2. Android generate-only build
+        let android_out = tmp.join("build/android");
+        let android_res = crate::android::build_android_aab(
+            &prog,
+            &crate::android::AndroidBuildOptions {
+                out_dir: android_out.clone(),
+                ext_dir: Some(ext_root.clone()),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(android_res.ok);
+        assert!(android_out
+            .join("app/src/main/java/dev/aion/ext/fb/AionFbAuthService.java")
+            .is_file());
+        let app_gradle =
+            fs::read_to_string(android_out.join("app/build.gradle.kts")).unwrap();
+        assert!(app_gradle.contains("com.google.gms.google-services"));
+        assert!(app_gradle.contains("com.google.firebase:firebase-auth:23.1.0"));
+        let settings_gradle =
+            fs::read_to_string(android_out.join("settings.gradle.kts")).unwrap();
+        assert!(settings_gradle.contains("com.google.gms.google-services"));
+        let main_java = fs::read_to_string(
+            android_out.join("app/src/main/java/com/aion/app/MainActivity.java"),
+        )
+        .unwrap();
+        assert!(main_java.contains("dispatchExtServiceCall("));
+        let android_bundle: Value = serde_json::from_str(
+            &fs::read_to_string(android_out.join("app/src/main/assets/aion_bundle.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            android_bundle["extServices"]["auth"],
+            "dev.aion.ext.fb.AionFbAuthService"
+        );
+
+        // 3. iOS generate-only build
+        let ios_out = tmp.join("build/ios");
+        let ios_res = crate::ios::build_ios_app(
+            &prog,
+            &crate::ios::IosBuildOptions {
+                out_dir: ios_out.clone(),
+                ext_dir: Some(ext_root.clone()),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(ios_res.ok);
+        assert!(ios_out.join("AionApp/AionFbAuthService.swift").is_file());
+        assert!(ios_out.join("AionApp/GoogleService-Info.plist").is_file());
+        let bridge_swift =
+            fs::read_to_string(ios_out.join("AionApp/AionExtBridge.swift")).unwrap();
+        assert!(bridge_swift.contains("AionExtRegistry.shared.register(\"AionFbAuthService\", AionFbAuthService.self)"));
+        let pbxproj =
+            fs::read_to_string(ios_out.join("AionApp.xcodeproj/project.pbxproj")).unwrap();
+        assert!(pbxproj.contains("XCRemoteSwiftPackageReference"));
+        assert!(pbxproj.contains("firebase-ios-sdk.git"));
+        assert!(pbxproj.contains("FirebaseAuth"));
+        assert!(pbxproj.contains("AionFbAuthService.swift in Sources"));
+        assert!(pbxproj.contains("GoogleService-Info.plist in Resources"));
+        let ios_swift = fs::read_to_string(ios_out.join("AionApp/AionApp.swift")).unwrap();
+        assert!(ios_swift.contains("dispatchExtServiceCall("));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn dist_aion_ext_firebase_installs_checks_and_builds_web_android_ios() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let fb_dist = workspace_root.join("dist/aion-ext-firebase");
+
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_fb_dist_e2e_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ext_root = tmp.join(".aion/ext");
+
+        let install_res = cmd_ext_install(&fb_dist, &ext_root).unwrap();
+        assert_eq!(install_res["ok"], true);
+        assert_eq!(install_res["id"], "aion/firebase-auth");
+        assert_eq!(install_res["backend"], "wasm+native-platform");
+
+        let src = r#"
+#EXT:auth = "aion/firebase-auth@2.1"
+
+#S_email:str = "user@aion.dev"
+#S_pass:str = "secret123" @sensitive
+#S_sess:map<str, any> = {}
+#S_uid:str = "" @persist
+
+#ACT_login {
+  #S_sess = auth.sign_in_email(#S_email, #S_pass, "");
+  #S_uid = #S_sess.uid;
+  NAV(#N_home)
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_router}
+#N_router:ROUTER[initial:#N_login]{#N_login, #N_home}
+#N_login:FLEX[dir:col, gap:12]{#N_btn}
+#N_btn:BTN[w:180, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->RUN(#ACT_login) @err->TOAST("Login error")
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Entrar"}
+#N_home:FLEX[dir:col, gap:12]{#N_ok}
+#N_ok:TXT[size:16, weight:600, color:#0F172A]{"Hola {#S_uid}"}
+"#;
+
+        let reg = build_registry_with_ext_dir(None, Some(&ext_root)).unwrap();
+        let prog = parse_program_with_stdlib(src).expect("parse firebase client app");
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "expected check ok, got: {:?}", rep.diagnostics);
+
+        let web_out = tmp.join("build/web");
+        crate::web_build::build_web_bundle(
+            &prog,
+            &crate::web_build::WebBuildOptions {
+                out_dir: web_out.clone(),
+                ext_dir: Some(ext_root.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(web_out.join("ext/aion/firebase-auth/2.1.0/web/firebase_auth.js").is_file());
+        assert!(web_out.join("ext/aion/firebase-auth/2.1.0/plugin.wasm").is_file());
+
+        let android_out = tmp.join("build/android");
+        crate::android::build_android_aab(
+            &prog,
+            &crate::android::AndroidBuildOptions {
+                out_dir: android_out.clone(),
+                ext_dir: Some(ext_root.clone()),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(android_out
+            .join("app/src/main/java/dev/aion/ext/firebase/AionFirebaseAuthService.java")
+            .is_file());
+
+        let ios_out = tmp.join("build/ios");
+        crate::ios::build_ios_app(
+            &prog,
+            &crate::ios::IosBuildOptions {
+                out_dir: ios_out.clone(),
+                ext_dir: Some(ext_root.clone()),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(ios_out.join("AionApp/AionFirebaseAuthService.swift").is_file());
+        let pbxproj =
+            fs::read_to_string(ios_out.join("AionApp.xcodeproj/project.pbxproj")).unwrap();
+        assert!(pbxproj.contains("FirebaseAuth"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn dist_aion_ext_firestore_installs_checks_simulates_and_builds_web_android_ios() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let fs_dist = workspace_root.join("dist/aion-ext-firestore");
+
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_fs_dist_e2e_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ext_root = tmp.join(".aion/ext");
+
+        let install_res = cmd_ext_install(&fs_dist, &ext_root).unwrap();
+        assert_eq!(install_res["ok"], true);
+        assert_eq!(install_res["id"], "aion/firestore");
+        assert_eq!(install_res["backend"], "wasm+native-platform");
+
+        let src = r#"
+#EXT:db = "aion/firestore@1.0"
+
+#S_title:str = "Hola Firestore"
+#S_doc:map<str, any> = {}
+#S_saved_id:str = ""
+#S_items:list<any> = []
+
+#ACT_save {
+  #S_doc = db.set_doc("demo-proj", "notes", "n1", { "title": #S_title });
+  #S_saved_id = #S_doc._id;
+  #S_items = db.list_docs("demo-proj", "notes", 10);
+  NAV(#N_list)
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_router}
+#N_router:ROUTER[initial:#N_edit]{#N_edit, #N_list}
+#N_edit:FLEX[dir:col, gap:12]{#N_btn}
+#N_btn:BTN[w:180, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->RUN(#ACT_save) @err->TOAST("Firestore error")
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Guardar"}
+#N_list:FLEX[dir:col, gap:12]{#N_ok}
+#N_ok:TXT[size:16, weight:600, color:#0F172A]{"Saved {#S_saved_id}"}
+"#;
+
+        let reg = build_registry_with_ext_dir(None, Some(&ext_root)).unwrap();
+        let prog = parse_program_with_stdlib(src).expect("parse firestore client app");
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "expected check ok, got: {:?}", rep.diagnostics);
+
+        let sim_ok = crate::sim::run_sim(
+            &prog,
+            &json!({
+                "ext_mocks": {
+                    "db.set_doc": { "_id": "n1", "title": "Hola Firestore" },
+                    "db.list_docs": [
+                        { "_id": "n1", "title": "Hola Firestore" }
+                    ]
+                },
+                "steps": [
+                    { "tap": "#N_btn" }
+                ],
+                "assert": {
+                    "#S_saved_id": "n1",
+                    "active_route": "#N_list",
+                    "toasts_count": 0
+                }
+            }),
+        )
+        .expect("firestore sim_ok should run");
+        assert!(sim_ok.0["ok"].as_bool().unwrap(), "sim_ok failed: {}", sim_ok.0);
+        assert_eq!(sim_ok.0["ext_calls"].as_array().unwrap().len(), 2);
+
+        let web_out = tmp.join("build/web");
+        crate::web_build::build_web_bundle(
+            &prog,
+            &crate::web_build::WebBuildOptions {
+                out_dir: web_out.clone(),
+                ext_dir: Some(ext_root.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(web_out.join("ext/aion/firestore/1.0.0/web/firestore.js").is_file());
+        assert!(web_out.join("ext/aion/firestore/1.0.0/plugin.wasm").is_file());
+
+        let android_out = tmp.join("build/android");
+        crate::android::build_android_aab(
+            &prog,
+            &crate::android::AndroidBuildOptions {
+                out_dir: android_out.clone(),
+                ext_dir: Some(ext_root.clone()),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(android_out
+            .join("app/src/main/java/dev/aion/ext/firestore/AionFirestoreService.java")
+            .is_file());
+        let gradle =
+            fs::read_to_string(android_out.join("app/build.gradle.kts")).unwrap();
+        assert!(gradle.contains("com.google.firebase:firebase-firestore:25.1.1"));
+
+        let ios_out = tmp.join("build/ios");
+        crate::ios::build_ios_app(
+            &prog,
+            &crate::ios::IosBuildOptions {
+                out_dir: ios_out.clone(),
+                ext_dir: Some(ext_root.clone()),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(ios_out.join("AionApp/AionFirestoreService.swift").is_file());
+        let pbxproj =
+            fs::read_to_string(ios_out.join("AionApp.xcodeproj/project.pbxproj")).unwrap();
+        assert!(pbxproj.contains("FirebaseFirestore"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn biometrics_plugin_checks_simulates_and_generates_android_and_ios_bundles() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let example_path = repo_root.join("examples/biometrics_app.aion");
+        let plugin_dir = repo_root.join("plugins/aion-ext-biometrics");
+        let src = fs::read_to_string(&example_path).expect("read biometrics_app.aion");
+
+        let reg = build_registry_with_ext_dir(None, Some(&plugin_dir)).unwrap();
+        let prog = parse_program_with_stdlib(&src).expect("parse biometrics_app.aion");
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "expected biometrics check ok, got: {:?}", rep.diagnostics);
+
+        // 1. Simulate availability check + successful biometric unlock
+        let sim_ok = crate::sim::run_sim(
+            &prog,
+            &json!({
+                "ext_mocks": {
+                    "bio.is_available": {
+                        "available": true,
+                        "enrolled": true,
+                        "biometry_type": "face_id",
+                        "status_code": "ready"
+                    },
+                    "bio.authenticate": {
+                        "authenticated": true,
+                        "biometry_type": "face_id"
+                    }
+                },
+                "steps": [
+                    { "tap": "#N_btn_check" },
+                    { "tap": "#N_btn_unlock" }
+                ],
+                "assert": {
+                    "#S_bio_type": "face_id",
+                    "#S_bio_state": "ready",
+                    "#S_unlocked": true,
+                    "active_route": "#N_vault",
+                    "toasts_count": 0
+                }
+            }),
+        )
+        .expect("biometrics sim_ok should run");
+        assert!(sim_ok.0["ok"].as_bool().unwrap(), "sim_ok failed: {}", sim_ok.0);
+        assert_eq!(sim_ok.0["ext_calls"].as_array().unwrap().len(), 2);
+
+        // 2. Simulate user cancellation triggering @err without navigating
+        let sim_err = crate::sim::run_sim(
+            &prog,
+            &json!({
+                "ext_mocks": {
+                    "bio.authenticate": { "$err": "user_cancelled" }
+                },
+                "steps": [
+                    { "tap": "#N_btn_unlock" }
+                ],
+                "assert": {
+                    "#S_unlocked": false,
+                    "active_route": "#N_lock",
+                    "toasts_count": 1
+                }
+            }),
+        )
+        .expect("biometrics sim_err should run");
+        assert!(sim_err.0["ok"].as_bool().unwrap(), "sim_err failed: {}", sim_err.0);
+
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_biometrics_e2e_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        // 3. Android bundle generation
+        let android_out = tmp.join("build/android");
+        crate::android::build_android_aab(
+            &prog,
+            &crate::android::AndroidBuildOptions {
+                out_dir: android_out.clone(),
+                ext_dir: Some(plugin_dir.clone()),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(android_out
+            .join("app/src/main/java/dev/aion/ext/biometrics/AionBiometricsService.java")
+            .is_file());
+        let manifest_xml =
+            fs::read_to_string(android_out.join("app/src/main/AndroidManifest.xml")).unwrap();
+        assert!(manifest_xml.contains("android.permission.USE_BIOMETRIC"));
+        let android_bundle =
+            fs::read_to_string(android_out.join("app/src/main/assets/aion_bundle.json")).unwrap();
+        assert!(android_bundle.contains("dev.aion.ext.biometrics.AionBiometricsService"));
+
+        // 4. iOS bundle generation
+        let ios_out = tmp.join("build/ios");
+        crate::ios::build_ios_app(
+            &prog,
+            &crate::ios::IosBuildOptions {
+                out_dir: ios_out.clone(),
+                ext_dir: Some(plugin_dir.clone()),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(ios_out.join("AionApp/AionBiometricsService.swift").is_file());
+        let info_plist = fs::read_to_string(ios_out.join("AionApp/Info.plist")).unwrap();
+        assert!(info_plist.contains("<key>NSFaceIDUsageDescription</key>"));
+        let bridge_swift =
+            fs::read_to_string(ios_out.join("AionApp/AionExtBridge.swift")).unwrap();
+        assert!(bridge_swift.contains("AionBiometricsService"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

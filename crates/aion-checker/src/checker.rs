@@ -985,6 +985,137 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn expr_contains_async_ext_call(&self, expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Member { object, field } = &callee.kind {
+                    if let ExprKind::Ident(alias) = &object.kind {
+                        if let Some((_, Some(manifest), _)) = self.ext_nodes.get(alias.as_str()) {
+                            if manifest.fns.get(field.as_str()).map(|s| s.is_async).unwrap_or(false)
+                            {
+                                return Some(format!("{alias}.{field}"));
+                            }
+                        }
+                    }
+                }
+                if let Some(found) = self.expr_contains_async_ext_call(callee) {
+                    return Some(found);
+                }
+                args.iter()
+                    .find_map(|a| self.expr_contains_async_ext_call(a))
+            }
+            ExprKind::Member { object, .. } => self.expr_contains_async_ext_call(object),
+            ExprKind::Object(pairs) => pairs
+                .iter()
+                .find_map(|(_, v)| self.expr_contains_async_ext_call(v)),
+            ExprKind::List(items) => items
+                .iter()
+                .find_map(|e| self.expr_contains_async_ext_call(e)),
+            ExprKind::Binary { left, right, .. } => self
+                .expr_contains_async_ext_call(left)
+                .or_else(|| self.expr_contains_async_ext_call(right)),
+            ExprKind::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => self
+                .expr_contains_async_ext_call(cond)
+                .or_else(|| self.expr_contains_async_ext_call(then_expr))
+                .or_else(|| self.expr_contains_async_ext_call(else_expr)),
+            ExprKind::Not(inner) => self.expr_contains_async_ext_call(inner),
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Null
+            | ExprKind::Ident(_)
+            | ExprKind::NodeRef(_) => None,
+        }
+    }
+
+    fn action_async_ext_call(
+        &self,
+        action: &EventAction,
+        visited: &mut HashSet<NodeId>,
+    ) -> Option<String> {
+        match action {
+            EventAction::Set { value, .. } => self.expr_contains_async_ext_call(value),
+            EventAction::Block { actions } => actions
+                .iter()
+                .find_map(|a| self.action_async_ext_call(a, visited)),
+            EventAction::Generic { name, args } if name == "RUN" => {
+                if let Some(Expr {
+                    kind: ExprKind::NodeRef(act_id),
+                    ..
+                }) = args.first()
+                {
+                    if visited.insert(act_id.clone()) {
+                        if let Some((act, _)) = self.actions.get(act_id) {
+                            return act
+                                .actions
+                                .iter()
+                                .find_map(|a| self.action_async_ext_call(a, visited));
+                        }
+                    }
+                }
+                None
+            }
+            EventAction::Generic { name, args } => {
+                if let Some((alias, method)) = name.split_once('.') {
+                    if let Some((_, Some(manifest), _)) = self.ext_nodes.get(alias) {
+                        if manifest.fns.get(method).map(|s| s.is_async).unwrap_or(false) {
+                            return Some(name.clone());
+                        }
+                    }
+                }
+                args.iter()
+                    .find_map(|a| self.expr_contains_async_ext_call(a))
+            }
+            EventAction::Call { .. } | EventAction::Toast { .. } => None,
+        }
+    }
+
+    fn emit_missing_err_handler(
+        &mut self,
+        node_id: &str,
+        _event_name: &str,
+        message: String,
+        found: String,
+        span: Span,
+    ) {
+        self.diagnostics.push(
+            Diagnostic::error("E_MISSING_ERR_HANDLER", Phase::Checker, message, span)
+                .with_node_id(node_id)
+                .with_expected("@err->TOAST(\"...\")")
+                .with_found(found)
+                .with_fix_hint(format!("Append `@err->TOAST(\"Error\")` to node `{node_id}`."))
+                .with_suggested_patch(serde_json::json!({
+                    "op": "APPEND_EVENT",
+                    "id": node_id,
+                    "code": "@err->TOAST(\"Error\")"
+                })),
+        );
+    }
+
+    fn is_client_context(&self, node_id: &str, api_ctx: Option<&ApiNode>) -> bool {
+        if api_ctx.is_some() {
+            return false;
+        }
+        if let Some(node) = self.program.get(&NodeId::new(node_id)) {
+            return matches!(
+                node.kind,
+                NodeKind::Ui(_)
+                    | NodeKind::Action(_)
+                    | NodeKind::Signal(_)
+                    | NodeKind::Computed(_)
+            );
+        }
+        node_id.starts_with("#N")
+            || node_id.starts_with("#ACT")
+            || node_id.starts_with("#S")
+            || node_id.starts_with("#C")
+    }
+
     fn check_canvas_signal_inits(&mut self) {
         let canvas_ids: Vec<NodeId> = self.canvas_signals.iter().cloned().collect();
         let empty_locals = HashMap::new();
@@ -1588,6 +1719,138 @@ impl<'a> Checker<'a> {
                     seen_routes.insert(route_key, node.id.to_string());
                 }
 
+                for prop in &api.props {
+                    match prop.key.as_str() {
+                        "accept_status" => match &prop.value {
+                            PropValue::List(codes) if !codes.is_empty() => {
+                                for c in codes {
+                                    if !matches!(c, PropValue::Int(n) if (100..=599).contains(n)) {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_INVALID_PROP",
+                                                Phase::Checker,
+                                                format!(
+                                                    "endpoint `{}` `accept_status` entries must be HTTP status integers (100..599)",
+                                                    node.id
+                                                ),
+                                                prop.span,
+                                            )
+                                            .with_node_id(node.id.as_str())
+                                            .with_expected("[200, 403]"),
+                                        );
+                                    }
+                                }
+                            }
+                            _ => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!(
+                                            "endpoint `{}` `accept_status` must be a non-empty list of HTTP status codes, e.g. `[200, 403]`",
+                                            node.id
+                                        ),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("[200, 403]"),
+                                );
+                            }
+                        },
+                        "headers" => match &prop.value {
+                            PropValue::Map(entries) => {
+                                for (hk, hv) in entries {
+                                    match hv {
+                                        PropValue::Str(_) => {}
+                                        PropValue::Ident(sig)
+                                            if sig.starts_with("#S") || sig.starts_with("#C") =>
+                                        {
+                                            let sid = NodeId::new(sig.clone());
+                                            if !self.signals.contains_key(&sid)
+                                                && !self.computed.contains_key(&sid)
+                                            {
+                                                self.diagnostics.push(
+                                                    Diagnostic::error(
+                                                        "E_UNKNOWN_NODE",
+                                                        Phase::Checker,
+                                                        format!(
+                                                            "endpoint `{}` header `{hk}` references undefined signal `{sig}`",
+                                                            node.id
+                                                        ),
+                                                        prop.span,
+                                                    )
+                                                    .with_node_id(node.id.as_str()),
+                                                );
+                                            }
+                                        }
+                                        _ => {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E_INVALID_PROP",
+                                                    Phase::Checker,
+                                                    format!(
+                                                        "endpoint `{}` header `{hk}` must be a string literal or signal (`#S_*`/`#C_*`)",
+                                                        node.id
+                                                    ),
+                                                    prop.span,
+                                                )
+                                                .with_node_id(node.id.as_str()),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!(
+                                            "endpoint `{}` `headers` must be a map `{{\"Header\": #S_sig}}`",
+                                            node.id
+                                        ),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str()),
+                                );
+                            }
+                        },
+                        "proto" => {
+                            if !matches!(prop.value, PropValue::Bool(_)) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!(
+                                            "endpoint `{}` `proto` must be `on` or `off`",
+                                            node.id
+                                        ),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("on | off"),
+                                );
+                            }
+                        }
+                        other => {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_INVALID_PROP",
+                                    Phase::Checker,
+                                    format!(
+                                        "endpoint `{}` has unknown property `{other}`",
+                                        node.id
+                                    ),
+                                    prop.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_expected("accept_status, headers, proto")
+                                .with_found(other.to_string()),
+                            );
+                        }
+                    }
+                }
+
                 if !self.srvs.contains_key(&api.srv_ref) {
                     self.diagnostics.push(
                         Diagnostic::error(
@@ -1791,6 +2054,86 @@ impl<'a> Checker<'a> {
                                     );
                                 }
                             },
+                            "headers" => match &prop.value {
+                                PropValue::Map(entries) => {
+                                    for (hk, hv) in entries {
+                                        match hv {
+                                            PropValue::Str(_) => {}
+                                            PropValue::Ident(sig)
+                                                if sig.starts_with("#S") || sig.starts_with("#C") =>
+                                            {
+                                                let sid = NodeId::new(sig.clone());
+                                                if !self.signals.contains_key(&sid)
+                                                    && !self.computed.contains_key(&sid)
+                                                {
+                                                    self.diagnostics.push(
+                                                        Diagnostic::error(
+                                                            "E_UNKNOWN_NODE",
+                                                            Phase::Checker,
+                                                            format!(
+                                                                "remote server `{}` header `{hk}` references undefined signal `{sig}`",
+                                                                node.id
+                                                            ),
+                                                            prop.span,
+                                                        )
+                                                        .with_node_id(node.id.as_str())
+                                                        .with_fix_hint(format!(
+                                                            "Declare `{sig}:str = \"\"` before referencing it in `headers`."
+                                                        )),
+                                                    );
+                                                }
+                                            }
+                                            _ => {
+                                                self.diagnostics.push(
+                                                    Diagnostic::error(
+                                                        "E_INVALID_PROP",
+                                                        Phase::Checker,
+                                                        format!(
+                                                            "remote server `{}` header `{hk}` must be a string literal or signal (`#S_*`/`#C_*`)",
+                                                            node.id
+                                                        ),
+                                                        prop.span,
+                                                    )
+                                                    .with_node_id(node.id.as_str())
+                                                    .with_expected("str | #S_<id> | #C_<id>"),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_PROP",
+                                            Phase::Checker,
+                                            format!(
+                                                "remote server `{}` `headers` must be a map `{{\"Header-Name\": #S_sig}}`",
+                                                node.id
+                                            ),
+                                            prop.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("{\"Header-Name\": \"value\" | #S_sig}"),
+                                    );
+                                }
+                            },
+                            "proto" => {
+                                if !matches!(prop.value, PropValue::Bool(_)) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_PROP",
+                                            Phase::Checker,
+                                            format!(
+                                                "remote server `{}` `proto` must be `on` or `off`",
+                                                node.id
+                                            ),
+                                            prop.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("on | off"),
+                                    );
+                                }
+                            }
                             other => {
                                 self.diagnostics.push(
                                     Diagnostic::error(
@@ -1800,7 +2143,7 @@ impl<'a> Checker<'a> {
                                         prop.span,
                                     )
                                     .with_node_id(node.id.as_str())
-                                    .with_expected("url, auth")
+                                    .with_expected("url, auth, headers, proto")
                                     .with_found(other.to_string()),
                                 );
                             }
@@ -1878,6 +2221,49 @@ impl<'a> Checker<'a> {
                                 );
                             }
                         }
+                        "cors" | "cors_env" | "cors_headers" => {
+                            if !matches!(&prop.value, PropValue::Str(_) | PropValue::Ident(_)) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!("server `{}` property `{}` must be a string", node.id, prop.key),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("str"),
+                                );
+                            }
+                        }
+                        "cors_credentials" => {
+                            if !matches!(&prop.value, PropValue::Bool(_)) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!("server `{}` property `cors_credentials` must be a bool", node.id),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("bool"),
+                                );
+                            }
+                        }
+                        "rate_limit" | "rate_window_ms" | "max_body" | "timeout_ms" => {
+                            let valid = matches!(&prop.value, PropValue::Int(n) if *n > 0);
+                            if !valid {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!("server `{}` property `{}` must be a positive integer", node.id, prop.key),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("positive i32"),
+                                );
+                            }
+                        }
                         other => {
                             self.diagnostics.push(
                                 Diagnostic::error(
@@ -1887,7 +2273,7 @@ impl<'a> Checker<'a> {
                                     prop.span,
                                 )
                                 .with_node_id(node.id.as_str())
-                                .with_expected("port, proto, mode")
+                                .with_expected("port, proto, mode, cors, cors_env, cors_credentials, cors_headers, rate_limit, rate_window_ms, max_body, timeout_ms")
                                 .with_found(other.to_string()),
                             );
                         }
@@ -3058,11 +3444,53 @@ impl<'a> Checker<'a> {
 
                 for handler in &ui.events {
                     let mut event_locals = ui_locals.clone();
+                    if handler.event == "err" {
+                        event_locals.insert(
+                            "err".to_string(),
+                            AionType::Map(Box::new(AionType::Str), Box::new(AionType::Any)),
+                        );
+                    }
+                    if handler.event == "key" {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_INVALID_KEY_COMBO",
+                                Phase::Checker,
+                                format!(
+                                    "`@key` on `{}` requires a key combo in angle brackets (e.g. `@key<Ctrl+S>`)",
+                                    node.id
+                                ),
+                                handler.span,
+                            )
+                            .with_node_id(node.id.as_str())
+                            .with_expected("@key<Ctrl+S> | @key<Escape> | @key<Enter>")
+                            .with_found("@key")
+                            .with_fix_hint("Specify a valid shortcut combo such as `@key<Ctrl+S>` or `@key<Escape>`."),
+                        );
+                    } else if let Some(raw_combo) = handler.event.strip_prefix("key:") {
+                        if let Err(err_msg) = aion_ast::spec::normalize_key_combo(raw_combo) {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_INVALID_KEY_COMBO",
+                                    Phase::Checker,
+                                    format!(
+                                        "invalid keyboard shortcut `@key<{raw_combo}>` on `{}`: {err_msg}",
+                                        node.id
+                                    ),
+                                    handler.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_expected("@key<Ctrl+S> | @key<Ctrl+Shift+P> | @key<Escape> | @key<Enter>")
+                                .with_found(format!("@key<{raw_combo}>"))
+                                .with_fix_hint("Use canonical modifiers (`Ctrl`, `Alt`, `Shift`, `Meta`) plus a single key (`A`-`Z`, `0`-`9`, `F1`-`F12`, `Enter`, `Escape`, `Tab`, `Space`, `Backspace`, `Delete`, `ArrowUp`/`Down`/`Left`/`Right`)."),
+                            );
+                        }
+                    }
                     if let Some((alias, wspec)) = ext_widget_ctx {
                         let is_builtin_ev = matches!(
                             handler.event.as_str(),
-                            "err" | "loading" | "init" | "tap" | "change"
-                        ) || handler.event.starts_with("tick");
+                            "err" | "loading" | "init" | "tap" | "change" | "context"
+                        ) || handler.event.starts_with("tick")
+                            || handler.event.starts_with("key:");
                         if !wspec.events.is_empty()
                             && !is_builtin_ev
                             && !wspec.events.iter().any(|e| e == &handler.event)
@@ -3160,26 +3588,14 @@ impl<'a> Checker<'a> {
             }
             EventAction::Call { api, payload, bind } => {
                 if !has_err_handler {
-                    self.diagnostics.push(
-                        Diagnostic::error(
-                            "E_MISSING_ERR_HANDLER",
-                            Phase::Checker,
-                            format!(
-                                "UI node `{node_id}` invokes API `{api}` in `@{event_name}` without a mandatory `@err` handler"
-                            ),
-                            span,
-                        )
-                        .with_node_id(node_id)
-                        .with_expected("@err->TOAST(\"...\")")
-                        .with_found(format!("@{event_name}->CALL({api}, ...)"))
-                        .with_fix_hint(format!(
-                            "Append `@err->TOAST(\"Error\")` to node `{node_id}`."
-                        ))
-                        .with_suggested_patch(serde_json::json!({
-                            "op": "APPEND_EVENT",
-                            "id": node_id,
-                            "code": "@err->TOAST(\"Error\")"
-                        })),
+                    self.emit_missing_err_handler(
+                        node_id,
+                        event_name,
+                        format!(
+                            "UI node `{node_id}` invokes API `{api}` in `@{event_name}` without a mandatory `@err` handler"
+                        ),
+                        format!("@{event_name}->CALL({api}, ...)"),
+                        span,
                     );
                 }
 
@@ -3211,6 +3627,19 @@ impl<'a> Checker<'a> {
                 }
             }
             EventAction::Set { signal, value } => {
+                if !has_err_handler {
+                    if let Some(ext_call) = self.expr_contains_async_ext_call(value) {
+                        self.emit_missing_err_handler(
+                            node_id,
+                            event_name,
+                            format!(
+                                "UI node `{node_id}` invokes async `#EXT` call `{ext_call}` in `@{event_name}` without a mandatory `@err` handler"
+                            ),
+                            format!("@{event_name}->{signal}={ext_call}(...)"),
+                            span,
+                        );
+                    }
+                }
                 if self.computed.contains_key(signal) {
                     self.diagnostics.push(
                         Diagnostic::error(
@@ -3288,25 +3717,41 @@ impl<'a> Checker<'a> {
                 if name == "RUN" && !has_err_handler {
                     let mut visited = HashSet::new();
                     if self.action_contains_api_call(action, &mut visited) {
-                        self.diagnostics.push(
-                            Diagnostic::error(
-                                "E_MISSING_ERR_HANDLER",
-                                Phase::Checker,
+                        self.emit_missing_err_handler(
+                            node_id,
+                            event_name,
+                            format!(
+                                "UI node `{node_id}` runs an `#ACT` containing `CALL` in `@{event_name}` without a mandatory `@err` handler"
+                            ),
+                            format!("@{event_name}->RUN(...)"),
+                            span,
+                        );
+                    } else {
+                        let mut ext_visited = HashSet::new();
+                        if let Some(ext_call) = self.action_async_ext_call(action, &mut ext_visited)
+                        {
+                            self.emit_missing_err_handler(
+                                node_id,
+                                event_name,
                                 format!(
-                                    "UI node `{node_id}` runs an `#ACT` containing `CALL` in `@{event_name}` without a mandatory `@err` handler"
+                                    "UI node `{node_id}` runs an `#ACT` containing async `#EXT` call `{ext_call}` in `@{event_name}` without a mandatory `@err` handler"
                                 ),
+                                format!("@{event_name}->RUN(...)"),
                                 span,
-                            )
-                            .with_node_id(node_id)
-                            .with_expected("@err->TOAST(\"...\")")
-                            .with_fix_hint(format!(
-                                "Append `@err->TOAST(\"Error\")` to node `{node_id}`."
-                            ))
-                            .with_suggested_patch(serde_json::json!({
-                                "op": "APPEND_EVENT",
-                                "id": node_id,
-                                "code": "@err->TOAST(\"Error\")"
-                            })),
+                            );
+                        }
+                    }
+                } else if !has_err_handler && name.contains('.') {
+                    let mut ext_visited = HashSet::new();
+                    if let Some(ext_call) = self.action_async_ext_call(action, &mut ext_visited) {
+                        self.emit_missing_err_handler(
+                            node_id,
+                            event_name,
+                            format!(
+                                "UI node `{node_id}` invokes async `#EXT` call `{ext_call}` in `@{event_name}` without a mandatory `@err` handler"
+                            ),
+                            format!("@{event_name}->{ext_call}(...)"),
+                            span,
                         );
                     }
                 }
@@ -3773,13 +4218,15 @@ impl<'a> Checker<'a> {
                                 }
                             }
                         }
+                        let mut patch_locals = ui_locals.clone();
+                        patch_locals.insert("cur".to_string(), AionType::ModelRef(mid.clone()));
                         if let ExprKind::Object(pairs) = &args[3].kind {
                             let valid_fields: Vec<&str> =
                                 model.fields.iter().map(|f| f.name.as_str()).collect();
                             for (k, v_expr) in pairs {
                                 match model.fields.iter().find(|f| f.name == *k) {
                                     Some(mf) => {
-                                        let v_ty = self.eval_expr(node_id, v_expr, ui_locals, None);
+                                        let v_ty = self.eval_expr(node_id, v_expr, &patch_locals, None);
                                         if v_ty != AionType::Unknown
                                             && !v_ty.is_assignable_to(&mf.ty)
                                         {
@@ -3817,7 +4264,7 @@ impl<'a> Checker<'a> {
                                 }
                             }
                         } else {
-                            let _ = self.eval_expr(node_id, &args[3], ui_locals, None);
+                            let _ = self.eval_expr(node_id, &args[3], &patch_locals, None);
                         }
                     } else {
                         let _ = self.eval_expr(node_id, &args[3], ui_locals, None);
@@ -4818,6 +5265,95 @@ impl<'a> Checker<'a> {
                             }
                             return list_ty;
                         }
+                        "FIND" => {
+                            if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
+                                if args.len() < spec.min_args || args.len() > spec.max_args {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_ARG_COUNT",
+                                            Phase::Checker,
+                                            format!(
+                                                "`FIND` expects {} argument(s), found {}",
+                                                spec.min_args,
+                                                args.len()
+                                            ),
+                                            expr.span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected(spec.signature.to_string())
+                                        .with_found(format!("{} argument(s)", args.len())),
+                                    );
+                                }
+                            }
+                            let elem_ty = args.first().and_then(|first| {
+                                self.validate_collection_list_arg(node_id, fname, first, locals, api_ctx)
+                            });
+                            let field_ty = args.get(1).and_then(|f_arg| {
+                                self.validate_collection_field_arg(
+                                    node_id,
+                                    fname,
+                                    elem_ty.as_ref(),
+                                    f_arg,
+                                    false,
+                                    locals,
+                                    api_ctx,
+                                )
+                            });
+                            if let Some(arg2) = args.get(2) {
+                                self.validate_collection_match_arg(
+                                    node_id,
+                                    fname,
+                                    field_ty.as_ref(),
+                                    arg2,
+                                    locals,
+                                    api_ctx,
+                                );
+                            }
+                            return elem_ty.unwrap_or(AionType::Any);
+                        }
+                        "AT" => {
+                            if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
+                                if args.len() < spec.min_args || args.len() > spec.max_args {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_ARG_COUNT",
+                                            Phase::Checker,
+                                            format!(
+                                                "`AT` expects {} argument(s), found {}",
+                                                spec.min_args,
+                                                args.len()
+                                            ),
+                                            expr.span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected(spec.signature.to_string())
+                                        .with_found(format!("{} argument(s)", args.len())),
+                                    );
+                                }
+                            }
+                            let elem_ty = args.first().and_then(|first| {
+                                self.validate_collection_list_arg(node_id, fname, first, locals, api_ctx)
+                            });
+                            if let Some(idx_arg) = args.get(1) {
+                                let idx_ty = self.eval_expr(node_id, idx_arg, locals, api_ctx);
+                                if !matches!(idx_ty, AionType::I32 | AionType::Any | AionType::Unknown) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "`AT` index in `{node_id}` expects `i32`, found `{idx_ty}`"
+                                            ),
+                                            idx_arg.span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected("i32")
+                                        .with_found(idx_ty.to_string()),
+                                    );
+                                }
+                            }
+                            return elem_ty.unwrap_or(AionType::Any);
+                        }
                         "FILTER" | "FILTER_CONTAINS" | "SORT_BY" => {
                             if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
                                 if args.len() < spec.min_args || args.len() > spec.max_args {
@@ -5528,6 +6064,81 @@ impl<'a> Checker<'a> {
                 }
                 AionType::Str
             }
+            "form_field" => {
+                if args.len() != 1 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!("`ctx.form_field` expects 1 argument (field name), found {}", args.len()),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("ctx.form_field(name: str) -> str"),
+                    );
+                }
+                AionType::Str
+            }
+            "file_bytes" => {
+                if args.len() != 1 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!("`ctx.file_bytes` expects 1 argument (field name), found {}", args.len()),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("ctx.file_bytes(name: str) -> bytes"),
+                    );
+                }
+                AionType::Bytes
+            }
+            "file_name" => {
+                if args.len() != 1 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!("`ctx.file_name` expects 1 argument (field name), found {}", args.len()),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("ctx.file_name(name: str) -> str"),
+                    );
+                }
+                AionType::Str
+            }
+            "file_content_type" => {
+                if args.len() != 1 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!("`ctx.file_content_type` expects 1 argument (field name), found {}", args.len()),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("ctx.file_content_type(name: str) -> str"),
+                    );
+                }
+                AionType::Str
+            }
+            "has_file" => {
+                if args.len() != 1 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!("`ctx.has_file` expects 1 argument (field name), found {}", args.len()),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("ctx.has_file(name: str) -> bool"),
+                    );
+                }
+                AionType::Bool
+            }
             "is_cancelled" => {
                 if !args.is_empty() {
                     self.diagnostics.push(
@@ -5552,9 +6163,9 @@ impl<'a> Checker<'a> {
                         span,
                     )
                     .with_node_id(node_id)
-                    .with_expected("hdr, get, set, param, query, raw_body, raw_body_str, is_cancelled")
+                    .with_expected("hdr, get, set, param, query, raw_body, raw_body_str, form_field, file_bytes, file_name, file_content_type, has_file, is_cancelled")
                     .with_found(other.to_string())
-                    .with_fix_hint("Use one of `ctx.hdr(name)`, `ctx.get(key)`, `ctx.set(key, value)`, `ctx.param(name)`, or `ctx.query(name)`."),
+                    .with_fix_hint("Use one of `ctx.hdr(name)`, `ctx.get(key)`, `ctx.set(key, value)`, `ctx.param(name)`, `ctx.query(name)`, `ctx.form_field(name)`, `ctx.file_bytes(name)`, `ctx.file_name(name)`, `ctx.file_content_type(name)`, or `ctx.has_file(name)`."),
                 );
                 AionType::Unknown
             }
@@ -5641,6 +6252,45 @@ impl<'a> Checker<'a> {
             );
             return AionType::Unknown;
         };
+
+        let is_client = self.is_client_context(node_id, api_ctx);
+        if is_client && !sig.allows_client() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E_EXT_SERVER_ONLY",
+                    Phase::Ext,
+                    format!(
+                        "`{alias}.{method}` (`{}@{}`) is server-only and cannot be called from client node `{node_id}`",
+                        ext_node.module_id, manifest.ver
+                    ),
+                    span,
+                )
+                .with_node_id(node_id)
+                .with_expected("server context (#API, #MW, #FN, #JOB, #TASK)")
+                .with_found(format!("client node `{node_id}`"))
+                .with_fix_hint(format!(
+                    "Move `{alias}.{method}(...)` into an `#API` or `#MW` node and call it from UI via `CALL(#API_..., ...)`."
+                )),
+            );
+        } else if !is_client && !sig.allows_server() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E_EXT_CLIENT_ONLY",
+                    Phase::Ext,
+                    format!(
+                        "`{alias}.{method}` (`{}@{}`) is client-only and cannot be called from server node `{node_id}`",
+                        ext_node.module_id, manifest.ver
+                    ),
+                    span,
+                )
+                .with_node_id(node_id)
+                .with_expected("client context (#N, #ACT)")
+                .with_found(format!("server node `{node_id}`"))
+                .with_fix_hint(format!(
+                    "Invoke `{alias}.{method}(...)` inside a UI event handler or `#ACT` action instead of `{node_id}`."
+                )),
+            );
+        }
 
         let min_args = sig.args.iter().filter(|a| !a.opt).count();
         let max_args = sig.args.len();

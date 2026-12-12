@@ -1,0 +1,208 @@
+name: Release AION Server Stubs
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach stubs to (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-stubs:
+    name: Build stub (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            ext: ""
+            musl: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            ext: ""
+            musl: true
+          - os: macos-14
+            target: aarch64-apple-darwin
+            ext: ""
+            musl: false
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+            musl: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install musl tools (Linux)
+        if: matrix.musl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Build aion-server-stub (release)
+        run: cargo build --release --bin aion-server-stub --target ${{ matrix.target }}
+
+      - name: Package stub artifact
+        shell: bash
+        run: |
+          mkdir -p dist-stubs
+          SRC="target/${{ matrix.target }}/release/aion-server-stub${{ matrix.ext }}"
+          OUT="dist-stubs/aion-server-stub-${{ matrix.target }}${{ matrix.ext }}"
+          cp "$SRC" "$OUT"
+          if [ "${{ matrix.os }}" != "windows-latest" ] && [ "${{ matrix.os }}" != "macos-14" ]; then
+            strip "$OUT" || true
+          fi
+
+      - name: Upload stub artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: stub-${{ matrix.target }}
+          path: dist-stubs/*
+
+  build-desktop-stubs:
+    name: Build desktop stub (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+            ext: ""
+            webkit: false
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+            webkit: false
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+            webkit: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install WebKitGTK + GTK3 (Linux)
+        if: matrix.webkit
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
+
+      - name: Build aion-desktop-stub (release)
+        run: cargo build --release --manifest-path crates/aion-desktop-stub/Cargo.toml --target ${{ matrix.target }}
+
+      - name: Package desktop stub artifact
+        shell: bash
+        run: |
+          mkdir -p dist-stubs
+          SRC="crates/aion-desktop-stub/target/${{ matrix.target }}/release/aion-desktop-stub${{ matrix.ext }}"
+          OUT="dist-stubs/aion-desktop-stub-${{ matrix.target }}${{ matrix.ext }}"
+          cp "$SRC" "$OUT"
+          if [ "${{ matrix.os }}" != "windows-latest" ] && [ "${{ matrix.os }}" != "macos-14" ]; then
+            strip "$OUT" || true
+          fi
+
+      - name: Upload desktop stub artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-stub-${{ matrix.target }}
+          path: dist-stubs/*
+
+  build-embedded-stubs:
+    name: Build embedded GPU stub (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+            ext: ""
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            ext: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build aion-embedded-stub (release)
+        run: cargo build --release --manifest-path crates/aion-embedded-stub/Cargo.toml --target ${{ matrix.target }}
+
+      - name: Package embedded stub artifact
+        shell: bash
+        run: |
+          mkdir -p dist-stubs
+          SRC="crates/aion-embedded-stub/target/${{ matrix.target }}/release/aion-embedded-stub${{ matrix.ext }}"
+          OUT="dist-stubs/aion-embedded-stub-${{ matrix.target }}${{ matrix.ext }}"
+          cp "$SRC" "$OUT"
+
+      - name: Upload embedded stub artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: embedded-stub-${{ matrix.target }}
+          path: dist-stubs/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-stubs, build-desktop-stubs, build-embedded-stubs]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all stub artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-stubs
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: all-stubs
+        run: sha256sum aion-*-stub-* > SHA256SUMS.txt
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          files: |
+            all-stubs/aion-*-stub-*
+            all-stubs/SHA256SUMS.txt

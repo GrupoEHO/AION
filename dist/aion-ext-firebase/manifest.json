@@ -43,7 +43,8 @@
       ],
       "ret": "@AuthUser",
       "async": true,
-      "errs": ["invalid_token", "expired_token", "network_error"]
+      "errs": ["invalid_token", "expired_token", "network_error"],
+      "scope": ["server"]
     },
     "revoke": {
       "args": [
@@ -51,7 +52,8 @@
       ],
       "ret": "void",
       "async": true,
-      "errs": ["unauthorized", "network_error"]
+      "errs": ["unauthorized", "network_error"],
+      "scope": ["server"]
     },
     "sign_in_email": {
       "args": [
@@ -61,7 +63,8 @@
       ],
       "ret": "@AuthSession",
       "async": true,
-      "errs": ["invalid_credentials", "user_not_found", "invalid_email", "network_error"]
+      "errs": ["invalid_credentials", "user_not_found", "invalid_email", "network_error"],
+      "scope": ["client", "server"]
     },
     "sign_up_email": {
       "args": [
@@ -71,7 +74,8 @@
       ],
       "ret": "@AuthSession",
       "async": true,
-      "errs": ["email_exists", "weak_password", "invalid_email", "network_error"]
+      "errs": ["email_exists", "weak_password", "invalid_email", "network_error"],
+      "scope": ["client", "server"]
     },
     "refresh_token": {
       "args": [
@@ -80,7 +84,8 @@
       ],
       "ret": "@AuthSession",
       "async": true,
-      "errs": ["invalid_token", "expired_token", "network_error"]
+      "errs": ["invalid_token", "expired_token", "network_error"],
+      "scope": ["client", "server"]
     },
     "send_password_reset": {
       "args": [
@@ -89,7 +94,8 @@
       ],
       "ret": "void",
       "async": true,
-      "errs": ["user_not_found", "invalid_email", "network_error"]
+      "errs": ["user_not_found", "invalid_email", "network_error"],
+      "scope": ["client", "server"]
     },
     "get_user": {
       "args": [
@@ -98,7 +104,8 @@
       ],
       "ret": "@UserProfile",
       "async": true,
-      "errs": ["invalid_token", "expired_token", "user_not_found", "network_error"]
+      "errs": ["invalid_token", "expired_token", "user_not_found", "network_error"],
+      "scope": ["client", "server"]
     },
     "update_profile": {
       "args": [
@@ -109,7 +116,8 @@
       ],
       "ret": "@UserProfile",
       "async": true,
-      "errs": ["invalid_token", "expired_token", "network_error"]
+      "errs": ["invalid_token", "expired_token", "network_error"],
+      "scope": ["client", "server"]
     },
     "delete_account": {
       "args": [
@@ -118,7 +126,42 @@
       ],
       "ret": "void",
       "async": true,
-      "errs": ["invalid_token", "expired_token", "network_error"]
+      "errs": ["invalid_token", "expired_token", "network_error"],
+      "scope": ["client", "server"]
+    }
+  },
+  "web": {
+    "dependencies": {},
+    "sources": ["web/firebase_auth.js"],
+    "entry": "web/firebase_auth.js",
+    "client_wasm": true
+  },
+  "android": {
+    "min_sdk": 24,
+    "dependencies": [
+      "com.google.firebase:firebase-auth:23.1.0",
+      "com.google.android.gms:play-services-tasks:18.2.0"
+    ],
+    "gradle_plugins": ["com.google.gms.google-services"],
+    "config_files": ["google-services.json"],
+    "sources": ["android/AionFirebaseAuthService.java"],
+    "service_classes": {
+      "default": "dev.aion.ext.firebase.AionFirebaseAuthService"
+    }
+  },
+  "ios": {
+    "min_ios": "15.0",
+    "spm_packages": [
+      {
+        "url": "https://github.com/firebase/firebase-ios-sdk.git",
+        "version": "11.0.0",
+        "products": ["FirebaseCore", "FirebaseAuth"]
+      }
+    ],
+    "sources": ["ios/AionFirebaseAuthService.swift"],
+    "resources": ["GoogleService-Info.plist"],
+    "service_classes": {
+      "default": "AionFirebaseAuthService"
     }
   }
 }

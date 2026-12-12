@@ -1747,7 +1747,7 @@ public class JSONTokener {
     let shims: &[(&str, &str)] = &[
         (
             "android/R.java",
-            "package android;\npublic final class R { public static final class drawable { public static final int ic_dialog_info = 1; } public static final class layout { public static final int simple_spinner_dropdown_item = 1; } }\n",
+            "package android;\npublic final class R { public static final class drawable { public static final int ic_dialog_info = 1; } public static final class layout { public static final int simple_spinner_dropdown_item = 1; public static final int simple_list_item_1 = 2; } }\n",
         ),
         (
             "android/os/Build.java",
@@ -1938,12 +1938,20 @@ public class JSONTokener {
             "package android.widget;\nimport android.content.Context;\nimport android.graphics.Bitmap;\nimport android.view.View;\npublic class ImageView extends View {\n  public enum ScaleType { FIT_CENTER, CENTER_CROP }\n  public ImageView(Context c) { super(c); }\n  public void setScaleType(ScaleType s) {}\n  public void setImageBitmap(Bitmap b) {}\n}\n",
         ),
         (
+            "android/app/AlertDialog.java",
+            "package android.app;\nimport android.content.Context;\nimport android.view.View;\npublic class AlertDialog {\n  public static class Builder {\n    public Builder(Context c) {}\n    public Builder setView(View v) { return this; }\n    public Builder setNegativeButton(CharSequence text, Object l) { return this; }\n    public AlertDialog create() { return new AlertDialog(); }\n  }\n  public void show() {}\n  public void dismiss() {}\n}\n",
+        ),
+        (
             "android/widget/AdapterView.java",
-            "package android.widget;\nimport android.content.Context;\nimport android.view.View;\npublic class AdapterView<T> extends View {\n  public interface OnItemSelectedListener { void onItemSelected(AdapterView<?> p, View v, int pos, long id); void onNothingSelected(AdapterView<?> p); }\n  public AdapterView(Context c) { super(c); }\n}\n",
+            "package android.widget;\nimport android.content.Context;\nimport android.view.View;\npublic class AdapterView<T> extends View {\n  public interface OnItemSelectedListener { void onItemSelected(AdapterView<?> p, View v, int pos, long id); void onNothingSelected(AdapterView<?> p); }\n  public interface OnItemClickListener { void onItemClick(AdapterView<?> p, View v, int pos, long id); }\n  public AdapterView(Context c) { super(c); }\n}\n",
         ),
         (
             "android/widget/ArrayAdapter.java",
-            "package android.widget;\nimport android.content.Context;\nimport java.util.List;\npublic class ArrayAdapter<T> { public ArrayAdapter(Context c, int res, List<T> items) {} }\n",
+            "package android.widget;\nimport android.content.Context;\nimport java.util.List;\npublic class ArrayAdapter<T> { public ArrayAdapter(Context c, int res, List<T> items) {} public void notifyDataSetChanged() {} }\n",
+        ),
+        (
+            "android/widget/ListView.java",
+            "package android.widget;\nimport android.content.Context;\npublic class ListView extends AdapterView<Object> {\n  public ListView(Context c) { super(c); }\n  public void setAdapter(ArrayAdapter<?> a) {}\n  public void setOnItemClickListener(OnItemClickListener l) {}\n}\n",
         ),
         (
             "android/widget/Spinner.java",

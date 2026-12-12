@@ -18,6 +18,7 @@ pub enum ExtCapability {
     Clock,
     Ui,
     Camera,
+    Biometrics,
 }
 
 /// Positional function argument descriptor in an ABI manifest.
@@ -33,6 +34,18 @@ pub struct ExtArg {
     pub opt: bool,
 }
 
+/// Execution target scope declared per function in an `#EXT` ABI manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtFnScope {
+    Client,
+    Server,
+    Web,
+    Android,
+    Ios,
+    Desktop,
+}
+
 /// Function signature declared in an `#EXT` ABI manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,9 +56,33 @@ pub struct ExtFnSig {
     pub is_async: bool,
     #[serde(default)]
     pub errs: Vec<String>,
+    /// Optional execution scope (`client`, `server`, `web`, `android`, `ios`, `desktop`).
+    /// When omitted, the function is treated as permissive for backward compatibility.
+    #[serde(default)]
+    pub scope: Vec<ExtFnScope>,
 }
 
 impl ExtFnSig {
+    /// Returns `true` when this function is allowed inside client UI nodes/actions.
+    pub fn allows_client(&self) -> bool {
+        self.scope.is_empty()
+            || self.scope.iter().any(|s| {
+                matches!(
+                    s,
+                    ExtFnScope::Client
+                        | ExtFnScope::Web
+                        | ExtFnScope::Android
+                        | ExtFnScope::Ios
+                        | ExtFnScope::Desktop
+                )
+            })
+    }
+
+    /// Returns `true` when this function is allowed inside server nodes (`#API`/`#MW`/`#FN`/`#JOB`/`#TASK`).
+    pub fn allows_server(&self) -> bool {
+        self.scope.is_empty() || self.scope.contains(&ExtFnScope::Server)
+    }
+
     pub fn format_signature(&self, fn_name: &str) -> String {
         let params: Vec<String> = self
             .args
@@ -86,7 +123,7 @@ pub struct AndroidFeatureSpec {
     pub required: bool,
 }
 
-/// Native Android platform integration metadata for `#EXT` plugins (CameraX, ML Kit, sensors, etc.).
+/// Native Android platform integration metadata for `#EXT` plugins (CameraX, ML Kit, Firebase, etc.).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AndroidExtSpec {
@@ -98,12 +135,73 @@ pub struct AndroidExtSpec {
     pub features: Vec<AndroidFeatureSpec>,
     #[serde(default)]
     pub dependencies: Vec<String>,
+    /// Optional Gradle plugins to apply in the app module (e.g. `com.google.gms.google-services`).
+    #[serde(default)]
+    pub gradle_plugins: Vec<String>,
+    /// Optional app-level config files required in the Android project (e.g. `google-services.json`).
+    #[serde(default)]
+    pub config_files: Vec<String>,
     /// Relative paths inside the plugin directory (e.g. `android/AionCameraView.java`).
     #[serde(default)]
     pub sources: Vec<String>,
     /// Maps widget name (declared in `widgets`) to fully-qualified Java/Kotlin class name.
     #[serde(default)]
     pub widget_classes: BTreeMap<String, String>,
+    /// Maps service group/entry (e.g. `"default"` or function name) to Java/Kotlin service class.
+    #[serde(default)]
+    pub service_classes: BTreeMap<String, String>,
+}
+
+/// Web client platform integration metadata for `#EXT` plugins (Firebase JS SDK, Web Worker WASM, etc.).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebExtSpec {
+    /// Optional npm/ESM package dependencies (`pkg_name -> version_or_url`).
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, String>,
+    /// Relative JS/ESM source paths inside the plugin directory (e.g. `web/firebase_auth.js`).
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// Relative entrypoint module or global bridge name implementing `fns` in browser.
+    #[serde(default)]
+    pub entry: Option<String>,
+    /// When `true`, `plugin.wasm` can also be executed client-side inside a Web Worker.
+    #[serde(default)]
+    pub client_wasm: bool,
+}
+
+/// Swift Package Manager dependency declaration for native iOS `#EXT` plugins.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IosPackageSpec {
+    pub url: String,
+    pub version: String,
+    #[serde(default)]
+    pub products: Vec<String>,
+}
+
+/// Native iOS platform integration metadata for `#EXT` plugins (Firebase iOS SDK, StoreKit, etc.).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IosExtSpec {
+    #[serde(default)]
+    pub min_ios: Option<String>,
+    #[serde(default)]
+    pub spm_packages: Vec<IosPackageSpec>,
+    #[serde(default)]
+    pub frameworks: Vec<String>,
+    /// Relative `.swift` source paths inside the plugin directory (e.g. `ios/AionFirebaseAuth.swift`).
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// Relative resource/config files (e.g. `GoogleService-Info.plist`).
+    #[serde(default)]
+    pub resources: Vec<String>,
+    /// Optional `Info.plist` string entries (e.g. `NSFaceIDUsageDescription`).
+    #[serde(default)]
+    pub info_plist: BTreeMap<String, String>,
+    /// Maps service group/entry (e.g. `"default"` or function name) to Swift service class.
+    #[serde(default)]
+    pub service_classes: BTreeMap<String, String>,
 }
 
 /// Native Rust server AOT integration metadata for `#EXT` plugins (MongoDB, SAT CFDI, Redis, etc.).
@@ -140,7 +238,11 @@ pub struct ExtManifest {
     #[serde(default)]
     pub icons: BTreeMap<String, String>,
     #[serde(default)]
+    pub web: Option<WebExtSpec>,
+    #[serde(default)]
     pub android: Option<AndroidExtSpec>,
+    #[serde(default)]
+    pub ios: Option<IosExtSpec>,
     #[serde(default)]
     pub rust: Option<RustExtSpec>,
 }
@@ -171,6 +273,10 @@ pub enum ManifestError {
     RequiredAfterOptional { fn_name: String, arg_name: String },
     #[error("invalid android source path `{0}` (must be relative without `..`)")]
     InvalidAndroidSourcePath(String),
+    #[error("invalid web source path `{0}` (must be relative without `..`)")]
+    InvalidWebSourcePath(String),
+    #[error("invalid ios source path `{0}` (must be relative without `..`)")]
+    InvalidIosSourcePath(String),
     #[error("invalid rust source path `{0}` (must be relative without `..`)")]
     InvalidRustSourcePath(String),
     #[error("android widget_classes references undeclared widget `{0}`")]
@@ -250,14 +356,28 @@ impl ExtManifest {
             }
         }
 
+        if let Some(web) = &self.web {
+            for src in &web.sources {
+                if !is_safe_rel_path(src) {
+                    return Err(ManifestError::InvalidWebSourcePath(src.clone()));
+                }
+            }
+            if let Some(entry) = &web.entry {
+                if !is_safe_rel_path(entry) {
+                    return Err(ManifestError::InvalidWebSourcePath(entry.clone()));
+                }
+            }
+        }
+
         if let Some(android) = &self.android {
             for src in &android.sources {
-                if src.is_empty()
-                    || src.starts_with('/')
-                    || src.contains("..")
-                    || src.contains('\\')
-                {
+                if !is_safe_rel_path(src) {
                     return Err(ManifestError::InvalidAndroidSourcePath(src.clone()));
+                }
+            }
+            for cfg in &android.config_files {
+                if !is_safe_rel_path(cfg) {
+                    return Err(ManifestError::InvalidAndroidSourcePath(cfg.clone()));
                 }
             }
             for widget_name in android.widget_classes.keys() {
@@ -269,13 +389,22 @@ impl ExtManifest {
             }
         }
 
+        if let Some(ios) = &self.ios {
+            for src in &ios.sources {
+                if !is_safe_rel_path(src) {
+                    return Err(ManifestError::InvalidIosSourcePath(src.clone()));
+                }
+            }
+            for res in &ios.resources {
+                if !is_safe_rel_path(res) {
+                    return Err(ManifestError::InvalidIosSourcePath(res.clone()));
+                }
+            }
+        }
+
         if let Some(rust) = &self.rust {
             for src in &rust.sources {
-                if src.is_empty()
-                    || src.starts_with('/')
-                    || src.contains("..")
-                    || src.contains('\\')
-                {
+                if !is_safe_rel_path(src) {
                     return Err(ManifestError::InvalidRustSourcePath(src.clone()));
                 }
             }
@@ -302,19 +431,7 @@ impl ExtManifest {
                         type_name: name.clone(),
                     });
                 }
-                if let Some(rust) = &self.rust {
-            for src in &rust.sources {
-                if src.is_empty()
-                    || src.starts_with('/')
-                    || src.contains("..")
-                    || src.contains('\\')
-                {
-                    return Err(ManifestError::InvalidRustSourcePath(src.clone()));
-                }
-            }
-        }
-
-        Ok(())
+                Ok(())
             }
             AionType::List(inner) => self.check_ext_types_exist(inner, context),
             AionType::Map(k, v) => {
@@ -324,6 +441,10 @@ impl ExtManifest {
             _ => Ok(()),
         }
     }
+}
+
+pub(crate) fn is_safe_rel_path(path: &str) -> bool {
+    !path.is_empty() && !path.starts_with('/') && !path.contains("..") && !path.contains('\\')
 }
 
 pub(crate) fn is_valid_module_id(id: &str) -> bool {

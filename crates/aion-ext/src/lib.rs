@@ -118,4 +118,109 @@ mod tests {
             Err(ManifestError::InvalidAndroidSourcePath(_))
         ));
     }
+
+    #[test]
+    fn validates_hybrid_client_server_scopes_and_web_ios_android_specs() {
+        let hybrid_json = r#"{
+            "abi": 1,
+            "id": "aion/firebase-auth",
+            "ver": "2.2.0",
+            "caps": ["net", "env", "crypto", "clock"],
+            "types": {
+                "AuthSession": { "uid": "str", "id_token": "str" },
+                "AuthUser": { "uid": "str", "email": "str" }
+            },
+            "errs": ["invalid_credentials", "invalid_token"],
+            "fns": {
+                "sign_in_email": {
+                    "args": [
+                        { "n": "email", "t": "str" },
+                        { "n": "password", "t": "str" },
+                        { "n": "api_key", "t": "str" }
+                    ],
+                    "ret": "@AuthSession",
+                    "async": true,
+                    "errs": ["invalid_credentials"],
+                    "scope": ["client", "server"]
+                },
+                "verify": {
+                    "args": [
+                        { "n": "token", "t": "str" },
+                        { "n": "project_id", "t": "str" }
+                    ],
+                    "ret": "@AuthUser",
+                    "async": true,
+                    "errs": ["invalid_token"],
+                    "scope": ["server"]
+                }
+            },
+            "web": {
+                "dependencies": { "firebase": "^11.0.0" },
+                "sources": ["web/firebase_auth.js"],
+                "entry": "web/firebase_auth.js",
+                "client_wasm": true
+            },
+            "android": {
+                "min_sdk": 24,
+                "dependencies": ["com.google.firebase:firebase-auth:23.1.0"],
+                "gradle_plugins": ["com.google.gms.google-services"],
+                "config_files": ["google-services.json"],
+                "sources": ["android/AionFirebaseAuthService.java"],
+                "service_classes": { "default": "dev.aion.ext.firebase.AionFirebaseAuthService" }
+            },
+            "ios": {
+                "min_ios": "15.0",
+                "spm_packages": [
+                    {
+                        "url": "https://github.com/firebase/firebase-ios-sdk.git",
+                        "version": "11.0.0",
+                        "products": ["FirebaseAuth"]
+                    }
+                ],
+                "sources": ["ios/AionFirebaseAuthService.swift"],
+                "resources": ["GoogleService-Info.plist"],
+                "service_classes": { "default": "AionFirebaseAuthService" }
+            }
+        }"#;
+
+        let m = ExtManifest::from_json_str(hybrid_json).unwrap();
+        let sign_in = m.fns.get("sign_in_email").unwrap();
+        assert!(sign_in.allows_client());
+        assert!(sign_in.allows_server());
+        let verify = m.fns.get("verify").unwrap();
+        assert!(!verify.allows_client());
+        assert!(verify.allows_server());
+        assert!(m.web.as_ref().unwrap().client_wasm);
+        assert_eq!(m.ios.as_ref().unwrap().spm_packages.len(), 1);
+
+        let bad_ios = hybrid_json.replace("ios/AionFirebaseAuthService.swift", "../leak.swift");
+        assert!(matches!(
+            ExtManifest::from_json_str(&bad_ios),
+            Err(ManifestError::InvalidIosSourcePath(_))
+        ));
+    }
+
+    #[test]
+    fn parses_biometrics_manifest_with_capability_and_ios_info_plist() {
+        let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../manifests/aion-biometrics-1.0.0.json");
+        let m = ExtManifest::from_file(&manifest_path).expect("parse aion-biometrics manifest");
+        assert_eq!(m.id, "aion/biometrics");
+        assert_eq!(m.ver, "1.0.0");
+        assert!(m.caps.contains(&ExtCapability::Biometrics));
+        assert!(m.fns.contains_key("is_available"));
+        assert!(m.fns.contains_key("authenticate"));
+        let auth = m.fns.get("authenticate").unwrap();
+        assert!(auth.allows_client());
+        assert!(!auth.allows_server());
+        let android = m.android.as_ref().unwrap();
+        assert_eq!(android.min_sdk, Some(28));
+        assert!(android
+            .permissions
+            .contains(&"android.permission.USE_BIOMETRIC".to_string()));
+        let ios = m.ios.as_ref().unwrap();
+        assert!(ios
+            .info_plist
+            .contains_key("NSFaceIDUsageDescription"));
+    }
 }

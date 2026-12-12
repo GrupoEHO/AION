@@ -36,7 +36,10 @@
                     "fs_read",
                     "fs_write",
                     "crypto",
-                    "clock"
+                    "clock",
+                    "ui",
+                    "camera",
+                    "biometrics"
                 ]
             },
             "description": "Permisos de runtime requeridos por el módulo."
@@ -106,9 +109,51 @@
                             "type": "string"
                         },
                         "description": "Subconjunto de errs que esta función puede lanzar."
+                    },
+                    "scope": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": [
+                                "client",
+                                "server",
+                                "web",
+                                "android",
+                                "ios",
+                                "desktop"
+                            ]
+                        },
+                        "description": "Ámbitos de ejecución permitidos (client, server, web, android, ios, desktop)."
                     }
                 }
             }
+        },
+        "widgets": {
+            "type": "object",
+            "description": "Widgets UI nativos expuestos por el módulo."
+        },
+        "icons": {
+            "type": "object",
+            "description": "Iconos SVG 24x24 exportados por el módulo.",
+            "additionalProperties": {
+                "type": "string"
+            }
+        },
+        "web": {
+            "type": "object",
+            "description": "Integración Web/JS SDK o WASM cliente del módulo."
+        },
+        "android": {
+            "type": "object",
+            "description": "Integración nativa Android (Gradle/Java/Kotlin) del módulo."
+        },
+        "ios": {
+            "type": "object",
+            "description": "Integración nativa iOS (SPM/Swift/Xcode) del módulo."
+        },
+        "rust": {
+            "type": "object",
+            "description": "Integración nativa Rust para compilación AOT de servidor."
         }
     }
 }

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use aion_ast::{AionType, EventAction, Expr, ExprKind, NodeId, NodeKind, Program, UiArg};
 use aion_ext::{ExtPlugin, ExtValue};
@@ -20,6 +20,9 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
     let mut signal_types: BTreeMap<NodeId, AionType> = BTreeMap::new();
     let mut active_route: Option<NodeId> = None;
     let mut sqlite_dbs: BTreeMap<String, SqlitePlugin> = BTreeMap::new();
+    let mut desktop_aliases: BTreeSet<String> = BTreeSet::new();
+    let mut fs_aliases: BTreeSet<String> = BTreeSet::new();
+    let mut ext_aliases: BTreeMap<String, String> = BTreeMap::new();
 
     let mut persisted_signals: Vec<String> = Vec::new();
     let mut sensitive_signals: Vec<String> = Vec::new();
@@ -28,6 +31,15 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
         match &node.kind {
             NodeKind::Ext(ext) if ext.module_id == "aion/sqlite" => {
                 sqlite_dbs.insert(ext.alias.clone(), SqlitePlugin::new());
+            }
+            NodeKind::Ext(ext) if ext.module_id == "aion/desktop" => {
+                desktop_aliases.insert(ext.alias.clone());
+            }
+            NodeKind::Ext(ext) if ext.module_id == "aion/fs" => {
+                fs_aliases.insert(ext.alias.clone());
+            }
+            NodeKind::Ext(ext) => {
+                ext_aliases.insert(ext.alias.clone(), ext.module_id.clone());
             }
             NodeKind::Signal(s) => {
                 signal_types.insert(node.id.clone(), s.ty.clone());
@@ -48,11 +60,29 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
         }
     }
 
+    let mut vfs: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(fs_mocks) = args.get("fs_mocks").and_then(Value::as_object) {
+        for (path, content) in fs_mocks {
+            if let Some(s) = content.as_str() {
+                vfs.insert(path.clone(), s.to_string());
+            }
+        }
+    }
+    let desktop_state = SimDesktopState::from_args(args.get("desktop_mocks"));
+    let ext_mocks = SimExtMocks::from_args(args.get("ext_mocks"));
+
     let mut ctx = SimContext {
         program: &expanded,
         signals: &mut signals,
         signal_types: &signal_types,
         sqlite_dbs,
+        desktop_aliases,
+        fs_aliases,
+        ext_aliases,
+        ext_mocks,
+        ext_calls: Vec::new(),
+        desktop: desktop_state,
+        vfs,
         active_route,
         toasts: Vec::new(),
         beeps: 0,
@@ -81,11 +111,27 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
                 "toasts_count" => json!(ctx.toasts.len()),
                 "notifications_count" => json!(ctx.notifications.len()),
                 "toasts" => json!(ctx.toasts),
-                sig_name => ctx
-                    .signals
-                    .get(&NodeId::new(sig_name))
-                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
-                    .unwrap_or(Value::Null),
+                "desktop_title" => json!(ctx.desktop.title),
+                "desktop_width" => json!(ctx.desktop.width),
+                "desktop_height" => json!(ctx.desktop.height),
+                "desktop_minimized" => json!(ctx.desktop.minimized),
+                "desktop_maximized" => json!(ctx.desktop.maximized),
+                "desktop_fullscreen" => json!(ctx.desktop.fullscreen),
+                "desktop_always_on_top" => json!(ctx.desktop.always_on_top),
+                "desktop_quit" => json!(ctx.desktop.quit_requested),
+                sig_name => {
+                    if let Some(fs_path) = sig_name.strip_prefix("fs:") {
+                        ctx.vfs
+                            .get(fs_path)
+                            .map(|s| Value::String(s.clone()))
+                            .unwrap_or(Value::Null)
+                    } else {
+                        ctx.signals
+                            .get(&NodeId::new(sig_name))
+                            .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                            .unwrap_or(Value::Null)
+                    }
+                }
             };
             if json_values_match(&actual_val, expected_val) {
                 passed_assertions.push(json!({
@@ -120,6 +166,9 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
         "toasts": ctx.toasts,
         "beeps": ctx.beeps,
         "notifications": ctx.notifications,
+        "desktop": ctx.desktop.to_json(),
+        "fs_files": ctx.vfs,
+        "ext_calls": ctx.ext_calls,
         "passed_assertions": passed_assertions,
         "failed_assertions": failed_assertions,
         "trace": ctx.trace
@@ -127,11 +176,162 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
     Ok((payload, !ok))
 }
 
+struct SimDesktopState {
+    title: String,
+    width: i32,
+    height: i32,
+    minimized: bool,
+    maximized: bool,
+    fullscreen: bool,
+    always_on_top: bool,
+    quit_requested: bool,
+    opened_external: Vec<String>,
+    alerts: Vec<Value>,
+    open_file_queue: VecDeque<String>,
+    open_files_queue: VecDeque<Vec<String>>,
+    save_file_queue: VecDeque<String>,
+    pick_dir_queue: VecDeque<String>,
+    confirm_queue: VecDeque<bool>,
+}
+
+impl SimDesktopState {
+    fn from_args(mocks: Option<&Value>) -> Self {
+        let mut s = Self {
+            title: "AION App".to_string(),
+            width: 1280,
+            height: 820,
+            minimized: false,
+            maximized: false,
+            fullscreen: false,
+            always_on_top: false,
+            quit_requested: false,
+            opened_external: Vec::new(),
+            alerts: Vec::new(),
+            open_file_queue: VecDeque::new(),
+            open_files_queue: VecDeque::new(),
+            save_file_queue: VecDeque::new(),
+            pick_dir_queue: VecDeque::new(),
+            confirm_queue: VecDeque::new(),
+        };
+        if let Some(obj) = mocks.and_then(Value::as_object) {
+            let load_str_queue = |val: &Value, q: &mut VecDeque<String>| {
+                if let Some(st) = val.as_str() {
+                    q.push_back(st.to_string());
+                } else if let Some(arr) = val.as_array() {
+                    for item in arr {
+                        if let Some(st) = item.as_str() {
+                            q.push_back(st.to_string());
+                        }
+                    }
+                }
+            };
+            if let Some(v) = obj.get("open_file") {
+                load_str_queue(v, &mut s.open_file_queue);
+            }
+            if let Some(v) = obj.get("save_file") {
+                load_str_queue(v, &mut s.save_file_queue);
+            }
+            if let Some(v) = obj.get("pick_dir") {
+                load_str_queue(v, &mut s.pick_dir_queue);
+            }
+            if let Some(v) = obj.get("open_files").and_then(Value::as_array) {
+                if v.iter().all(|x| x.is_string()) {
+                    s.open_files_queue.push_back(
+                        v.iter()
+                            .filter_map(|x| x.as_str().map(|st| st.to_string()))
+                            .collect(),
+                    );
+                } else {
+                    for batch in v {
+                        if let Some(arr) = batch.as_array() {
+                            s.open_files_queue.push_back(
+                                arr.iter()
+                                    .filter_map(|x| x.as_str().map(|st| st.to_string()))
+                                    .collect(),
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(v) = obj.get("confirm") {
+                if let Some(b) = v.as_bool() {
+                    s.confirm_queue.push_back(b);
+                } else if let Some(arr) = v.as_array() {
+                    for item in arr {
+                        if let Some(b) = item.as_bool() {
+                            s.confirm_queue.push_back(b);
+                        }
+                    }
+                }
+            }
+        }
+        s
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "title": self.title,
+            "width": self.width,
+            "height": self.height,
+            "minimized": self.minimized,
+            "maximized": self.maximized,
+            "fullscreen": self.fullscreen,
+            "always_on_top": self.always_on_top,
+            "quit_requested": self.quit_requested,
+            "opened_external": self.opened_external,
+            "alerts": self.alerts,
+        })
+    }
+}
+
+#[derive(Default)]
+struct SimExtMocks {
+    queues: BTreeMap<String, VecDeque<Value>>,
+    sticky: BTreeMap<String, Value>,
+}
+
+impl SimExtMocks {
+    fn from_args(raw: Option<&Value>) -> Self {
+        let mut out = Self::default();
+        if let Some(obj) = raw.and_then(Value::as_object) {
+            for (key, val) in obj {
+                if let Some(arr) = val.as_array() {
+                    out.queues.insert(key.clone(), arr.iter().cloned().collect());
+                } else {
+                    out.sticky.insert(key.clone(), val.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn take_reply(&mut self, alias_key: &str, module_key: Option<&str>) -> Option<Value> {
+        for key in std::iter::once(alias_key).chain(module_key.into_iter()) {
+            if let Some(q) = self.queues.get_mut(key) {
+                if let Some(next) = q.pop_front() {
+                    return Some(next);
+                }
+            }
+            if let Some(v) = self.sticky.get(key) {
+                return Some(v.clone());
+            }
+        }
+        None
+    }
+}
+
 struct SimContext<'a> {
     program: &'a Program,
     signals: &'a mut SignalStore,
     signal_types: &'a BTreeMap<NodeId, AionType>,
     sqlite_dbs: BTreeMap<String, SqlitePlugin>,
+    desktop_aliases: BTreeSet<String>,
+    fs_aliases: BTreeSet<String>,
+    ext_aliases: BTreeMap<String, String>,
+    ext_mocks: SimExtMocks,
+    ext_calls: Vec<Value>,
+    desktop: SimDesktopState,
+    vfs: BTreeMap<String, String>,
     active_route: Option<NodeId>,
     toasts: Vec<String>,
     beeps: usize,
@@ -156,6 +356,23 @@ impl<'a> SimContext<'a> {
         if let Some(node_id) = step.get("tap").and_then(Value::as_str) {
             let locals = build_step_locals(step);
             self.dispatch_node_event(&NodeId::new(node_id), "tap", &locals)?;
+            return Ok(());
+        }
+
+        if let Some(node_id) = step.get("context").and_then(Value::as_str) {
+            let locals = build_step_locals(step);
+            self.dispatch_node_event(&NodeId::new(node_id), "context", &locals)?;
+            return Ok(());
+        }
+
+        if let Some(raw_combo) = step.get("key").and_then(Value::as_str) {
+            let canonical = aion_ast::spec::normalize_key_combo(raw_combo)?;
+            let locals = build_step_locals(step);
+            if let Some(node_id) = step.get("node").and_then(Value::as_str) {
+                self.dispatch_key_event(&NodeId::new(node_id), &canonical, &locals)?;
+            } else {
+                self.dispatch_global_key_event(&canonical, &locals)?;
+            }
             return Ok(());
         }
 
@@ -275,10 +492,62 @@ impl<'a> SimContext<'a> {
         Ok(())
     }
 
-    fn dispatch_node_event(
+    fn dispatch_global_key_event(
+        &mut self,
+        canonical_combo: &str,
+        locals: &BTreeMap<String, SignalValue>,
+    ) -> Result<(), String> {
+        let inactive_screens: BTreeSet<NodeId> = self
+            .program
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                NodeKind::Ui(u) if u.widget == "ROUTER" => match &u.body {
+                    aion_ast::UiBody::Children(ch) => Some(
+                        ch.iter()
+                            .filter(|c| self.active_route.as_ref() != Some(*c))
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .flatten()
+            .collect();
+
+        let target_ids: Vec<NodeId> = self
+            .program
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                NodeKind::Ui(u)
+                    if u.widget != "INP"
+                        && !inactive_screens.contains(&n.id)
+                        && u.events.iter().any(|h| {
+                            h.event
+                                .strip_prefix("key:")
+                                .and_then(|c| aion_ast::spec::normalize_key_combo(c).ok())
+                                .as_deref()
+                                == Some(canonical_combo)
+                        }) =>
+                {
+                    Some(n.id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+
+        for id in target_ids {
+            self.dispatch_key_event(&id, canonical_combo, locals)?;
+        }
+        Ok(())
+    }
+
+    fn dispatch_key_event(
         &mut self,
         node_id: &NodeId,
-        event_name: &str,
+        canonical_combo: &str,
         locals: &BTreeMap<String, SignalValue>,
     ) -> Result<(), String> {
         let handlers = match self.program.get(node_id) {
@@ -286,9 +555,52 @@ impl<'a> SimContext<'a> {
                 NodeKind::Ui(ui) => ui
                     .events
                     .iter()
-                    .filter(|h| h.event == event_name)
+                    .filter(|h| {
+                        h.event
+                            .strip_prefix("key:")
+                            .and_then(|c| aion_ast::spec::normalize_key_combo(c).ok())
+                            .as_deref()
+                            == Some(canonical_combo)
+                    })
                     .cloned()
                     .collect::<Vec<_>>(),
+                _ => return Err(format!("`{node_id}` is not a UI node")),
+            },
+            None => return Err(format!("unknown UI node `{node_id}`")),
+        };
+
+        self.trace.push(format!("@key<{canonical_combo}> {node_id}"));
+        for h in &handlers {
+            if let Some(guard) = &h.guard {
+                if !self.signals.eval_expr(guard, locals).is_truthy() {
+                    continue;
+                }
+            }
+            self.exec_action(&h.action, locals, 0)?;
+        }
+        Ok(())
+    }
+
+    fn dispatch_node_event(
+        &mut self,
+        node_id: &NodeId,
+        event_name: &str,
+        locals: &BTreeMap<String, SignalValue>,
+    ) -> Result<(), String> {
+        let (handlers, err_handlers) = match self.program.get(node_id) {
+            Some(node) => match &node.kind {
+                NodeKind::Ui(ui) => (
+                    ui.events
+                        .iter()
+                        .filter(|h| h.event == event_name)
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                    ui.events
+                        .iter()
+                        .filter(|h| h.event == "err")
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                ),
                 _ => return Err(format!("`{node_id}` is not a UI node")),
             },
             None => return Err(format!("unknown UI node `{node_id}`")),
@@ -301,7 +613,21 @@ impl<'a> SimContext<'a> {
                     continue;
                 }
             }
-            self.exec_action(&h.action, locals, 0)?;
+            if let Err(err_msg) = self.exec_action(&h.action, locals, 0) {
+                if event_name != "err" && !err_handlers.is_empty() {
+                    self.trace.push(format!("@err {node_id} ({err_msg})"));
+                    for eh in &err_handlers {
+                        if let Some(guard) = &eh.guard {
+                            if !self.signals.eval_expr(guard, locals).is_truthy() {
+                                continue;
+                            }
+                        }
+                        self.exec_action(&eh.action, locals, 0)?;
+                    }
+                    break;
+                }
+                return Err(err_msg);
+            }
         }
         Ok(())
     }
@@ -348,6 +674,12 @@ impl<'a> SimContext<'a> {
                         if let ExprKind::Ident(alias) = &object.kind {
                             if self.sqlite_dbs.contains_key(alias) {
                                 self.invoke_sqlite(alias, field, args, locals)?
+                            } else if self.desktop_aliases.contains(alias) {
+                                self.invoke_desktop(alias, field, args, locals)?
+                            } else if self.fs_aliases.contains(alias) {
+                                self.invoke_fs(alias, field, args, locals)?
+                            } else if self.ext_aliases.contains_key(alias) {
+                                self.invoke_mock_ext(alias, field, args, locals)?
                             } else {
                                 self.signals.eval_expr(value, locals)
                             }
@@ -487,11 +819,8 @@ impl<'a> SimContext<'a> {
                     {
                         let field_name = self.signals.eval_expr(field_expr, locals).to_string();
                         let match_val = self.signals.eval_expr(match_expr, locals);
-                        let patch_val = self.signals.eval_expr(patch_expr, locals);
-                        if let (
-                            Some(SignalValue::List(mut list)),
-                            SignalValue::Map(patch_map),
-                        ) = (self.signals.get(sig_id).cloned(), patch_val)
+                        if let Some(SignalValue::List(mut list)) =
+                            self.signals.get(sig_id).cloned()
                         {
                             for elem in &mut list {
                                 if let SignalValue::Map(obj) = elem {
@@ -500,8 +829,17 @@ impl<'a> SimContext<'a> {
                                         .map(|v| signal_values_equal(v, &match_val))
                                         .unwrap_or(false);
                                     if is_match {
-                                        for (k, v) in &patch_map {
-                                            obj.insert(k.clone(), v.clone());
+                                        let mut cur_locals = locals.clone();
+                                        cur_locals.insert(
+                                            "cur".to_string(),
+                                            SignalValue::Map(obj.clone()),
+                                        );
+                                        if let SignalValue::Map(patch_map) =
+                                            self.signals.eval_expr(patch_expr, &cur_locals)
+                                        {
+                                            for (k, v) in patch_map {
+                                                obj.insert(k, v);
+                                            }
                                         }
                                     }
                                 }
@@ -573,6 +911,12 @@ impl<'a> SimContext<'a> {
                     if let Some((alias, method)) = other.split_once('.') {
                         if self.sqlite_dbs.contains_key(alias) {
                             let _ = self.invoke_sqlite(alias, method, args, locals)?;
+                        } else if self.desktop_aliases.contains(alias) {
+                            let _ = self.invoke_desktop(alias, method, args, locals)?;
+                        } else if self.fs_aliases.contains(alias) {
+                            let _ = self.invoke_fs(alias, method, args, locals)?;
+                        } else if self.ext_aliases.contains_key(alias) {
+                            let _ = self.invoke_mock_ext(alias, method, args, locals)?;
                         }
                     }
                     Ok(())
@@ -583,6 +927,41 @@ impl<'a> SimContext<'a> {
                 Ok(())
             }
         }
+    }
+
+    fn invoke_mock_ext(
+        &mut self,
+        alias: &str,
+        method: &str,
+        args: &[Expr],
+        locals: &BTreeMap<String, SignalValue>,
+    ) -> Result<SignalValue, String> {
+        let ev_args: Vec<Value> = args
+            .iter()
+            .map(|a| {
+                serde_json::to_value(self.signals.eval_expr(a, locals)).unwrap_or(Value::Null)
+            })
+            .collect();
+        let alias_key = format!("{alias}.{method}");
+        let module_key = self
+            .ext_aliases
+            .get(alias)
+            .map(|mod_id| format!("{mod_id}.{method}"));
+        self.ext_calls.push(json!({
+            "call": alias_key,
+            "module": self.ext_aliases.get(alias),
+            "args": ev_args
+        }));
+        self.trace.push(format!("EXT {alias_key}"));
+
+        let reply = self
+            .ext_mocks
+            .take_reply(&alias_key, module_key.as_deref())
+            .ok_or_else(|| format!("missing `ext_mocks` entry for `{alias_key}`"))?;
+        if let Some(err_msg) = reply.get("$err").and_then(Value::as_str) {
+            return Err(err_msg.to_string());
+        }
+        Ok(json_to_signal_value(&reply))
     }
 
     fn invoke_sqlite(
@@ -609,6 +988,240 @@ impl<'a> SimContext<'a> {
             .map_err(|e| format!("sqlite `{alias}.{method}` failed: {e}"))?;
         self.trace.push(format!("SQLITE {alias}.{method}"));
         Ok(ext_to_signal_value(&res))
+    }
+
+    fn invoke_desktop(
+        &mut self,
+        alias: &str,
+        method: &str,
+        args: &[Expr],
+        locals: &BTreeMap<String, SignalValue>,
+    ) -> Result<SignalValue, String> {
+        let ev: Vec<SignalValue> = args
+            .iter()
+            .map(|a| self.signals.eval_expr(a, locals))
+            .collect();
+        self.trace.push(format!("DESKTOP {alias}.{method}"));
+        match method {
+            "open_file" => {
+                let picked = self.desktop.open_file_queue.pop_front().unwrap_or_default();
+                Ok(SignalValue::Str(picked))
+            }
+            "open_files" => {
+                let picked = self
+                    .desktop
+                    .open_files_queue
+                    .pop_front()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(SignalValue::Str)
+                    .collect();
+                Ok(SignalValue::List(picked))
+            }
+            "save_file" => {
+                let default_name = ev.get(1).map(|v| v.to_string()).unwrap_or_default();
+                let picked = self
+                    .desktop
+                    .save_file_queue
+                    .pop_front()
+                    .unwrap_or(default_name);
+                Ok(SignalValue::Str(picked))
+            }
+            "pick_dir" => {
+                let picked = self.desktop.pick_dir_queue.pop_front().unwrap_or_default();
+                Ok(SignalValue::Str(picked))
+            }
+            "confirm" => {
+                let ans = self.desktop.confirm_queue.pop_front().unwrap_or(true);
+                Ok(SignalValue::Bool(ans))
+            }
+            "alert" => {
+                let title = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                let msg = ev.get(1).map(|v| v.to_string()).unwrap_or_default();
+                self.desktop
+                    .alerts
+                    .push(json!({ "title": title, "message": msg }));
+                Ok(SignalValue::Null)
+            }
+            "set_title" => {
+                self.desktop.title = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                Ok(SignalValue::Null)
+            }
+            "set_size" => {
+                self.desktop.width = ev
+                    .first()
+                    .and_then(|v| v.as_f64())
+                    .map(|f| f as i32)
+                    .unwrap_or(1280);
+                self.desktop.height = ev
+                    .get(1)
+                    .and_then(|v| v.as_f64())
+                    .map(|f| f as i32)
+                    .unwrap_or(820);
+                Ok(SignalValue::Null)
+            }
+            "minimize" => {
+                self.desktop.minimized = true;
+                Ok(SignalValue::Null)
+            }
+            "maximize" => {
+                let next = ev
+                    .first()
+                    .map(|v| v.is_truthy())
+                    .unwrap_or(!self.desktop.maximized);
+                self.desktop.maximized = next;
+                Ok(SignalValue::Null)
+            }
+            "set_fullscreen" => {
+                self.desktop.fullscreen = ev.first().map(|v| v.is_truthy()).unwrap_or(false);
+                Ok(SignalValue::Null)
+            }
+            "set_always_on_top" => {
+                self.desktop.always_on_top = ev.first().map(|v| v.is_truthy()).unwrap_or(false);
+                Ok(SignalValue::Null)
+            }
+            "window_info" => {
+                let mut m = BTreeMap::new();
+                m.insert("width".to_string(), SignalValue::I32(self.desktop.width));
+                m.insert("height".to_string(), SignalValue::I32(self.desktop.height));
+                m.insert(
+                    "maximized".to_string(),
+                    SignalValue::Bool(self.desktop.maximized),
+                );
+                m.insert(
+                    "fullscreen".to_string(),
+                    SignalValue::Bool(self.desktop.fullscreen),
+                );
+                m.insert(
+                    "platform".to_string(),
+                    SignalValue::Str("sim".to_string()),
+                );
+                Ok(SignalValue::Map(m))
+            }
+            "open_external" => {
+                let target = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                if target.trim().is_empty() {
+                    Ok(SignalValue::Bool(false))
+                } else {
+                    self.desktop.opened_external.push(target);
+                    Ok(SignalValue::Bool(true))
+                }
+            }
+            "quit" => {
+                self.desktop.quit_requested = true;
+                Ok(SignalValue::Null)
+            }
+            other => Err(format!("unknown aion/desktop method `{alias}.{other}`")),
+        }
+    }
+
+    fn invoke_fs(
+        &mut self,
+        alias: &str,
+        method: &str,
+        args: &[Expr],
+        locals: &BTreeMap<String, SignalValue>,
+    ) -> Result<SignalValue, String> {
+        let ev: Vec<SignalValue> = args
+            .iter()
+            .map(|a| self.signals.eval_expr(a, locals))
+            .collect();
+        self.trace.push(format!("FS {alias}.{method}"));
+        let check_path = |p: &str| -> Result<(), String> {
+            if p.is_empty() || p.contains('\0') || p.split(['/', '\\']).any(|seg| seg == "..") {
+                Err("path_traversal".to_string())
+            } else {
+                Ok(())
+            }
+        };
+        match method {
+            "read_text" => {
+                let path = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                check_path(&path)?;
+                let txt = self
+                    .vfs
+                    .get(&path)
+                    .cloned()
+                    .ok_or_else(|| format!("fs `{alias}.read_text` not_found: {path}"))?;
+                Ok(SignalValue::Str(txt))
+            }
+            "write_text" => {
+                let path = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                let content = ev.get(1).map(|v| v.to_string()).unwrap_or_default();
+                check_path(&path)?;
+                self.vfs.insert(path, content);
+                Ok(SignalValue::Null)
+            }
+            "append_line" => {
+                let path = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                let line = ev.get(1).map(|v| v.to_string()).unwrap_or_default();
+                check_path(&path)?;
+                let entry = self.vfs.entry(path).or_default();
+                entry.push_str(&line);
+                entry.push('\n');
+                Ok(SignalValue::Null)
+            }
+            "exists" => {
+                let path = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                check_path(&path)?;
+                Ok(SignalValue::Bool(self.vfs.contains_key(&path)))
+            }
+            "read_csv" => {
+                let path = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                check_path(&path)?;
+                let raw = self
+                    .vfs
+                    .get(&path)
+                    .cloned()
+                    .ok_or_else(|| format!("fs `{alias}.read_csv` not_found: {path}"))?;
+                let mut lines = raw.lines().filter(|l| !l.trim().is_empty());
+                let Some(hdr_line) = lines.next() else {
+                    return Ok(SignalValue::List(Vec::new()));
+                };
+                let headers: Vec<String> = hdr_line.split(',').map(|s| s.trim().to_string()).collect();
+                let mut rows = Vec::new();
+                for l in lines {
+                    let cols: Vec<&str> = l.split(',').collect();
+                    let mut m = BTreeMap::new();
+                    for (i, h) in headers.iter().enumerate() {
+                        m.insert(
+                            h.clone(),
+                            SignalValue::Str(cols.get(i).copied().unwrap_or("").to_string()),
+                        );
+                    }
+                    rows.push(SignalValue::Map(m));
+                }
+                Ok(SignalValue::List(rows))
+            }
+            "write_csv" => {
+                let path = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                check_path(&path)?;
+                let headers: Vec<String> = match ev.get(1) {
+                    Some(SignalValue::List(l)) => l.iter().map(|v| v.to_string()).collect(),
+                    _ => Vec::new(),
+                };
+                let rows: Vec<SignalValue> = match ev.get(2) {
+                    Some(SignalValue::List(l)) => l.clone(),
+                    _ => Vec::new(),
+                };
+                let mut out = headers.join(",");
+                out.push('\n');
+                for r in &rows {
+                    if let SignalValue::Map(m) = r {
+                        let line = headers
+                            .iter()
+                            .map(|h| m.get(h).map(|v| v.to_string()).unwrap_or_default())
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        out.push_str(&line);
+                        out.push('\n');
+                    }
+                }
+                self.vfs.insert(path, out);
+                Ok(SignalValue::I32(rows.len() as i32))
+            }
+            other => Err(format!("unknown aion/fs method `{alias}.{other}`")),
+        }
     }
 }
 

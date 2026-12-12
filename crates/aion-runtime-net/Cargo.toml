@@ -15,8 +15,9 @@ prost-types = "0.13"
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 thiserror.workspace = true
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
+tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "net", "time"] }
 
 [dev-dependencies]
 aion-parser.workspace = true

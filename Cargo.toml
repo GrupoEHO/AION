@@ -8,6 +8,7 @@ members = [
     "crates/aion-runtime-net",
     "crates/aion-runtime-ui",
     "crates/aion-web-wasm",
+    "crates/aion-server-stub",
     "crates/aion-cli",
     "plugins/aion-ext-crypto",
     "plugins/aion-ext-dotenv",
@@ -18,6 +19,8 @@ members = [
     "plugins/aion-ext-sqlite",
 ]
 exclude = [
+    "crates/aion-desktop-stub",
+    "crates/aion-embedded-stub",
     "plugins/aion-ext-dotenv-wasm",
     "plugins/aion-ext-fcm-wasm",
     "plugins/aion-ext-firebase-storage-wasm",
@@ -25,6 +28,8 @@ exclude = [
     "plugins/aion-ext-firestore-wasm",
     "plugins/aion-ext-sqlite-wasm",
     "plugins/aion-ext-mongo-wasm",
+    "plugins/aion-ext-pdf-wasm",
+    "plugins/aion-ext-sat-wasm",
 ]
 
 [workspace.package]

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use aion_ast::{
@@ -8,29 +8,42 @@ use aion_ast::{
     FnNode, HttpMethod, JobNode, ModelNode, NodeId, NodeKind, Program, PropValue, Stmt, TaskNode,
 };
 use aion_ext::{ExtManifest, RustExtSpec};
+use aion_runtime_net::{
+    write_bundled_binary, BundledWasmExtInput, BundledWebAssetInput, ServerBundleInput,
+};
 use serde::Serialize;
+
+use crate::web_build::{build_web_bundle, WebBuildOptions};
 
 #[derive(Debug, Clone)]
 pub struct ServerBuildOptions {
     pub app_name: String,
+    pub app_version: String,
     pub out_dir: PathBuf,
     pub debug: bool,
     pub generate_only: bool,
     pub target: Option<String>,
     pub offline: bool,
     pub ext_dir: Option<PathBuf>,
+    pub embed_web: bool,
+    pub codegen_rust: bool,
+    pub stub_path: Option<PathBuf>,
 }
 
 impl Default for ServerBuildOptions {
     fn default() -> Self {
         Self {
             app_name: "aion_server".to_string(),
+            app_version: "0.1.0+1".to_string(),
             out_dir: PathBuf::from("dist/server"),
             debug: false,
             generate_only: false,
             target: None,
             offline: false,
             ext_dir: None,
+            embed_web: false,
+            codegen_rust: false,
+            stub_path: None,
         }
     }
 }
@@ -38,9 +51,14 @@ impl Default for ServerBuildOptions {
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerBuildResult {
     pub ok: bool,
+    pub strategy: String,
     pub project_dir: String,
     pub main_rs: String,
     pub binary_path: Option<String>,
+    pub stub_used: Option<String>,
+    pub sha256: Option<String>,
+    pub wasm_ext_count: usize,
+    pub web_asset_count: usize,
     pub target: Option<String>,
     pub generated_routes: usize,
     pub generated_jobs: usize,
@@ -386,8 +404,10 @@ impl<'a> CodegenCtx<'a> {
                     if let ExprKind::Ident(target) = &object.kind {
                         if target == "ctx" {
                             return match field.as_str() {
-                                "hdr" | "param" | "query" | "raw_body_str" => RType::Str,
-                                "is_cancelled" => RType::Bool,
+                                "hdr" | "param" | "query" | "raw_body_str" | "form_field"
+                                | "file_name" | "file_content_type" => RType::Str,
+                                "raw_body" | "file_bytes" => RType::Value,
+                                "is_cancelled" | "has_file" => RType::Bool,
                                 "set" => RType::Void,
                                 _ => RType::Str,
                             };
@@ -713,7 +733,12 @@ impl<'a> CodegenCtx<'a> {
             }
             "raw_body" => Ok("ctx.raw_body.to_vec()".to_string()),
             "raw_body_str" => Ok("String::from_utf8_lossy(&ctx.raw_body).into_owned()".to_string()),
-            "is_cancelled" => Ok("ctx.is_cancelled()".to_string()),
+            "form_field" => Ok(format!("ctx.form_field(&{a0})")),
+            "file_bytes" => Ok(format!("ctx.file_bytes(&{a0})")),
+            "file_name" => Ok(format!("ctx.file_name(&{a0})")),
+            "file_content_type" => Ok(format!("ctx.file_content_type(&{a0})")),
+            "has_file" => Ok(format!("ctx.has_file(&{a0})")),
+            "is_cancelled" => Ok("false".to_string()),
             other => Err(format!("unsupported ctx.{other} in `aion build server`")),
         }
     }
@@ -1757,10 +1782,28 @@ fn extract_port(program: &Program) -> u16 {
     8080
 }
 
-fn extract_srv_limits(program: &Program) -> (usize, u64, Option<String>) {
-    let mut max_body: usize = 2 * 1024 * 1024;
-    let mut timeout_ms: u64 = 30_000;
-    let mut cors: Option<String> = None;
+struct SrvLimits {
+    max_body: usize,
+    timeout_ms: u64,
+    cors: Option<String>,
+    cors_env: Option<String>,
+    cors_credentials: bool,
+    cors_headers: Option<String>,
+    rate_limit: Option<u32>,
+    rate_window_ms: u64,
+}
+
+fn extract_srv_limits(program: &Program) -> SrvLimits {
+    let mut limits = SrvLimits {
+        max_body: 2 * 1024 * 1024,
+        timeout_ms: 30_000,
+        cors: None,
+        cors_env: None,
+        cors_credentials: false,
+        cors_headers: None,
+        rate_limit: None,
+        rate_window_ms: 60_000,
+    };
     for node in &program.nodes {
         if let NodeKind::Srv(srv) = &node.kind {
             if !srv.protocol.eq_ignore_ascii_case("REMOTE") {
@@ -1769,20 +1812,49 @@ fn extract_srv_limits(program: &Program) -> (usize, u64, Option<String>) {
                         "max_body" => {
                             if let PropValue::Int(n) = p.value {
                                 if n > 0 {
-                                    max_body = n as usize;
+                                    limits.max_body = n as usize;
                                 }
                             }
                         }
                         "timeout_ms" => {
                             if let PropValue::Int(n) = p.value {
                                 if n > 0 {
-                                    timeout_ms = n as u64;
+                                    limits.timeout_ms = n as u64;
                                 }
                             }
                         }
                         "cors" => {
                             if let PropValue::Str(ref s) = p.value {
-                                cors = Some(s.trim().to_string());
+                                limits.cors = Some(s.trim().to_string());
+                            }
+                        }
+                        "cors_env" => {
+                            if let PropValue::Str(ref s) = p.value {
+                                limits.cors_env = Some(s.trim().to_string());
+                            }
+                        }
+                        "cors_credentials" => {
+                            if let PropValue::Bool(b) = p.value {
+                                limits.cors_credentials = b;
+                            }
+                        }
+                        "cors_headers" => {
+                            if let PropValue::Str(ref s) = p.value {
+                                limits.cors_headers = Some(s.trim().to_string());
+                            }
+                        }
+                        "rate_limit" => {
+                            if let PropValue::Int(n) = p.value {
+                                if n > 0 {
+                                    limits.rate_limit = Some(n as u32);
+                                }
+                            }
+                        }
+                        "rate_window_ms" => {
+                            if let PropValue::Int(n) = p.value {
+                                if n > 0 {
+                                    limits.rate_window_ms = n as u64;
+                                }
                             }
                         }
                         _ => {}
@@ -1792,10 +1864,10 @@ fn extract_srv_limits(program: &Program) -> (usize, u64, Option<String>) {
             }
         }
     }
-    (max_body, timeout_ms, cors)
+    limits
 }
 
-fn generate_cargo_toml(pkg_name: &str, ctx: &CodegenCtx<'_>) -> String {
+fn generate_cargo_dependencies(ctx: &CodegenCtx<'_>) -> String {
     let mut deps = String::from(
         r#"axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
@@ -1832,6 +1904,11 @@ subtle = "2"
             }
         }
     }
+    deps
+}
+
+fn generate_cargo_toml(pkg_name: &str, ctx: &CodegenCtx<'_>) -> String {
+    let deps = generate_cargo_dependencies(ctx);
     format!(
         r#"[workspace]
 
@@ -1845,8 +1922,35 @@ edition = "2021"
     )
 }
 
+/// Returns `true` when the program declares at least one local (non-`REMOTE`) `#API` endpoint
+/// that can be compiled and embedded into a local-first desktop binary.
+pub fn has_local_http_backend(program: &Program) -> bool {
+    let remote_srvs: BTreeSet<&NodeId> = program
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.kind {
+            NodeKind::Srv(srv) if srv.protocol.eq_ignore_ascii_case("REMOTE") => Some(&n.id),
+            _ => None,
+        })
+        .collect();
+    program.nodes.iter().any(|n| match &n.kind {
+        NodeKind::Api(api) => !remote_srvs.contains(&api.srv_ref),
+        _ => false,
+    })
+}
+
+/// Generated Rust module and dependency block for embedding a local AION `#SRV` + `#API`
+/// backend inside a desktop application binary (`tao` + `wry`).
+pub struct EmbeddedServerBundle {
+    pub dependencies_toml: String,
+    pub module_rs: String,
+    pub routes: usize,
+    pub extra_files: Vec<(String, String)>,
+}
+
 struct GeneratedServerBundle {
     cargo_toml: String,
+    dependencies_toml: String,
     main_rs: String,
     routes: usize,
     jobs: usize,
@@ -1873,13 +1977,38 @@ pub fn generate_server_rust_source(program: &Program) -> Result<(String, String,
     Ok((b.cargo_toml, b.main_rs, b.routes))
 }
 
+/// Generates a reusable `embedded_server.rs` module exposing `pub fn start_embedded_server() -> u16`
+/// bound strictly to `127.0.0.1:0` with desktop WebView CORS support.
+pub fn generate_embedded_server_module(
+    program: &Program,
+    extra_ext_dir: Option<&PathBuf>,
+) -> Result<EmbeddedServerBundle, String> {
+    let b = generate_server_core(program, extra_ext_dir, true)?;
+    Ok(EmbeddedServerBundle {
+        dependencies_toml: b.dependencies_toml,
+        module_rs: b.main_rs,
+        routes: b.routes,
+        extra_files: b.extra_files,
+    })
+}
+
 fn generate_server_bundle(
     program: &Program,
     extra_ext_dir: Option<&PathBuf>,
 ) -> Result<GeneratedServerBundle, String> {
+    generate_server_core(program, extra_ext_dir, false)
+}
+
+fn generate_server_core(
+    program: &Program,
+    extra_ext_dir: Option<&PathBuf>,
+    embedded: bool,
+) -> Result<GeneratedServerBundle, String> {
     let ctx = CodegenCtx::new(program, extra_ext_dir)?;
     let port = extract_port(program);
-    let (max_body, timeout_ms, cors_origin) = extract_srv_limits(program);
+    let srv_limits = extract_srv_limits(program);
+    let max_body = srv_limits.max_body;
+    let timeout_ms = srv_limits.timeout_ms;
 
     let remote_srvs: BTreeSet<NodeId> = program
         .nodes
@@ -2007,8 +2136,87 @@ impl AionCtx {
     fn set(&mut self, key: String, val: String) {
         self.vars.insert(key, val);
     }
-    fn is_cancelled(&self) -> bool {
-        self.cancel.load(Ordering::SeqCst)
+    fn parse_multipart(&self) -> (HashMap<String, String>, HashMap<String, (String, String, Vec<u8>)>) {
+        let mut fields = HashMap::new();
+        let mut files = HashMap::new();
+        let ct = self.hdr("content-type");
+        if !ct.to_ascii_lowercase().starts_with("multipart/form-data") {
+            return (fields, files);
+        }
+        let boundary = ct.split(';').skip(1).find_map(|p| {
+            let t = p.trim();
+            if t.len() >= 9 && t[..9].eq_ignore_ascii_case("boundary=") {
+                let b = t[9..].trim().trim_matches('"');
+                if !b.is_empty() { Some(b.to_string()) } else { None }
+            } else { None }
+        });
+        let Some(boundary) = boundary else { return (fields, files); };
+        let body = self.raw_body.as_ref();
+        let delim = format!("--{boundary}").into_bytes();
+        let find_b = |h: &[u8], n: &[u8]| -> Option<usize> {
+            if n.is_empty() || n.len() > h.len() { return None; }
+            h.windows(n.len()).position(|w| w == n)
+        };
+        let extract_p = |hv: &str, key: &str| -> Option<String> {
+            let needle = format!("{key}=");
+            for seg in hv.split(';') {
+                let t = seg.trim();
+                if t.len() >= needle.len() && t[..needle.len()].eq_ignore_ascii_case(&needle) {
+                    return Some(t[needle.len()..].trim().trim_matches('"').to_string());
+                }
+            }
+            None
+        };
+        let mut pos = match find_b(body, &delim) { Some(i) => i + delim.len(), None => return (fields, files) };
+        while pos < body.len() {
+            if body[pos..].starts_with(b"--") { break; }
+            if body[pos..].starts_with(b"\r\n") { pos += 2; } else if body[pos..].starts_with(b"\n") { pos += 1; }
+            let rest = &body[pos..];
+            let Some(next_rel) = find_b(rest, &delim) else { break; };
+            let mut part = &rest[..next_rel];
+            if part.ends_with(b"\r\n") { part = &part[..part.len() - 2]; } else if part.ends_with(b"\n") { part = &part[..part.len() - 1]; }
+            let (hdr_b, content_b) = if let Some(s) = find_b(part, b"\r\n\r\n") { (&part[..s], &part[s + 4..]) }
+                else if let Some(s) = find_b(part, b"\n\n") { (&part[..s], &part[s + 2..]) }
+                else { pos += next_rel + delim.len(); continue; };
+            let mut name = None;
+            let mut filename = None;
+            let mut part_ct = String::new();
+            for line in String::from_utf8_lossy(hdr_b).lines() {
+                if let Some((k, v)) = line.split_once(':') {
+                    let kl = k.trim().to_ascii_lowercase();
+                    if kl == "content-disposition" {
+                        name = extract_p(v.trim(), "name");
+                        filename = extract_p(v.trim(), "filename");
+                    } else if kl == "content-type" {
+                        part_ct = v.trim().to_string();
+                    }
+                }
+            }
+            if let Some(n) = name {
+                if let Some(fnm) = filename {
+                    files.insert(n, (fnm, part_ct, content_b.to_vec()));
+                } else {
+                    fields.insert(n, String::from_utf8_lossy(content_b).into_owned());
+                }
+            }
+            pos += next_rel + delim.len();
+        }
+        (fields, files)
+    }
+    fn form_field(&self, name: &str) -> String {
+        self.parse_multipart().0.remove(name).unwrap_or_default()
+    }
+    fn file_bytes(&self, name: &str) -> Vec<u8> {
+        self.parse_multipart().1.remove(name).map(|f| f.2).unwrap_or_default()
+    }
+    fn file_name(&self, name: &str) -> String {
+        self.parse_multipart().1.remove(name).map(|f| f.0).unwrap_or_default()
+    }
+    fn file_content_type(&self, name: &str) -> String {
+        self.parse_multipart().1.remove(name).map(|f| f.1).unwrap_or_default()
+    }
+    fn has_file(&self, name: &str) -> bool {
+        self.parse_multipart().1.contains_key(name)
     }
 }
 
@@ -2344,6 +2552,30 @@ struct AionHttpResponse {
     headers: HashMap<String, String>,
 }
 
+fn aion_http_is_private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| aion_http_is_private_ip(std::net::IpAddr::V4(v4)))
+        }
+    }
+}
+
 fn aion_http_check_ssrf(url: &str) -> Result<(), String> {
     let allow_priv = std::env::var("AION_HTTP_ALLOW_PRIVATE_NET")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -2361,12 +2593,17 @@ fn aion_http_check_ssrf(url: &str) -> Result<(), String> {
     }
     let clean = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = clean.parse::<std::net::IpAddr>() {
-        let blocked = match ip {
-            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.octets()[0] == 0,
-            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80,
-        };
-        if blocked {
+        if aion_http_is_private_ip(ip) {
             return Err("ssrf_blocked".to_string());
+        }
+    } else {
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        if let Ok(addrs) = std::net::ToSocketAddrs::to_socket_addrs(&(clean, port)) {
+            for addr in addrs {
+                if aion_http_is_private_ip(addr.ip()) {
+                    return Err("ssrf_blocked".to_string());
+                }
+            }
         }
     }
     Ok(())
@@ -2936,13 +3173,70 @@ fn aion_spawn_jobs(state: AppState) {
         by_path.entry(p).or_default().push((m, h));
     }
 
-    let cors_lit = match &cors_origin {
-        Some(c) => format!("Some(HeaderValue::from_static({c:?}))"),
-        None => "None".to_string(),
+    let cors_default_lit = match &srv_limits.cors {
+        Some(c) => format!("Some({c:?}.to_string())"),
+        None => "None::<String>".to_string(),
     };
+    let cors_env_lit = match &srv_limits.cors_env {
+        Some(v) => format!("std::env::var({v:?}).ok().or_else(|| std::env::var(\"AION_CORS_ORIGINS\").ok())"),
+        None => "std::env::var(\"AION_CORS_ORIGINS\").ok()".to_string(),
+    };
+    let cors_headers_lit = srv_limits
+        .cors_headers
+        .as_deref()
+        .unwrap_or("Content-Type, Authorization, X-User, X-Timestamp, X-Signature");
+    let cors_credentials = srv_limits.cors_credentials;
+    let rate_limit_max = srv_limits.rate_limit.unwrap_or(0);
+    let rate_window_ms = srv_limits.rate_window_ms;
+    let desktop_check = if embedded {
+        r#"    let desktop_origin = req_origin.as_deref().and_then(|o| match o {
+        "http://aion.localhost" | "https://aion.localhost" | "aion://localhost" => HeaderValue::from_str(o).ok(),
+        _ => None,
+    });"#
+    } else {
+        "    let desktop_origin: Option<HeaderValue> = None;"
+    };
+
     src.push_str(&format!(
-        r#"async fn aion_security_mw(req: Request, next: Next) -> Response {{
-    let cors_origin: Option<HeaderValue> = {cors_lit};
+        r#"fn aion_origin_matches(pattern: &str, origin: &str) -> bool {{
+    if pattern == origin {{ return true; }}
+    if let Some((prefix, suffix)) = pattern.split_once('*') {{
+        return origin.starts_with(prefix) && origin.ends_with(suffix) && origin.len() >= prefix.len() + suffix.len();
+    }}
+    false
+}}
+
+fn aion_resolve_cors_origin(req_origin: Option<&str>) -> (Option<HeaderValue>, bool) {{
+    let raw = {cors_env_lit}.or_else(|| {cors_default_lit});
+    let Some(raw) = raw else {{ return (None, false); }};
+    let origins: Vec<&str> = raw.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    if origins.is_empty() {{ return (None, false); }}
+    let creds = {cors_credentials};
+    let wildcard_only = origins.len() == 1 && origins[0] == "*" && !creds;
+    for pat in &origins {{
+        if *pat == "*" {{
+            if creds {{
+                return (req_origin.and_then(|o| HeaderValue::from_str(o).ok()), !wildcard_only);
+            }}
+            return (Some(HeaderValue::from_static("*")), false);
+        }}
+    }}
+    let Some(req_o) = req_origin else {{ return (None, !wildcard_only); }};
+    for pat in &origins {{
+        if aion_origin_matches(pat, req_o) {{
+            return (HeaderValue::from_str(req_o).ok(), true);
+        }}
+    }}
+    (None, true)
+}}
+
+static AION_RATE_BUCKETS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (u32, std::time::Instant)>>> = std::sync::OnceLock::new();
+
+async fn aion_security_mw(req: Request, next: Next) -> Response {{
+    let req_origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+{desktop_check}
+    let (policy_origin, vary_origin) = aion_resolve_cors_origin(req_origin.as_deref());
+    let cors_origin: Option<HeaderValue> = desktop_origin.or(policy_origin);
     let apply_hdrs = |resp: &mut Response| {{
         let h = resp.headers_mut();
         h.insert(header::HeaderName::from_static("x-content-type-options"), HeaderValue::from_static("nosniff"));
@@ -2951,7 +3245,13 @@ fn aion_spawn_jobs(state: AppState) {
         if let Some(ref origin) = cors_origin {{
             h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
             h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"));
-            h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("Content-Type, Authorization, X-User, X-Timestamp, X-Signature"));
+            h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static({cors_headers_lit:?}));
+            if {cors_credentials} {{
+                h.insert(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, HeaderValue::from_static("true"));
+            }}
+            if vary_origin {{
+                h.append(header::VARY, HeaderValue::from_static("Origin"));
+            }}
         }}
     }};
     if req.method() == Method::OPTIONS && cors_origin.is_some() {{
@@ -2959,10 +3259,51 @@ fn aion_spawn_jobs(state: AppState) {
         apply_hdrs(&mut resp);
         return resp;
     }}
+    let mut rl_hdrs: Option<(u32, u32)> = None;
+    let rl_max: u32 = {rate_limit_max};
+    if rl_max > 0 {{
+        let ip = req.headers().get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|s| s.split(',').next()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "unknown".to_string());
+        let window = std::time::Duration::from_millis({rate_window_ms});
+        let now = std::time::Instant::now();
+        let buckets = AION_RATE_BUCKETS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        let mut guard = buckets.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() > 4096 {{
+            guard.retain(|_, (_, started)| now.duration_since(*started) < window);
+        }}
+        let entry = guard.entry(ip).or_insert((0, now));
+        if now.duration_since(entry.1) >= window {{
+            entry.0 = 0;
+            entry.1 = now;
+        }}
+        if entry.0 >= rl_max {{
+            let retry_after = window.saturating_sub(now.duration_since(entry.1)).as_secs().max(1);
+            drop(guard);
+            let mut resp = (StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({{ "status": 429, "error": "rate_limit_exceeded" }}))).into_response();
+            if let Ok(hv) = HeaderValue::from_str(&retry_after.to_string()) {{
+                resp.headers_mut().insert(header::RETRY_AFTER, hv);
+            }}
+            if let Ok(hv) = HeaderValue::from_str(&rl_max.to_string()) {{
+                resp.headers_mut().insert(header::HeaderName::from_static("x-ratelimit-limit"), hv);
+            }}
+            resp.headers_mut().insert(header::HeaderName::from_static("x-ratelimit-remaining"), HeaderValue::from_static("0"));
+            apply_hdrs(&mut resp);
+            return resp;
+        }}
+        entry.0 += 1;
+        rl_hdrs = Some((rl_max, rl_max.saturating_sub(entry.0)));
+    }}
     let mut resp = match tokio::time::timeout(std::time::Duration::from_millis({timeout_ms}), next.run(req)).await {{
         Ok(r) => r,
         Err(_) => (StatusCode::REQUEST_TIMEOUT, Json(serde_json::json!({{ "status": 408, "error": "request_timeout" }}))).into_response(),
     }};
+    if let Some((limit, remaining)) = rl_hdrs {{
+        if let Ok(hv) = HeaderValue::from_str(&limit.to_string()) {{
+            resp.headers_mut().insert(header::HeaderName::from_static("x-ratelimit-limit"), hv);
+        }}
+        if let Ok(hv) = HeaderValue::from_str(&remaining.to_string()) {{
+            resp.headers_mut().insert(header::HeaderName::from_static("x-ratelimit-remaining"), hv);
+        }}
+    }}
     apply_hdrs(&mut resp);
     resp
 }}
@@ -2970,7 +3311,11 @@ fn aion_spawn_jobs(state: AppState) {
 "#
     ));
 
-    src.push_str("#[tokio::main]\nasync fn main() {\n    let cfg = AppCfg {\n");
+    if embedded {
+        src.push_str("fn build_embedded_router() -> Router {\n    let cfg = AppCfg {\n");
+    } else {
+        src.push_str("#[tokio::main]\nasync fn main() {\n    let cfg = AppCfg {\n");
+    }
     for v in &ctx.cfg_vars {
         src.push_str(&format!(
             "        {}: std::env::var({v:?}).unwrap_or_default(),\n",
@@ -2982,94 +3327,70 @@ fn aion_spawn_jobs(state: AppState) {
         src.push_str("        fs_lock: Arc::new(Mutex::new(())),\n");
     }
     if ctx.uses_http {
-        src.push_str("        http_client: reqwest::Client::new(),\n");
+        src.push_str(
+            "        http_client: reqwest::Client::builder().redirect(reqwest::redirect::Policy::custom(|attempt| {\n            if attempt.previous().len() >= 10 { return attempt.error(\"too_many_redirects\"); }\n            match aion_http_check_ssrf(attempt.url().as_str()) {\n                Ok(()) => attempt.follow(),\n                Err(code) => attempt.error(code),\n            }\n        })).build().expect(\"create http client\"),\n",
+        );
     }
     if ctx.uses_sqlite {
         src.push_str("        sqlite: Arc::new(Mutex::new(None)),\n");
     }
-    src.push_str("    };\n");
-
-    if !task_entries.is_empty() {
-        src.push_str("    let cli_args: Vec<String> = std::env::args().skip(1).collect();\n");
-        src.push_str("    if cli_args.iter().any(|a| a == \"--help\" || a == \"-h\") {\n");
-        src.push_str("        println!(\"Available tasks:\");\n");
-        for (flag, desc, _) in &task_entries {
-            if desc.is_empty() {
-                src.push_str(&format!("        println!(\"  {}\");\n", flag));
+    src.push_str("    };\n    let app = Router::new()\n");
+    for (path, handlers) in &by_path {
+        let mut chain = String::new();
+        for (idx, (m, h)) in handlers.iter().enumerate() {
+            if idx == 0 {
+                chain.push_str(&format!("{m}({h})"));
             } else {
-                src.push_str(&format!("        println!(\"  {}  {}\");\n", flag, desc.replace('"', "\\\"")));
+                chain.push_str(&format!(".{m}({h})"));
             }
         }
-        src.push_str("        return;\n    }\n");
-        src.push_str("    let mut ran_task = false;\n");
-        src.push_str("    for arg in &cli_args {\n");
-        src.push_str("        match arg.as_str() {\n");
-        for (flag, _, fn_name) in &task_entries {
-            src.push_str(&format!(
-                r#"            {flag:?} => {{
-                ran_task = true;
-                let cancel = Arc::new(AtomicBool::new(false));
-                match {fn_name}(state.clone(), cancel).await {{
-                    Ok(val) => {{
-                        println!("{{}}", serde_json::to_string_pretty(&serde_json::json!({{
-                            "ok": true,
-                            "task": {flag:?},
-                            "result": val
-                        }})).unwrap());
-                    }}
-                    Err((status, Json(err))) => {{
-                        println!("{{}}", serde_json::to_string_pretty(&serde_json::json!({{
-                            "ok": false,
-                            "task": {flag:?},
-                            "status": status.as_u16(),
-                            "error": err
-                        }})).unwrap());
-                        std::process::exit(1);
-                    }}
-                }}
-            }}
-"#
-            ));
-        }
-        src.push_str("            _ => {}\n        }\n    }\n");
-        src.push_str("    if ran_task {\n        return;\n    }\n");
+        src.push_str(&format!("        .route({path:?}, {chain})\n"));
     }
-
-    if !jobs.is_empty() {
-        src.push_str("    aion_spawn_jobs(state.clone());\n");
-    }
-
-    if !apis.is_empty() {
-        src.push_str("    let app = Router::new()\n");
-        for (path, handlers) in &by_path {
-            let mut chain = String::new();
-            for (idx, (m, h)) in handlers.iter().enumerate() {
-                if idx == 0 {
-                    chain.push_str(&format!("{m}({h})"));
-                } else {
-                    chain.push_str(&format!(".{m}({h})"));
-                }
-            }
-            src.push_str(&format!("        .route({path:?}, {chain})\n"));
-        }
-        src.push_str(&format!("        .layer(DefaultBodyLimit::max({max_body}))\n"));
-        src.push_str("        .layer(middleware::from_fn(aion_security_mw))\n");
-        src.push_str("        .with_state(state);\n");
+    src.push_str(&format!("        .layer(DefaultBodyLimit::max({max_body}))\n"));
+    src.push_str("        .layer(middleware::from_fn(aion_security_mw))\n");
+    src.push_str("        .with_state(state);\n");
+    if embedded {
+        src.push_str("    app\n}\n\n");
+        src.push_str(
+            r#"pub fn start_embedded_server() -> u16 {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<u16>(1);
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("failed to build embedded tokio runtime");
+        rt.block_on(async move {
+            let app = build_embedded_router();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("failed to bind embedded desktop server on 127.0.0.1:0");
+            let port = listener
+                .local_addr()
+                .expect("failed to read local_addr")
+                .port();
+            let _ = tx.send(port);
+            let _ = axum::serve(listener, app).await;
+        });
+    });
+    rx.recv()
+        .expect("embedded desktop server failed to start")
+}
+"#,
+        );
+    } else {
         src.push_str(&format!(
             "    let port = std::env::var(\"PORT\").ok().and_then(|s| s.parse::<u16>().ok()).unwrap_or({port});\n"
         ));
         src.push_str("    let listener = tokio::net::TcpListener::bind(format!(\"0.0.0.0:{port}\")).await.expect(\"bind failed\");\n");
         src.push_str("    axum::serve(listener, app).await.expect(\"server failed\");\n}\n");
-    } else if !jobs.is_empty() {
-        src.push_str("    std::future::pending::<()>().await;\n}\n");
-    } else {
-        src.push_str("    eprintln!(\"No task flag provided. Run with --help to list available tasks.\");\n}\n");
     }
 
     let pkg_name = sanitize_ident("aion_server").to_ascii_lowercase();
+    let dependencies_toml = generate_cargo_dependencies(&ctx);
     let cargo_toml = generate_cargo_toml(&pkg_name, &ctx);
     Ok(GeneratedServerBundle {
         cargo_toml,
+        dependencies_toml,
         main_rs: src,
         routes: apis.len(),
         jobs: jobs.len(),
@@ -3107,9 +3428,14 @@ pub fn build_server_native(
     if opts.generate_only {
         return Ok(ServerBuildResult {
             ok: true,
+            strategy: "rust-codegen".to_string(),
             project_dir: opts.out_dir.display().to_string(),
             main_rs: main_rs_path.display().to_string(),
             binary_path: None,
+            stub_used: None,
+            sha256: None,
+            wasm_ext_count: 0,
+            web_asset_count: 0,
             target: opts.target.clone(),
             generated_routes: routes,
             generated_jobs: jobs,
@@ -3160,9 +3486,872 @@ pub fn build_server_native(
 
     Ok(ServerBuildResult {
         ok: true,
+        strategy: "rust-codegen".to_string(),
         project_dir: opts.out_dir.display().to_string(),
         main_rs: main_rs_path.display().to_string(),
         binary_path: Some(bin_path.display().to_string()),
+        stub_used: None,
+        sha256: None,
+        wasm_ext_count: 0,
+        web_asset_count: 0,
+        target: opts.target.clone(),
+        generated_routes: routes,
+        mode,
+    })
+}
+
+/// Unified entry point for `aion build server`:
+/// - By default, packages a standalone native binary in <100ms via `AIONBIN1` without requiring
+///   `rustc` or `cargo`.
+/// - When `opts.codegen_rust` or `opts.generate_only` is set, runs the legacy Rust/Axum Cargo codegen.
+pub fn build_server(
+    program: &Program,
+    opts: &ServerBuildOptions,
+) -> Result<ServerBuildResult, String> {
+    if opts.codegen_rust || opts.generate_only {
+        build_server_native(program, opts)
+    } else {
+        build_server_standalone(program, opts)
+    }
+}
+
+pub(crate) fn current_host_triple() -> &'static str {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "aarch64-apple-darwin"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        "x86_64-apple-darwin"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        "x86_64-unknown-linux-gnu"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "aarch64-unknown-linux-gnu"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        "x86_64-pc-windows-msvc"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        "aarch64-pc-windows-msvc"
+    }
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "aarch64"),
+    )))]
+    {
+        "unknown"
+    }
+}
+
+fn target_is_host(target: Option<&str>) -> bool {
+    match target {
+        None => true,
+        Some(t) => t.eq_ignore_ascii_case(current_host_triple()),
+    }
+}
+
+pub(crate) fn target_exe_suffix(target: Option<&str>) -> &'static str {
+    if let Some(t) = target {
+        if t.contains("windows") {
+            ".exe"
+        } else {
+            ""
+        }
+    } else if cfg!(windows) {
+        ".exe"
+    } else {
+        ""
+    }
+}
+
+pub(crate) fn stubs_cache_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|h| {
+            PathBuf::from(h)
+                .join(".aion")
+                .join("stubs")
+                .join(env!("CARGO_PKG_VERSION"))
+        })
+}
+
+const DEFAULT_STUBS_BASE_URL: &str = "https://github.com/GrupoEHO/AION/releases/download";
+
+fn parse_sha256sums_for_file(sums_text: &str, filename: &str) -> Option<String> {
+    for line in sums_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        if name == filename && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+pub(crate) fn download_named_stub_to_cache(
+    stub_prefix: &str,
+    target_name: &str,
+    suffix: &str,
+    dest_path: &Path,
+) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+
+    let version = env!("CARGO_PKG_VERSION");
+    let base = std::env::var("AION_STUBS_BASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_STUBS_BASE_URL.to_string());
+    let base = base.trim_end_matches('/');
+    let filename = format!("{stub_prefix}-{target_name}{suffix}");
+    let stub_url = format!("{base}/v{version}/{filename}");
+    let sums_url = format!("{base}/v{version}/SHA256SUMS.txt");
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("failed to initialize HTTP client for stub download: {e}"))?;
+
+    let resp = client
+        .get(&stub_url)
+        .send()
+        .map_err(|e| format!("failed to download `{stub_url}`: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "HTTP {} downloading `{stub_url}`",
+            resp.status().as_u16()
+        ));
+    }
+    let bytes = resp
+        .bytes()
+        .map_err(|e| format!("failed to read `{stub_url}` body: {e}"))?;
+
+    // Verify SHA-256 against SHA256SUMS.txt when available on the release.
+    if let Ok(sums_resp) = client.get(&sums_url).send() {
+        if sums_resp.status().is_success() {
+            if let Ok(sums_text) = sums_resp.text() {
+                if let Some(expected) = parse_sha256sums_for_file(&sums_text, &filename) {
+                    let digest = Sha256::digest(&bytes);
+                    let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+                    if actual != expected {
+                        return Err(format!(
+                            "E_STUB_HASH_MISMATCH: `{filename}` sha256 `{actual}` != expected `{expected}` from `{sums_url}`"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(parent) = dest_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create stubs cache dir `{}`: {e}", parent.display()))?;
+    }
+    let tmp_path = dest_path.with_extension("download.tmp");
+    fs::write(&tmp_path, &bytes)
+        .map_err(|e| format!("failed to write stub cache `{}`: {e}", tmp_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755));
+    }
+    fs::rename(&tmp_path, dest_path)
+        .map_err(|e| format!("failed to finalize stub cache `{}`: {e}", dest_path.display()))?;
+    Ok(dest_path.to_path_buf())
+}
+
+fn resolve_server_stub(opts: &ServerBuildOptions) -> Result<PathBuf, String> {
+    if let Some(ref p) = opts.stub_path {
+        if p.is_file() {
+            return Ok(p.clone());
+        }
+        return Err(format!("specified --stub `{}` does not exist", p.display()));
+    }
+    if let Ok(env_stub) = std::env::var("AION_SERVER_STUB") {
+        let p = PathBuf::from(env_stub.trim());
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+
+    let target_name = opts
+        .target
+        .as_deref()
+        .unwrap_or_else(|| current_host_triple());
+    let suffix = target_exe_suffix(opts.target.as_deref());
+
+    let cached_candidate = stubs_cache_dir()
+        .map(|cache| cache.join(format!("aion-server-stub-{target_name}{suffix}")));
+    if let Some(ref candidate) = cached_candidate {
+        if candidate.is_file() {
+            return Ok(candidate.clone());
+        }
+    }
+
+    if target_is_host(opts.target.as_deref()) {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let sibling = dir.join(format!("aion-server-stub{suffix}"));
+                if sibling.is_file() {
+                    return Ok(sibling);
+                }
+            }
+            // Self-stub fallback: `aion` itself detects an appended AIONBIN1 bundle at startup.
+            return Ok(exe);
+        }
+    }
+
+    // For cross-targets not yet cached locally, auto-download from GitHub Releases unless --offline.
+    if !opts.offline {
+        if let Some(ref dest) = cached_candidate {
+            if let Ok(downloaded) =
+                download_named_stub_to_cache("aion-server-stub", target_name, suffix, dest)
+            {
+                return Ok(downloaded);
+            }
+        }
+    }
+
+    let expected = cached_candidate
+        .map(|c| c.display().to_string())
+        .unwrap_or_else(|| format!("~/.aion/stubs/aion-server-stub-{target_name}{suffix}"));
+    Err(format!(
+        "no prebuilt server stub found for target `{target_name}`. Place `aion-server-stub-{target_name}{suffix}` at `{expected}`, pass `--stub <path>`, or publish GitHub Release `v{}`.",
+        env!("CARGO_PKG_VERSION")
+    ))
+}
+
+pub(crate) fn collect_wasm_exts_for_program(
+    program: &Program,
+    ext_dir: Option<&Path>,
+) -> Result<Vec<BundledWasmExtInput>, String> {
+    let mut search_roots = Vec::new();
+    if let Some(extra) = ext_dir {
+        search_roots.push(extra.to_path_buf());
+    }
+    search_roots.push(crate::local_ext_dir());
+    if let Some(gdir) = crate::global_ext_dir() {
+        search_roots.push(gdir);
+    }
+
+    let mut bundled = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    for node in &program.nodes {
+        let NodeKind::Ext(ext) = &node.kind else {
+            continue;
+        };
+        let mod_id = ext.module_id.as_str();
+        let ver_req = ext.version_req.as_str();
+        if matches!(
+            mod_id,
+            "aion/crypto" | "aion/fs" | "aion/http" | "aion/sqlite"
+        ) {
+            continue;
+        }
+        let key = format!("{mod_id}@{ver_req}");
+        if !seen.insert(key) {
+            continue;
+        }
+
+        let mut found: Option<(ExtManifest, String, Vec<u8>)> = None;
+        for root in &search_roots {
+            if let Some(hit) = find_wasm_ext_in_root(root, mod_id, ver_req) {
+                found = Some(hit);
+                break;
+            }
+        }
+        if let Some((manifest, manifest_json, wasm_bytes)) = found {
+            bundled.push(BundledWasmExtInput {
+                id: manifest.id,
+                ver: manifest.ver,
+                manifest_json,
+                wasm_bytes,
+            });
+        }
+    }
+    Ok(bundled)
+}
+
+fn find_wasm_ext_in_root(
+    root: &Path,
+    mod_id: &str,
+    ver_req: &str,
+) -> Option<(ExtManifest, String, Vec<u8>)> {
+    if !root.is_dir() {
+        return None;
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let manifest_path = dir.join("manifest.json");
+        let wasm_path = dir.join("plugin.wasm");
+        if manifest_path.is_file() && wasm_path.is_file() {
+            if let Ok(manifest_json) = fs::read_to_string(&manifest_path) {
+                if let Ok(manifest) = ExtManifest::from_json_str(&manifest_json) {
+                    if manifest.id == mod_id
+                        && (manifest.ver == ver_req
+                            || manifest.ver.starts_with(&format!("{ver_req}.")))
+                    {
+                        if let Ok(wasm_bytes) = fs::read(&wasm_path) {
+                            return Some((manifest, manifest_json, wasm_bytes));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn collect_dir_files_recursive(
+    base: &Path,
+    cur: &Path,
+    out: &mut Vec<BundledWebAssetInput>,
+) -> Result<(), String> {
+    let entries = fs::read_dir(cur).map_err(|e| format!("read {}: {e}", cur.display()))?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_dir_files_recursive(base, &p, out)?;
+        } else if p.is_file() {
+            let rel = p
+                .strip_prefix(base)
+                .map_err(|e| format!("strip_prefix {}: {e}", p.display()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let bytes = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
+            out.push(BundledWebAssetInput {
+                rel_path: rel,
+                bytes,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn sign_macos_binary_if_needed(_bin_path: &Path, _target: Option<&str>) -> Result<(), String> {
+    // On macOS Apple Silicon, `aion-server-stub` (and `aion`) are already ad-hoc signed by `ld`.
+    // Appending the `AIONBIN1` payload after the Mach-O `__LINKEDIT` segment preserves the
+    // existing code signature over all executable pages, so the bundled binary executes directly
+    // without re-running `codesign` (which would reject trailing data outside `__LINKEDIT`).
+    Ok(())
+}
+
+/// Packages an AION backend directly into a standalone native executable using `AIONBIN1`,
+/// requiring zero Rust/Cargo/C toolchains on the build machine.
+pub fn build_server_standalone(
+    program: &Program,
+    opts: &ServerBuildOptions,
+) -> Result<ServerBuildResult, String> {
+    let pkg_name = sanitize_ident(&opts.app_name).to_ascii_lowercase();
+    let stub = resolve_server_stub(opts)?;
+    let suffix = target_exe_suffix(opts.target.as_deref());
+    let bin_path = opts.out_dir.join(format!("{pkg_name}{suffix}"));
+
+    let wasm_exts = collect_wasm_exts_for_program(program, opts.ext_dir.as_deref())?;
+
+    let mut web_assets = Vec::new();
+    if opts.embed_web {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_web_dir = std::env::temp_dir().join(format!("aion_embed_web_{uniq}"));
+        let web_opts = WebBuildOptions {
+            app_name: opts.app_name.clone(),
+            version_name: opts.app_version.clone(),
+            out_dir: tmp_web_dir.clone(),
+            ..WebBuildOptions::default()
+        };
+        let _ = build_web_bundle(program, &web_opts)?;
+        collect_dir_files_recursive(&tmp_web_dir, &tmp_web_dir, &mut web_assets)?;
+        let _ = fs::remove_dir_all(&tmp_web_dir);
+    }
+
+    let mode = if opts.debug { "debug" } else { "release" }.to_string();
+    let default_mode = Some(if opts.debug { "debug" } else { "prod" }.to_string());
+
+    let routes = program
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Api(_)))
+        .count();
+
+    let bundle_input = ServerBundleInput {
+        app_name: opts.app_name.clone(),
+        version: opts.app_version.clone(),
+        default_mode,
+        program: program.clone(),
+        wasm_exts,
+        web_assets,
+        desktop: None,
+    };
+
+    let info = write_bundled_binary(&stub, &bin_path, &bundle_input)?;
+    sign_macos_binary_if_needed(&bin_path, opts.target.as_deref())?;
+
+    Ok(ServerBuildResult {
+        ok: true,
+        strategy: "standalone-bundle".to_string(),
+        project_dir: opts.out_dir.display().to_string(),
+        main_rs: String::new(),
+        binary_path: Some(bin_path.display().to_string()),
+        stub_used: Some(stub.display().to_string()),
+        sha256: Some(info.sha256),
+        wasm_ext_count: info.wasm_ext_count,
+        web_asset_count: info.web_asset_count,
+        target: opts.target.clone(),
+        generated_routes: routes,
+        mode,
+    })
+}
+
+/// Unified entry point for `aion build server`:
+/// - By default, packages a standalone native binary in <100ms via `AIONBIN1` without requiring
+///   `rustc` or `cargo`.
+/// - When `opts.codegen_rust` or `opts.generate_only` is set, runs the legacy Rust/Axum Cargo codegen.
+pub fn build_server(
+    program: &Program,
+    opts: &ServerBuildOptions,
+) -> Result<ServerBuildResult, String> {
+    if opts.codegen_rust || opts.generate_only {
+        build_server_native(program, opts)
+    } else {
+        build_server_standalone(program, opts)
+    }
+}
+
+pub(crate) fn current_host_triple() -> &'static str {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "aarch64-apple-darwin"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        "x86_64-apple-darwin"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        "x86_64-unknown-linux-gnu"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "aarch64-unknown-linux-gnu"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        "x86_64-pc-windows-msvc"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        "aarch64-pc-windows-msvc"
+    }
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "aarch64"),
+    )))]
+    {
+        "unknown"
+    }
+}
+
+fn target_is_host(target: Option<&str>) -> bool {
+    match target {
+        None => true,
+        Some(t) => t.eq_ignore_ascii_case(current_host_triple()),
+    }
+}
+
+pub(crate) fn target_exe_suffix(target: Option<&str>) -> &'static str {
+    if let Some(t) = target {
+        if t.contains("windows") {
+            ".exe"
+        } else {
+            ""
+        }
+    } else if cfg!(windows) {
+        ".exe"
+    } else {
+        ""
+    }
+}
+
+pub(crate) fn stubs_cache_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|h| {
+            PathBuf::from(h)
+                .join(".aion")
+                .join("stubs")
+                .join(env!("CARGO_PKG_VERSION"))
+        })
+}
+
+const DEFAULT_STUBS_BASE_URL: &str = "https://github.com/GrupoEHO/AION/releases/download";
+
+fn parse_sha256sums_for_file(sums_text: &str, filename: &str) -> Option<String> {
+    for line in sums_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        if name == filename && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+pub(crate) fn download_named_stub_to_cache(
+    stub_prefix: &str,
+    target_name: &str,
+    suffix: &str,
+    dest_path: &Path,
+) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+
+    let version = env!("CARGO_PKG_VERSION");
+    let base = std::env::var("AION_STUBS_BASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_STUBS_BASE_URL.to_string());
+    let base = base.trim_end_matches('/');
+    let filename = format!("{stub_prefix}-{target_name}{suffix}");
+    let stub_url = format!("{base}/v{version}/{filename}");
+    let sums_url = format!("{base}/v{version}/SHA256SUMS.txt");
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("failed to initialize HTTP client for stub download: {e}"))?;
+
+    let resp = client
+        .get(&stub_url)
+        .send()
+        .map_err(|e| format!("failed to download `{stub_url}`: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "HTTP {} downloading `{stub_url}`",
+            resp.status().as_u16()
+        ));
+    }
+    let bytes = resp
+        .bytes()
+        .map_err(|e| format!("failed to read `{stub_url}` body: {e}"))?;
+
+    // Verify SHA-256 against SHA256SUMS.txt when available on the release.
+    if let Ok(sums_resp) = client.get(&sums_url).send() {
+        if sums_resp.status().is_success() {
+            if let Ok(sums_text) = sums_resp.text() {
+                if let Some(expected) = parse_sha256sums_for_file(&sums_text, &filename) {
+                    let digest = Sha256::digest(&bytes);
+                    let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+                    if actual != expected {
+                        return Err(format!(
+                            "E_STUB_HASH_MISMATCH: `{filename}` sha256 `{actual}` != expected `{expected}` from `{sums_url}`"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(parent) = dest_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create stubs cache dir `{}`: {e}", parent.display()))?;
+    }
+    let tmp_path = dest_path.with_extension("download.tmp");
+    fs::write(&tmp_path, &bytes)
+        .map_err(|e| format!("failed to write stub cache `{}`: {e}", tmp_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755));
+    }
+    fs::rename(&tmp_path, dest_path)
+        .map_err(|e| format!("failed to finalize stub cache `{}`: {e}", dest_path.display()))?;
+    Ok(dest_path.to_path_buf())
+}
+
+fn resolve_server_stub(opts: &ServerBuildOptions) -> Result<PathBuf, String> {
+    if let Some(ref p) = opts.stub_path {
+        if p.is_file() {
+            return Ok(p.clone());
+        }
+        return Err(format!("specified --stub `{}` does not exist", p.display()));
+    }
+    if let Ok(env_stub) = std::env::var("AION_SERVER_STUB") {
+        let p = PathBuf::from(env_stub.trim());
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+
+    let target_name = opts
+        .target
+        .as_deref()
+        .unwrap_or_else(|| current_host_triple());
+    let suffix = target_exe_suffix(opts.target.as_deref());
+
+    let cached_candidate = stubs_cache_dir()
+        .map(|cache| cache.join(format!("aion-server-stub-{target_name}{suffix}")));
+    if let Some(ref candidate) = cached_candidate {
+        if candidate.is_file() {
+            return Ok(candidate.clone());
+        }
+    }
+
+    if target_is_host(opts.target.as_deref()) {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let sibling = dir.join(format!("aion-server-stub{suffix}"));
+                if sibling.is_file() {
+                    return Ok(sibling);
+                }
+            }
+            // Self-stub fallback: `aion` itself detects an appended AIONBIN1 bundle at startup.
+            return Ok(exe);
+        }
+    }
+
+    // For cross-targets not yet cached locally, auto-download from GitHub Releases unless --offline.
+    if !opts.offline {
+        if let Some(ref dest) = cached_candidate {
+            if let Ok(downloaded) =
+                download_named_stub_to_cache("aion-server-stub", target_name, suffix, dest)
+            {
+                return Ok(downloaded);
+            }
+        }
+    }
+
+    let expected = cached_candidate
+        .map(|c| c.display().to_string())
+        .unwrap_or_else(|| format!("~/.aion/stubs/aion-server-stub-{target_name}{suffix}"));
+    Err(format!(
+        "no prebuilt server stub found for target `{target_name}`. Place `aion-server-stub-{target_name}{suffix}` at `{expected}`, pass `--stub <path>`, or publish GitHub Release `v{}`.",
+        env!("CARGO_PKG_VERSION")
+    ))
+}
+
+pub(crate) fn collect_wasm_exts_for_program(
+    program: &Program,
+    ext_dir: Option<&Path>,
+) -> Result<Vec<BundledWasmExtInput>, String> {
+    let mut search_roots = Vec::new();
+    if let Some(extra) = ext_dir {
+        search_roots.push(extra.to_path_buf());
+    }
+    search_roots.push(crate::local_ext_dir());
+    if let Some(gdir) = crate::global_ext_dir() {
+        search_roots.push(gdir);
+    }
+
+    let mut bundled = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    for node in &program.nodes {
+        let NodeKind::Ext(ext) = &node.kind else {
+            continue;
+        };
+        let mod_id = ext.module_id.as_str();
+        let ver_req = ext.version_req.as_str();
+        if matches!(
+            mod_id,
+            "aion/crypto" | "aion/fs" | "aion/http" | "aion/sqlite"
+        ) {
+            continue;
+        }
+        let key = format!("{mod_id}@{ver_req}");
+        if !seen.insert(key) {
+            continue;
+        }
+
+        let mut found: Option<(ExtManifest, String, Vec<u8>)> = None;
+        for root in &search_roots {
+            if let Some(hit) = find_wasm_ext_in_root(root, mod_id, ver_req) {
+                found = Some(hit);
+                break;
+            }
+        }
+        if let Some((manifest, manifest_json, wasm_bytes)) = found {
+            bundled.push(BundledWasmExtInput {
+                id: manifest.id,
+                ver: manifest.ver,
+                manifest_json,
+                wasm_bytes,
+            });
+        }
+    }
+    Ok(bundled)
+}
+
+fn find_wasm_ext_in_root(
+    root: &Path,
+    mod_id: &str,
+    ver_req: &str,
+) -> Option<(ExtManifest, String, Vec<u8>)> {
+    if !root.is_dir() {
+        return None;
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let manifest_path = dir.join("manifest.json");
+        let wasm_path = dir.join("plugin.wasm");
+        if manifest_path.is_file() && wasm_path.is_file() {
+            if let Ok(manifest_json) = fs::read_to_string(&manifest_path) {
+                if let Ok(manifest) = ExtManifest::from_json_str(&manifest_json) {
+                    if manifest.id == mod_id
+                        && (manifest.ver == ver_req
+                            || manifest.ver.starts_with(&format!("{ver_req}.")))
+                    {
+                        if let Ok(wasm_bytes) = fs::read(&wasm_path) {
+                            return Some((manifest, manifest_json, wasm_bytes));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn collect_dir_files_recursive(
+    base: &Path,
+    cur: &Path,
+    out: &mut Vec<BundledWebAssetInput>,
+) -> Result<(), String> {
+    let entries = fs::read_dir(cur).map_err(|e| format!("read {}: {e}", cur.display()))?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_dir_files_recursive(base, &p, out)?;
+        } else if p.is_file() {
+            let rel = p
+                .strip_prefix(base)
+                .map_err(|e| format!("strip_prefix {}: {e}", p.display()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let bytes = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
+            out.push(BundledWebAssetInput {
+                rel_path: rel,
+                bytes,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn sign_macos_binary_if_needed(_bin_path: &Path, _target: Option<&str>) -> Result<(), String> {
+    // On macOS Apple Silicon, `aion-server-stub` (and `aion`) are already ad-hoc signed by `ld`.
+    // Appending the `AIONBIN1` payload after the Mach-O `__LINKEDIT` segment preserves the
+    // existing code signature over all executable pages, so the bundled binary executes directly
+    // without re-running `codesign` (which would reject trailing data outside `__LINKEDIT`).
+    Ok(())
+}
+
+/// Packages an AION backend directly into a standalone native executable using `AIONBIN1`,
+/// requiring zero Rust/Cargo/C toolchains on the build machine.
+pub fn build_server_standalone(
+    program: &Program,
+    opts: &ServerBuildOptions,
+) -> Result<ServerBuildResult, String> {
+    let pkg_name = sanitize_ident(&opts.app_name).to_ascii_lowercase();
+    let stub = resolve_server_stub(opts)?;
+    let suffix = target_exe_suffix(opts.target.as_deref());
+    let bin_path = opts.out_dir.join(format!("{pkg_name}{suffix}"));
+
+    let wasm_exts = collect_wasm_exts_for_program(program, opts.ext_dir.as_deref())?;
+
+    let mut web_assets = Vec::new();
+    if opts.embed_web {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_web_dir = std::env::temp_dir().join(format!("aion_embed_web_{uniq}"));
+        let web_opts = WebBuildOptions {
+            app_name: opts.app_name.clone(),
+            version_name: opts.app_version.clone(),
+            out_dir: tmp_web_dir.clone(),
+            ..WebBuildOptions::default()
+        };
+        let _ = build_web_bundle(program, &web_opts)?;
+        collect_dir_files_recursive(&tmp_web_dir, &tmp_web_dir, &mut web_assets)?;
+        let _ = fs::remove_dir_all(&tmp_web_dir);
+    }
+
+    let mode = if opts.debug { "debug" } else { "release" }.to_string();
+    let default_mode = Some(if opts.debug { "debug" } else { "prod" }.to_string());
+
+    let routes = program
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Api(_)))
+        .count();
+
+    let bundle_input = ServerBundleInput {
+        app_name: opts.app_name.clone(),
+        version: opts.app_version.clone(),
+        default_mode,
+        program: program.clone(),
+        wasm_exts,
+        web_assets,
+        desktop: None,
+    };
+
+    let info = write_bundled_binary(&stub, &bin_path, &bundle_input)?;
+    sign_macos_binary_if_needed(&bin_path, opts.target.as_deref())?;
+
+    Ok(ServerBuildResult {
+        ok: true,
+        strategy: "standalone-bundle".to_string(),
+        project_dir: opts.out_dir.display().to_string(),
+        main_rs: String::new(),
+        binary_path: Some(bin_path.display().to_string()),
+        stub_used: Some(stub.display().to_string()),
+        sha256: Some(info.sha256),
+        wasm_ext_count: info.wasm_ext_count,
+        web_asset_count: info.web_asset_count,
         target: opts.target.clone(),
         generated_routes: routes,
         generated_jobs: jobs,
@@ -3201,6 +4390,70 @@ mod tests {
         assert!(main_rs.contains("struct Me {"));
         assert!(main_rs.contains("fn mw_MW_auth("));
         assert!(main_rs.contains("async fn api_API_me("));
+    }
+
+    #[test]
+    fn builds_standalone_server_binary_without_cargo_and_embeds_web_opt_in() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("aion_standalone_srv_{uniq}"));
+        fs::create_dir_all(&tmp).unwrap();
+        let fake_stub = tmp.join("fake-stub");
+        fs::write(&fake_stub, b"STUB_BYTES_FOR_UNIT_TEST").unwrap();
+
+        let src = r#"
+#SRV_main:HTTP[port:18099, mode:prod]
+#API_ping:#SRV_main.GET["/v1/ping"] OUT{ok:bool} {
+  {ok:true} -> RET
+}
+#TASK_sync:CLI[flag:"--sync", desc:"One-shot sync"] {
+  {synced:true} -> RET
+}
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_txt}
+#N_txt:TXT[size:18, weight:700, color:#0F172A]{"Hola"}
+"#;
+        let prog = parse_program(src).expect("parse");
+
+        // 1. Default: embed_web is false (opt-in).
+        let opts_no_web = ServerBuildOptions {
+            app_name: "demo_api".to_string(),
+            app_version: "1.2.3+4".to_string(),
+            out_dir: tmp.join("out_no_web"),
+            stub_path: Some(fake_stub.clone()),
+            target: Some("x86_64-unknown-linux-musl".to_string()),
+            ..ServerBuildOptions::default()
+        };
+        let res1 = build_server(&prog, &opts_no_web).expect("build standalone without web");
+        assert!(res1.ok);
+        assert_eq!(res1.strategy, "standalone-bundle");
+        assert_eq!(res1.web_asset_count, 0);
+        assert_eq!(res1.generated_routes, 1);
+        let bin1 = PathBuf::from(res1.binary_path.as_ref().unwrap());
+        let loaded1 = aion_runtime_net::read_bundle_from_path(&bin1)
+            .unwrap()
+            .expect("bundle readable");
+        assert_eq!(loaded1.manifest.app_name, "demo_api");
+        assert!(loaded1.web_assets.is_empty());
+
+        // 2. Opt-in --embed-web embeds index.html & aion_bundle.json in memory.
+        let opts_web = ServerBuildOptions {
+            embed_web: true,
+            out_dir: tmp.join("out_with_web"),
+            ..opts_no_web
+        };
+        let res2 = build_server(&prog, &opts_web).expect("build standalone with web");
+        assert!(res2.ok);
+        assert!(res2.web_asset_count >= 2);
+        let bin2 = PathBuf::from(res2.binary_path.as_ref().unwrap());
+        let loaded2 = aion_runtime_net::read_bundle_from_path(&bin2)
+            .unwrap()
+            .expect("bundle readable");
+        assert!(loaded2.web_assets.contains_key("index.html"));
+        assert!(loaded2.web_assets.contains_key("aion_bundle.json"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

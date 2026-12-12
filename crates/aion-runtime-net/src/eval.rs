@@ -61,6 +61,14 @@ fn ext_value_as_cow_str(v: &ExtValue) -> Cow<'_, str> {
     }
 }
 
+/// An uploaded file parsed from a `multipart/form-data` request body.
+#[derive(Debug, Clone, Default)]
+pub struct UploadedFile {
+    pub filename: String,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
 /// Per-request execution context passed through `#MW` middlewares, `#API` handlers, `#JOB`, and `#TASK`.
 #[derive(Debug, Clone)]
 pub struct RequestContext {
@@ -68,6 +76,8 @@ pub struct RequestContext {
     pub params: HashMap<String, String>,
     pub query: HashMap<String, String>,
     pub raw_body: Vec<u8>,
+    pub form_fields: HashMap<String, String>,
+    pub files: HashMap<String, UploadedFile>,
     pub vars: BTreeMap<String, ExtValue>,
     pub cancelled: Arc<AtomicBool>,
 }
@@ -79,6 +89,8 @@ impl Default for RequestContext {
             params: HashMap::new(),
             query: HashMap::new(),
             raw_body: Vec::new(),
+            form_fields: HashMap::new(),
+            files: HashMap::new(),
             vars: BTreeMap::new(),
             cancelled: Arc::new(AtomicBool::new(false)),
         }
@@ -102,12 +114,21 @@ impl RequestContext {
             params,
             query,
             raw_body: Vec::new(),
+            form_fields: HashMap::new(),
+            files: HashMap::new(),
             vars: BTreeMap::new(),
             cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn with_raw_body(mut self, raw_body: Vec<u8>) -> Self {
+        if let Some(ct) = self.headers.get("content-type").cloned() {
+            if let Some(boundary) = extract_multipart_boundary(&ct) {
+                let (fields, files) = parse_multipart_body(&raw_body, &boundary);
+                self.form_fields = fields;
+                self.files = files;
+            }
+        }
         self.raw_body = raw_body;
         self
     }
@@ -838,6 +859,42 @@ fn eval_std_fn(
             };
             ExtValue::List(out)
         }
+        "FIND" => {
+            let wf = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            let mv = args.get(2).map(ext_value_to_string).unwrap_or_default();
+            let mut found = ExtValue::Void;
+            if let Some(ExtValue::List(items)) = args.first() {
+                for el in items {
+                    if let ExtValue::Map(m) = el {
+                        if m.get(&wf).map(ext_value_to_string).as_deref() == Some(mv.as_str()) {
+                            found = el.clone();
+                            break;
+                        }
+                    }
+                }
+            }
+            found
+        }
+        "AT" => {
+            let idx = args
+                .get(1)
+                .and_then(|v| match v {
+                    ExtValue::I32(n) => Some(*n),
+                    ExtValue::F64(f) => Some(*f as i32),
+                    ExtValue::Str(s) => s.parse::<i32>().ok(),
+                    _ => None,
+                })
+                .unwrap_or(-1);
+            let mut found = ExtValue::Void;
+            if idx >= 0 {
+                if let Some(ExtValue::List(items)) = args.first() {
+                    if let Some(el) = items.get(idx as usize) {
+                        found = el.clone();
+                    }
+                }
+            }
+            found
+        }
         "FILTER_CONTAINS" => {
             let field = args.get(1).map(ext_value_to_string).unwrap_or_default();
             let q = args
@@ -1073,6 +1130,58 @@ fn eval_ctx_method(
         "raw_body_str" => Ok(ExtValue::Str(
             String::from_utf8_lossy(&ctx.raw_body).into_owned(),
         )),
+        "form_field" => {
+            let key = args
+                .first()
+                .map(ext_value_to_string)
+                .unwrap_or_default();
+            Ok(ExtValue::Str(
+                ctx.form_fields.get(&key).cloned().unwrap_or_default(),
+            ))
+        }
+        "file_bytes" => {
+            let key = args
+                .first()
+                .map(ext_value_to_string)
+                .unwrap_or_default();
+            Ok(ExtValue::Bytes(
+                ctx.files
+                    .get(&key)
+                    .map(|f| f.bytes.clone())
+                    .unwrap_or_default(),
+            ))
+        }
+        "file_name" => {
+            let key = args
+                .first()
+                .map(ext_value_to_string)
+                .unwrap_or_default();
+            Ok(ExtValue::Str(
+                ctx.files
+                    .get(&key)
+                    .map(|f| f.filename.clone())
+                    .unwrap_or_default(),
+            ))
+        }
+        "file_content_type" => {
+            let key = args
+                .first()
+                .map(ext_value_to_string)
+                .unwrap_or_default();
+            Ok(ExtValue::Str(
+                ctx.files
+                    .get(&key)
+                    .map(|f| f.content_type.clone())
+                    .unwrap_or_default(),
+            ))
+        }
+        "has_file" => {
+            let key = args
+                .first()
+                .map(ext_value_to_string)
+                .unwrap_or_default();
+            Ok(ExtValue::Bool(ctx.files.contains_key(&key)))
+        }
         "is_cancelled" => Ok(ExtValue::Bool(ctx.is_cancelled())),
         other => Err(RuntimeNetError::Eval(format!(
             "unknown `ctx.{other}` method"
@@ -1180,9 +1289,167 @@ fn collect_fn_map(program: &Program) -> HashMap<&str, &FnNode> {
     map
 }
 
+fn extract_multipart_boundary(content_type: &str) -> Option<String> {
+    let lower = content_type.to_ascii_lowercase();
+    if !lower.starts_with("multipart/form-data") {
+        return None;
+    }
+    for part in content_type.split(';').skip(1) {
+        let trimmed = part.trim();
+        if let Some(rest) = trimmed.strip_prefix("boundary=").or_else(|| {
+            if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("boundary=") {
+                Some(&trimmed[9..])
+            } else {
+                None
+            }
+        }) {
+            let unquoted = rest.trim().trim_matches('"');
+            if !unquoted.is_empty() {
+                return Some(unquoted.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn extract_quoted_param(header_val: &str, key: &str) -> Option<String> {
+    let needle = format!("{key}=");
+    for seg in header_val.split(';') {
+        let trimmed = seg.trim();
+        if trimmed.len() >= needle.len() && trimmed[..needle.len()].eq_ignore_ascii_case(&needle) {
+            let val = trimmed[needle.len()..].trim().trim_matches('"');
+            return Some(val.to_string());
+        }
+    }
+    None
+}
+
+fn parse_multipart_body(
+    body: &[u8],
+    boundary: &str,
+) -> (HashMap<String, String>, HashMap<String, UploadedFile>) {
+    let mut fields = HashMap::new();
+    let mut files = HashMap::new();
+    let delim = format!("--{boundary}").into_bytes();
+    let mut pos = match find_bytes(body, &delim) {
+        Some(i) => i + delim.len(),
+        None => return (fields, files),
+    };
+
+    loop {
+        if pos >= body.len() {
+            break;
+        }
+        // Closing boundary "--"
+        if body[pos..].starts_with(b"--") {
+            break;
+        }
+        // Skip CRLF or LF after boundary
+        if body[pos..].starts_with(b"\r\n") {
+            pos += 2;
+        } else if body[pos..].starts_with(b"\n") {
+            pos += 1;
+        }
+
+        let rest = &body[pos..];
+        let next_delim_rel = match find_bytes(rest, &delim) {
+            Some(i) => i,
+            None => break,
+        };
+        let mut part = &rest[..next_delim_rel];
+        // Strip trailing CRLF or LF before the next boundary
+        if part.ends_with(b"\r\n") {
+            part = &part[..part.len() - 2];
+        } else if part.ends_with(b"\n") {
+            part = &part[..part.len() - 1];
+        }
+
+        let (hdr_bytes, content_bytes) = if let Some(sep) = find_bytes(part, b"\r\n\r\n") {
+            (&part[..sep], &part[sep + 4..])
+        } else if let Some(sep) = find_bytes(part, b"\n\n") {
+            (&part[..sep], &part[sep + 2..])
+        } else {
+            pos += next_delim_rel + delim.len();
+            continue;
+        };
+
+        let hdr_str = String::from_utf8_lossy(hdr_bytes);
+        let mut name: Option<String> = None;
+        let mut filename: Option<String> = None;
+        let mut part_ct = String::new();
+        for line in hdr_str.lines() {
+            if let Some((k, v)) = line.split_once(':') {
+                let k_low = k.trim().to_ascii_lowercase();
+                let v_trim = v.trim();
+                if k_low == "content-disposition" {
+                    name = extract_quoted_param(v_trim, "name");
+                    filename = extract_quoted_param(v_trim, "filename");
+                } else if k_low == "content-type" {
+                    part_ct = v_trim.to_string();
+                }
+            }
+        }
+
+        if let Some(field_name) = name {
+            if let Some(fname) = filename {
+                files.insert(
+                    field_name,
+                    UploadedFile {
+                        filename: fname,
+                        content_type: part_ct,
+                        bytes: content_bytes.to_vec(),
+                    },
+                );
+            } else {
+                fields.insert(
+                    field_name,
+                    String::from_utf8_lossy(content_bytes).into_owned(),
+                );
+            }
+        }
+
+        pos += next_delim_rel + delim.len();
+    }
+
+    (fields, files)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_multipart_form_fields_and_binary_files() {
+        let ct = "multipart/form-data; boundary=----AionBoundary";
+        let boundary = extract_multipart_boundary(ct).unwrap();
+        assert_eq!(boundary, "----AionBoundary");
+
+        let mut body = Vec::new();
+        body.extend_from_slice(b"------AionBoundary\r\n");
+        body.extend_from_slice(b"Content-Disposition: form-data; name=\"title\"\r\n\r\n");
+        body.extend_from_slice(b"Factura 123\r\n");
+        body.extend_from_slice(b"------AionBoundary\r\n");
+        body.extend_from_slice(
+            b"Content-Disposition: form-data; name=\"doc\"; filename=\"inv.pdf\"\r\n",
+        );
+        body.extend_from_slice(b"Content-Type: application/pdf\r\n\r\n");
+        body.extend_from_slice(&[0x25, 0x50, 0x44, 0x46, 0x00, 0xFF]);
+        body.extend_from_slice(b"\r\n------AionBoundary--\r\n");
+
+        let (fields, files) = parse_multipart_body(&body, &boundary);
+        assert_eq!(fields.get("title").map(|s| s.as_str()), Some("Factura 123"));
+        let f = files.get("doc").unwrap();
+        assert_eq!(f.filename, "inv.pdf");
+        assert_eq!(f.content_type, "application/pdf");
+        assert_eq!(f.bytes, vec![0x25, 0x50, 0x44, 0x46, 0x00, 0xFF]);
+    }
 
     #[test]
     fn mixed_i32_f64_comparisons_support_le_and_ge() {

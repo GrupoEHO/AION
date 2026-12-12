@@ -16,21 +16,21 @@ description: >-
 1. **Zero Nesting (Flat Graph):** Never nest widget trees or top-level declarations. Every declaration is a top-level flat node identified by `#PREFIX_id` (`#CFG`, `#EXT`, `#USE`, `#SRV_main`, `#MW_auth`, `#M_Name`, `#API_id`, `#FN_id`, `#JOB_id`, `#TASK_id`, `#S_id`, `#C_id`, `#ACT_id`, `#CMP_Name`, `#N_id`).
 2. **Single Contract (`#M`):** Data models generate Protobuf + typed backend/frontend contracts simultaneously.
 3. **External Modules (`#EXT`):** Databases and third-party services are NEVER hardcoded in the language. Always call MCP tool `aion_inspect_ext` first to inspect exact available `#EXT` functions, argument types, and error codes.
-4. **Mandatory `@err` Handler:** Every UI node (`#N`) that invokes `CALL(#API..., ...)` (directly, inside a block, or via `RUN(#ACT_...)`) MUST also declare `@err->...` (e.g. `@err->TOAST("Error")`), otherwise `aion_check` rejects it with `E_MISSING_ERR_HANDLER` (including a ready-to-apply `suggested_patch`).
+4. **Mandatory `@err` Handler:** Every UI node (`#N`) that invokes `CALL(#API..., ...)` or an async `#EXT` function (directly, inside a block, or via `RUN(#ACT_...)`) MUST also declare `@err->...` (e.g. `@err->TOAST("Error")`), otherwise `aion_check` rejects it with `E_MISSING_ERR_HANDLER` (including a ready-to-apply `suggested_patch`). Calling server-only `#EXT` functions from UI emits `E_EXT_SERVER_ONLY`, and calling client-only `#EXT` functions from `#API`/`#MW`/`#FN` emits `E_EXT_CLIENT_ONLY`.
 5. **Layout Safety & Strict Types:** Every UI tree is statically laid out with Taffy for `mobile` (`390x844`) and `desktop` (`1440x900`). Any child exceeding its non-scrollable container emits `E_UI_OVERFLOW` with `suggested_patch`. `MODAL`, `SW`, `visible`, and `if` guards require strict `bool` (never `0`/`1`), and `CANVAS` commands are statically schema-checked (`E_CANVAS_*`).
 
 ## 2. Installed CLI & MCP Tools
 > For full CLI flags (Android/iOS/Web/Windows builds, `aion dev android`, `aion ext install/sync`, `aion.toml` versioning, and Docker ARM64 deployment), read `references/deploy_and_cli.md`.
 
-- **Core CLI (`aion`):** `aion create <name>`, `aion check <file.aion> [--fix]`, `aion fmt <file.aion> --write`, `aion patch <file.aion> <patch.json> --write`, `aion web <file.aion>`, `aion run <file.aion> [--prod|--debug]`, `aion conformance` (13-scenario cross-platform parity suite), `aion build <web|android|ios|ipa|windows|server>`.
-- **MCP Tools (`aion` server — 12 tools):**
+- **Core CLI (`aion`):** `aion create <name>`, `aion check <file.aion> [--fix]`, `aion fmt <file.aion> --write`, `aion patch <file.aion> <patch.json> --write`, `aion web <file.aion>`, `aion run <file.aion> [--prod|--debug] [--web-dir <dir>|--no-web]`, `aion conformance` (13-scenario cross-platform parity suite), `aion build <web|android|ios|ipa|windows|desktop|macos|linux|server>`.
+- **MCP Tools (`aion` server — 16 tools):**
   - `aion_create` (`{ name, dir? }`), `aion_inspect_ext` (`{ module_id?, version? }`), `aion_spec` (single-source-of-truth grammar & 16 primitives).
   - `aion_check` (`{ file_path? | source?, auto_fix?, write? }`) — Full compiler check returning structured JSON diagnostics + `suggested_patch`; `auto_fix: true` iteratively applies deterministic non-destructive fixes.
   - `aion_patch` (`{ file_path? | source?, patches, write?, write_path? }`) — Transactional `UPSERT`, `SET_PROP`, `APPEND_EVENT`, `REPLACE_EVENTS`, `DEL` (or AST `PatchOp`).
   - `aion_layout_tree` (`{ file_path? | source?, viewport?: "mobile" | "desktop" }`) — Taffy layout boxes & overflow detection.
   - `aion_query` (`{ file_path? | source?, mode: "summary" | "refs" | "subtree" | "orphans", target?, root?, prefix?, file? }`) — Query large multi-file graphs without reading the full file.
   - `aion_sim` (`{ file_path? | source?, steps: [...], assert?: {...} }`) — Deterministic headless UI/SQLite state & event simulator.
-  - Platform builds: `aion_build_web`, `aion_build_android`, `aion_build_ios`, `aion_build_windows`.
+  - Platform builds: `aion_build_web`, `aion_build_android`, `aion_build_ios`, `aion_build_windows`, `aion_build_desktop` (Windows/macOS/Linux standalone `AIONBIN1` or `--codegen-rust`), `aion_build_server` (zero-Rust standalone `AIONBIN1` backend executable), `aion_build_esp32` (ESP-IDF C IoT firmware for ESP32/C3/C6/S3), `aion_build_embedded` (bare-GPU `wgpu` + `taffy` + `Signals` UI executable without WebView).
 
 ## 3. Primitive & Composite Types
 - Primitives: `i32`, `f64`, `str`, `bool`, `bytes`, `ts`, `void`, `any`
@@ -51,14 +51,15 @@ Access env vars in `#MW`/`#API` via `CFG.MONGO_URI`, `CFG.FB_PROJ_ID`.
 ### HTTP Server (`#SRV`) & Remote Cloud APIs (`#SRV:REMOTE`)
 ```aion
 #SRV_main:HTTP[port:8080, proto:on, mode:debug]
-#SRV_api:REMOTE[url:"https://api.example.com", auth:#S_token]
+#SRV_api:REMOTE[url:"https://api.example.com", auth:#S_token, headers:{"X-Company-ID": #S_cid, "X-Device-UUID": #S_uuid}, proto:on]
+#API_handshake:#SRV_api.POST["/pos/device/handshake", accept_status:[200, 403]] IN{...} OUT{#M_HandshakeRes}
 ```
-- `HTTP` mode: `debug` (default — prints Gin-style HTTP access logs with date, time, status, latency, client IP, method, and path) or `prod` (disables per-request terminal logs). Can be overridden at runtime with `AION_MODE=prod` / `AION_MODE=debug` or CLI flags `--prod` / `--debug`. Supports built-in security props `max_body:<bytes>` (default `2MB`), `timeout_ms:<ms>` (default `30000`), and `cors:"https://..."` plus default security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`). `aion-checker` statically rejects dynamic SQL (`E_DYNAMIC_SQL`) and warns on secret `CFG.*` exposure (`W_CFG_EXPOSURE`); `aion/http` blocks SSRF to loopback/private/cloud-metadata IPs by default (`AION_HTTP_ALLOW_PRIVATE_NET=1` to opt out); `aion/fs` supports strict root jailing via `AION_FS_ROOT`; `aion ext install`/`sync` pins SHA-256 hashes in `aion.lock`.
+- `HTTP` mode: `debug` (default — prints Gin-style HTTP access logs with date, time, status, latency, client IP, method, and path) or `prod` (disables per-request terminal logs). Can be overridden at runtime with `AION_MODE=prod` / `AION_MODE=debug` or CLI flags `--prod` / `--debug`. Supports built-in security props `max_body:<bytes>` (default `2MB`), `timeout_ms:<ms>` (default `30000`), `cors:"https://a.com,https://*.b.com"` (comma-separated origins & wildcard subdomains), `cors_env:"CORS_ORIGINS"` (or `AION_CORS_ORIGINS` env override), `cors_credentials:true`, `cors_headers:"..."`, `rate_limit:<max_reqs>`, and `rate_window_ms:<ms>` (default `60000`), plus default security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`). `aion-checker` statically rejects dynamic SQL (`E_DYNAMIC_SQL`) and warns on secret `CFG.*` exposure (`W_CFG_EXPOSURE`); `aion/http` blocks SSRF to loopback/private/cloud-metadata IPs by default (`AION_HTTP_ALLOW_PRIVATE_NET=1` to opt out); `aion/fs` supports strict root jailing via `AION_FS_ROOT`; `aion ext install`/`sync` pins SHA-256 hashes in `aion.lock`.
 - `REMOTE` mode: Declares an external cloud REST API consumed directly from the client (Web / Windows `.exe` / mobile) with **zero local backend or open localhost ports**. `auth` is optional and accepts either a signal reference (`auth:#S_token`, sent as `Authorization: Bearer <token>`) or an interpolated header string (`auth:"Bearer {#S_token}"`). `#API` endpoints targeting a `REMOTE` server omit the `{ ... }` body (e.g. `#API_dash:#SRV_api.GET["/v1/dashboard"] OUT{#M_Dash}`).
 
 ### Middleware (`#MW`)
 Must terminate with `-> NEXT` or `-> ERR(status, msg)`. Short-circuit fallible calls with `? ERR(status, msg)`.
-Built-in `ctx` methods: `ctx.hdr(name) -> str`, `ctx.get(key) -> any`, `ctx.set(key, val) -> void`, `ctx.param(name) -> str`, `ctx.query(name) -> str`, `ctx.raw_body() -> bytes`, `ctx.raw_body_str() -> str`, `ctx.is_cancelled() -> bool`.
+Built-in `ctx` methods: `ctx.hdr(name) -> str`, `ctx.get(key) -> any`, `ctx.set(key, val) -> void`, `ctx.param(name) -> str`, `ctx.query(name) -> str`, `ctx.raw_body() -> bytes`, `ctx.raw_body_str() -> str`, `ctx.form_field(name) -> str`, `ctx.file_bytes(name) -> bytes`, `ctx.file_name(name) -> str`, `ctx.file_content_type(name) -> str`, `ctx.has_file(name) -> bool`, `ctx.is_cancelled() -> bool`.
 Built-in SDK `#EXT` modules (4 core local primitives): `aion/http@1.0`, `aion/fs@1.0`, `aion/crypto@1.0`, `aion/sqlite@1.0` (local `.db` files; optionally overridable per-project with Turso/libSQL WASM via `aion ext install github.com/GrupoEHO/aion-ext-sqlite`). All other `#EXT` modules (e.g. `aion/dotenv@1.0` via `aion ext install github.com/GrupoEHO/aion-ext-dotenv`, `aion/mongo@1.2`, `aion/firebase-auth@2.0`) are external WebAssembly plugins installed into `./.aion/ext/` or `~/.aion/ext/` (always call `aion_inspect_ext` to inspect exact signatures).
 ```aion
 #MW_auth:PIPE(ctx) {
@@ -122,6 +123,7 @@ Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` rout
   - Inputs & Selectors: `UiTextField`, `UiDropdown` (options via `{...}`), `UiSearchSelect` (searchable dynamic `options:#S_list`), `UiSwitchTile`
   - Chips & Badges: `UiChip`, `UiIconChip`, `UiBadge`
   - Surfaces, Layout & Dialogs: `UiAppBar`, `UiPage` (fluid `w:100%, max_w:960, scroll:true`), `UiResponsiveRow` (`dir_mobile:col, dir_desktop:row, w:100%`), `UiCard` (`pad`, `gap`, `justify`, `align`), `UiStatCard`, `UiListTile`, `UiDialog` (`justify`, `align`), `UiSpacer`
+  - Desktop Workspace: `UiSidebar` (`w_desktop:240, w_mobile:100%, scroll:true`), `UiToolbar` (`wrap:true`), `UiTabs` (`wrap:true`), `UiDataTable` (elevated scrollable table surface with header bar + `#SLOT` for columns and `LIST` rows)
 - `FLEX` supports named container styling (`dir`, `dir_mobile`, `dir_desktop`, `justify`, `align`, `gap`, `pad`, `pad_x`, `pad_y`, `bg`, `r`, `border`, `shadow:none|sm|md|lg`, `w`, `h`, `w_mobile`, `w_desktop`, `wrap`, `max_w`, `grow`, `scroll`) — never use `ROOT` as a card/dialog container.
 - `BTN` supports `border` and `shadow:none|sm|md|lg` as well as reactive colors (`bg:#C_tab_bg`).
 - **Computed signals (`#C_*`) & UI `aion/std` helpers:** ternary `cond ? a : b`, `SUM(#S_list, "field"?)`, `SUM_WHERE(#S_list, "sum_field", "where_field", val)`, `COUNT(#S_list)`, `COUNT_WHERE(#S_list, "where_field", val)`, `FILTER(#S_list, "where_field", val)`, `FILTER_CONTAINS(#S_list, "field", query)`, `SORT_BY(#S_list, "field", "asc"|"desc")`, `MIN(a, b)`, `MAX(a, b)`, `CLAMP(val, lo, hi)`, `ABS(n)`, `FLOOR(n)`, `CEIL(n)`, `ROUND(n, dec?)`, `TO_INT(v)`, `TO_FLOAT(v)`, `TO_STR(v)`, `TRIM(s)`, `LOWER(s)`, `UPPER(s)`, `LEN(v)`, `CONTAINS(h, n)`, `MAP_GET(map, key, default?)`, `FMT_TIME(secs)`, `FMT_MONEY(amt, sym?)`, `FMT_DATE(iso_or_ts, fmt?)`, `CLIPBOARD(text)`.
@@ -177,7 +179,9 @@ The 16 frozen base primitives (zero nesting, canonical `key:value` syntax — le
 - Sequential `CALL(...)`: if `CALL` fails, `@err` runs and remaining chained actions in the same event (`NAV`, `TOAST`) are aborted.
 - Apps can be 100% local (no `#SRV`/`#API`): use `SEL`, `INP`, `#S_x=expr`, `#C_y=expr`, `#ACT_z`, `PUSH`, `REMOVE`, `TOAST`, `NAV`.
 - Note: non-interactive containers (`FLEX`/`ROOT`/`NAV`) never intercept taps, so a `BTN` with `FLEX`/`TXT` children is always clickable.
-- **Local SQLite on Android, iOS, Backend & `aion_sim` (`#EXT:db = "aion/sqlite@1.0"`):** UI events (`@init`, `@tap`, `#ACT_*`) can call `db.open("app.db")`, `db.exec("CREATE TABLE IF NOT EXISTS ...", [])`, `db.exec("INSERT INTO ... VALUES (?, ?)", [#S_a, #S_b])`, `#S_rows = db.query("SELECT ...", [])` / `db.query_one(...)`, and `db.tx_begin()`/`db.tx_commit()`/`db.tx_rollback()`. Compiles 100% natively to Android `SQLiteDatabase`, iOS `SQLite3`, and executes in-memory inside `aion_sim`.
+- **Local SQLite on Desktop, Android, iOS, Backend & `aion_sim` (`#EXT:db = "aion/sqlite@1.0"`):** UI events (`@init`, `@tap`, `#ACT_*`) can call `db.open("app.db")`, `db.exec("CREATE TABLE IF NOT EXISTS ...", [])`, `db.exec("INSERT INTO ... VALUES (?, ?)", [#S_a, #S_b])`, `#S_rows = db.query("SELECT ...", [])` / `db.query_one(...)`, and `db.tx_begin()`/`db.tx_commit()`/`db.tx_rollback()`. Compiles 100% natively to Desktop (`rusqlite` over native IPC), Android `SQLiteDatabase`, iOS `SQLite3`, and executes in-memory inside `aion_sim`.
+- **Native Desktop OS Bridge (`#EXT:desk = "aion/desktop@1.0"` + `#EXT:fs = "aion/fs@1.0"`):** In desktop apps (`aion build desktop` / `aion_build_desktop`), UI events and `#ACT_*` blocks can invoke `desk.open_file(title, exts?) -> str`, `desk.open_files(title, exts?) -> list<str>`, `desk.save_file(title, default_name?, exts?) -> str`, `desk.pick_dir(title) -> str`, `desk.confirm(title, msg) -> bool`, `desk.alert(title, msg)`, `desk.set_title(title)`, `desk.set_size(w, h)`, `desk.minimize()`, `desk.maximize(enabled?)`, `desk.set_fullscreen(enabled)`, `desk.set_always_on_top(enabled)`, `desk.window_info()`, `desk.open_external(url_or_path) -> bool`, and `desk.quit()`, paired with client-side `fs.read_text`/`fs.write_text`/`fs.read_csv`/`fs.write_csv` on user-selected paths (and simulable headlessly in `aion_sim` via `desktop_mocks` and `fs_mocks`).
+- **Client/Server Scoped `#EXT` & `ext_mocks` in `aion_sim`:** `#EXT` functions declare optional `scope` (`client`, `server`, `web`, `android`, `ios`, `desktop`) in `manifest.json` alongside optional `web` (`entry`, `sources`, `client_wasm` Web Worker runner), `android` (`dependencies`, `gradle_plugins`, `config_files`, `service_classes`), `ios` (`spm_packages`, `frameworks`, `info_plist`, `sources`, `resources`, `service_classes`), and `rust` platform specs (e.g. `aion/biometrics@1.0` for Android `BiometricPrompt` + iOS `LocalAuthentication` Face ID / Touch ID). Public client app config (such as Firebase `FIREBASE_PROJECT_ID`) can be placed under `[client_env]` in `aion.toml` (exposed to client `#EXT` runtimes as `clientEnv` in `aion_bundle.json`). In `aion_sim`, pass `ext_mocks: { "auth.sign_in_email": { "uid": "u1", ... } }` (or `{"$err": "invalid_credentials"}` to verify `@err` fallback paths) to test client `#EXT` flows headlessly.
 - Opt-in local persistence across Web (`localStorage`), Android (`SharedPreferences`), and iOS (`UserDefaults`):
   `#S_gastos:list<#M_Gasto> = [] @persist`
 - Sensitive in-memory-only credentials:
@@ -190,14 +194,18 @@ The 16 frozen base primitives (zero nesting, canonical `key:value` syntax — le
   `@loading->TOAST("Cargando...")`
 - Navigation:
   `@tap->NAV(#N_screen)`
-- Dynamic list mutations (`PUSH` / `SETAT` / `REMOVE` / `UPDATE_WHERE` / `REMOVE_WHERE`) & `aion/std` built-in functions (`UID()`, `NOW()`, `FMT_TIME(secs)`, `FMT_MONEY(amt, "$")`, `FMT_DATE(iso, "DD/MM/YYYY HH:mm")`, `CLIPBOARD(text)`, `SUM(#S_list, "field")`, `COUNT(#S_list)`, `ROUND(n, 2)`):
+- Dynamic list mutations (`PUSH` / `SETAT` / `REMOVE` / `UPDATE_WHERE` / `REMOVE_WHERE`), lookups (`FIND(#S_list, "field", val)`, `AT(#S_list, idx)`), network events (`@online` / `@offline`, `#EXT:net = "aion/network@1.0"`), & `aion/std` built-in functions (`UID()`, `NOW()`, `FMT_TIME(secs)`, `FMT_MONEY(amt, "$")`, `FMT_DATE(iso, "DD/MM/YYYY HH:mm")`, `CLIPBOARD(text)`, `SUM(#S_list, "field")`, `COUNT(#S_list)`, `ROUND(n, 2)`):
   `@tap->PUSH(#S_presets, {id:UID(), name:#S_name, secs:300})`
   `@tap->SETAT(#S_presets, index, {id:item.id, name:#S_name, secs:#S_secs})`
   `@tap->REMOVE(#S_presets, index)`
-  `@tap->UPDATE_WHERE(#S_tasks, "id", item.id, {done:true})`
+  `@tap->UPDATE_WHERE(#S_tasks, "id", item.id, {done:true, qty:cur.qty + 1})` (exposes `cur` for matched element)
+  `@err->#S_err_code = err.status` (exposes `err.status`, `err.body`, `err.message`)
   `@tap->REMOVE_WHERE(#S_tasks, "done", true)`
   `@tap->#S_total_fmt = FMT_MONEY(SUM(#S_gastos, "monto"), "$")`
-- Periodic timers (`@tick` = 1000ms, `@tick500` = 500ms), strict `bool` event guards (`@event if <bool_expr> -> <action>`), and atomic blocks:
+- Periodic timers (`@tick` = 1000ms, `@tick500` = 500ms), desktop keyboard shortcuts (`@key<Ctrl+S>`, `@key<Ctrl+Shift+P>`, `@key<Escape>`, `@key<Enter>` — `Ctrl` auto-maps to `⌘` on macOS), right-click context menus (`@context`), strict `bool` event guards (`@event if <bool_expr> -> <action>`), and atomic blocks:
+  `@key<Ctrl+S>->RUN(#ACT_save)`
+  `@key<Escape> if #S_modal -> #S_modal = false`
+  `@context->{ #S_selected = item.id; #S_ctx_open = true }`
   `@tick if #S_running && #S_left > 0 -> #S_left = #S_left - 1`
   `@tick if #S_running && #S_left == 0 -> { BEEP(); NOTIFY("Temporizador", "Tiempo terminado"); #S_running = false }`
 - Direct signal mutation (always use semantic IDs like `#N_home`, `#S_pts`, `#C_pct`, `#ACT_reset`, `#M_Gasto`, `#API_save`):

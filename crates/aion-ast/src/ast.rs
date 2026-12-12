@@ -261,6 +261,8 @@ pub enum PropValue {
     Bool(bool),
     Str(String),
     Ident(String),
+    List(Vec<PropValue>),
+    Map(std::collections::BTreeMap<String, PropValue>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -319,6 +321,8 @@ pub struct ApiNode {
     pub method: HttpMethod,
     pub path: String,
     pub middlewares: Vec<NodeId>,
+    #[serde(default)]
+    pub props: Vec<SrvProp>,
     pub input_fields: Vec<FieldDef>,
     pub output: Option<ApiOutput>,
     pub body: Vec<Stmt>,

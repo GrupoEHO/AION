@@ -1,0 +1,34 @@
+{
+  "abi": 1,
+  "id": "aion/esp32-i2c",
+  "ver": "1.0.0",
+  "caps": [],
+  "types": {},
+  "errs": ["i2c_nack", "i2c_timeout"],
+  "fns": {
+    "init": {
+      "args": [
+        { "n": "sda", "t": "i32" },
+        { "n": "scl", "t": "i32" },
+        { "n": "freq_hz", "t": "i32" }
+      ],
+      "ret": "void"
+    },
+    "write": {
+      "args": [
+        { "n": "addr", "t": "i32" },
+        { "n": "data", "t": "list<i32>" }
+      ],
+      "ret": "bool",
+      "errs": ["i2c_nack", "i2c_timeout"]
+    },
+    "read": {
+      "args": [
+        { "n": "addr", "t": "i32" },
+        { "n": "len", "t": "i32" }
+      ],
+      "ret": "list<i32>",
+      "errs": ["i2c_nack", "i2c_timeout"]
+    }
+  }
+}

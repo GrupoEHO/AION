@@ -1,0 +1,22 @@
+{
+  "abi": 1,
+  "id": "aion/esp32-adc",
+  "ver": "1.0.0",
+  "caps": [],
+  "types": {},
+  "errs": ["invalid_channel"],
+  "fns": {
+    "read_raw": {
+      "args": [
+        { "n": "pin", "t": "i32" }
+      ],
+      "ret": "i32"
+    },
+    "read_mv": {
+      "args": [
+        { "n": "pin", "t": "i32" }
+      ],
+      "ret": "i32"
+    }
+  }
+}

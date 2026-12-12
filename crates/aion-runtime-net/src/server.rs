@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::{Component, Path as StdPath, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -7,7 +8,7 @@ use aion_ast::{ApiNode, HttpMethod, MwNode, NodeId, NodeKind, Program, PropValue
 use aion_ext::{ExtRegistry, ExtValue};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
@@ -61,6 +62,122 @@ pub fn resolve_server_mode(program: &Program, config: &RuntimeConfig) -> ServerM
     ServerMode::Debug
 }
 
+/// Resolves the static Web UI directory from `AION_WEB_DIR` (in [`RuntimeConfig`] or process env).
+///
+/// Returns `Some(canonical_dir)` when `AION_WEB_DIR` points to an existing directory containing
+/// `index.html`. Returns `None` when unset, empty, or explicitly disabled (`none`, `off`, `false`, `0`).
+pub fn resolve_web_dir(config: &RuntimeConfig) -> Option<PathBuf> {
+    let raw = config.get_env("AION_WEB_DIR")?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "none" | "off" | "false" | "0"
+        )
+    {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(trimmed).ok()?;
+    if canonical.is_dir() && canonical.join("index.html").is_file() {
+        Some(canonical)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CorsPolicy {
+    origins: Vec<String>,
+    credentials: bool,
+    allow_headers: HeaderValue,
+}
+
+impl CorsPolicy {
+    fn resolve_origin(&self, req_origin: Option<&str>) -> Option<HeaderValue> {
+        if self.origins.is_empty() {
+            return None;
+        }
+        for pattern in &self.origins {
+            if pattern == "*" {
+                if self.credentials {
+                    if let Some(orig) = req_origin {
+                        if let Ok(hv) = HeaderValue::from_str(orig) {
+                            return Some(hv);
+                        }
+                    }
+                    return None;
+                }
+                return Some(HeaderValue::from_static("*"));
+            }
+        }
+        let req_orig = req_origin?;
+        for pattern in &self.origins {
+            if origin_matches(pattern, req_orig) {
+                if let Ok(hv) = HeaderValue::from_str(req_orig) {
+                    return Some(hv);
+                }
+            }
+        }
+        None
+    }
+
+    fn is_wildcard_only(&self) -> bool {
+        self.origins.len() == 1 && self.origins[0] == "*" && !self.credentials
+    }
+}
+
+fn origin_matches(pattern: &str, origin: &str) -> bool {
+    if pattern == origin {
+        return true;
+    }
+    if let Some((prefix, suffix)) = pattern.split_once('*') {
+        return origin.starts_with(prefix)
+            && origin.ends_with(suffix)
+            && origin.len() >= prefix.len() + suffix.len();
+    }
+    false
+}
+
+#[derive(Clone)]
+struct RateLimiter {
+    max_requests: u32,
+    window: Duration,
+    buckets: Arc<std::sync::Mutex<HashMap<String, (u32, Instant)>>>,
+}
+
+impl RateLimiter {
+    fn new(max_requests: u32, window_ms: u64) -> Self {
+        Self {
+            max_requests,
+            window: Duration::from_millis(window_ms.max(1)),
+            buckets: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Returns `(allowed, remaining, retry_after_secs)`.
+    fn check(&self, key: &str) -> (bool, u32, u64) {
+        let now = Instant::now();
+        let mut guard = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() > 4096 {
+            guard.retain(|_, (_, started)| now.duration_since(*started) < self.window);
+        }
+        let entry = guard.entry(key.to_string()).or_insert((0, now));
+        if now.duration_since(entry.1) >= self.window {
+            entry.0 = 0;
+            entry.1 = now;
+        }
+        if entry.0 >= self.max_requests {
+            let elapsed = now.duration_since(entry.1);
+            let remaining_dur = self.window.saturating_sub(elapsed);
+            let retry_after = remaining_dur.as_secs().max(1);
+            return (false, 0, retry_after);
+        }
+        entry.0 += 1;
+        let remaining = self.max_requests.saturating_sub(entry.0);
+        (true, remaining, 0)
+    }
+}
+
 #[derive(Clone)]
 struct AppState {
     program: Arc<Program>,
@@ -71,13 +188,29 @@ struct AppState {
     apis: Arc<HashMap<NodeId, ApiNode>>,
     mode: ServerMode,
     timeout_ms: u64,
-    cors_origin: Option<HeaderValue>,
+    cors_policy: Option<CorsPolicy>,
+    rate_limiter: Option<RateLimiter>,
+    web_dir: Option<PathBuf>,
+    embedded_web: Option<Arc<HashMap<String, Vec<u8>>>>,
 }
 
-fn extract_srv_security(program: &Program) -> (usize, u64, Option<HeaderValue>) {
+struct SrvSecurityConfig {
+    max_body: usize,
+    timeout_ms: u64,
+    cors_policy: Option<CorsPolicy>,
+    rate_limiter: Option<RateLimiter>,
+}
+
+fn extract_srv_security(program: &Program, config: &RuntimeConfig) -> SrvSecurityConfig {
     let mut max_body: usize = 2 * 1024 * 1024;
     let mut timeout_ms: u64 = 30_000;
-    let mut cors: Option<HeaderValue> = None;
+    let mut cors_raw: Option<String> = None;
+    let mut cors_env: Option<String> = None;
+    let mut cors_credentials = false;
+    let mut cors_headers_raw: Option<String> = None;
+    let mut rate_limit: Option<u32> = None;
+    let mut rate_window_ms: u64 = 60_000;
+
     for node in &program.nodes {
         if let NodeKind::Srv(srv) = &node.kind {
             if !srv.protocol.eq_ignore_ascii_case("REMOTE") {
@@ -99,8 +232,35 @@ fn extract_srv_security(program: &Program) -> (usize, u64, Option<HeaderValue>) 
                         }
                         "cors" => {
                             if let PropValue::Str(ref s) = prop.value {
-                                if let Ok(hv) = HeaderValue::from_str(s.trim()) {
-                                    cors = Some(hv);
+                                cors_raw = Some(s.trim().to_string());
+                            }
+                        }
+                        "cors_env" => {
+                            if let PropValue::Str(ref s) = prop.value {
+                                cors_env = Some(s.trim().to_string());
+                            }
+                        }
+                        "cors_credentials" => {
+                            if let PropValue::Bool(b) = prop.value {
+                                cors_credentials = b;
+                            }
+                        }
+                        "cors_headers" => {
+                            if let PropValue::Str(ref s) = prop.value {
+                                cors_headers_raw = Some(s.trim().to_string());
+                            }
+                        }
+                        "rate_limit" => {
+                            if let PropValue::Int(n) = prop.value {
+                                if n > 0 {
+                                    rate_limit = Some(n as u32);
+                                }
+                            }
+                        }
+                        "rate_window_ms" => {
+                            if let PropValue::Int(n) = prop.value {
+                                if n > 0 {
+                                    rate_window_ms = n as u64;
                                 }
                             }
                         }
@@ -111,7 +271,44 @@ fn extract_srv_security(program: &Program) -> (usize, u64, Option<HeaderValue>) 
             }
         }
     }
-    (max_body, timeout_ms, cors)
+
+    let env_origins = cors_env
+        .as_deref()
+        .and_then(|var| config.get_env(var))
+        .or_else(|| config.get_env("AION_CORS_ORIGINS"));
+    let effective_cors = env_origins.or(cors_raw);
+    let cors_policy = effective_cors.and_then(|raw| {
+        let origins: Vec<String> = raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if origins.is_empty() {
+            return None;
+        }
+        let allow_headers = cors_headers_raw
+            .as_deref()
+            .and_then(|h| HeaderValue::from_str(h).ok())
+            .unwrap_or_else(|| {
+                HeaderValue::from_static(
+                    "Content-Type, Authorization, X-User, X-Timestamp, X-Signature",
+                )
+            });
+        Some(CorsPolicy {
+            origins,
+            credentials: cors_credentials,
+            allow_headers,
+        })
+    });
+
+    let rate_limiter = rate_limit.map(|max| RateLimiter::new(max, rate_window_ms));
+
+    SrvSecurityConfig {
+        max_body,
+        timeout_ms,
+        cors_policy,
+        rate_limiter,
+    }
 }
 
 /// Builds a dynamic `axum::Router` from the `#SRV`, `#MW`, `#M`, and `#API` nodes of `program`.
@@ -152,7 +349,11 @@ pub fn build_router(
     }
 
     let mode = resolve_server_mode(&program, &config);
-    let (max_body, timeout_ms, cors_origin) = extract_srv_security(&program);
+    let web_dir = resolve_web_dir(&config);
+    let embedded_web = config.embedded_web.clone();
+    let has_static_web = web_dir.is_some() || embedded_web.is_some();
+    let sec = extract_srv_security(&program, &config);
+    let max_body = sec.max_body;
     let state = AppState {
         program: Arc::new(program),
         registry,
@@ -161,8 +362,11 @@ pub fn build_router(
         middlewares: Arc::new(middlewares),
         apis: Arc::new(apis),
         mode,
-        timeout_ms,
-        cors_origin,
+        timeout_ms: sec.timeout_ms,
+        cors_policy: sec.cors_policy,
+        rate_limiter: sec.rate_limiter,
+        web_dir,
+        embedded_web,
     };
 
     let mut router = Router::new().route("/__aion/schema.proto", get(serve_proto_schema));
@@ -188,6 +392,10 @@ pub fn build_router(
         router = router.route(&axum_path, method_router);
     }
 
+    if has_static_web {
+        router = router.fallback(serve_static_fallback);
+    }
+
     let router = router
         .layer(DefaultBodyLimit::max(max_body))
         .layer(middleware::from_fn_with_state(
@@ -206,8 +414,14 @@ pub async fn serve(
     registry: Arc<ExtRegistry>,
     config: RuntimeConfig,
 ) -> Result<(), RuntimeNetError> {
-    let port = extract_server_port(&program).unwrap_or(8080);
+    let port = config
+        .get_env("AION_PORT")
+        .or_else(|| config.get_env("PORT"))
+        .and_then(|raw| raw.trim().parse::<u16>().ok())
+        .or_else(|| extract_server_port(&program))
+        .unwrap_or(8080);
     let mode = resolve_server_mode(&program, &config);
+    let web_dir = resolve_web_dir(&config);
     let router = build_router(program, registry, config)?;
     let addr = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&addr)
@@ -217,6 +431,12 @@ pub async fn serve(
         println!(
             "[AION-debug] Listening and serving HTTP on {addr} (set AION_MODE=prod or --prod to disable request logs)"
         );
+        if let Some(ref dir) = web_dir {
+            println!(
+                "[AION-debug] Serving static Web UI from {}",
+                dir.display()
+            );
+        }
     }
     axum::serve(
         listener,
@@ -226,7 +446,11 @@ pub async fn serve(
     .map_err(|e| RuntimeNetError::Io(format!("server error: {e}")))
 }
 
-fn apply_security_headers(resp: &mut Response, cors_origin: &Option<HeaderValue>) {
+fn apply_security_headers(
+    resp: &mut Response,
+    cors_policy: &Option<CorsPolicy>,
+    req_origin: Option<&str>,
+) {
     let hdrs = resp.headers_mut();
     hdrs.insert(
         header::HeaderName::from_static("x-content-type-options"),
@@ -240,16 +464,27 @@ fn apply_security_headers(resp: &mut Response, cors_origin: &Option<HeaderValue>
         header::HeaderName::from_static("referrer-policy"),
         HeaderValue::from_static("no-referrer"),
     );
-    if let Some(origin) = cors_origin {
-        hdrs.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
-        hdrs.insert(
-            header::ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
-        );
-        hdrs.insert(
-            header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("Content-Type, Authorization, X-User, X-Timestamp, X-Signature"),
-        );
+    if let Some(policy) = cors_policy {
+        if let Some(allowed_origin) = policy.resolve_origin(req_origin) {
+            hdrs.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed_origin);
+            hdrs.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+            );
+            hdrs.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                policy.allow_headers.clone(),
+            );
+            if policy.credentials {
+                hdrs.insert(
+                    header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+                    HeaderValue::from_static("true"),
+                );
+            }
+            if !policy.is_wildcard_only() {
+                hdrs.append(header::VARY, HeaderValue::from_static("Origin"));
+            }
+        }
     }
 }
 
@@ -258,11 +493,46 @@ async fn request_logger_middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    if req.method() == Method::OPTIONS && state.cors_origin.is_some() {
+    let req_origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    if req.method() == Method::OPTIONS && state.cors_policy.is_some() {
         let mut resp = StatusCode::NO_CONTENT.into_response();
-        apply_security_headers(&mut resp, &state.cors_origin);
+        apply_security_headers(&mut resp, &state.cors_policy, req_origin.as_deref());
         return resp;
     }
+
+    let rate_limit_headers: Option<(u32, u32)> = if let Some(ref limiter) = state.rate_limiter {
+        let ip = extract_client_ip(&req);
+        let (allowed, remaining, retry_after) = limiter.check(&ip);
+        if !allowed {
+            let mut resp = (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::CONTENT_TYPE, HeaderValue::from_static(JSON_MIME))],
+                r#"{"status":429,"error":"rate_limit_exceeded"}"#,
+            )
+                .into_response();
+            if let Ok(hv) = HeaderValue::from_str(&retry_after.to_string()) {
+                resp.headers_mut().insert(header::RETRY_AFTER, hv);
+            }
+            if let Ok(hv) = HeaderValue::from_str(&limiter.max_requests.to_string()) {
+                resp.headers_mut()
+                    .insert(header::HeaderName::from_static("x-ratelimit-limit"), hv);
+            }
+            resp.headers_mut().insert(
+                header::HeaderName::from_static("x-ratelimit-remaining"),
+                HeaderValue::from_static("0"),
+            );
+            apply_security_headers(&mut resp, &state.cors_policy, req_origin.as_deref());
+            return resp;
+        }
+        Some((limiter.max_requests, remaining))
+    } else {
+        None
+    };
 
     let is_prod = state.mode == ServerMode::Prod;
     let (method, path, client_ip, started) = if is_prod {
@@ -293,7 +563,20 @@ async fn request_logger_middleware(
             .into_response(),
     };
 
-    apply_security_headers(&mut resp, &state.cors_origin);
+    if let Some((limit, remaining)) = rate_limit_headers {
+        if let Ok(hv) = HeaderValue::from_str(&limit.to_string()) {
+            resp.headers_mut()
+                .insert(header::HeaderName::from_static("x-ratelimit-limit"), hv);
+        }
+        if let Ok(hv) = HeaderValue::from_str(&remaining.to_string()) {
+            resp.headers_mut().insert(
+                header::HeaderName::from_static("x-ratelimit-remaining"),
+                hv,
+            );
+        }
+    }
+
+    apply_security_headers(&mut resp, &state.cors_policy, req_origin.as_deref());
 
     if let Some(started) = started {
         let status = resp.status().as_u16();
@@ -401,6 +684,187 @@ async fn serve_proto_schema(State(state): State<AppState>) -> Response {
         .into_response()
 }
 
+fn static_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, HeaderValue::from_static(JSON_MIME))],
+        r#"{"status":404,"error":"not_found"}"#,
+    )
+        .into_response()
+}
+
+fn mime_type_for_path(path: &StdPath) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("js" | "mjs") => "application/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("woff") => "font/woff",
+        Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
+        Some("otf") => "font/otf",
+        Some("proto" | "txt") => "text/plain; charset=utf-8",
+        Some("xml") => "application/xml; charset=utf-8",
+        Some("map") => "application/json; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn serve_file_response(file_path: &StdPath, is_head: bool) -> Response {
+    let bytes = match tokio::fs::read(file_path).await {
+        Ok(b) => b,
+        Err(_) => return static_not_found(),
+    };
+    let mime = mime_type_for_path(file_path);
+    let file_name = file_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let cache_control = if matches!(file_name, "index.html" | "version.json") {
+        "no-cache, no-store, must-revalidate"
+    } else {
+        "public, max-age=3600"
+    };
+    let len = bytes.len();
+    let mut resp = if is_head {
+        StatusCode::OK.into_response()
+    } else {
+        (StatusCode::OK, bytes).into_response()
+    };
+    let hdrs = resp.headers_mut();
+    hdrs.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    hdrs.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    if let Ok(cl) = HeaderValue::from_str(&len.to_string()) {
+        hdrs.insert(header::CONTENT_LENGTH, cl);
+    }
+    resp
+}
+
+fn serve_embedded_bytes_response(rel_path: &str, bytes: &[u8], is_head: bool) -> Response {
+    let path = StdPath::new(rel_path);
+    let mime = mime_type_for_path(path);
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let cache_control = if matches!(file_name, "index.html" | "version.json") {
+        "no-cache, no-store, must-revalidate"
+    } else {
+        "public, max-age=3600"
+    };
+    let len = bytes.len();
+    let mut resp = if is_head {
+        StatusCode::OK.into_response()
+    } else {
+        (StatusCode::OK, bytes.to_vec()).into_response()
+    };
+    let hdrs = resp.headers_mut();
+    hdrs.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    hdrs.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    if let Ok(cl) = HeaderValue::from_str(&len.to_string()) {
+        hdrs.insert(header::CONTENT_LENGTH, cl);
+    }
+    resp
+}
+
+async fn serve_static_fallback(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+) -> Response {
+    if method != Method::GET && method != Method::HEAD {
+        return static_not_found();
+    }
+    let is_head = method == Method::HEAD;
+
+    let raw_path = uri.path();
+    if raw_path.contains('\0') || raw_path.contains('\\') {
+        return static_not_found();
+    }
+    let rel = raw_path.trim_start_matches('/');
+
+    if let Some(ref web_dir) = state.web_dir {
+        if rel.is_empty() {
+            let index = web_dir.join("index.html");
+            if let Ok(canonical) = std::fs::canonicalize(&index) {
+                if canonical.starts_with(web_dir) && canonical.is_file() {
+                    return serve_file_response(&canonical, is_head).await;
+                }
+            }
+            return static_not_found();
+        }
+    } else if let Some(ref embedded) = state.embedded_web {
+        let key = if rel.is_empty() { "index.html" } else { rel };
+        if key.split('/').any(|seg| seg == ".." || seg.is_empty()) {
+            return static_not_found();
+        }
+        if let Some(bytes) = embedded.get(key) {
+            return serve_embedded_bytes_response(key, bytes, is_head);
+        }
+        if let Some(bytes) = embedded.get("index.html") {
+            return serve_embedded_bytes_response("index.html", bytes, is_head);
+        }
+        return static_not_found();
+    } else {
+        return static_not_found();
+    }
+
+    let web_dir = state.web_dir.as_ref().unwrap();
+
+    let mut safe_rel = PathBuf::new();
+    for comp in StdPath::new(rel).components() {
+        match comp {
+            Component::Normal(seg) => safe_rel.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return static_not_found();
+            }
+        }
+    }
+
+    let candidate = web_dir.join(&safe_rel);
+    if let Ok(canonical) = std::fs::canonicalize(&candidate) {
+        if !canonical.starts_with(web_dir) {
+            return static_not_found();
+        }
+        if canonical.is_file() {
+            return serve_file_response(&canonical, is_head).await;
+        }
+        if canonical.is_dir() {
+            let dir_index = canonical.join("index.html");
+            if let Ok(idx_canonical) = std::fs::canonicalize(&dir_index) {
+                if idx_canonical.starts_with(web_dir) && idx_canonical.is_file() {
+                    return serve_file_response(&idx_canonical, is_head).await;
+                }
+            }
+        }
+    }
+
+    // SPA fallback for extensionless client-side paths (excluding internal `/__aion/...`).
+    if !rel.starts_with("__aion/") && safe_rel.extension().is_none() {
+        let index = web_dir.join("index.html");
+        if let Ok(canonical) = std::fs::canonicalize(&index) {
+            if canonical.starts_with(web_dir) && canonical.is_file() {
+                return serve_file_response(&canonical, is_head).await;
+            }
+        }
+    }
+
+    static_not_found()
+}
+
 /// Converts Gin-style `:id` route parameters to Axum 0.8 `{id}` syntax.
 fn normalize_axum_path(path: &str) -> String {
     path.split('/')
@@ -474,7 +938,14 @@ async fn handle_api_request(
     }
 
     // 2. Decode request body (`IN{...}`).
-    let input_map = if req_is_proto {
+    let is_multipart = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().starts_with("multipart/form-data"))
+        .unwrap_or(false);
+    let input_map = if api.input_fields.is_empty() && is_multipart {
+        std::collections::BTreeMap::new()
+    } else if req_is_proto {
         match state.schema.decode_input(&api_id, &body) {
             Ok(m) => m,
             Err(err) => {
@@ -652,5 +1123,189 @@ mod tests {
             line,
             "[AION] 2026/11/30 - 16:32:59 | 200 |    1.24ms | 192.168.1.10    | POST    \"/v1/orders/created\""
         );
+    }
+
+    #[tokio::test]
+    async fn serves_static_web_ui_behind_api_routes_and_blocks_traversal() {
+        use axum::body::Body;
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("aion_static_web_test_{uniq}"));
+        let web_dir = base.join("web");
+        std::fs::create_dir_all(web_dir.join("pkg")).unwrap();
+        std::fs::write(base.join("secret.txt"), "top-secret").unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><h1>AION</h1>").unwrap();
+        std::fs::write(web_dir.join("aion_bundle.json"), r#"{"version":"1.0.0"}"#).unwrap();
+        std::fs::write(web_dir.join("version.json"), r#"{"version":"1.0.0+1"}"#).unwrap();
+        std::fs::write(web_dir.join("pkg").join("app.wasm"), b"\0asm\x01\0\0\0").unwrap();
+
+        // `resolve_web_dir` honors disabled values and missing index.html.
+        assert!(resolve_web_dir(&RuntimeConfig::new().with_env("AION_WEB_DIR", "none")).is_none());
+        assert!(resolve_web_dir(&RuntimeConfig::new().with_env("AION_WEB_DIR", "false")).is_none());
+        assert!(resolve_web_dir(
+            &RuntimeConfig::new().with_env("AION_WEB_DIR", base.display().to_string())
+        )
+        .is_none());
+        assert!(resolve_web_dir(
+            &RuntimeConfig::new().with_env("AION_WEB_DIR", web_dir.display().to_string())
+        )
+        .is_some());
+
+        let prog = parse_program(
+            r#"
+            #SRV_main:HTTP[port:6754, proto:on, mode:prod]
+            #API_ping:#SRV_main.GET["/api/ping"] OUT{ok:bool} {
+              {ok:true} -> RET
+            }
+            "#,
+        )
+        .unwrap();
+        let reg = Arc::new(ExtRegistry::new());
+        let cfg = RuntimeConfig::new().with_env("AION_WEB_DIR", web_dir.display().to_string());
+        let router = build_router(prog.clone(), Arc::clone(&reg), cfg).unwrap();
+
+        // 1. GET / serves index.html with no-cache headers.
+        let resp = router
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache, no-store, must-revalidate"
+        );
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"<!doctype html><h1>AION</h1>");
+
+        // 2. HEAD / returns 200 with Content-Length and empty body.
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::HEAD)
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_LENGTH).unwrap(),
+            &b"<!doctype html><h1>AION</h1>".len().to_string()
+        );
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.is_empty());
+
+        // 3. Static assets (JSON & WASM) get accurate Content-Type.
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/aion_bundle.json?v=1.0.0-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json; charset=utf-8"
+        );
+
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/pkg/app.wasm")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/wasm"
+        );
+
+        // 4. Explicit #API route takes precedence over static fallback.
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ping")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["ok"], serde_json::json!(true));
+
+        // 5. Extensionless client route falls back to index.html (SPA).
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/orders/history")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+
+        // 6. Missing asset with extension, non-GET method, and path traversal return 404.
+        for (method, uri) in [
+            (Method::GET, "/missing.js"),
+            (Method::POST, "/unknown"),
+            (Method::GET, "/../secret.txt"),
+        ] {
+            let resp = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "uri={uri}");
+        }
+
+        // 7. Disabled AION_WEB_DIR does not serve /.
+        let disabled_router = build_router(
+            prog,
+            reg,
+            RuntimeConfig::new().with_env("AION_WEB_DIR", "none"),
+        )
+        .unwrap();
+        let resp = disabled_router
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

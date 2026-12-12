@@ -121,3 +121,25 @@
 #CMP_UiResponsiveRow(gap:i32 = 12, justify:str = space_between, align:str = stretch) {
   #N_rrow:FLEX[dir:row, dir_mobile:col, dir_desktop:row, justify:justify, align:align, gap:gap, w:100%]{#SLOT}
 }
+
+// --- Desktop Workspace Components ---
+
+#CMP_UiSidebar(title:str = "", bg:str = #0F172A, color:str = #F8FAFC, border:str = #1E293B, w:i32 = 240, h:i32 = 520, pad:i32 = 14, gap:i32 = 8) {
+  #N_side:FLEX[dir:col, justify:start, align:stretch, gap:gap, pad:pad, bg:bg, border:border, r:12, w:100%, w_mobile:100%, w_desktop:w, h:h, scroll:true]{#N_title, #SLOT}
+  #N_title:TXT[size:15, weight:700, color:color]{"{title}"}
+}
+
+#CMP_UiToolbar(bg:str = #FFFFFF, border:str = #E2E8F0, pad_x:i32 = 12, pad_y:i32 = 8, gap:i32 = 8, r:i32 = 10, h:i32 = 52, justify:str = space_between) {
+  #N_bar:FLEX[dir:row, justify:justify, align:center, gap:gap, pad_x:pad_x, pad_y:pad_y, bg:bg, border:border, r:r, w:100%, h:h, wrap:true]{#SLOT}
+}
+
+#CMP_UiTabs(bg:str = #F1F5F9, border:str = #E2E8F0, pad:i32 = 4, gap:i32 = 6, r:i32 = 10, h:i32 = 44) {
+  #N_tabs:FLEX[dir:row, justify:start, align:center, gap:gap, pad:pad, bg:bg, border:border, r:r, w:100%, h:h, wrap:true]{#SLOT}
+}
+
+#CMP_UiDataTable(title:str = "", bg:str = #FFFFFF, header_bg:str = #F8FAFC, border:str = #E2E8F0, h:i32 = 340, r:i32 = 12, gap:i32 = 8) {
+  #N_tbl:FLEX[dir:col, justify:start, align:stretch, gap:0, bg:bg, border:border, r:r, shadow:sm, w:100%, h:h, scroll:true]{#N_hdr, #N_body}
+  #N_hdr:FLEX[dir:row, justify:space_between, align:center, gap:8, pad_x:14, pad_y:10, bg:header_bg, border:border, w:100%, h:42]{#N_title}
+  #N_title:TXT[size:14, weight:700, color:#0F172A]{"{title}"}
+  #N_body:FLEX[dir:col, justify:start, align:stretch, gap:gap, pad:10, w:100%]{#SLOT}
+}

@@ -16,7 +16,11 @@ struct AndroidPluginBundle {
     permissions: Vec<String>,
     features: Vec<(String, bool)>,
     dependencies: Vec<String>,
+    gradle_plugins: Vec<String>,
+    config_files: Vec<PathBuf>,
     widget_classes: BTreeMap<String, String>,
+    service_classes: BTreeMap<String, String>,
+    sqlite_aliases: Vec<String>,
     source_files: Vec<PathBuf>,
 }
 
@@ -37,9 +41,14 @@ fn collect_android_ext_plugins(
     .collect();
     let mut seen_features: BTreeSet<String> = BTreeSet::new();
     let mut seen_deps: BTreeSet<String> = BTreeSet::new();
+    let mut seen_gradle_plugins: BTreeSet<String> = BTreeSet::new();
+    let mut seen_config_files: BTreeSet<String> = BTreeSet::new();
 
     for node in &program.nodes {
         if let NodeKind::Ext(ext) = &node.kind {
+            if ext.module_id == "aion/sqlite" {
+                out.sqlite_aliases.push(ext.alias.clone());
+            }
             if let Some(entry) = reg.resolve_entry(&ext.module_id, &ext.version_req) {
                 if let Some(android) = &entry.manifest.android {
                     if let Some(msdk) = android.min_sdk {
@@ -60,9 +69,36 @@ fn collect_android_ext_plugins(
                             out.dependencies.push(dep.clone());
                         }
                     }
+                    for gp in &android.gradle_plugins {
+                        if seen_gradle_plugins.insert(gp.clone()) {
+                            out.gradle_plugins.push(gp.clone());
+                        }
+                    }
+                    for cfg in &android.config_files {
+                        if seen_config_files.insert(cfg.clone()) {
+                            let local_cfg = PathBuf::from(cfg);
+                            if local_cfg.is_file() {
+                                out.config_files.push(local_cfg);
+                            } else if let Some(root_dir) = entry.backend.plugin_root_dir() {
+                                let plugin_cfg = root_dir.join(cfg);
+                                if plugin_cfg.is_file() {
+                                    out.config_files.push(plugin_cfg);
+                                }
+                            }
+                        }
+                    }
                     for (wname, class_name) in &android.widget_classes {
                         out.widget_classes
                             .insert(format!("{}.{wname}", ext.alias), class_name.clone());
+                    }
+                    for (key, class_name) in &android.service_classes {
+                        if key == "default" {
+                            out.service_classes
+                                .insert(ext.alias.clone(), class_name.clone());
+                        } else {
+                            out.service_classes
+                                .insert(format!("{}.{key}", ext.alias), class_name.clone());
+                        }
                     }
                     if let Some(root_dir) = entry.backend.plugin_root_dir() {
                         for rel in &android.sources {
@@ -119,6 +155,7 @@ public interface AionExtHost {
     float getScale();
     JSONArray getArgs();
     JSONObject getUiNode();
+    String getClientEnv(String key);
 }
 "#
 }
@@ -238,12 +275,16 @@ fn build_android_bundle_payload_with_plugins(
         .unwrap_or_else(|| format!("http://10.0.2.2:{default_port}"));
     let icons = aion_ext::collect_program_icons(program, reg);
     let native_program = crate::native_args::native_program_json(program);
+    let project_meta = crate::web_build::ProjectMeta::load_from_dir(Path::new("."));
     let mut obj = json!({
         "apiBaseUrl": api_base_url,
         "program": native_program,
         "signals": initial_signals,
         "icons": icons,
         "extWidgets": plugin_bundle.widget_classes,
+        "extServices": plugin_bundle.service_classes,
+        "sqliteAliases": plugin_bundle.sqlite_aliases,
+        "clientEnv": project_meta.client_env,
         "layout": layout,
         "proto": proto,
     });
@@ -315,6 +356,12 @@ pub fn build_android_aab(
         fs::write(dest_dir.join(file_name), src_text)
             .map_err(|e| format!("write plugin source {}: {e}", dest_dir.display()))?;
     }
+    for cfg_path in &plugin_bundle.config_files {
+        if let Some(fname) = cfg_path.file_name() {
+            fs::copy(cfg_path, app_dir.join(fname))
+                .map_err(|e| format!("copy android config {}: {e}", cfg_path.display()))?;
+        }
+    }
 
     // 2. Write Gradle project files.
     let sdk_dir = detect_android_sdk();
@@ -329,7 +376,7 @@ pub fn build_android_aab(
 
     fs::write(
         project_dir.join("settings.gradle.kts"),
-        generate_settings_gradle(&opts.app_name),
+        generate_settings_gradle(&opts.app_name, &plugin_bundle),
     )
     .map_err(|e| format!("write settings.gradle.kts: {e}"))?;
 
@@ -602,8 +649,16 @@ fn collect_gradle_bins(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn generate_settings_gradle(app_name: &str) -> String {
+fn generate_settings_gradle(app_name: &str, plugins: &AndroidPluginBundle) -> String {
     let safe_name = app_name.replace('"', "");
+    let mut extra_plugin_decls = String::new();
+    for gp in &plugins.gradle_plugins {
+        if gp == "com.google.gms.google-services" {
+            extra_plugin_decls.push_str(
+                "    id(\"com.google.gms.google-services\") version \"4.4.2\" apply false\n",
+            );
+        }
+    }
     format!(
         r#"pluginManagement {{
     repositories {{
@@ -623,7 +678,7 @@ dependencyResolutionManagement {{
 
 plugins {{
     id("com.android.application") version "9.3.1" apply false
-}}
+{extra_plugin_decls}}}
 
 rootProject.name = "{safe_name}"
 include(":app")
@@ -679,10 +734,22 @@ fn generate_app_build_gradle(
         lines
     };
 
+    let mut extra_app_plugins = String::new();
+    let mut conditional_app_plugins = String::new();
+    for gp in &plugins.gradle_plugins {
+        if gp == "com.google.gms.google-services" {
+            conditional_app_plugins.push_str(
+                "\nif (file(\"google-services.json\").exists()) {\n    apply(plugin = \"com.google.gms.google-services\")\n}\n",
+            );
+        } else {
+            extra_app_plugins.push_str(&format!("    id(\"{gp}\")\n"));
+        }
+    }
+
     format!(
         r#"plugins {{
     id("com.android.application")
-}}
+{extra_app_plugins}}}
 
 android {{
     namespace = "{app_id}"
@@ -720,7 +787,7 @@ android {{
         }}
     }}
 }}
-{deps_block}"#,
+{deps_block}{conditional_app_plugins}"#,
         app_id = opts.app_id,
         min_sdk = plugins.min_sdk,
         version_code = opts.version_code,
@@ -809,6 +876,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -886,6 +954,9 @@ public class MainActivity extends Activity {{
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final List<View> shapeViews = new ArrayList<>();
     private final Map<String, String> extWidgetClasses = new HashMap<>();
+    private final Map<String, String> extServiceClasses = new HashMap<>();
+    private final Set<String> sqliteAliases = new HashSet<>();
+    private final Map<String, String> clientEnv = new HashMap<>();
     private final Map<String, SQLiteDatabase> sqliteDbs = new HashMap<>();
     private final List<Runnable> extSignalListeners = new ArrayList<>();
     private final Map<Integer, Runnable[]> pendingPerms = new HashMap<>();
@@ -945,6 +1016,9 @@ public class MainActivity extends Activity {{
         listUpdaters.clear();
         shapeViews.clear();
         extWidgetClasses.clear();
+        extServiceClasses.clear();
+        sqliteAliases.clear();
+        clientEnv.clear();
         extSignalListeners.clear();
 
         SharedPreferences prefs = getSharedPreferences("aion_persist", MODE_PRIVATE);
@@ -970,6 +1044,29 @@ public class MainActivity extends Activity {{
             while (keys.hasNext()) {{
                 String k = keys.next();
                 extWidgetClasses.put(k, extObj.optString(k));
+            }}
+        }}
+        JSONObject extSvcObj = bundle.optJSONObject("extServices");
+        if (extSvcObj != null) {{
+            Iterator<String> keys = extSvcObj.keys();
+            while (keys.hasNext()) {{
+                String k = keys.next();
+                extServiceClasses.put(k, extSvcObj.optString(k));
+            }}
+        }}
+        JSONArray sqArr = bundle.optJSONArray("sqliteAliases");
+        if (sqArr != null) {{
+            for (int i = 0; i < sqArr.length(); i++) {{
+                String al = sqArr.optString(i, "");
+                if (!al.isEmpty()) sqliteAliases.add(al);
+            }}
+        }}
+        JSONObject envObj = bundle.optJSONObject("clientEnv");
+        if (envObj != null) {{
+            Iterator<String> keys = envObj.keys();
+            while (keys.hasNext()) {{
+                String k = keys.next();
+                clientEnv.put(k, envObj.optString(k));
             }}
         }}
 
@@ -1260,7 +1357,7 @@ public class MainActivity extends Activity {{
                             borderRaw != null ? resolveColor(borderRaw, "#CBD5E1") : null,
                             strokePx
                         ));
-                        pickerBtn.setTextColor(resolveColor(textRaw, "#0F172A"));
+                        pickerBtn.setTextColor(parseColorSafe(resolveColor(textRaw, "#0F172A"), Color.BLACK));
                         List<String[]> curOpts = extractSelectOptions(ui);
                         String curV = boundSig != null && signals.get(boundSig) != null ? formatSignalScalar(signals.get(boundSig)) : "";
                         String curLbl = curV.isEmpty() ? placeholder : curV;
@@ -1273,13 +1370,13 @@ public class MainActivity extends Activity {{
                     applySearchSel.run();
                     pickerBtn.setOnClickListener(v -> {{
                         final List<String[]> allOpts = extractSelectOptions(ui);
-                        LinearLayout box = new LinearLayout(this);
-                        box.setOrientation(LinearLayout.VERTICAL);
+                        LinearLayout searchBox = new LinearLayout(this);
+                        searchBox.setOrientation(LinearLayout.VERTICAL);
                         int dlgPad = Math.round(16f * scale);
-                        box.setPadding(dlgPad, dlgPad, dlgPad, dlgPad);
+                        searchBox.setPadding(dlgPad, dlgPad, dlgPad, dlgPad);
                         final EditText searchEdit = new EditText(this);
                         searchEdit.setHint(placeholder);
-                        box.addView(searchEdit);
+                        searchBox.addView(searchEdit);
                         final android.widget.ListView listView = new android.widget.ListView(this);
                         final List<String[]> filtered = new ArrayList<>();
                         final List<String> filteredLabels = new ArrayList<>();
@@ -1305,12 +1402,12 @@ public class MainActivity extends Activity {{
                             @Override public void onTextChanged(CharSequence s, int st, int b, int c) {{ refreshFilter.run(); }}
                             @Override public void afterTextChanged(Editable s) {{}}
                         }});
-                        box.addView(listView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.round(320f * scale)));
+                        searchBox.addView(listView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.round(320f * scale)));
                         final android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this)
-                            .setView(box)
+                            .setView(searchBox)
                             .setNegativeButton("Cerrar", null)
                             .create();
-                        listView.setOnItemClickListener((parent, itemView, pos, id) -> {{
+                        listView.setOnItemClickListener((parent, itemView, pos, rowId) -> {{
                             if (pos >= 0 && pos < filtered.size()) {{
                                 String newVal = filtered.get(pos)[0];
                                 if (boundSig != null) {{
@@ -1504,39 +1601,7 @@ public class MainActivity extends Activity {{
                 view = sv;
             }} else if (widget.contains(".") && extWidgetClasses.containsKey(widget)) {{
                 String clsName = extWidgetClasses.get(widget);
-                final JSONObject finalUi = ui;
-                final JSONArray finalArgs = args;
-                final float finalScale = scale;
-                AionExtHost host = new AionExtHost() {{
-                    @Override public Activity getActivity() {{ return MainActivity.this; }}
-                    @Override public void emitEvent(String eventName, JSONObject payload) {{
-                        mainHandler.post(() -> {{
-                            runNodeEvent(finalUi, eventName, payload, -1);
-                            updateTexts();
-                        }});
-                    }}
-                    @Override public Object getSignal(String signalId) {{ return signals.get(signalId); }}
-                    @Override public void setSignal(String signalId, Object value) {{
-                        mainHandler.post(() -> {{
-                            signals.put(signalId, value);
-                            recomputeComputedSignals();
-                            savePersistedSignals();
-                            updateTexts();
-                        }});
-                    }}
-                    @Override public void addSignalListener(Runnable listener) {{
-                        if (listener != null) extSignalListeners.add(listener);
-                    }}
-                    @Override public void requestPermission(String permission, Runnable onGranted, Runnable onDenied) {{
-                        requestExtPermission(permission, onGranted, onDenied);
-                    }}
-                    @Override public void showToast(String message) {{
-                        mainHandler.post(() -> Toast.makeText(MainActivity.this, message == null ? "" : message, Toast.LENGTH_SHORT).show());
-                    }}
-                    @Override public float getScale() {{ return finalScale; }}
-                    @Override public JSONArray getArgs() {{ return finalArgs; }}
-                    @Override public JSONObject getUiNode() {{ return finalUi; }}
-                }};
+                AionExtHost host = createExtHost(ui, args, scale);
                 try {{
                     Class<?> cls = Class.forName(clsName);
                     Object created = cls.getMethod("create", AionExtHost.class).invoke(null, host);
@@ -1977,8 +2042,13 @@ public class MainActivity extends Activity {{
                 if (dotIdx > 0) {{
                     String alias = gName.substring(0, dotIdx);
                     String method = gName.substring(dotIdx + 1);
-                    invokeSqlite(alias, method, gArgs, null, itemCtx, indexCtx);
-                    continue;
+                    if (isSqliteAlias(alias)) {{
+                        invokeSqlite(alias, method, gArgs, null, itemCtx, indexCtx);
+                        continue;
+                    }}
+                    JSONArray evalArgs = evalExtArgArray(gArgs, itemCtx, indexCtx);
+                    dispatchExtServiceCall(ui, events, chain, idx, null, alias, method, evalArgs, itemCtx, indexCtx, allowLoading);
+                    return;
                 }}
                 if ("NAV".equals(gName) && gArgs != null && gArgs.length() > 0) {{
                     JSONObject first = gArgs.optJSONObject(0);
@@ -2079,10 +2149,8 @@ public class MainActivity extends Activity {{
                     Object fieldObj = evalExpr(gArgs.optJSONObject(1), null, itemCtx, indexCtx);
                     String fieldName = fieldObj == null ? "" : String.valueOf(fieldObj);
                     Object matchVal = evalExpr(gArgs.optJSONObject(2), null, itemCtx, indexCtx);
-                    Object patchObj = evalExpr(gArgs.optJSONObject(3), null, itemCtx, indexCtx);
-                    if (sigId != null && signals.get(sigId) instanceof JSONArray && patchObj instanceof JSONObject) {{
+                    if (sigId != null && signals.get(sigId) instanceof JSONArray) {{
                         JSONArray cur = (JSONArray) signals.get(sigId);
-                        JSONObject patch = (JSONObject) patchObj;
                         JSONArray next = new JSONArray();
                         for (int i = 0; i < cur.length(); i++) {{
                             Object el = cur.opt(i);
@@ -2090,18 +2158,27 @@ public class MainActivity extends Activity {{
                                 JSONObject obj = (JSONObject) el;
                                 Object curVal = obj.opt(fieldName);
                                 if (valuesEqual(curVal, matchVal)) {{
-                                    JSONObject copy = new JSONObject();
-                                    java.util.Iterator<String> it = obj.keys();
-                                    while (it.hasNext()) {{
-                                        String k = it.next();
-                                        try {{ copy.put(k, obj.opt(k)); }} catch (Exception ignored) {{}}
+                                    Object prevCur = currentUpdateItem;
+                                    currentUpdateItem = obj;
+                                    Object patchObj = evalExpr(gArgs.optJSONObject(3), null, itemCtx, indexCtx);
+                                    currentUpdateItem = prevCur;
+                                    if (patchObj instanceof JSONObject) {{
+                                        JSONObject patch = (JSONObject) patchObj;
+                                        JSONObject copy = new JSONObject();
+                                        java.util.Iterator<String> it = obj.keys();
+                                        while (it.hasNext()) {{
+                                            String k = it.next();
+                                            try {{ copy.put(k, obj.opt(k)); }} catch (Exception ignored) {{}}
+                                        }}
+                                        java.util.Iterator<String> pit = patch.keys();
+                                        while (pit.hasNext()) {{
+                                            String pk = pit.next();
+                                            try {{ copy.put(pk, patch.opt(pk)); }} catch (Exception ignored) {{}}
+                                        }}
+                                        next.put(copy);
+                                    }} else {{
+                                        next.put(el);
                                     }}
-                                    java.util.Iterator<String> pit = patch.keys();
-                                    while (pit.hasNext()) {{
-                                        String pk = pit.next();
-                                        try {{ copy.put(pk, patch.opt(pk)); }} catch (Exception ignored) {{}}
-                                    }}
-                                    next.put(copy);
                                 }} else {{
                                     next.put(obj);
                                 }}
@@ -2148,7 +2225,16 @@ public class MainActivity extends Activity {{
             }}
             if ("set".equals(actKind)) {{
                 String sigId = act.optString("signal");
-                signals.put(sigId, coerceSignalObj(sigId, evalExpr(act.optJSONObject("value"), null, itemCtx, indexCtx)));
+                JSONObject valExpr = act.optJSONObject("value");
+                JSONObject extCall = extractExtMemberCall(valExpr);
+                if (extCall != null && !isSqliteAlias(extCall.optString("alias"))) {{
+                    String alias = extCall.optString("alias");
+                    String method = extCall.optString("method");
+                    JSONArray evalArgs = evalExtArgArray(extCall.optJSONArray("args"), itemCtx, indexCtx);
+                    dispatchExtServiceCall(ui, events, chain, idx, sigId, alias, method, evalArgs, itemCtx, indexCtx, allowLoading);
+                    return;
+                }}
+                signals.put(sigId, coerceSignalObj(sigId, evalExpr(valExpr, null, itemCtx, indexCtx)));
                 recomputeComputedSignals();
                 savePersistedSignals();
                 updateTexts();
@@ -2176,6 +2262,7 @@ public class MainActivity extends Activity {{
             JSONObject srvNode = !srvRef.isEmpty() ? nodeMap.get(srvRef) : null;
             String base = apiBaseUrl.replaceAll("/+$", "");
             String authHeader = null;
+            final java.util.Map<String, String> extraHeaders = new java.util.LinkedHashMap<>();
             if (srvNode != null && "srv".equals(srvNode.optString("node_type"))
                     && "REMOTE".equalsIgnoreCase(srvNode.optString("protocol", ""))) {{
                 String remoteUrl = getSrvProp(srvNode, "url");
@@ -2188,6 +2275,64 @@ public class MainActivity extends Activity {{
                     }} else {{
                         String resolvedAuth = resolveText(authProp, itemCtx);
                         if (!resolvedAuth.isEmpty()) authHeader = resolvedAuth;
+                    }}
+                }}
+                JSONArray srvProps = srvNode.optJSONArray("props");
+                if (srvProps != null) {{
+                    for (int pi = 0; pi < srvProps.length(); pi++) {{
+                        JSONObject p = srvProps.optJSONObject(pi);
+                        if (p != null && "headers".equals(p.optString("key"))) {{
+                            JSONObject hm = p.optJSONObject("value");
+                            if (hm != null) {{
+                                Iterator<String> hkIt = hm.keys();
+                                while (hkIt.hasNext()) {{
+                                    String hk = hkIt.next();
+                                    Object hv = hm.opt(hk);
+                                    if (hv instanceof String && (((String) hv).startsWith("#S") || ((String) hv).startsWith("#C"))) {{
+                                        Object sv = signals.get((String) hv);
+                                        if (sv != null && !String.valueOf(sv).isEmpty()) extraHeaders.put(hk, String.valueOf(sv));
+                                    }} else if (hv instanceof String) {{
+                                        extraHeaders.put(hk, resolveText((String) hv, itemCtx));
+                                    }} else if (hv != null && hv != JSONObject.NULL) {{
+                                        extraHeaders.put(hk, String.valueOf(hv));
+                                    }}
+                                }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+            final java.util.Set<Integer> acceptStatuses = new java.util.HashSet<>();
+            JSONArray apiProps = apiNode.optJSONArray("props");
+            if (apiProps != null) {{
+                for (int pi = 0; pi < apiProps.length(); pi++) {{
+                    JSONObject p = apiProps.optJSONObject(pi);
+                    if (p == null) continue;
+                    if ("headers".equals(p.optString("key"))) {{
+                        JSONObject hm = p.optJSONObject("value");
+                        if (hm != null) {{
+                            Iterator<String> hkIt = hm.keys();
+                            while (hkIt.hasNext()) {{
+                                String hk = hkIt.next();
+                                Object hv = hm.opt(hk);
+                                if (hv instanceof String && (((String) hv).startsWith("#S") || ((String) hv).startsWith("#C"))) {{
+                                    Object sv = signals.get((String) hv);
+                                    if (sv != null && !String.valueOf(sv).isEmpty()) extraHeaders.put(hk, String.valueOf(sv));
+                                }} else if (hv instanceof String) {{
+                                    extraHeaders.put(hk, resolveText((String) hv, itemCtx));
+                                }} else if (hv != null && hv != JSONObject.NULL) {{
+                                    extraHeaders.put(hk, String.valueOf(hv));
+                                }}
+                            }}
+                        }}
+                    }} else if ("accept_status".equals(p.optString("key"))) {{
+                        JSONArray arr = p.optJSONArray("value");
+                        if (arr != null) {{
+                            for (int ai = 0; ai < arr.length(); ai++) {{
+                                Object codeObj = arr.opt(ai);
+                                if (codeObj instanceof Number) acceptStatuses.add(((Number) codeObj).intValue());
+                            }}
+                        }}
                     }}
                 }}
             }}
@@ -2236,6 +2381,9 @@ public class MainActivity extends Activity {{
                     conn.setRequestProperty("Content-Type", "application/json");
                     conn.setRequestProperty("Accept", "application/json");
                     if (reqAuth != null) conn.setRequestProperty("Authorization", reqAuth);
+                    for (java.util.Map.Entry<String, String> he : extraHeaders.entrySet()) {{
+                        conn.setRequestProperty(he.getKey(), he.getValue());
+                    }}
                     if (!"GET".equals(method) && !"DELETE".equals(method)) {{
                         conn.setDoOutput(true);
                         try (OutputStream os = conn.getOutputStream()) {{
@@ -2245,10 +2393,35 @@ public class MainActivity extends Activity {{
                     int status = conn.getResponseCode();
                     InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
                     String respText = is != null ? readStream(is) : "{{}}";
-                    if (status < 200 || status >= 300) {{
-                        throw new RuntimeException("HTTP " + status);
+                    Object parsedTmp;
+                    try {{
+                        parsedTmp = new JSONTokener(respText).nextValue();
+                    }} catch (Exception parseEx) {{
+                        parsedTmp = new JSONObject();
                     }}
-                    Object data = new JSONTokener(respText).nextValue();
+                    final Object data = parsedTmp;
+                    boolean accepted = (status >= 200 && status < 300) || acceptStatuses.contains(status);
+                    if (!accepted) {{
+                        final int errStatus = status;
+                        final Object errBody = data;
+                        mainHandler.post(() -> {{
+                            JSONObject errMap = new JSONObject();
+                            try {{
+                                errMap.put("status", errStatus);
+                                errMap.put("body", errBody);
+                                errMap.put("message", "HTTP " + errStatus);
+                            }} catch (Exception ignored) {{}}
+                            Object prevErr = currentErrObj;
+                            currentErrObj = errMap;
+                            if (findEvent(events, "err") != null) {{
+                                runNodeEvent(ui, "err", itemCtx, indexCtx);
+                            }} else {{
+                                Toast.makeText(MainActivity.this, "HTTP " + errStatus, Toast.LENGTH_SHORT).show();
+                            }}
+                            currentErrObj = prevErr;
+                        }});
+                        return;
+                    }}
                     mainHandler.post(() -> {{
                         JSONObject bind = act.optJSONObject("bind");
                         if (bind != null) {{
@@ -2275,6 +2448,132 @@ public class MainActivity extends Activity {{
             }});
             return;
         }}
+    }}
+
+    private AionExtHost createExtHost(final JSONObject finalUi, final JSONArray finalArgs, final float finalScale) {{
+        return new AionExtHost() {{
+            @Override public Activity getActivity() {{ return MainActivity.this; }}
+            @Override public void emitEvent(String eventName, JSONObject payload) {{
+                mainHandler.post(() -> {{
+                    if (finalUi != null) runNodeEvent(finalUi, eventName, payload, -1);
+                    updateTexts();
+                }});
+            }}
+            @Override public Object getSignal(String signalId) {{ return signals.get(signalId); }}
+            @Override public void setSignal(String signalId, Object value) {{
+                mainHandler.post(() -> {{
+                    signals.put(signalId, value);
+                    recomputeComputedSignals();
+                    savePersistedSignals();
+                    updateTexts();
+                }});
+            }}
+            @Override public void addSignalListener(Runnable listener) {{
+                if (listener != null) extSignalListeners.add(listener);
+            }}
+            @Override public void requestPermission(String permission, Runnable onGranted, Runnable onDenied) {{
+                requestExtPermission(permission, onGranted, onDenied);
+            }}
+            @Override public void showToast(String message) {{
+                mainHandler.post(() -> Toast.makeText(MainActivity.this, message == null ? "" : message, Toast.LENGTH_SHORT).show());
+            }}
+            @Override public float getScale() {{ return finalScale; }}
+            @Override public JSONArray getArgs() {{ return finalArgs; }}
+            @Override public JSONObject getUiNode() {{ return finalUi; }}
+            @Override public String getClientEnv(String key) {{ return clientEnv.get(key); }}
+        }};
+    }}
+
+    private boolean isSqliteAlias(String alias) {{
+        if (alias == null || alias.isEmpty()) return false;
+        if (sqliteAliases.contains(alias) || sqliteDbs.containsKey(alias)) return true;
+        if (bundle != null && bundle.has("sqliteAliases")) return false;
+        return !extServiceClasses.containsKey(alias);
+    }}
+
+    private JSONObject extractExtMemberCall(JSONObject expr) {{
+        if (expr == null) return null;
+        JSONObject kind = expr.optJSONObject("kind");
+        if (kind == null || !"call".equals(kind.optString("expr_kind"))) return null;
+        JSONObject val = kind.optJSONObject("value");
+        JSONObject callee = val != null ? val.optJSONObject("callee") : null;
+        JSONObject ck = callee != null ? callee.optJSONObject("kind") : null;
+        if (ck == null || !"member".equals(ck.optString("expr_kind"))) return null;
+        JSONObject mv = ck.optJSONObject("value");
+        JSONObject obj = mv != null ? mv.optJSONObject("object") : null;
+        JSONObject ok = obj != null ? obj.optJSONObject("kind") : null;
+        if (ok == null || !"ident".equals(ok.optString("expr_kind"))) return null;
+        String alias = ok.optString("value", "");
+        String method = mv.optString("field", "");
+        if (alias.isEmpty() || method.isEmpty()) return null;
+        JSONObject out = new JSONObject();
+        try {{
+            out.put("alias", alias);
+            out.put("method", method);
+            out.put("args", val.optJSONArray("args"));
+        }} catch (Exception ignored) {{}}
+        return out;
+    }}
+
+    private JSONArray evalExtArgArray(JSONArray argExprs, Object itemCtx, int indexCtx) {{
+        JSONArray out = new JSONArray();
+        if (argExprs == null) return out;
+        for (int i = 0; i < argExprs.length(); i++) {{
+            out.put(evalExpr(argExprs.optJSONObject(i), null, itemCtx, indexCtx));
+        }}
+        return out;
+    }}
+
+    private void dispatchExtServiceCall(
+        final JSONObject ui,
+        final JSONArray events,
+        final List<JSONObject> chain,
+        final int idx,
+        final String targetSigId,
+        final String alias,
+        final String method,
+        final JSONArray evalArgs,
+        final Object itemCtx,
+        final int indexCtx,
+        final boolean allowLoading
+    ) {{
+        if (allowLoading && findEvent(events, "loading") != null) {{
+            runNodeEvent(ui, "loading", itemCtx, indexCtx);
+        }}
+        final int nextIdx = idx + 1;
+        final AionExtHost host = createExtHost(ui, evalArgs, currentScale);
+        executor.execute(() -> {{
+            try {{
+                String clsName = extServiceClasses.get(alias + "." + method);
+                if (clsName == null || clsName.isEmpty()) clsName = extServiceClasses.get(alias);
+                if (clsName == null || clsName.isEmpty()) {{
+                    throw new RuntimeException("Client #EXT `" + alias + "` has no Android service class");
+                }}
+                Class<?> cls = Class.forName(clsName);
+                Object res = cls.getMethod("invoke", AionExtHost.class, String.class, JSONArray.class)
+                    .invoke(null, host, method, evalArgs);
+                mainHandler.post(() -> {{
+                    if (targetSigId != null && !targetSigId.isEmpty()) {{
+                        signals.put(targetSigId, coerceSignalObj(targetSigId, res));
+                        recomputeComputedSignals();
+                        savePersistedSignals();
+                        updateTexts();
+                    }}
+                    if (nextIdx < chain.size()) {{
+                        runActionChain(ui, events, chain, nextIdx, itemCtx, indexCtx, allowLoading);
+                    }}
+                }});
+            }} catch (Exception ex) {{
+                mainHandler.post(() -> {{
+                    if (findEvent(events, "err") != null) {{
+                        runNodeEvent(ui, "err", itemCtx, indexCtx);
+                    }} else {{
+                        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                        Toast.makeText(MainActivity.this, "Error: " + cause.getMessage(), Toast.LENGTH_SHORT).show();
+                    }}
+                }});
+            }}
+        }});
     }}
 
     private String getSrvProp(JSONObject srvNode, String key) {{
@@ -2404,6 +2703,9 @@ public class MainActivity extends Activity {{
         return null;
     }}
 
+    private Object currentUpdateItem = null;
+    private Object currentErrObj = null;
+
     private Object evalExpr(JSONObject expr, Object resObj, Object itemCtx, int indexCtx) {{
         if (expr == null) return null;
         JSONObject kind = expr.optJSONObject("kind");
@@ -2420,6 +2722,8 @@ public class MainActivity extends Activity {{
             if ("res".equals(idName)) return resObj;
             if ("item".equals(idName)) return itemCtx;
             if ("index".equals(idName)) return indexCtx;
+            if ("cur".equals(idName)) return currentUpdateItem;
+            if ("err".equals(idName)) return currentErrObj;
             return null;
         }}
         if ("member".equals(k)) {{
@@ -2567,6 +2871,28 @@ public class MainActivity extends Activity {{
                     }}
                 }}
                 return out;
+            }}
+            if ("FIND".equals(cn)) {{
+                Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                String wf = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : "");
+                String mv = String.valueOf(cargs != null ? evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx) : "");
+                if (arrO instanceof JSONArray) {{
+                    JSONArray ja = (JSONArray) arrO;
+                    for (int i = 0; i < ja.length(); i++) {{
+                        Object el = ja.opt(i);
+                        if (el instanceof JSONObject && mv.equals(String.valueOf(((JSONObject) el).opt(wf)))) return el;
+                    }}
+                }}
+                return null;
+            }}
+            if ("AT".equals(cn)) {{
+                Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                Object idxO = (cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : null;
+                int idx = idxO instanceof Number ? ((Number) idxO).intValue() : -1;
+                if (arrO instanceof JSONArray && idx >= 0 && idx < ((JSONArray) arrO).length()) {{
+                    return ((JSONArray) arrO).opt(idx);
+                }}
+                return null;
             }}
             if ("FILTER_CONTAINS".equals(cn)) {{
                 Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;

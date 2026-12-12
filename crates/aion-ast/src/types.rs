@@ -97,6 +97,10 @@ impl AionType {
                 k1.is_assignable_to(k2) && v1.is_assignable_to(v2)
             }
             (
+                AionType::ExtType { .. },
+                AionType::Map(k, v),
+            ) if matches!(**k, AionType::Str) && matches!(**v, AionType::Any) => true,
+            (
                 AionType::ExtType {
                     ext_alias: a1,
                     name: n1,

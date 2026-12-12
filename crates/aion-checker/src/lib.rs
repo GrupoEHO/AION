@@ -16,6 +16,8 @@ mod tests {
             .unwrap();
         reg.register_manifest_file(&base.join("aion-firebase-auth-2.0.0.json"))
             .unwrap();
+        reg.register_manifest_file(&base.join("aion-biometrics-1.0.0.json"))
+            .unwrap();
         reg
     }
 
@@ -838,7 +840,7 @@ mod tests {
 
         // 1. Combining @sensitive and @persist is a hard error with deterministic UPSERT patch
         let bad_combo = r##"
-#S_token:str = "" @sensitive @persist
+#S_token:str = "" @sensitive @sensitive @persist
 #N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{}
 "##;
         let rep = check_program(&parse_program(bad_combo).expect("parse"), &reg);
@@ -887,7 +889,7 @@ mod tests {
         // 4. Clean opt-in @persist + @sensitive passes with 0 errors, 0 warnings, and roundtrips
         let clean = r##"
 #S_theme:str = "dark" @persist
-#S_token:str = "" @sensitive
+#S_token:str = "" @sensitive @sensitive
 #S_draft:str = ""
 #N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{}
 "##;
@@ -1443,5 +1445,162 @@ mod tests {
         assert!(!rep.ok);
         assert!(rep.diagnostics.iter().any(|d| d.code == "E_DYNAMIC_SQL"), "got: {rep:?}");
         assert!(rep.diagnostics.iter().any(|d| d.code == "W_CFG_EXPOSURE"), "got: {rep:?}");
+    }
+
+    #[test]
+    fn enforces_ext_client_server_scope_and_mandatory_err_for_async_client_ext() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests");
+        let mut reg = ExtRegistry::new();
+        reg.register_manifest_file(&base.join("aion-firebase-auth-2.1.0.json"))
+            .unwrap();
+        reg.register_manifest_file(&base.join("aion-firestore-1.0.0.json"))
+            .unwrap();
+
+        // 1. Valid zero-backend client Firebase Auth + Firestore with @err handler
+        let valid_client = r#"
+#EXT:auth = "aion/firebase-auth@2.1"
+#EXT:db = "aion/firestore@1.0"
+
+#S_email:str = "user@example.com"
+#S_pass:str = "secret123" @sensitive
+#S_api_key:str = "AIzaSyDemoKey" @sensitive
+#S_sess:map<str, any> = {}
+#S_doc:map<str, any> = {}
+
+#ACT_login {
+  #S_sess = auth.sign_in_email(#S_email, #S_pass, #S_api_key);
+  #S_doc = db.get_doc("demo-proj", "users", "u1")
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:BTN[w:180, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->RUN(#ACT_login) @err->TOAST("Error")
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Entrar"}
+"#;
+        let rep_ok = check_program(&parse_program(valid_client).expect("parse"), &reg);
+        assert!(
+            rep_ok.ok,
+            "expected zero errors for valid client Firebase/Firestore usage, got: {}",
+            rep_ok.to_json_pretty().unwrap()
+        );
+
+        // 2. Missing @err on async client #EXT (both direct and via RUN(#ACT))
+        let missing_err_direct = r#"
+#EXT:auth = "aion/firebase-auth@2.1"
+#S_sess:map<str, any> = {}
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:BTN[w:180, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->#S_sess = auth.sign_in_email("a@b.com", "pass1234", "k")
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Entrar"}
+"#;
+        let rep_direct = check_program(&parse_program(missing_err_direct).expect("parse"), &reg);
+        assert!(!rep_direct.ok);
+        assert!(
+            rep_direct
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E_MISSING_ERR_HANDLER" && d.suggested_patch.is_some()),
+            "got: {rep_direct:?}"
+        );
+
+        let missing_err_run = r#"
+#EXT:db = "aion/firestore@1.0"
+#S_doc:map<str, any> = {}
+#ACT_load {
+  #S_doc = db.get_doc("proj", "col", "doc1")
+}
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:BTN[w:180, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->RUN(#ACT_load)
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Cargar"}
+"#;
+        let rep_run = check_program(&parse_program(missing_err_run).expect("parse"), &reg);
+        assert!(!rep_run.ok);
+        assert!(
+            rep_run
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E_MISSING_ERR_HANDLER"),
+            "got: {rep_run:?}"
+        );
+
+        // 3. Server-only function called from client UI -> E_EXT_SERVER_ONLY
+        let server_only_on_client = r#"
+#EXT:auth = "aion/firebase-auth@2.1"
+#S_usr:map<str, any> = {}
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:BTN[w:180, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->#S_usr = auth.verify("tok", "proj") @err->TOAST("Err")
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Verificar"}
+"#;
+        let rep_srv = check_program(&parse_program(server_only_on_client).expect("parse"), &reg);
+        assert!(!rep_srv.ok);
+        assert!(
+            rep_srv
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E_EXT_SERVER_ONLY"),
+            "got: {rep_srv:?}"
+        );
+
+        // 4. Client-only function called from server #API -> E_EXT_CLIENT_ONLY
+        let client_only_manifest = r#"{
+            "abi": 1,
+            "id": "aion/client-only-test",
+            "ver": "1.0.0",
+            "caps": ["ui"],
+            "errs": [],
+            "fns": {
+                "prompt": {
+                    "args": [{ "n": "msg", "t": "str" }],
+                    "ret": "str",
+                    "async": true,
+                    "scope": ["client"]
+                }
+            }
+        }"#;
+        reg.register_manifest_json(client_only_manifest).unwrap();
+        let client_only_on_server = r#"
+#EXT:uiext = "aion/client-only-test@1.0"
+#SRV_main:HTTP[port:8080, mode:prod]
+#API_bad:#SRV_main.GET["/v1/bad"] OUT{msg:str} {
+  let r = uiext.prompt("hola")
+  {msg: r} -> RET
+}
+"#;
+        let rep_cli = check_program(&parse_program(client_only_on_server).expect("parse"), &reg);
+        assert!(!rep_cli.ok);
+        assert!(
+            rep_cli
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E_EXT_CLIENT_ONLY"),
+            "got: {rep_cli:?}"
+        );
+    }
+
+    #[test]
+    fn pos_remote_headers_proto_accept_status_find_at_update_where_cur_and_network() {
+        let src = r#"
+#S_token:str = "" @sensitive
+#S_cid:str = "c1"
+#S_uuid:str = "u1"
+#S_online:bool = true
+#S_last_err:str = ""
+#S_status:str = ""
+#M_Handshake:Handshake{status:str, pairing_pin:str}
+#M_Item:Item{sku:str, qty:i32, unit_price:f64, line_total:f64}
+#S_cart:list<#M_Item> = []
+#C_found:#M_Item = FIND(#S_cart, "sku", "A1")
+#C_first:#M_Item = AT(#S_cart, 0)
+#SRV_pos:REMOTE[url:"https://pos.example.com", auth:#S_token, headers:{"X-Company-ID": #S_cid, "X-Device-UUID": #S_uuid}, proto:on]
+#API_handshake:#SRV_pos.POST["/pos/device/handshake", accept_status:[200, 403]] IN{device_uuid:str} OUT{#M_Handshake}
+#N_root:ROOT[w:390, h:800, bg:#FFFFFF]{#N_btn} @online->#S_online=true @offline->#S_online=false
+#N_lbl:TXT[color:#FFFFFF, size:14, weight:600]{"Sync"}
+#N_btn:BTN[w:160, h:44, r:8, bg:#2563EB]{#N_lbl}
+  @tap->CALL(#API_handshake, {device_uuid: #S_uuid})=>#S_status=res.status
+  @tap->UPDATE_WHERE(#S_cart, "sku", "A1", {qty: cur.qty + 1, line_total: (cur.qty + 1) * cur.unit_price})
+  @err->#S_last_err=TO_STR(err.status)
+"#;
+        let prog = parse_program(src).expect("should parse");
+        let reg = ExtRegistry::new();
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "expected valid POS program, got: {rep:?}");
     }
 }

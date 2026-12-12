@@ -10,21 +10,24 @@ use aion_checker::check_program;
 use aion_cli::android::{build_android_aab, AndroidBuildOptions};
 use aion_cli::android_dev::{list_android_devices, run_android_dev, AndroidDevOptions};
 use aion_cli::conformance::run_conformance_suite;
+use aion_cli::desktop::{build_desktop_app, DesktopBuildOptions, DesktopPlatform};
+use aion_cli::embedded::{build_embedded_standalone, EmbeddedBuildOptions};
+use aion_cli::esp32::{generate_esp32_project, Esp32BuildOptions, Esp32Chip};
 use aion_cli::ios::{build_ios_app, IosBuildOptions};
 use aion_cli::mcp::{auto_fix_source, serve_mcp_stdio};
 use aion_cli::web::serve_web;
-use aion_cli::server_build::{build_server_native, ServerBuildOptions};
+use aion_cli::server_build::{build_server, ServerBuildOptions};
 use aion_cli::web_build::{build_web_bundle, ProjectMeta, WebBuildOptions};
 use aion_cli::windows::{build_windows_exe, WindowsBuildOptions};
 use aion_cli::ext_pkg::{install_remote_ext, is_remote_ext_source, sync_ext_from_toml};
 use aion_cli::{
-    build_registry_with_ext_dir, cmd_create, cmd_ext_inspect, cmd_ext_install, cmd_ext_list,
-    cmd_ext_remove, cmd_patch, global_ext_dir, local_ext_dir,
+    build_registry_with_ext_dir, build_sdk_registry, cmd_create, cmd_ext_inspect, cmd_ext_install,
+    cmd_ext_list, cmd_ext_remove, cmd_patch, global_ext_dir, local_ext_dir,
 };
 use aion_parser::{parse_file_with_includes, parse_program};
 use aion_runtime_net::{
-    ext_value_to_json, list_cli_tasks, run_task_by_flag, serve, spawn_job_scheduler, EvalOutcome,
-    RuntimeConfig,
+    ext_value_to_json, list_cli_tasks, read_self_bundle, run_bundled_server_cli, run_task_by_flag,
+    serve, spawn_job_scheduler, EvalOutcome, RuntimeConfig,
 };
 
 fn find_manifests_dir(args: &[String]) -> PathBuf {
@@ -154,6 +157,31 @@ fn read_file_or_exit(path: &Path) -> String {
 }
 
 fn main() {
+    // Self-stub fallback: if this `aion` executable carries an appended AIONBIN1 bundle,
+    // immediately boot the embedded backend server instead of running CLI subcommands.
+    match read_self_bundle() {
+        Ok(Some(bundle)) => {
+            let cli_args: Vec<String> = env::args().skip(1).collect();
+            let reg = match build_sdk_registry() {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
+                    process::exit(1);
+                }
+            };
+            if let Err(e) = run_bundled_server_cli(bundle, reg, &cli_args) {
+                eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
+                process::exit(1);
+            }
+            return;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
+            process::exit(1);
+        }
+    }
+
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!(
@@ -603,6 +631,9 @@ fn main() {
                     if let Some(v) = find_flag(&args, "--api-base-url") {
                         opts.api_base_url = Some(v);
                     }
+                    if args.iter().any(|a| a == "--no-embed-backend") {
+                        opts.embed_backend = false;
+                    }
                     if let Some(v) = find_flag(&args, "--out") {
                         opts.out_dir = PathBuf::from(v);
                     }
@@ -624,10 +655,114 @@ fn main() {
                         }
                     }
                 }
+                "desktop" | "macos" | "mac" | "linux" => {
+                    let mut opts = DesktopBuildOptions::default();
+                    opts.platform = match target {
+                        "macos" | "mac" => DesktopPlatform::Macos,
+                        "linux" => DesktopPlatform::Linux,
+                        _ => find_flag(&args, "--platform")
+                            .map(|p| DesktopPlatform::parse(&p))
+                            .transpose()
+                            .unwrap_or_else(|err| {
+                                println!(
+                                    "{}",
+                                    serde_json::to_string_pretty(&serde_json::json!({
+                                        "ok": false,
+                                        "error": err
+                                    }))
+                                    .unwrap()
+                                );
+                                process::exit(1);
+                            })
+                            .unwrap_or(DesktopPlatform::Auto),
+                    };
+                    if let Some(ref name) = meta.name {
+                        opts.app_name = name.clone();
+                    }
+                    if let Some(ref ver) = meta.version {
+                        opts.version_name = ver.clone();
+                    }
+                    if let Some(bn) = meta.build_number {
+                        opts.build_number = bn;
+                    }
+                    if let Some(ref aion_v) = meta.aion_version {
+                        opts.aion_version = aion_v.clone();
+                    }
+                    if let Some(v) = find_flag(&args, "--name") {
+                        opts.app_name = v;
+                    }
+                    if let Some(v) = find_flag(&args, "--version")
+                        .or_else(|| find_flag(&args, "--version-name"))
+                    {
+                        opts.version_name = v;
+                    }
+                    if let Some(v) = find_flag(&args, "--build-number")
+                        .or_else(|| find_flag(&args, "--version-code"))
+                    {
+                        opts.build_number = v.parse().unwrap_or(1);
+                    }
+                    if let Some(v) = find_flag(&args, "--width") {
+                        opts.width = v.parse().unwrap_or(1280);
+                    }
+                    if let Some(v) = find_flag(&args, "--height") {
+                        opts.height = v.parse().unwrap_or(820);
+                    }
+                    if let Some(v) = find_flag(&args, "--min-width") {
+                        opts.min_width = v.parse().ok();
+                    }
+                    if let Some(v) = find_flag(&args, "--min-height") {
+                        opts.min_height = v.parse().ok();
+                    }
+                    if args.iter().any(|a| a == "--no-resize") {
+                        opts.resizable = false;
+                    }
+                    if let Some(v) = find_flag(&args, "--api-base-url") {
+                        opts.api_base_url = Some(v);
+                    }
+                    if args.iter().any(|a| a == "--no-embed-backend") {
+                        opts.embed_backend = false;
+                    }
+                    if let Some(v) = find_flag(&args, "--target") {
+                        opts.target = Some(v);
+                    }
+                    if let Some(v) = find_flag(&args, "--stub") {
+                        opts.stub_path = Some(PathBuf::from(v));
+                    }
+                    if let Some(v) = find_flag(&args, "--out") {
+                        opts.out_dir = PathBuf::from(v);
+                    } else if target == "macos" || target == "mac" {
+                        opts.out_dir = PathBuf::from("build/macos");
+                    } else if target == "linux" {
+                        opts.out_dir = PathBuf::from("build/linux");
+                    }
+                    opts.ext_dir = find_ext_dir(&args);
+                    opts.debug = is_debug;
+                    opts.offline = args.iter().any(|a| a == "--offline");
+                    opts.codegen_rust = args.iter().any(|a| a == "--codegen-rust");
+                    opts.generate_only = args.iter().any(|a| a == "--generate-only");
+
+                    match build_desktop_app(&prog, &opts) {
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Err(err) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "ok": false,
+                                    "error": err
+                                }))
+                                .unwrap()
+                            );
+                            process::exit(1);
+                        }
+                    }
+                }
                 "server" | "backend" => {
                     let mut opts = ServerBuildOptions::default();
                     if let Some(ref name) = meta.name {
                         opts.app_name = name.clone();
+                    }
+                    if let Some(ref ver) = meta.version {
+                        opts.app_version = ver.clone();
                     }
                     if let Some(v) = find_flag(&args, "--name") {
                         opts.app_name = v;
@@ -638,17 +773,107 @@ fn main() {
                     if let Some(v) = find_flag(&args, "--target") {
                         opts.target = Some(v);
                     }
+                    if let Some(v) = find_flag(&args, "--stub") {
+                        opts.stub_path = Some(PathBuf::from(v));
+                    }
                     opts.debug = is_debug;
                     opts.generate_only = args.iter().any(|a| a == "--generate-only");
                     opts.offline = args.iter().any(|a| a == "--offline");
-                    opts.ext_dir = ext_dir.clone().or_else(|| {
-                        file_path
-                            .parent()
-                            .map(|p| p.join(".aion").join("ext"))
-                            .filter(|p| p.is_dir())
-                    });
+                    opts.embed_web = args.iter().any(|a| a == "--embed-web");
+                    opts.codegen_rust = args.iter().any(|a| a == "--codegen-rust");
+                    opts.ext_dir = ext_dir.clone();
 
-                    match build_server_native(&prog, &opts) {
+                    match build_server(&prog, &opts) {
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Err(err) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "ok": false,
+                                    "error": err
+                                }))
+                                .unwrap()
+                            );
+                            process::exit(1);
+                        }
+                    }
+                }
+                "esp32" => {
+                    let mut opts = Esp32BuildOptions::default();
+                    if let Some(ref name) = meta.name {
+                        opts.app_name = name.clone();
+                    }
+                    if let Some(v) = find_flag(&args, "--name") {
+                        opts.app_name = v;
+                    }
+                    if let Some(v) = find_flag(&args, "--chip") {
+                        opts.chip = Esp32Chip::parse(&v).unwrap_or_else(|err| {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "ok": false,
+                                    "error": err
+                                }))
+                                .unwrap()
+                            );
+                            process::exit(1);
+                        });
+                    }
+                    if let Some(v) = find_flag(&args, "--out") {
+                        opts.out_dir = PathBuf::from(v);
+                    }
+                    if let Some(v) = find_flag(&args, "--port") {
+                        opts.port = Some(v);
+                    }
+                    opts.generate_only = args.iter().any(|a| a == "--generate-only");
+                    opts.flash = args.iter().any(|a| a == "--flash");
+
+                    match generate_esp32_project(&prog, &opts) {
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Err(err) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "ok": false,
+                                    "error": err
+                                }))
+                                .unwrap()
+                            );
+                            process::exit(1);
+                        }
+                    }
+                }
+                "embedded" => {
+                    let mut opts = EmbeddedBuildOptions::default();
+                    if let Some(ref name) = meta.name {
+                        opts.app_name = name.clone();
+                    }
+                    if let Some(ref ver) = meta.version {
+                        opts.app_version = ver.clone();
+                    }
+                    if let Some(v) = find_flag(&args, "--name") {
+                        opts.app_name = v;
+                    }
+                    if let Some(v) = find_flag(&args, "--width") {
+                        opts.width = v.parse().unwrap_or(800);
+                    }
+                    if let Some(v) = find_flag(&args, "--height") {
+                        opts.height = v.parse().unwrap_or(480);
+                    }
+                    if let Some(v) = find_flag(&args, "--target") {
+                        opts.target = Some(v);
+                    }
+                    if let Some(v) = find_flag(&args, "--stub") {
+                        opts.stub_path = Some(PathBuf::from(v));
+                    }
+                    if let Some(v) = find_flag(&args, "--out") {
+                        opts.out_dir = PathBuf::from(v);
+                    }
+                    opts.fullscreen = args.iter().any(|a| a == "--fullscreen");
+                    opts.offline = args.iter().any(|a| a == "--offline");
+                    opts.ext_dir = ext_dir.clone();
+
+                    match build_embedded_standalone(&prog, &opts) {
                         Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
                         Err(err) => {
                             println!(
@@ -707,10 +932,11 @@ fn main() {
                 return;
             }
             if args.len() < 3 {
-                eprintln!("Usage: aion run <file.aion> [-d|--device <serial|avd>] [--manifests-dir <dir>]");
+                eprintln!("Usage: aion run <file.aion> [-d|--device <serial|avd>] [--prod|--debug] [--web-dir <dir>|--no-web] [--manifests-dir <dir>]");
                 process::exit(2);
             }
-            let src = read_file_or_exit(Path::new(&args[2]));
+            let app_file_path = Path::new(&args[2]);
+            let src = read_file_or_exit(app_file_path);
             let reg = build_registry_with_ext_dir(Some(&manifests_dir), ext_dir.as_deref()).unwrap_or_else(|e| {
                 eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
                 process::exit(1);
@@ -734,6 +960,23 @@ fn main() {
                 config = config.with_env("AION_MODE", "prod");
             } else if args.iter().skip(3).any(|a| a == "--debug") {
                 config = config.with_env("AION_MODE", "debug");
+            }
+            if args.iter().skip(3).any(|a| a == "--no-web") {
+                config = config.with_env("AION_WEB_DIR", "none");
+            } else if let Some(dir) = find_flag(&args, "--web-dir") {
+                config = config.with_env("AION_WEB_DIR", dir);
+            } else if config.get_env("AION_WEB_DIR").is_none() {
+                let mut candidates = Vec::new();
+                if let Some(parent) = app_file_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    candidates.push(parent.join("build").join("web"));
+                }
+                candidates.push(PathBuf::from("build").join("web"));
+                if let Some(found) = candidates
+                    .into_iter()
+                    .find(|d| d.is_dir() && d.join("index.html").is_file())
+                {
+                    config = config.with_env("AION_WEB_DIR", found.display().to_string());
+                }
             }
             let cli_tasks = list_cli_tasks(&prog);
             let matched_flags: Vec<String> = args
