@@ -1887,23 +1887,31 @@ public class JSONTokener {
         ),
         (
             "android/view/Gravity.java",
-            "package android.view;\npublic class Gravity { public static final int CENTER = 1; public static final int CENTER_VERTICAL = 2; public static final int START = 4; public static final int TOP = 8; }\n",
+            "package android.view;\npublic class Gravity { public static final int CENTER = 1; public static final int CENTER_VERTICAL = 2; public static final int START = 4; public static final int TOP = 8; public static final int END = 8388613; }\n",
         ),
         (
             "android/view/MotionEvent.java",
-            "package android.view;\npublic class MotionEvent { public static final int ACTION_DOWN = 0; public static final int ACTION_MOVE = 2; public static final int ACTION_HOVER_MOVE = 7; public int getAction() { return 0; } public int getActionMasked() { return 0; } public float getX() { return 0; } public float getY() { return 0; } }\n",
+            "package android.view;\npublic class MotionEvent { public static final int ACTION_DOWN = 0; public static final int ACTION_UP = 1; public static final int ACTION_CANCEL = 3; public static final int ACTION_MOVE = 2; public static final int ACTION_HOVER_MOVE = 7; public int getAction() { return 0; } public int getActionMasked() { return 0; } public float getX() { return 0; } public float getY() { return 0; } }\n",
         ),
         (
             "android/view/View.java",
-            "package android.view;\nimport android.content.Context;\nimport android.graphics.Canvas;\nimport android.graphics.drawable.Drawable;\npublic class View {\n  public static final int VISIBLE = 0;\n  public static final int GONE = 8;\n  private int vis = VISIBLE;\n  public interface OnClickListener { void onClick(View v); }\n  public interface OnTouchListener { boolean onTouch(View v, MotionEvent e); }\n  public View(Context c) {}\n  public void setVisibility(int v) { vis = v; }\n  public int getVisibility() { return vis; }\n  public void setBackgroundColor(int c) {}\n  public void setBackground(Drawable d) {}\n  public void setPadding(int l, int t, int r, int b) {}\n  public void setClickable(boolean b) {}\n  public void setClipToOutline(boolean b) {}\n  public void setElevation(float e) {}\n  public void setStateListAnimator(Object o) {}\n  public void setOnClickListener(OnClickListener l) {}\n  public void setOnTouchListener(OnTouchListener l) {}\n  public void setLayoutParams(ViewGroup.LayoutParams lp) {}\n  public void invalidate() {}\n  public int getWidth() { return 100; }\n  public int getHeight() { return 100; }\n  protected void onDraw(Canvas c) {}\n  public boolean onTouchEvent(MotionEvent e) { return false; }\n  public boolean onHoverEvent(MotionEvent e) { return false; }\n}\n",
+            "package android.view;\nimport android.content.Context;\nimport android.graphics.Canvas;\nimport android.graphics.drawable.Drawable;\npublic class View {\n  public static final int VISIBLE = 0;\n  public static final int INVISIBLE = 4;\n  public static final int GONE = 8;\n  private int vis = VISIBLE;\n  private float tx = 0f;\n  public interface OnClickListener { void onClick(View v); }\n  public interface OnTouchListener { boolean onTouch(View v, MotionEvent e); }\n  public View(Context c) {}\n  public void setVisibility(int v) { vis = v; }\n  public int getVisibility() { return vis; }\n  public void setBackgroundColor(int c) {}\n  public void setBackground(Drawable d) {}\n  public void setPadding(int l, int t, int r, int b) {}\n  public void setClickable(boolean b) {}\n  public void setClipToOutline(boolean b) {}\n  public void setElevation(float e) {}\n  public void setStateListAnimator(Object o) {}\n  public void setOnClickListener(OnClickListener l) {}\n  public void setOnTouchListener(OnTouchListener l) {}\n  public void setLayoutParams(ViewGroup.LayoutParams lp) {}\n  public void invalidate() {}\n  public Drawable getBackground() { return null; }\n  public ViewPropertyAnimator animate() { return new ViewPropertyAnimator(this); }\n  public void setTranslationX(float v) { tx = v; }\n  public float getTranslationX() { return tx; }\n  public ViewParent getParent() { return null; }\n  public int getWidth() { return 100; }\n  public int getHeight() { return 100; }\n  protected void onDraw(Canvas c) {}\n  public boolean onTouchEvent(MotionEvent e) { return false; }\n  public boolean onHoverEvent(MotionEvent e) { return false; }\n}\n",
+        ),
+        (
+            "android/view/ViewParent.java",
+            "package android.view;\npublic interface ViewParent { void requestDisallowInterceptTouchEvent(boolean b); }\n",
+        ),
+        (
+            "android/view/ViewPropertyAnimator.java",
+            "package android.view;\npublic class ViewPropertyAnimator { private final View v; ViewPropertyAnimator(View v) { this.v = v; } public ViewPropertyAnimator translationX(float x) { v.setTranslationX(x); return this; } public ViewPropertyAnimator setDuration(long d) { return this; } public void start() {} public void cancel() {} }\n",
         ),
         (
             "android/view/ViewGroup.java",
-            "package android.view;\nimport android.content.Context;\npublic class ViewGroup extends View {\n  public static class LayoutParams { public static final int MATCH_PARENT = -1; public static final int WRAP_CONTENT = -2; public LayoutParams(int w, int h) {} }\n  public ViewGroup(Context c) { super(c); }\n  public void addView(View v) {}\n  public void addView(View v, LayoutParams lp) {}\n  public void removeAllViews() {}\n}\n",
+            "package android.view;\nimport android.content.Context;\npublic class ViewGroup extends View {\n  public static class LayoutParams { public static final int MATCH_PARENT = -1; public static final int WRAP_CONTENT = -2; public LayoutParams(int w, int h) {} }\n  public ViewGroup(Context c) { super(c); }\n  public boolean onInterceptTouchEvent(MotionEvent e) { return false; }\n  public void addView(View v) {}\n  public void addView(View v, LayoutParams lp) {}\n  public void removeAllViews() {}\n}\n",
         ),
         (
             "android/widget/FrameLayout.java",
-            "package android.widget;\nimport android.content.Context;\nimport android.view.ViewGroup;\npublic class FrameLayout extends ViewGroup {\n  public static class LayoutParams extends ViewGroup.LayoutParams { public int leftMargin; public int topMargin; public LayoutParams(int w, int h) { super(w, h); } }\n  public FrameLayout(Context c) { super(c); }\n}\n",
+            "package android.widget;\nimport android.content.Context;\nimport android.view.ViewGroup;\npublic class FrameLayout extends ViewGroup {\n  public static class LayoutParams extends ViewGroup.LayoutParams { public int leftMargin; public int topMargin; public LayoutParams(int w, int h) { super(w, h); } public LayoutParams(int w, int h, int gravity) { super(w, h); } }\n  public FrameLayout(Context c) { super(c); }\n}\n",
         ),
         (
             "android/widget/LinearLayout.java",

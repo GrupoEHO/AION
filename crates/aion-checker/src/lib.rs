@@ -1425,6 +1425,48 @@ mod tests {
     }
 
     #[test]
+    fn validates_list_swipe_actions() {
+        let reg = ExtRegistry::new();
+        let ok_src = r##"
+#M_Task:Task{id:str, title:str}
+#S_tasks:list<#M_Task> = [{id:"1", title:"A"}]
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#S_tasks, swipe_end:#N_del, swipe_start:#N_done]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"{item.title}"}
+#N_del:FLEX[dir:row, bg:#DC2626]{#N_del_btn}
+#N_del_btn:BTN[w:72, h:40, r:0, bg:#DC2626]{#N_del_lbl} @tap->REMOVE(#S_tasks, index)
+#N_del_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Delete"}
+#N_done:FLEX[dir:row, bg:#16A34A]{#N_done_lbl}
+#N_done_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Done {item.title}"}
+"##;
+        let rep = check_program(&parse_program(ok_src).expect("parse"), &reg);
+        assert!(rep.ok, "swipe actions must share the row item scope: {rep:?}");
+        assert!(
+            !rep.diagnostics.iter().any(|d| d.code == "W_ORPHAN_UI_NODE"),
+            "swipe panels are referenced by LIST: {rep:?}"
+        );
+
+        let unknown = r##"
+#S_tasks:list<str> = []
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#S_tasks, swipe_end:#N_missing]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"{item}"}
+"##;
+        let rep_unknown = check_program(&parse_program(unknown).expect("parse"), &reg);
+        assert!(!rep_unknown.ok);
+        assert!(rep_unknown.diagnostics.iter().any(|d| d.code == "E_UNKNOWN_NODE"));
+
+        let static_list = r##"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, swipe_end:#N_act]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"Row"}
+#N_act:FLEX[dir:row]{#N_row}
+"##;
+        let rep_static = check_program(&parse_program(static_list).expect("parse"), &reg);
+        assert!(rep_static.diagnostics.iter().any(|d| d.code == "E_INVALID_PROP"));
+    }
+
+    #[test]
     fn rejects_dynamic_sql_and_warns_cfg_secret_exposure() {
         let mut reg = ExtRegistry::new();
         reg.register_manifest_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/aion-sqlite-1.0.0.json"))

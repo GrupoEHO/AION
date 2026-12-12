@@ -1,0 +1,61 @@
+{
+  "abi": 1,
+  "id": "aion/ws",
+  "ver": "1.0.0",
+  "caps": ["net"],
+  "types": {},
+  "errs": [
+    "invalid_url",
+    "connect_failed",
+    "not_connected",
+    "send_failed"
+  ],
+  "fns": {
+    "connect": {
+      "args": [
+        { "n": "url", "t": "str" }
+      ],
+      "ret": "str",
+      "async": true,
+      "scope": ["client"],
+      "errs": ["invalid_url", "connect_failed"]
+    },
+    "send": {
+      "args": [
+        { "n": "conn_id", "t": "str" },
+        { "n": "message", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["not_connected", "send_failed"]
+    },
+    "poll": {
+      "args": [
+        { "n": "conn_id", "t": "str" }
+      ],
+      "ret": "list<str>",
+      "async": false,
+      "scope": ["client"],
+      "errs": []
+    },
+    "is_open": {
+      "args": [
+        { "n": "conn_id", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "scope": ["client"],
+      "errs": []
+    },
+    "close": {
+      "args": [
+        { "n": "conn_id", "t": "str" }
+      ],
+      "ret": "void",
+      "async": false,
+      "scope": ["client"],
+      "errs": []
+    }
+  }
+}

@@ -32,6 +32,19 @@
       "errs": ["unauthorized", "invalid_argument", "network_error"],
       "scope": ["client", "server"]
     },
+    "upload_bytes": {
+      "args": [
+        { "n": "bucket", "t": "str" },
+        { "n": "object_path", "t": "str" },
+        { "n": "data", "t": "bytes" },
+        { "n": "content_type", "t": "str", "opt": true },
+        { "n": "token", "t": "str", "opt": true }
+      ],
+      "ret": "@StorageObject",
+      "async": true,
+      "errs": ["unauthorized", "invalid_argument", "network_error"],
+      "scope": ["client", "server"]
+    },
     "download_text": {
       "args": [
         { "n": "bucket", "t": "str" },

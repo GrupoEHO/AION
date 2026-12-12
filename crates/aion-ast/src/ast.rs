@@ -387,6 +387,34 @@ impl UiNode {
             .nth(positional_idx)
     }
 
+    /// Returns the `#N_actions` node referenced by `LIST[swipe_start:#N_x]` (reveal on swipe right).
+    pub fn swipe_start(&self) -> Option<&NodeId> {
+        match self.get_named("swipe_start") {
+            Some(UiArg::NodeRef(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Returns the `#N_actions` node referenced by `LIST[swipe_end:#N_x]` (reveal on swipe left).
+    pub fn swipe_end(&self) -> Option<&NodeId> {
+        match self.get_named("swipe_end") {
+            Some(UiArg::NodeRef(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Returns the signal bound to a dynamic `LIST` (`bind:#S_x` or legacy positional `#S_x`).
+    pub fn list_bind_signal(&self) -> Option<&NodeId> {
+        self.all_arg_values().into_iter().find_map(|a| match a {
+            UiArg::NodeRef(r)
+                if matches!(r.prefix(), Some(NodePrefix::Signal | NodePrefix::Computed)) =>
+            {
+                Some(r)
+            }
+            _ => None,
+        })
+    }
+
     /// Returns the value of an explicitly named `key:value` argument.
     pub fn get_named(&self, key: &str) -> Option<&UiArg> {
         for arg in &self.args {

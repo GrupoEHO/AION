@@ -424,6 +424,26 @@ impl<'a> CodegenCtx<'a> {
         }
     }
 
+    fn coerce_json_value(code: String, expected: Option<&RType>) -> String {
+        match expected {
+            Some(RType::Str) => format!(
+                "{{ let __v = {code}; __v.as_str().map(|s| s.to_string()).unwrap_or_else(|| if __v.is_null() {{ String::new() }} else {{ __v.to_string() }}) }}"
+            ),
+            Some(RType::F64) => format!("({code}.as_f64().unwrap_or(0.0))"),
+            Some(RType::I32) => format!(
+                "({code}.as_i64().map(|n| n as i32).or_else(|| {code}.as_f64().map(|n| n as i32)).unwrap_or(0))"
+            ),
+            Some(RType::Bool) => format!("({code}.as_bool().unwrap_or(false))"),
+            Some(RType::List(inner)) if matches!(inner.as_ref(), RType::Value) => {
+                format!("({code}.as_array().cloned().unwrap_or_default())")
+            }
+            Some(RType::Model(mname)) => {
+                format!("(serde_json::from_value::<{mname}>({code}).unwrap_or_default())")
+            }
+            _ => code,
+        }
+    }
+
     fn emit_expr(
         &self,
         expr: &Expr,
@@ -459,6 +479,7 @@ impl<'a> CodegenCtx<'a> {
                 match (&ty, expected) {
                     (RType::I32, Some(RType::F64)) => Ok(format!("({rname} as f64)")),
                     (RType::I32 | RType::F64 | RType::Bool, _) => Ok(rname),
+                    (RType::Value, exp) => Ok(Self::coerce_json_value(format!("{rname}.clone()"), exp)),
                     _ => Ok(format!("{rname}.clone()")),
                 }
             }
@@ -499,7 +520,10 @@ impl<'a> CodegenCtx<'a> {
                     };
                 }
                 let obj_code = self.emit_expr(object, locals, in_fields, None, ctx_ident, in_fn)?;
-                Ok(format!("{obj_code}[{:?}].clone()", field))
+                Ok(Self::coerce_json_value(
+                    format!("{obj_code}[{:?}].clone()", field),
+                    expected,
+                ))
             }
             ExprKind::Not(inner) => {
                 let c = self.emit_expr(inner, locals, in_fields, Some(&RType::Bool), ctx_ident, in_fn)?;
@@ -533,9 +557,14 @@ impl<'a> CodegenCtx<'a> {
                         | BinaryOp::Le
                         | BinaryOp::Gt
                         | BinaryOp::Ge
-                ) && (lt == RType::F64 || rt == RType::F64)
-                {
-                    Some(RType::F64)
+                ) {
+                    if lt == RType::F64 || rt == RType::F64 || matches!(expected, Some(RType::F64)) {
+                        Some(RType::F64)
+                    } else if lt == RType::I32 || rt == RType::I32 || matches!(expected, Some(RType::I32)) {
+                        Some(RType::I32)
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
@@ -572,7 +601,11 @@ impl<'a> CodegenCtx<'a> {
                 for it in items {
                     parts.push(self.emit_expr(it, locals, in_fields, inner_exp, ctx_ident, in_fn)?);
                 }
-                Ok(format!("vec![{}]", parts.join(", ")))
+                if matches!(expected, Some(RType::Value)) {
+                    Ok(format!("serde_json::json!([{}])", parts.join(", ")))
+                } else {
+                    Ok(format!("vec![{}]", parts.join(", ")))
+                }
             }
             ExprKind::Object(entries) => {
                 if let Some(RType::Model(mname)) = expected {
@@ -887,10 +920,18 @@ impl<'a> CodegenCtx<'a> {
                 Ok(format!("regex::Regex::new(&{pat}).map(|r| r.replace_all(&{txt}, {rep}.as_str()).into_owned()).unwrap_or({txt})"))
             }
             "LIST_PUSH" => {
+                let list_ty = self.infer_expr_type(&args[0], locals, in_fields);
+                let elem_exp = match &list_ty {
+                    RType::List(inner) => Some(inner.as_ref()),
+                    _ => None,
+                };
                 let list = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
-                let elem = self.emit_expr(&args[1], locals, in_fields, None, ctx_ident, in_fn)?;
+                let elem = self.emit_expr(&args[1], locals, in_fields, elem_exp, ctx_ident, in_fn)?;
                 Ok(format!("{{ let mut __v = {list}; __v.push({elem}); __v }}"))
             }
+            "NOW" => Ok(
+                "std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)".to_string(),
+            ),
             "TO_STR" => {
                 let a = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
                 Ok(format!("format!(\"{{}}\", {a})"))
@@ -992,8 +1033,12 @@ impl<'a> CodegenCtx<'a> {
                                 (&callee.kind, &args[0].kind)
                             {
                                 if fname == "LIST_PUSH" && target == name {
+                                    let elem_exp = match locals.get(target) {
+                                        Some(RType::List(inner)) => Some(inner.as_ref()),
+                                        _ => None,
+                                    };
                                     let elem_code = self.emit_expr(
-                                        &args[1], locals, in_fields, None, ctx_ident, in_fn,
+                                        &args[1], locals, in_fields, elem_exp, ctx_ident, in_fn,
                                     )?;
                                     out.push_str(&format!(
                                         "{pad}{}.push({elem_code});\n",
@@ -1053,11 +1098,16 @@ impl<'a> CodegenCtx<'a> {
                     ..
                 } => {
                     let iter_ty = self.infer_expr_type(iter, locals, in_fields);
-                    let elem_ty = match iter_ty {
-                        RType::List(inner) => *inner,
+                    let elem_ty = match &iter_ty {
+                        RType::List(inner) => *inner.clone(),
                         _ => RType::Value,
                     };
-                    let iter_code = self.emit_expr(iter, locals, in_fields, None, ctx_ident, in_fn)?;
+                    let raw_iter_code = self.emit_expr(iter, locals, in_fields, None, ctx_ident, in_fn)?;
+                    let iter_code = if iter_ty == RType::Value {
+                        format!("({raw_iter_code}).as_array().cloned().unwrap_or_default()")
+                    } else {
+                        raw_iter_code
+                    };
                     let ritem = rust_ident(item);
                     let mut loop_locals = locals.clone();
                     loop_locals.insert(item.clone(), elem_ty);

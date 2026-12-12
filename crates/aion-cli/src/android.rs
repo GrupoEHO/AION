@@ -1584,6 +1584,8 @@ public class MainActivity extends Activity {{
                     if (ch != null && ch.length() > 0) tplId = ch.optString(0, null);
                 }}
                 final String finalTplId = tplId;
+                final String swipeStartId = isHoriz ? null : getUiString(args, "swipe_start", -1, null);
+                final String swipeEndId = isHoriz ? null : getUiString(args, "swipe_end", -1, null);
                 Runnable populate = () -> {{
                     ll.removeAllViews();
                     Object raw = signals.get(listSig);
@@ -1592,7 +1594,11 @@ public class MainActivity extends Activity {{
                         for (int idx = 0; idx < arr.length(); idx++) {{
                             Object elem = arr.opt(idx);
                             View row = buildDynamicRow(finalTplId, elem, idx);
-                            if (row != null) ll.addView(row);
+                            if (row == null) continue;
+                            if (swipeStartId != null || swipeEndId != null) {{
+                                row = wrapSwipeRow(row, swipeStartId, swipeEndId, elem, idx);
+                            }}
+                            ll.addView(row);
                         }}
                     }}
                 }};
@@ -1709,6 +1715,96 @@ public class MainActivity extends Activity {{
             if (a != null && "node_ref".equals(a.optString("arg_kind"))) return a.optString("value", null);
         }}
         return null;
+    }}
+
+    /** Wraps a dynamic LIST row so it can be swiped to reveal `swipe_start` / `swipe_end` action panels. */
+    private View wrapSwipeRow(View rowView, String startId, String endId, Object item, int index) {{
+        final View startPanel = startId != null ? buildDynamicRow(startId, item, index) : null;
+        final View endPanel = endId != null ? buildDynamicRow(endId, item, index) : null;
+        if (rowView.getBackground() == null) rowView.setBackgroundColor(Color.WHITE);
+        final View fg = rowView;
+        final float slop = 8f * currentScale;
+        FrameLayout wrap = new FrameLayout(this) {{
+            float downX, downY, base;
+            boolean dragging;
+
+            private float clampX(float v) {{
+                float maxStart = startPanel != null ? startPanel.getWidth() : 0f;
+                float maxEnd = endPanel != null ? endPanel.getWidth() : 0f;
+                return Math.max(-maxEnd, Math.min(maxStart, v));
+            }}
+
+            private void setX(float v, boolean animate) {{
+                float x = clampX(v);
+                if (startPanel != null) startPanel.setVisibility(x > 0f ? View.VISIBLE : View.INVISIBLE);
+                if (endPanel != null) endPanel.setVisibility(x < 0f ? View.VISIBLE : View.INVISIBLE);
+                if (animate) fg.animate().translationX(x).setDuration(160).start();
+                else {{ fg.animate().cancel(); fg.setTranslationX(x); }}
+            }}
+
+            private void settle() {{
+                float x = fg.getTranslationX();
+                float maxStart = startPanel != null ? startPanel.getWidth() : 0f;
+                float maxEnd = endPanel != null ? endPanel.getWidth() : 0f;
+                if (x > 0f) setX(x > maxStart / 2f ? maxStart : 0f, true);
+                else setX(-x > maxEnd / 2f ? -maxEnd : 0f, true);
+            }}
+
+            @Override
+            public boolean onInterceptTouchEvent(MotionEvent e) {{
+                int a = e.getActionMasked();
+                if (a == MotionEvent.ACTION_DOWN) {{
+                    downX = e.getX(); downY = e.getY(); base = fg.getTranslationX(); dragging = false;
+                }} else if (a == MotionEvent.ACTION_MOVE && !dragging) {{
+                    float dx = e.getX() - downX, dy = e.getY() - downY;
+                    if (Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) {{
+                        dragging = true;
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                        return true;
+                    }}
+                }}
+                return false;
+            }}
+
+            @Override
+            public boolean onTouchEvent(MotionEvent e) {{
+                int a = e.getActionMasked();
+                if (a == MotionEvent.ACTION_DOWN) {{
+                    downX = e.getX(); downY = e.getY(); base = fg.getTranslationX(); dragging = false;
+                    return true;
+                }}
+                if (a == MotionEvent.ACTION_MOVE) {{
+                    if (!dragging) {{
+                        float dx = e.getX() - downX, dy = e.getY() - downY;
+                        if (Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) dragging = true;
+                    }}
+                    if (dragging) setX(base + (e.getX() - downX), false);
+                    return true;
+                }}
+                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {{
+                    if (dragging) settle();
+                    else if (fg.getTranslationX() != 0f) setX(0f, true);
+                    dragging = false;
+                    return true;
+                }}
+                return super.onTouchEvent(e);
+            }}
+        }};
+        if (startPanel != null) {{
+            startPanel.setVisibility(View.INVISIBLE);
+            wrap.addView(startPanel, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START));
+        }}
+        if (endPanel != null) {{
+            endPanel.setVisibility(View.INVISIBLE);
+            wrap.addView(endPanel, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END));
+        }}
+        wrap.addView(fg, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        wrap.setLayoutParams(new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return wrap;
     }}
 
     private View buildDynamicRow(String tplId, Object item, int index) {{
