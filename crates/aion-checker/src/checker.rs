@@ -4346,7 +4346,9 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 if matches!(flow, Some(FlowControl::Ret)) {
-                    self.warn_cfg_secret_exposure(node_id, expr, "`-> RET` response");
+                    if api_ctx.is_some() {
+                        self.warn_cfg_secret_exposure(node_id, expr, "`-> RET` response");
+                    }
                     if let Some(ret_ty) = expected_ret {
                         if !self.check_expr_compatible(node_id, expr, ret_ty, locals) {
                             let actual = self.eval_expr(node_id, expr, locals, api_ctx);

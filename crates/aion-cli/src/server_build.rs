@@ -5,7 +5,7 @@ use std::process::Command;
 
 use aion_ast::{
     AionType, ApiNode, ApiOutput, BinaryOp, ErrAction, Expr, ExprKind, ExtNode, FlowControl,
-    FnNode, HttpMethod, ModelNode, NodeId, NodeKind, Program, PropValue, Stmt,
+    FnNode, HttpMethod, JobNode, ModelNode, NodeId, NodeKind, Program, PropValue, Stmt, TaskNode,
 };
 use aion_ext::{ExtManifest, RustExtSpec};
 use serde::Serialize;
@@ -43,7 +43,17 @@ pub struct ServerBuildResult {
     pub binary_path: Option<String>,
     pub target: Option<String>,
     pub generated_routes: usize,
+    pub generated_jobs: usize,
+    pub generated_tasks: usize,
     pub mode: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetMode {
+    ApiResponse,
+    FnValue,
+    JsonValue,
+    Middleware,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +118,8 @@ struct CodegenCtx<'a> {
     model_names: HashMap<String, String>, // #M_id -> RustStructName
     models: HashMap<String, &'a ModelNode>, // RustStructName -> ModelNode
     fns: HashMap<String, &'a FnNode>,     // #FN_id -> FnNode
+    async_fns: BTreeSet<String>,          // #FN_id that must be async fn
+    ctx_fns: BTreeSet<String>,            // #FN_id that need `&AionCtx`
     regex_literals: BTreeMap<String, String>, // pattern -> static fn name
     uses_crypto: bool,
     uses_fs: bool,
@@ -241,6 +253,8 @@ impl<'a> CodegenCtx<'a> {
             model_names,
             models,
             fns,
+            async_fns: BTreeSet::new(),
+            ctx_fns: BTreeSet::new(),
             regex_literals: BTreeMap::new(),
             uses_crypto,
             uses_fs,
@@ -249,6 +263,7 @@ impl<'a> CodegenCtx<'a> {
             uses_regex: false,
         };
         ctx.scan_regexes();
+        ctx.analyze_fns();
         Ok(ctx)
     }
 
@@ -259,11 +274,39 @@ impl<'a> CodegenCtx<'a> {
                 NodeKind::Api(a) => collect_regex_in_stmts(&a.body, &mut pats, &mut self.uses_regex),
                 NodeKind::Mw(m) => collect_regex_in_stmts(&m.body, &mut pats, &mut self.uses_regex),
                 NodeKind::Fn(f) => collect_regex_in_stmts(&f.body, &mut pats, &mut self.uses_regex),
+                NodeKind::Job(j) => collect_regex_in_stmts(&j.body, &mut pats, &mut self.uses_regex),
+                NodeKind::Task(t) => collect_regex_in_stmts(&t.body, &mut pats, &mut self.uses_regex),
                 _ => {}
             }
         }
         for (idx, pat) in pats.into_iter().enumerate() {
             self.regex_literals.insert(pat, format!("aion_re_{idx}"));
+        }
+    }
+
+    fn analyze_fns(&mut self) {
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (fn_id, fn_node) in &self.fns {
+                let mut is_async = self.async_fns.contains(fn_id);
+                let mut needs_ctx = self.ctx_fns.contains(fn_id);
+                scan_fn_effects_in_stmts(
+                    &fn_node.body,
+                    &self.ext_aliases,
+                    &self.rust_plugins,
+                    &self.async_fns,
+                    &self.ctx_fns,
+                    &mut is_async,
+                    &mut needs_ctx,
+                );
+                if is_async && self.async_fns.insert(fn_id.clone()) {
+                    changed = true;
+                }
+                if needs_ctx && self.ctx_fns.insert(fn_id.clone()) {
+                    changed = true;
+                }
+            }
         }
     }
 
@@ -383,12 +426,16 @@ impl<'a> CodegenCtx<'a> {
                 if let ExprKind::Ident(fname) = &callee.kind {
                     return match fname.as_str() {
                         "TRIM" | "UPPER" | "LOWER" | "REPLACE" | "JOIN" | "TO_STR"
-                        | "REGEX_REPLACE" | "UID" | "JSON_STRINGIFY" => RType::Str,
-                        "LEN" | "TO_INT" => RType::I32,
+                        | "REGEX_REPLACE" | "UID" | "JSON_STRINGIFY" | "FMT_DATE" => RType::Str,
+                        "LEN" | "COUNT" | "TO_INT" => RType::I32,
                         "ROUND" | "ABS" | "FLOOR" | "CEIL" | "MIN" | "MAX" | "CLAMP"
                         | "TO_FLOAT" | "NOW" => RType::F64,
                         "CONTAINS" | "REGEX_MATCH" => RType::Bool,
                         "SPLIT" | "REGEX_FIND" => RType::List(Box::new(RType::Str)),
+                        "FILTER" | "FILTER_CONTAINS" | "SORT_BY" => {
+                            RType::List(Box::new(RType::Value))
+                        }
+                        "LOG" | "SLEEP" => RType::Void,
                         "LIST_PUSH" => {
                             if let Some(elem) = args.get(1) {
                                 RType::List(Box::new(self.infer_expr_type(elem, locals, in_fields)))
@@ -438,6 +485,10 @@ impl<'a> CodegenCtx<'a> {
                 let ty = locals.get(name).cloned().unwrap_or(RType::Value);
                 match (&ty, expected) {
                     (RType::I32, Some(RType::F64)) => Ok(format!("({rname} as f64)")),
+                    (RType::Value, Some(RType::Str)) => Ok(format!("aion_val_to_str(&{rname})")),
+                    (RType::Value, Some(RType::I32)) => Ok(format!("aion_val_as_i32(&{rname})")),
+                    (RType::Value, Some(RType::F64)) => Ok(format!("aion_val_as_f64(&{rname})")),
+                    (RType::Value, Some(RType::Bool)) => Ok(format!("aion_val_as_bool(&{rname})")),
                     (RType::I32 | RType::F64 | RType::Bool, _) => Ok(rname),
                     _ => Ok(format!("{rname}.clone()")),
                 }
@@ -479,7 +530,13 @@ impl<'a> CodegenCtx<'a> {
                     };
                 }
                 let obj_code = self.emit_expr(object, locals, in_fields, None, ctx_ident, in_fn)?;
-                Ok(format!("{obj_code}[{:?}].clone()", field))
+                match expected {
+                    Some(RType::Str) => Ok(format!("aion_val_to_str(&{obj_code}[{:?}])", field)),
+                    Some(RType::I32) => Ok(format!("aion_val_as_i32(&{obj_code}[{:?}])", field)),
+                    Some(RType::F64) => Ok(format!("aion_val_as_f64(&{obj_code}[{:?}])", field)),
+                    Some(RType::Bool) => Ok(format!("aion_val_as_bool(&{obj_code}[{:?}])", field)),
+                    _ => Ok(format!("{obj_code}[{:?}].clone()", field)),
+                }
             }
             ExprKind::Not(inner) => {
                 let c = self.emit_expr(inner, locals, in_fields, Some(&RType::Bool), ctx_ident, in_fn)?;
@@ -597,7 +654,10 @@ impl<'a> CodegenCtx<'a> {
                 if let ExprKind::NodeRef(fn_id) = &callee.kind {
                     if let Some(fn_node) = self.fns.get(fn_id.as_str()) {
                         let fname = format!("fn_{}", sanitize_ident(fn_id.as_str().trim_start_matches('#')));
-                        let mut parts = Vec::new();
+                        let mut parts = vec!["&state".to_string()];
+                        if self.ctx_fns.contains(fn_id.as_str()) {
+                            parts.push("&ctx".to_string());
+                        }
                         for (idx, p) in fn_node.params.iter().enumerate() {
                             let pty = RType::from_aion(&p.ty, &self.model_names);
                             let ac = if let Some(a) = args.get(idx) {
@@ -607,7 +667,12 @@ impl<'a> CodegenCtx<'a> {
                             };
                             parts.push(ac);
                         }
-                        return Ok(format!("{fname}(&state, {})", parts.join(", ")));
+                        let await_suffix = if self.async_fns.contains(fn_id.as_str()) {
+                            ".await"
+                        } else {
+                            ""
+                        };
+                        return Ok(format!("{fname}({}){await_suffix}", parts.join(", ")));
                     }
                 }
                 // 3. Built-in `aion/std` functions
@@ -646,8 +711,9 @@ impl<'a> CodegenCtx<'a> {
                 };
                 Ok(format!("ctx.set({a0}, {a1})"))
             }
+            "raw_body" => Ok("ctx.raw_body.to_vec()".to_string()),
             "raw_body_str" => Ok("String::from_utf8_lossy(&ctx.raw_body).into_owned()".to_string()),
-            "is_cancelled" => Ok("false".to_string()),
+            "is_cancelled" => Ok("ctx.is_cancelled()".to_string()),
             other => Err(format!("unsupported ctx.{other} in `aion build server`")),
         }
     }
@@ -672,7 +738,14 @@ impl<'a> CodegenCtx<'a> {
                     .map(|t| RType::from_aion(&t, &self.model_names));
                 emitted.push(self.emit_expr(a, locals, in_fields, exp.as_ref(), ctx_ident, in_fn)?);
             }
-            let await_suffix = if sig.map(|s| s.is_async).unwrap_or(false) && !in_fn {
+            if let Some(s) = sig {
+                for missing in s.args.iter().skip(args.len()) {
+                    if missing.opt {
+                        emitted.push("Default::default()".to_string());
+                    }
+                }
+            }
+            let await_suffix = if sig.map(|s| s.is_async).unwrap_or(false) {
                 ".await"
             } else {
                 ""
@@ -805,14 +878,24 @@ impl<'a> CodegenCtx<'a> {
                 let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
                 Ok(format!("{a}.to_lowercase()"))
             }
-            "LEN" => {
+            "LEN" | "COUNT" => {
+                let ty = self.infer_expr_type(&args[0], locals, in_fields);
                 let a = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
-                Ok(format!("({a}.len() as i32)"))
+                if ty == RType::Value {
+                    Ok(format!("aion_val_len(&{a})"))
+                } else {
+                    Ok(format!("({a}.len() as i32)"))
+                }
             }
             "CONTAINS" => {
-                let h = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let hty = self.infer_expr_type(&args[0], locals, in_fields);
+                let h = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
                 let n = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
-                Ok(format!("{h}.contains(&{n})"))
+                if hty == RType::Value {
+                    Ok(format!("aion_val_contains(&{h}, &{n})"))
+                } else {
+                    Ok(format!("{h}.contains(&{n})"))
+                }
             }
             "SPLIT" => {
                 let s = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
@@ -860,22 +943,53 @@ impl<'a> CodegenCtx<'a> {
                 let pat = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
                 Ok(format!("regex::Regex::new(&{pat}).map(|r| r.replace_all(&{txt}, {rep}.as_str()).into_owned()).unwrap_or({txt})"))
             }
+            "REGEX_FIND" => {
+                let txt = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                if let ExprKind::Str(pat) = &args[1].kind {
+                    if let Some(re_fn) = self.regex_literals.get(pat) {
+                        return Ok(format!(
+                            "{re_fn}().find_iter(&{txt}).map(|m| m.as_str().to_string()).collect::<Vec<String>>()"
+                        ));
+                    }
+                }
+                let pat = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!(
+                    "regex::Regex::new(&{pat}).map(|r| r.find_iter(&{txt}).map(|m| m.as_str().to_string()).collect::<Vec<String>>()).unwrap_or_default()"
+                ))
+            }
             "LIST_PUSH" => {
                 let list = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
                 let elem = self.emit_expr(&args[1], locals, in_fields, None, ctx_ident, in_fn)?;
                 Ok(format!("{{ let mut __v = {list}; __v.push({elem}); __v }}"))
             }
             "TO_STR" => {
+                let ty = self.infer_expr_type(&args[0], locals, in_fields);
                 let a = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
-                Ok(format!("format!(\"{{}}\", {a})"))
+                if ty == RType::Value {
+                    Ok(format!("aion_val_to_str(&{a})"))
+                } else {
+                    Ok(format!("format!(\"{{}}\", {a})"))
+                }
             }
             "TO_INT" => {
+                let ty = self.infer_expr_type(&args[0], locals, in_fields);
                 let a = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
-                Ok(format!("({a} as i32)"))
+                match ty {
+                    RType::I32 | RType::F64 => Ok(format!("({a} as i32)")),
+                    RType::Str => Ok(format!("({a}.trim().parse::<f64>().unwrap_or(0.0).trunc() as i32)")),
+                    RType::Value => Ok(format!("aion_val_as_i32(&{a})")),
+                    _ => Ok(format!("aion_val_as_i32(&serde_json::json!({a}))")),
+                }
             }
             "TO_FLOAT" => {
+                let ty = self.infer_expr_type(&args[0], locals, in_fields);
                 let a = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
-                Ok(format!("({a} as f64)"))
+                match ty {
+                    RType::I32 | RType::F64 => Ok(format!("({a} as f64)")),
+                    RType::Str => Ok(format!("{a}.trim().parse::<f64>().unwrap_or(0.0)")),
+                    RType::Value => Ok(format!("aion_val_as_f64(&{a})")),
+                    _ => Ok(format!("aion_val_as_f64(&serde_json::json!({a}))")),
+                }
             }
             "ABS" => {
                 let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn)?;
@@ -905,6 +1019,82 @@ impl<'a> CodegenCtx<'a> {
                 let hi = self.emit_expr(&args[2], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn)?;
                 Ok(format!("{v}.clamp({lo}, {hi})"))
             }
+            "LOG" => {
+                let msg = if let Some(m) = args.first() {
+                    let mc = self.emit_expr(m, locals, in_fields, None, ctx_ident, in_fn)?;
+                    format!("serde_json::json!({mc})")
+                } else {
+                    "serde_json::Value::String(String::new())".to_string()
+                };
+                let lvl = if let Some(l) = args.get(1) {
+                    self.emit_expr(l, locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?
+                } else {
+                    "\"INFO\".to_string()".to_string()
+                };
+                Ok(format!("aion_log(&{msg}, &{lvl})"))
+            }
+            "SLEEP" => {
+                let ms = if let Some(a) = args.first() {
+                    self.emit_expr(a, locals, in_fields, Some(&RType::I32), ctx_ident, in_fn)?
+                } else {
+                    "0_i32".to_string()
+                };
+                Ok(format!("aion_sleep(&ctx.cancel, {ms}).await"))
+            }
+            "UID" => Ok("aion_uid()".to_string()),
+            "NOW" => Ok("aion_now()".to_string()),
+            "JSON_PARSE" => {
+                let raw = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!(
+                    "serde_json::from_str::<serde_json::Value>(&{raw}).unwrap_or(serde_json::Value::Null)"
+                ))
+            }
+            "JSON_STRINGIFY" => {
+                let v = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
+                Ok(format!("serde_json::to_string(&{v}).unwrap_or_default()"))
+            }
+            "MAP_GET" => {
+                let m = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
+                let k = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let def = if let Some(d) = args.get(2) {
+                    let dc = self.emit_expr(d, locals, in_fields, None, ctx_ident, in_fn)?;
+                    format!("serde_json::json!({dc})")
+                } else {
+                    "serde_json::Value::Null".to_string()
+                };
+                Ok(format!("aion_map_get(&serde_json::json!({m}), &{k}, {def})"))
+            }
+            "FMT_DATE" => {
+                let v = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
+                let fmt = if let Some(f) = args.get(1) {
+                    self.emit_expr(f, locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?
+                } else {
+                    "\"YYYY-MM-DD HH:mm\".to_string()".to_string()
+                };
+                Ok(format!("aion_fmt_date(&serde_json::json!({v}), &{fmt})"))
+            }
+            "FILTER" => {
+                let list = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
+                let field = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let val = self.emit_expr(&args[2], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!("aion_filter(&serde_json::json!({list}), &{field}, &{val})"))
+            }
+            "FILTER_CONTAINS" => {
+                let list = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
+                let field = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let q = self.emit_expr(&args[2], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                Ok(format!("aion_filter_contains(&serde_json::json!({list}), &{field}, &{q})"))
+            }
+            "SORT_BY" => {
+                let list = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn)?;
+                let field = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?;
+                let dir = if let Some(d) = args.get(2) {
+                    self.emit_expr(d, locals, in_fields, Some(&RType::Str), ctx_ident, in_fn)?
+                } else {
+                    "\"asc\".to_string()".to_string()
+                };
+                Ok(format!("aion_sort_by(&serde_json::json!({list}), &{field}, &{dir})"))
+            }
             other => Err(format!("unsupported std function `{other}` in `aion build server`")),
         }
     }
@@ -917,11 +1107,12 @@ impl<'a> CodegenCtx<'a> {
         in_fields: &HashMap<String, RType>,
         ret_ty: &RType,
         ctx_ident: &str,
-        in_fn: bool,
-        in_mw: bool,
+        ret_mode: RetMode,
         indent: usize,
         out: &mut String,
     ) -> Result<(), String> {
+        let in_fn = ret_mode == RetMode::FnValue;
+        let in_mw = ret_mode == RetMode::Middleware;
         let pad = " ".repeat(indent);
         for stmt in stmts {
             match stmt {
@@ -997,8 +1188,7 @@ impl<'a> CodegenCtx<'a> {
                         in_fields,
                         ret_ty,
                         ctx_ident,
-                        in_fn,
-                        in_mw,
+                        ret_mode,
                         indent + 4,
                         out,
                     )?;
@@ -1011,8 +1201,7 @@ impl<'a> CodegenCtx<'a> {
                             in_fields,
                             ret_ty,
                             ctx_ident,
-                            in_fn,
-                            in_mw,
+                            ret_mode,
                             indent + 4,
                             out,
                         )?;
@@ -1027,11 +1216,17 @@ impl<'a> CodegenCtx<'a> {
                     ..
                 } => {
                     let iter_ty = self.infer_expr_type(iter, locals, in_fields);
-                    let elem_ty = match iter_ty {
-                        RType::List(inner) => *inner,
+                    let elem_ty = match &iter_ty {
+                        RType::List(inner) => (**inner).clone(),
                         _ => RType::Value,
                     };
-                    let iter_code = self.emit_expr(iter, locals, in_fields, None, ctx_ident, in_fn)?;
+                    let raw_iter_code =
+                        self.emit_expr(iter, locals, in_fields, None, ctx_ident, in_fn)?;
+                    let iter_code = if iter_ty == RType::Value {
+                        format!("aion_iter_values(&({raw_iter_code}))")
+                    } else {
+                        raw_iter_code
+                    };
                     let ritem = rust_ident(item);
                     let mut loop_locals = locals.clone();
                     loop_locals.insert(item.clone(), elem_ty);
@@ -1051,8 +1246,7 @@ impl<'a> CodegenCtx<'a> {
                         in_fields,
                         ret_ty,
                         ctx_ident,
-                        in_fn,
-                        in_mw,
+                        ret_mode,
                         indent + 4,
                         out,
                     )?;
@@ -1098,12 +1292,23 @@ impl<'a> CodegenCtx<'a> {
                             ctx_ident,
                             in_fn,
                         )?;
-                        if in_fn {
-                            out.push_str(&format!("{pad}return {ec};\n"));
-                        } else {
-                            out.push_str(&format!(
-                                "{pad}return Ok(axum::Json({ec}).into_response());\n"
-                            ));
+                        match ret_mode {
+                            RetMode::FnValue => {
+                                out.push_str(&format!("{pad}return {ec};\n"));
+                            }
+                            RetMode::ApiResponse => {
+                                out.push_str(&format!(
+                                    "{pad}return Ok(axum::Json({ec}).into_response());\n"
+                                ));
+                            }
+                            RetMode::JsonValue => {
+                                out.push_str(&format!(
+                                    "{pad}return Ok(serde_json::json!({ec}));\n"
+                                ));
+                            }
+                            RetMode::Middleware => {
+                                out.push_str(&format!("{pad}return Ok(());\n"));
+                            }
                         }
                     }
                     None => {
@@ -1175,6 +1380,255 @@ fn collect_regex_in_stmts(stmts: &[Stmt], pats: &mut BTreeSet<String>, uses_rege
             Stmt::Expr { expr, .. } => collect_regex_in_expr(expr, pats, uses_regex),
             Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
+    }
+}
+
+fn scan_fn_effects_in_stmts(
+    stmts: &[Stmt],
+    ext_aliases: &HashMap<String, String>,
+    rust_plugins: &HashMap<String, ResolvedRustPlugin>,
+    async_fns: &BTreeSet<String>,
+    ctx_fns: &BTreeSet<String>,
+    is_async: &mut bool,
+    needs_ctx: &mut bool,
+) {
+    for s in stmts {
+        match s {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+                scan_fn_effects_in_expr(
+                    value,
+                    ext_aliases,
+                    rust_plugins,
+                    async_fns,
+                    ctx_fns,
+                    is_async,
+                    needs_ctx,
+                );
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                scan_fn_effects_in_expr(
+                    cond,
+                    ext_aliases,
+                    rust_plugins,
+                    async_fns,
+                    ctx_fns,
+                    is_async,
+                    needs_ctx,
+                );
+                scan_fn_effects_in_stmts(
+                    then_body,
+                    ext_aliases,
+                    rust_plugins,
+                    async_fns,
+                    ctx_fns,
+                    is_async,
+                    needs_ctx,
+                );
+                if let Some(eb) = else_body {
+                    scan_fn_effects_in_stmts(
+                        eb,
+                        ext_aliases,
+                        rust_plugins,
+                        async_fns,
+                        ctx_fns,
+                        is_async,
+                        needs_ctx,
+                    );
+                }
+            }
+            Stmt::For { iter, body, .. } => {
+                scan_fn_effects_in_expr(
+                    iter,
+                    ext_aliases,
+                    rust_plugins,
+                    async_fns,
+                    ctx_fns,
+                    is_async,
+                    needs_ctx,
+                );
+                scan_fn_effects_in_stmts(
+                    body,
+                    ext_aliases,
+                    rust_plugins,
+                    async_fns,
+                    ctx_fns,
+                    is_async,
+                    needs_ctx,
+                );
+            }
+            Stmt::Expr { expr, .. } => scan_fn_effects_in_expr(
+                expr,
+                ext_aliases,
+                rust_plugins,
+                async_fns,
+                ctx_fns,
+                is_async,
+                needs_ctx,
+            ),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        }
+    }
+}
+
+fn scan_fn_effects_in_expr(
+    expr: &Expr,
+    ext_aliases: &HashMap<String, String>,
+    rust_plugins: &HashMap<String, ResolvedRustPlugin>,
+    async_fns: &BTreeSet<String>,
+    ctx_fns: &BTreeSet<String>,
+    is_async: &mut bool,
+    needs_ctx: &mut bool,
+) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Member { object, field } = &callee.kind {
+                if let ExprKind::Ident(target) = &object.kind {
+                    if target == "ctx" {
+                        *needs_ctx = true;
+                    }
+                    if let Some(mod_id) = ext_aliases.get(target) {
+                        if mod_id == "aion/http" {
+                            *is_async = true;
+                        }
+                        if let Some(rp) = rust_plugins.get(mod_id) {
+                            if rp.manifest.fns.get(field).map(|s| s.is_async).unwrap_or(false) {
+                                *is_async = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if let ExprKind::NodeRef(fn_id) = &callee.kind {
+                if async_fns.contains(fn_id.as_str()) {
+                    *is_async = true;
+                }
+                if ctx_fns.contains(fn_id.as_str()) {
+                    *needs_ctx = true;
+                }
+            }
+            if let ExprKind::Ident(fname) = &callee.kind {
+                if fname == "SLEEP" {
+                    *is_async = true;
+                    *needs_ctx = true;
+                }
+            }
+            scan_fn_effects_in_expr(
+                callee,
+                ext_aliases,
+                rust_plugins,
+                async_fns,
+                ctx_fns,
+                is_async,
+                needs_ctx,
+            );
+            for a in args {
+                scan_fn_effects_in_expr(
+                    a,
+                    ext_aliases,
+                    rust_plugins,
+                    async_fns,
+                    ctx_fns,
+                    is_async,
+                    needs_ctx,
+                );
+            }
+        }
+        ExprKind::Member { object, .. } | ExprKind::Not(object) => {
+            scan_fn_effects_in_expr(
+                object,
+                ext_aliases,
+                rust_plugins,
+                async_fns,
+                ctx_fns,
+                is_async,
+                needs_ctx,
+            );
+        }
+        ExprKind::Binary { left, right, .. } => {
+            scan_fn_effects_in_expr(
+                left,
+                ext_aliases,
+                rust_plugins,
+                async_fns,
+                ctx_fns,
+                is_async,
+                needs_ctx,
+            );
+            scan_fn_effects_in_expr(
+                right,
+                ext_aliases,
+                rust_plugins,
+                async_fns,
+                ctx_fns,
+                is_async,
+                needs_ctx,
+            );
+        }
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            scan_fn_effects_in_expr(
+                cond,
+                ext_aliases,
+                rust_plugins,
+                async_fns,
+                ctx_fns,
+                is_async,
+                needs_ctx,
+            );
+            scan_fn_effects_in_expr(
+                then_expr,
+                ext_aliases,
+                rust_plugins,
+                async_fns,
+                ctx_fns,
+                is_async,
+                needs_ctx,
+            );
+            scan_fn_effects_in_expr(
+                else_expr,
+                ext_aliases,
+                rust_plugins,
+                async_fns,
+                ctx_fns,
+                is_async,
+                needs_ctx,
+            );
+        }
+        ExprKind::List(items) => {
+            for i in items {
+                scan_fn_effects_in_expr(
+                    i,
+                    ext_aliases,
+                    rust_plugins,
+                    async_fns,
+                    ctx_fns,
+                    is_async,
+                    needs_ctx,
+                );
+            }
+        }
+        ExprKind::Object(entries) => {
+            for (_, v) in entries {
+                scan_fn_effects_in_expr(
+                    v,
+                    ext_aliases,
+                    rust_plugins,
+                    async_fns,
+                    ctx_fns,
+                    is_async,
+                    needs_ctx,
+                );
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1395,7 +1849,23 @@ struct GeneratedServerBundle {
     cargo_toml: String,
     main_rs: String,
     routes: usize,
+    jobs: usize,
+    tasks: usize,
     extra_files: Vec<(String, String)>, // (relative path under src/, contents)
+}
+
+fn job_prop_str(job: &JobNode, key: &str) -> Option<String> {
+    job.props.iter().find(|p| p.key == key).and_then(|p| match &p.value {
+        PropValue::Str(s) | PropValue::Ident(s) => Some(s.clone()),
+        _ => None,
+    })
+}
+
+fn task_prop_str(task: &TaskNode, key: &str) -> Option<String> {
+    task.props.iter().find(|p| p.key == key).and_then(|p| match &p.value {
+        PropValue::Str(s) | PropValue::Ident(s) => Some(s.clone()),
+        _ => None,
+    })
 }
 
 pub fn generate_server_rust_source(program: &Program) -> Result<(String, String, usize), String> {
@@ -1421,15 +1891,27 @@ fn generate_server_bundle(
         .collect();
 
     let mut apis: Vec<(&NodeId, &ApiNode)> = Vec::new();
+    let mut jobs: Vec<(&NodeId, &JobNode)> = Vec::new();
+    let mut tasks: Vec<(&NodeId, &TaskNode)> = Vec::new();
     for node in &program.nodes {
-        if let NodeKind::Api(api) = &node.kind {
-            if !remote_srvs.contains(&api.srv_ref) {
+        match &node.kind {
+            NodeKind::Api(api) if !remote_srvs.contains(&api.srv_ref) => {
                 apis.push((&node.id, api));
             }
+            NodeKind::Job(job) => {
+                jobs.push((&node.id, job));
+            }
+            NodeKind::Task(task) if task.kind.eq_ignore_ascii_case("CLI") => {
+                tasks.push((&node.id, task));
+            }
+            _ => {}
         }
     }
-    if apis.is_empty() {
-        return Err("program has no local `#API` endpoints to compile into a server".to_string());
+    if apis.is_empty() && jobs.is_empty() && tasks.is_empty() {
+        return Err(
+            "program has no local `#API`, `#JOB`, or `#TASK` nodes to compile into a server"
+                .to_string(),
+        );
     }
 
     let mut src = String::with_capacity(8192);
@@ -1457,8 +1939,9 @@ fn generate_server_bundle(
     );
     src.push_str("use serde::{Deserialize, Serialize};\n");
     src.push_str("use std::collections::HashMap;\n");
+    src.push_str("use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};\n");
     src.push_str("use std::sync::Arc;\n");
-    if ctx.uses_fs || ctx.uses_sqlite {
+    if ctx.uses_fs || ctx.uses_sqlite || !jobs.is_empty() {
         src.push_str("use std::sync::Mutex;\n");
     }
     if ctx.uses_fs {
@@ -1493,7 +1976,7 @@ fn generate_server_bundle(
     }
     src.push_str("}\n\n");
 
-    // AionCtx & Error helpers
+    // AionCtx & Error/std helpers
     src.push_str(
         r#"struct AionCtx {
     headers: HeaderMap,
@@ -1501,6 +1984,7 @@ fn generate_server_bundle(
     query: HashMap<String, String>,
     raw_body: Bytes,
     vars: HashMap<String, String>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl AionCtx {
@@ -1523,6 +2007,9 @@ impl AionCtx {
     fn set(&mut self, key: String, val: String) {
         self.vars.insert(key, val);
     }
+    fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
 }
 
 type AionResult<T> = Result<T, (StatusCode, Json<serde_json::Value>)>;
@@ -1535,6 +2022,199 @@ fn aion_err(status: u16, msg: String) -> (StatusCode, Json<serde_json::Value>) {
 fn aion_round(val: f64, decimals: i32) -> f64 {
     let factor = 10_f64.powi(decimals.clamp(0, 12));
     (val * factor).round() / factor
+}
+
+static AION_UID_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn aion_uid() -> String {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = AION_UID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("id_{ts}_{seq}")
+}
+
+fn aion_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn aion_val_to_str(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Number(n) => n.to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn aion_val_as_f64(v: &serde_json::Value) -> f64 {
+    match v {
+        serde_json::Value::Number(n) => n.as_f64().unwrap_or(0.0),
+        serde_json::Value::String(s) => s.trim().parse::<f64>().unwrap_or(0.0),
+        serde_json::Value::Bool(b) => if *b { 1.0 } else { 0.0 },
+        _ => 0.0,
+    }
+}
+
+fn aion_val_as_i32(v: &serde_json::Value) -> i32 {
+    aion_val_as_f64(v).trunc() as i32
+}
+
+fn aion_val_as_bool(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(n) => n.as_f64().unwrap_or(0.0) != 0.0,
+        serde_json::Value::String(s) => matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"),
+        _ => false,
+    }
+}
+
+fn aion_val_len(v: &serde_json::Value) -> i32 {
+    match v {
+        serde_json::Value::Array(a) => a.len() as i32,
+        serde_json::Value::Object(m) => m.len() as i32,
+        serde_json::Value::String(s) => s.len() as i32,
+        _ => 0,
+    }
+}
+
+fn aion_val_contains(hay: &serde_json::Value, needle: &str) -> bool {
+    match hay {
+        serde_json::Value::String(s) => s.contains(needle),
+        serde_json::Value::Array(a) => a.iter().any(|el| aion_val_to_str(el) == needle),
+        serde_json::Value::Object(m) => m.contains_key(needle),
+        _ => false,
+    }
+}
+
+fn aion_iter_values(v: &serde_json::Value) -> Vec<serde_json::Value> {
+    match v {
+        serde_json::Value::Array(a) => a.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn aion_map_get(map: &serde_json::Value, key: &str, default: serde_json::Value) -> serde_json::Value {
+    match map {
+        serde_json::Value::Object(m) => m.get(key).cloned().unwrap_or(default),
+        _ => default,
+    }
+}
+
+fn aion_log(msg: &serde_json::Value, level: &str) {
+    let text = match msg {
+        serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+            serde_json::to_string(msg).unwrap_or_default()
+        }
+        other => aion_val_to_str(other),
+    };
+    let trimmed = level.trim();
+    let lvl = if trimmed.is_empty() {
+        "INFO".to_string()
+    } else {
+        trimmed.to_ascii_uppercase()
+    };
+    eprintln!("[AION][{lvl}] {text}");
+}
+
+async fn aion_sleep(cancel: &AtomicBool, ms: i32) {
+    if ms <= 0 {
+        return;
+    }
+    let mut remaining = ms as u64;
+    while remaining > 0 {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        let chunk = remaining.min(50);
+        tokio::time::sleep(std::time::Duration::from_millis(chunk)).await;
+        remaining -= chunk;
+    }
+}
+
+fn aion_fmt_date(val: &serde_json::Value, fmt: &str) -> String {
+    let raw = aion_val_to_str(val);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let secs = if let Ok(f) = trimmed.parse::<f64>() {
+        if f > 1e12 { (f / 1000.0) as u64 } else { f.max(0.0) as u64 }
+    } else {
+        return trimmed.to_string();
+    };
+    let (minute, hour, dom, month, year) = aion_unix_secs_to_ymd_hm(secs);
+    fmt.replace("YYYY", &format!("{year:04}"))
+        .replace("MM", &format!("{month:02}"))
+        .replace("DD", &format!("{dom:02}"))
+        .replace("HH", &format!("{hour:02}"))
+        .replace("mm", &format!("{minute:02}"))
+}
+
+fn aion_unix_secs_to_ymd_hm(secs: u64) -> (u32, u32, u32, u32, i64) {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = (rem / 3600) as u32;
+    let minute = ((rem % 3600) / 60) as u32;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let dom = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if month <= 2 { 1 } else { 0 };
+    (minute, hour, dom, month, year)
+}
+
+fn aion_filter(list: &serde_json::Value, field: &str, expected: &str) -> Vec<serde_json::Value> {
+    aion_iter_values(list)
+        .into_iter()
+        .filter(|el| el.get(field).map(aion_val_to_str).as_deref() == Some(expected))
+        .collect()
+}
+
+fn aion_filter_contains(list: &serde_json::Value, field: &str, q: &str) -> Vec<serde_json::Value> {
+    let needle = q.trim().to_lowercase();
+    let items = aion_iter_values(list);
+    if needle.is_empty() {
+        return items;
+    }
+    items
+        .into_iter()
+        .filter(|el| {
+            if let Some(v) = el.get(field) {
+                aion_val_to_str(v).to_lowercase().contains(&needle)
+            } else {
+                aion_val_to_str(el).to_lowercase().contains(&needle)
+            }
+        })
+        .collect()
+}
+
+fn aion_sort_by(list: &serde_json::Value, field: &str, dir: &str) -> Vec<serde_json::Value> {
+    let desc = dir.eq_ignore_ascii_case("desc");
+    let mut items = aion_iter_values(list);
+    items.sort_by(|a, b| {
+        let av = a.get(field).unwrap_or(a);
+        let bv = b.get(field).unwrap_or(b);
+        let ord = if av.is_number() && bv.is_number() {
+            aion_val_as_f64(av)
+                .partial_cmp(&aion_val_as_f64(bv))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        } else {
+            aion_val_to_str(av).cmp(&aion_val_to_str(bv))
+        };
+        if desc { ord.reverse() } else { ord }
+    });
+    items
 }
 
 "#,
@@ -1846,7 +2526,13 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
         if let NodeKind::Fn(f) = &node.kind {
             let fname = format!("fn_{}", sanitize_ident(node.id.as_str().trim_start_matches('#')));
             let ret_ty = RType::from_aion(&f.ret_ty, &ctx.model_names);
+            let is_async = ctx.async_fns.contains(node.id.as_str());
+            let needs_ctx = ctx.ctx_fns.contains(node.id.as_str());
+            let async_kw = if is_async { "async " } else { "" };
             let mut params_code = vec!["state: &AppState".to_string()];
+            if needs_ctx {
+                params_code.push("ctx: &AionCtx".to_string());
+            }
             let mut locals = HashMap::new();
             for p in &f.params {
                 let pty = RType::from_aion(&p.ty, &ctx.model_names);
@@ -1854,13 +2540,20 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
                 locals.insert(p.name.clone(), pty);
             }
             src.push_str(&format!(
-                "fn {fname}({}) -> {} {{\n",
+                "{async_kw}fn {fname}({}) -> {} {{\n",
                 params_code.join(", "),
                 ret_ty.rust_type()
             ));
             let empty_in = HashMap::new();
             ctx.emit_stmts(
-                &f.body, &mut locals, &empty_in, &ret_ty, "ctx", true, false, 4, &mut src,
+                &f.body,
+                &mut locals,
+                &empty_in,
+                &ret_ty,
+                "ctx",
+                RetMode::FnValue,
+                4,
+                &mut src,
             )?;
             src.push_str("}\n\n");
         }
@@ -1881,8 +2574,7 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
                 &empty_in,
                 &RType::Void,
                 &mw.ctx_param,
-                false,
-                true,
+                RetMode::Middleware,
                 4,
                 &mut src,
             )?;
@@ -1935,7 +2627,7 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
             extractors.join(",\n    ")
         ));
         src.push_str(&format!(
-            "    let mut ctx = AionCtx {{ headers, params, query, raw_body: {}, vars: HashMap::new() }};\n",
+            "    let mut ctx = AionCtx {{ headers, params, query, raw_body: {}, vars: HashMap::new(), cancel: Arc::new(AtomicBool::new(false)) }};\n",
             if has_in { "Bytes::new()" } else { "raw_body" }
         ));
         for mw_id in &api.middlewares {
@@ -1949,8 +2641,7 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
             &in_fields_map,
             &ret_ty,
             "ctx",
-            false,
-            false,
+            RetMode::ApiResponse,
             4,
             &mut src,
         )?;
@@ -1965,6 +2656,278 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
             HttpMethod::Delete => "delete",
         };
         route_regs.push((axum_path, method_fn, handler_name));
+    }
+
+    // Scheduled jobs (`#JOB_*`)
+    if !jobs.is_empty() {
+        for (job_id, job) in &jobs {
+            let base_ident = sanitize_ident(job_id.as_str().trim_start_matches('#'));
+            let fn_name = format!("job_{base_ident}");
+            src.push_str(&format!(
+                "async fn {fn_name}(state: AppState, cancel: Arc<AtomicBool>) -> AionResult<serde_json::Value> {{\n"
+            ));
+            src.push_str(
+                "    let mut ctx = AionCtx { headers: HeaderMap::new(), params: HashMap::new(), query: HashMap::new(), raw_body: Bytes::new(), vars: HashMap::new(), cancel };\n",
+            );
+            let mut locals = HashMap::new();
+            let empty_in = HashMap::new();
+            ctx.emit_stmts(
+                &job.body,
+                &mut locals,
+                &empty_in,
+                &RType::Value,
+                "ctx",
+                RetMode::JsonValue,
+                4,
+                &mut src,
+            )?;
+            src.push_str("    Ok(serde_json::Value::Null)\n}\n\n");
+        }
+
+        src.push_str(
+            r#"fn aion_parse_duration(raw: &str) -> Option<std::time::Duration> {
+    let s = raw.trim();
+    if let Some(n) = s.strip_suffix("ms") {
+        return n.parse::<u64>().ok().map(std::time::Duration::from_millis);
+    }
+    if let Some(n) = s.strip_suffix('s') {
+        return n.parse::<u64>().ok().map(std::time::Duration::from_secs);
+    }
+    if let Some(n) = s.strip_suffix('m') {
+        return n.parse::<u64>().ok().map(|v| std::time::Duration::from_secs(v.saturating_mul(60)));
+    }
+    if let Some(n) = s.strip_suffix('h') {
+        return n.parse::<u64>().ok().map(|v| std::time::Duration::from_secs(v.saturating_mul(3600)));
+    }
+    if let Some(n) = s.strip_suffix('d') {
+        return n.parse::<u64>().ok().map(|v| std::time::Duration::from_secs(v.saturating_mul(86_400)));
+    }
+    None
+}
+
+fn aion_cron_field_matches(field: &str, value: u32) -> bool {
+    for part in field.split(',') {
+        let p = part.trim();
+        if p == "*" {
+            return true;
+        }
+        if let Some(step_str) = p.strip_prefix("*/") {
+            if let Ok(step) = step_str.parse::<u32>() {
+                if step > 0 && value % step == 0 {
+                    return true;
+                }
+            }
+            continue;
+        }
+        if let Some((range_part, step_part)) = p.split_once('/') {
+            let Ok(step) = step_part.parse::<u32>() else { continue; };
+            if step == 0 { continue; }
+            if let Some((a, b)) = range_part.split_once('-') {
+                if let (Ok(start), Ok(end)) = (a.parse::<u32>(), b.parse::<u32>()) {
+                    if value >= start && value <= end && (value - start) % step == 0 {
+                        return true;
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some((a, b)) = p.split_once('-') {
+            if let (Ok(start), Ok(end)) = (a.parse::<u32>(), b.parse::<u32>()) {
+                if value >= start && value <= end {
+                    return true;
+                }
+            }
+            continue;
+        }
+        if let Ok(exact) = p.parse::<u32>() {
+            if value == exact {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn aion_cron_matches_utc(expr: &str, minute: u32, hour: u32, dom: u32, month: u32, dow: u32) -> bool {
+    let parts: Vec<&str> = expr.split_whitespace().collect();
+    let fields = if parts.len() == 6 {
+        &parts[1..6]
+    } else if parts.len() == 5 {
+        &parts[0..5]
+    } else {
+        return false;
+    };
+    aion_cron_field_matches(fields[0], minute)
+        && aion_cron_field_matches(fields[1], hour)
+        && aion_cron_field_matches(fields[2], dom)
+        && aion_cron_field_matches(fields[3], month)
+        && aion_cron_field_matches(fields[4], dow)
+}
+
+fn aion_unix_secs_to_utc_fields(secs: u64) -> (u32, u32, u32, u32, u32) {
+    let days = (secs / 86_400) as i64;
+    let (minute, hour, dom, month, _) = aion_unix_secs_to_ymd_hm(secs);
+    let dow = ((days + 4).rem_euclid(7)) as u32;
+    (minute, hour, dom, month, dow)
+}
+
+type AionJobCancelSlot = Arc<Mutex<Option<Arc<AtomicBool>>>>;
+type AionJobCancelMap = Arc<HashMap<&'static str, AionJobCancelSlot>>;
+
+fn aion_cancel_targets(cancel_map: &AionJobCancelMap, targets: &[&str]) {
+    for target in targets {
+        if let Some(slot) = cancel_map.get(target) {
+            if let Some(flag) = slot.lock().unwrap().as_ref() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+fn aion_spawn_jobs(state: AppState) {
+    let mut slots: HashMap<&'static str, AionJobCancelSlot> = HashMap::new();
+"#,
+        );
+        for (job_id, _) in &jobs {
+            src.push_str(&format!(
+                "    slots.insert({:?}, Arc::new(Mutex::new(None)));\n",
+                job_id.as_str()
+            ));
+        }
+        src.push_str("    let cancel_map: AionJobCancelMap = Arc::new(slots);\n");
+
+        for (job_id, job) in &jobs {
+            let base_ident = sanitize_ident(job_id.as_str().trim_start_matches('#'));
+            let fn_name = format!("job_{base_ident}");
+            let kind = job.kind.to_ascii_uppercase();
+            let overlap = job_prop_str(job, "overlap").unwrap_or_else(|| "skip".to_string());
+            let cancels: Vec<String> = job_prop_str(job, "cancels")
+                .map(|raw| {
+                    raw.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let cancels_lit = cancels
+                .iter()
+                .map(|c| format!("{c:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            let spawn_trigger = format!(
+                r#"if running.load(Ordering::SeqCst) {{
+                    match {overlap:?} {{
+                        "skip" => continue,
+                        "cancel_prev" => {{
+                            if let Some(prev) = active_cancel.lock().unwrap().as_ref() {{
+                                prev.store(true, Ordering::SeqCst);
+                            }}
+                        }}
+                        _ => {{}}
+                    }}
+                }}
+                aion_cancel_targets(&all_cancels, &[{cancels_lit}]);
+                let cancel = Arc::new(AtomicBool::new(false));
+                *active_cancel.lock().unwrap() = Some(Arc::clone(&cancel));
+                running.store(true, Ordering::SeqCst);
+                let run_st = st.clone();
+                let run_flag = Arc::clone(&running);
+                tokio::spawn(async move {{
+                    let _ = {fn_name}(run_st, cancel).await;
+                    run_flag.store(false, Ordering::SeqCst);
+                }});"#
+            );
+
+            if kind == "EVERY" {
+                let iv = job_prop_str(job, "interval").unwrap_or_else(|| "1m".to_string());
+                src.push_str(&format!(
+                    r#"    {{
+        let st = state.clone();
+        let all_cancels = Arc::clone(&cancel_map);
+        let active_cancel = Arc::clone(cancel_map.get({job_id_str:?}).unwrap());
+        tokio::spawn(async move {{
+            let Some(dur) = aion_parse_duration({iv:?}) else {{ return; }};
+            let running = Arc::new(AtomicBool::new(false));
+            let mut ticker = tokio::time::interval(dur);
+            ticker.tick().await;
+            loop {{
+                ticker.tick().await;
+                {spawn_trigger}
+            }}
+        }});
+    }}
+"#,
+                    job_id_str = job_id.as_str()
+                ));
+            } else if kind == "CRON" {
+                let sched = job_prop_str(job, "schedule").unwrap_or_default();
+                src.push_str(&format!(
+                    r#"    {{
+        let st = state.clone();
+        let all_cancels = Arc::clone(&cancel_map);
+        let active_cancel = Arc::clone(cancel_map.get({job_id_str:?}).unwrap());
+        tokio::spawn(async move {{
+            let running = Arc::new(AtomicBool::new(false));
+            let mut last_minute_bucket: Option<u64> = None;
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
+            loop {{
+                ticker.tick().await;
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let minute_bucket = secs / 60;
+                if last_minute_bucket == Some(minute_bucket) {{
+                    continue;
+                }}
+                let (minute, hour, dom, month, dow) = aion_unix_secs_to_utc_fields(secs);
+                if aion_cron_matches_utc({sched:?}, minute, hour, dom, month, dow) {{
+                    last_minute_bucket = Some(minute_bucket);
+                    {spawn_trigger}
+                }}
+            }}
+        }});
+    }}
+"#,
+                    job_id_str = job_id.as_str()
+                ));
+            }
+        }
+        src.push_str("}\n\n");
+    }
+
+    // CLI tasks (`#TASK:CLI`)
+    let mut task_entries: Vec<(String, String, String)> = Vec::new(); // (flag, desc, fn_name)
+    for (task_id, task) in &tasks {
+        let base_ident = sanitize_ident(task_id.as_str().trim_start_matches('#'));
+        let fn_name = format!("task_{base_ident}");
+        let flag = task_prop_str(task, "flag").unwrap_or_default();
+        let desc = task_prop_str(task, "desc").unwrap_or_default();
+        if flag.is_empty() {
+            continue;
+        }
+        src.push_str(&format!(
+            "async fn {fn_name}(state: AppState, cancel: Arc<AtomicBool>) -> AionResult<serde_json::Value> {{\n"
+        ));
+        src.push_str(
+            "    let mut ctx = AionCtx { headers: HeaderMap::new(), params: HashMap::new(), query: HashMap::new(), raw_body: Bytes::new(), vars: HashMap::new(), cancel };\n",
+        );
+        let mut locals = HashMap::new();
+        let empty_in = HashMap::new();
+        ctx.emit_stmts(
+            &task.body,
+            &mut locals,
+            &empty_in,
+            &RType::Value,
+            "ctx",
+            RetMode::JsonValue,
+            4,
+            &mut src,
+        )?;
+        src.push_str("    Ok(serde_json::Value::Null)\n}\n\n");
+        task_entries.push((flag, desc, fn_name));
     }
 
     // Group routes by path so Axum doesn't panic on GET+POST on the same path (e.g. `/v1/events`)
@@ -2024,26 +2987,84 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
     if ctx.uses_sqlite {
         src.push_str("        sqlite: Arc::new(Mutex::new(None)),\n");
     }
-    src.push_str("    };\n    let app = Router::new()\n");
-    for (path, handlers) in &by_path {
-        let mut chain = String::new();
-        for (idx, (m, h)) in handlers.iter().enumerate() {
-            if idx == 0 {
-                chain.push_str(&format!("{m}({h})"));
+    src.push_str("    };\n");
+
+    if !task_entries.is_empty() {
+        src.push_str("    let cli_args: Vec<String> = std::env::args().skip(1).collect();\n");
+        src.push_str("    if cli_args.iter().any(|a| a == \"--help\" || a == \"-h\") {\n");
+        src.push_str("        println!(\"Available tasks:\");\n");
+        for (flag, desc, _) in &task_entries {
+            if desc.is_empty() {
+                src.push_str(&format!("        println!(\"  {}\");\n", flag));
             } else {
-                chain.push_str(&format!(".{m}({h})"));
+                src.push_str(&format!("        println!(\"  {}  {}\");\n", flag, desc.replace('"', "\\\"")));
             }
         }
-        src.push_str(&format!("        .route({path:?}, {chain})\n"));
+        src.push_str("        return;\n    }\n");
+        src.push_str("    let mut ran_task = false;\n");
+        src.push_str("    for arg in &cli_args {\n");
+        src.push_str("        match arg.as_str() {\n");
+        for (flag, _, fn_name) in &task_entries {
+            src.push_str(&format!(
+                r#"            {flag:?} => {{
+                ran_task = true;
+                let cancel = Arc::new(AtomicBool::new(false));
+                match {fn_name}(state.clone(), cancel).await {{
+                    Ok(val) => {{
+                        println!("{{}}", serde_json::to_string_pretty(&serde_json::json!({{
+                            "ok": true,
+                            "task": {flag:?},
+                            "result": val
+                        }})).unwrap());
+                    }}
+                    Err((status, Json(err))) => {{
+                        println!("{{}}", serde_json::to_string_pretty(&serde_json::json!({{
+                            "ok": false,
+                            "task": {flag:?},
+                            "status": status.as_u16(),
+                            "error": err
+                        }})).unwrap());
+                        std::process::exit(1);
+                    }}
+                }}
+            }}
+"#
+            ));
+        }
+        src.push_str("            _ => {}\n        }\n    }\n");
+        src.push_str("    if ran_task {\n        return;\n    }\n");
     }
-    src.push_str(&format!("        .layer(DefaultBodyLimit::max({max_body}))\n"));
-    src.push_str("        .layer(middleware::from_fn(aion_security_mw))\n");
-    src.push_str("        .with_state(state);\n");
-    src.push_str(&format!(
-        "    let port = std::env::var(\"PORT\").ok().and_then(|s| s.parse::<u16>().ok()).unwrap_or({port});\n"
-    ));
-    src.push_str("    let listener = tokio::net::TcpListener::bind(format!(\"0.0.0.0:{port}\")).await.expect(\"bind failed\");\n");
-    src.push_str("    axum::serve(listener, app).await.expect(\"server failed\");\n}\n");
+
+    if !jobs.is_empty() {
+        src.push_str("    aion_spawn_jobs(state.clone());\n");
+    }
+
+    if !apis.is_empty() {
+        src.push_str("    let app = Router::new()\n");
+        for (path, handlers) in &by_path {
+            let mut chain = String::new();
+            for (idx, (m, h)) in handlers.iter().enumerate() {
+                if idx == 0 {
+                    chain.push_str(&format!("{m}({h})"));
+                } else {
+                    chain.push_str(&format!(".{m}({h})"));
+                }
+            }
+            src.push_str(&format!("        .route({path:?}, {chain})\n"));
+        }
+        src.push_str(&format!("        .layer(DefaultBodyLimit::max({max_body}))\n"));
+        src.push_str("        .layer(middleware::from_fn(aion_security_mw))\n");
+        src.push_str("        .with_state(state);\n");
+        src.push_str(&format!(
+            "    let port = std::env::var(\"PORT\").ok().and_then(|s| s.parse::<u16>().ok()).unwrap_or({port});\n"
+        ));
+        src.push_str("    let listener = tokio::net::TcpListener::bind(format!(\"0.0.0.0:{port}\")).await.expect(\"bind failed\");\n");
+        src.push_str("    axum::serve(listener, app).await.expect(\"server failed\");\n}\n");
+    } else if !jobs.is_empty() {
+        src.push_str("    std::future::pending::<()>().await;\n}\n");
+    } else {
+        src.push_str("    eprintln!(\"No task flag provided. Run with --help to list available tasks.\");\n}\n");
+    }
 
     let pkg_name = sanitize_ident("aion_server").to_ascii_lowercase();
     let cargo_toml = generate_cargo_toml(&pkg_name, &ctx);
@@ -2051,6 +3072,8 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
         cargo_toml,
         main_rs: src,
         routes: apis.len(),
+        jobs: jobs.len(),
+        tasks: task_entries.len(),
         extra_files,
     })
 }
@@ -2076,6 +3099,8 @@ pub fn build_server_native(
         fs::write(&p, content).map_err(|e| format!("failed to write {}: {e}", p.display()))?;
     }
     let routes = bundle.routes;
+    let jobs = bundle.jobs;
+    let tasks = bundle.tasks;
 
     let mode = if opts.debug { "debug" } else { "release" }.to_string();
 
@@ -2087,6 +3112,8 @@ pub fn build_server_native(
             binary_path: None,
             target: opts.target.clone(),
             generated_routes: routes,
+            generated_jobs: jobs,
+            generated_tasks: tasks,
             mode,
         });
     }
@@ -2138,6 +3165,8 @@ pub fn build_server_native(
         binary_path: Some(bin_path.display().to_string()),
         target: opts.target.clone(),
         generated_routes: routes,
+        generated_jobs: jobs,
+        generated_tasks: tasks,
         mode,
     })
 }

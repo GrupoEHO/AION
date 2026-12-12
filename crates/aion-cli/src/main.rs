@@ -641,7 +641,12 @@ fn main() {
                     opts.debug = is_debug;
                     opts.generate_only = args.iter().any(|a| a == "--generate-only");
                     opts.offline = args.iter().any(|a| a == "--offline");
-                    opts.ext_dir = ext_dir.clone();
+                    opts.ext_dir = ext_dir.clone().or_else(|| {
+                        file_path
+                            .parent()
+                            .map(|p| p.join(".aion").join("ext"))
+                            .filter(|p| p.is_dir())
+                    });
 
                     match build_server_native(&prog, &opts) {
                         Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
