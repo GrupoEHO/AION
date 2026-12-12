@@ -510,6 +510,14 @@ fn execute_host_http_request(client: &Client, req_json_str: &str) -> Value {
             }
         }
     }
+    let body_bytes_opt: Option<Vec<u8>> = parsed
+        .get("body_bytes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_u64().map(|n| n as u8))
+                .collect()
+        });
     let body_opt = parsed.get("body").and_then(Value::as_str).map(ToString::to_string);
     let timeout_ms = parsed
         .get("timeout_ms")
@@ -528,7 +536,9 @@ fn execute_host_http_request(client: &Client, req_json_str: &str) -> Value {
                 .request(method, &url_owned)
                 .timeout(Duration::from_millis(timeout_ms))
                 .headers(header_map);
-            if let Some(body) = body_opt {
+            if let Some(body_bytes) = body_bytes_opt {
+                req = req.body(body_bytes);
+            } else if let Some(body) = body_opt {
                 req = req.body(body);
             }
             match req.send().await {
@@ -830,5 +840,107 @@ mod tests {
         let recovered = plugin.invoke("greet", vec![ExtValue::Str("ok".into())]).unwrap();
         assert_eq!(recovered, ExtValue::Str("pooled".into()));
         assert_eq!(plugin.pooled_instances(), 1);
+    }
+
+    #[test]
+    fn firebase_storage_upload_bytes_sends_raw_binary_body() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../dist/aion-ext-firebase-storage/manifest.json");
+        let wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../dist/aion-ext-firebase-storage/plugin.wasm");
+        let manifest_str = std::fs::read_to_string(&manifest_path).expect("read storage manifest");
+        let wasm_bytes = std::fs::read(&wasm_path).expect("read storage plugin.wasm");
+        let manifest = ExtManifest::from_json_str(&manifest_str).expect("parse storage manifest");
+
+        let payload: Vec<u8> = vec![0x25, 0x50, 0x44, 0x46, 0x2D, 0xFF, 0xD8, 0x00, 0x01];
+        let expected_payload = payload.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let hdr_str = String::from_utf8_lossy(&raw[..pos]).to_lowercase();
+                        assert!(hdr_str.contains("post /b/demo-bucket/o?uploadtype=media&name=docs%2ftest.pdf"));
+                        assert!(hdr_str.contains("content-type: application/pdf"));
+                        assert!(hdr_str.contains("authorization: bearer tok123"));
+                        for line in hdr_str.lines() {
+                            if let Some(v) = line.strip_prefix("content-length:") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        header_end = Some(pos + 4);
+                    }
+                }
+                if let Some(start) = header_end {
+                    if raw.len() >= start + content_len {
+                        break;
+                    }
+                }
+            }
+            let body_start = header_end.expect("http headers");
+            let received_body = &raw[body_start..body_start + content_len];
+            assert_eq!(received_body, expected_payload.as_slice());
+
+            let resp_body = r#"{"name":"docs/test.pdf","bucket":"demo-bucket","contentType":"application/pdf","size":"9","downloadTokens":"dl-abc"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let prev_api = std::env::var("FIREBASE_STORAGE_API_URL").ok();
+        std::env::set_var("FIREBASE_STORAGE_API_URL", format!("http://{addr}"));
+
+        let plugin = WasmExtPlugin::from_bytes(manifest, &wasm_bytes, None).unwrap();
+        let result = plugin
+            .invoke(
+                "upload_bytes",
+                vec![
+                    ExtValue::Str("demo-bucket".into()),
+                    ExtValue::Str("docs/test.pdf".into()),
+                    ExtValue::Bytes(payload),
+                    ExtValue::Str("application/pdf".into()),
+                    ExtValue::Str("tok123".into()),
+                ],
+            )
+            .expect("upload_bytes should succeed");
+
+        match prev_api {
+            Some(v) => std::env::set_var("FIREBASE_STORAGE_API_URL", v),
+            None => std::env::remove_var("FIREBASE_STORAGE_API_URL"),
+        }
+
+        server.join().expect("mock server assertions passed");
+
+        match result {
+            ExtValue::Map(map) => {
+                assert_eq!(map.get("name"), Some(&ExtValue::Str("docs/test.pdf".into())));
+                assert_eq!(map.get("bucket"), Some(&ExtValue::Str("demo-bucket".into())));
+                assert_eq!(map.get("content_type"), Some(&ExtValue::Str("application/pdf".into())));
+                assert_eq!(map.get("size"), Some(&ExtValue::I32(9)));
+                assert!(matches!(
+                    map.get("download_url"),
+                    Some(ExtValue::Str(u)) if u.contains("docs%2Ftest.pdf?alt=media&token=dl-abc")
+                ));
+            }
+            other => panic!("expected Map, got {other:?}"),
+        }
     }
 }

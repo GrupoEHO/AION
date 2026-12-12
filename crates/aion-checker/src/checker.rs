@@ -2610,11 +2610,7 @@ impl<'a> Checker<'a> {
             out.insert(id.clone(), elem_ty.clone());
             if let Some((ui, _)) = uis.get(id) {
                 // Stop if nested LIST defines its own data source
-                let own_list_sig = ui.widget == "LIST"
-                    && ui
-                        .all_arg_values()
-                        .into_iter()
-                        .any(|a| matches!(a, UiArg::NodeRef(r) if r.prefix() == Some(NodePrefix::Signal)));
+                let own_list_sig = ui.widget == "LIST" && ui.list_bind_signal().is_some();
                 if !own_list_sig {
                     if let UiBody::Children(children) = &ui.body {
                         for ch in children {
@@ -2636,14 +2632,14 @@ impl<'a> Checker<'a> {
                 if ui.widget != "LIST" {
                     return None;
                 }
-                let sig_id = ui.all_arg_values().into_iter().find_map(|a| match a {
-                    UiArg::NodeRef(id) => Some(id.clone()),
-                    _ => None,
-                })?;
-                let children = match &ui.body {
+                let sig_id = ui.list_bind_signal()?.clone();
+                let mut children = match &ui.body {
                     UiBody::Children(ch) => ch.clone(),
                     _ => Vec::new(),
                 };
+                // Swipe action panels render per row, so they share the row's `item`/`index` scope.
+                children.extend(ui.swipe_start().cloned());
+                children.extend(ui.swipe_end().cloned());
                 Some((n.id.clone(), n.span, sig_id, children))
             })
             .collect();
@@ -2866,6 +2862,67 @@ impl<'a> Checker<'a> {
                         );
                     }
                     UiBody::Empty | UiBody::Options(_) => {}
+                }
+
+                if ui.widget == "LIST" {
+                    for key in ["swipe_start", "swipe_end"] {
+                        let Some(arg) = ui.get_named(key) else { continue };
+                        let target = match arg {
+                            UiArg::NodeRef(id) => Some(id),
+                            _ => None,
+                        };
+                        match target {
+                            Some(id) if self.uis.contains_key(id) => {
+                                if ui.list_bind_signal().is_none() {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_PROP",
+                                            Phase::Checker,
+                                            format!(
+                                                "`{key}` on `LIST` `{}` requires a dynamic list (`bind:#S_items`)",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_fix_hint(
+                                            "Add `bind:#S_items` bound to a `list<T>` signal so each row has an item to act on.",
+                                        ),
+                                    );
+                                }
+                            }
+                            Some(id) => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_UNKNOWN_NODE",
+                                        Phase::Checker,
+                                        format!(
+                                            "`{key}` on `LIST` `{}` references `{id}`, which is not a declared `#N` UI node",
+                                            node.id
+                                        ),
+                                        node.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_fix_hint(format!(
+                                        "Declare `{id}:FLEX[...]{{ BTN/ICON/TXT actions }}` or fix the reference."
+                                    )),
+                                );
+                            }
+                            None => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_TYPE_MISMATCH",
+                                        Phase::Checker,
+                                        format!("`{key}` on `LIST` `{}` must reference a `#N` UI node", node.id),
+                                        node.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("#N_actions")
+                                    .with_fix_hint(format!("Use `{key}:#N_row_actions`.")),
+                                );
+                            }
+                        }
+                    }
                 }
 
                 // Validate widget is either one of the 16 frozen base primitives or a declared #EXT widget (`alias.Widget`).

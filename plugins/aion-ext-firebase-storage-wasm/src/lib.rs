@@ -117,12 +117,32 @@ fn build_download_url(bucket: &str, object_path: &str, download_token: Option<&s
     }
 }
 
+enum HttpBody<'a> {
+    None,
+    Text(&'a str),
+    Bytes(&'a [u8]),
+}
+
 fn host_http_call(
     method: &str,
     url: &str,
     content_type: Option<&str>,
     token: Option<&str>,
     body: Option<&str>,
+) -> Result<(u64, String), String> {
+    let payload = match body {
+        Some(b) => HttpBody::Text(b),
+        None => HttpBody::None,
+    };
+    host_http_call_body(method, url, content_type, token, payload)
+}
+
+fn host_http_call_body(
+    method: &str,
+    url: &str,
+    content_type: Option<&str>,
+    token: Option<&str>,
+    body: HttpBody<'_>,
 ) -> Result<(u64, String), String> {
     let mut headers = Map::new();
     if let Some(ct) = content_type {
@@ -138,8 +158,14 @@ fn host_http_call(
         "headers": headers,
         "timeout_ms": 30000
     });
-    if let Some(b) = body {
-        req_obj["body"] = Value::String(b.to_string());
+    match body {
+        HttpBody::None => {}
+        HttpBody::Text(b) => {
+            req_obj["body"] = Value::String(b.to_string());
+        }
+        HttpBody::Bytes(bytes) => {
+            req_obj["body_bytes"] = json!(bytes);
+        }
     }
 
     let req = serde_json::to_vec(&req_obj).map_err(|_| "network_error".to_string())?;
@@ -218,6 +244,35 @@ fn opt_str<'a>(args: &'a [Value], idx: usize) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+fn parse_byte_array(arr: &[Value]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(n) = item.as_u64() else {
+            return Err("invalid_argument".to_string());
+        };
+        if n > 255 {
+            return Err("invalid_argument".to_string());
+        }
+        out.push(n as u8);
+    }
+    Ok(out)
+}
+
+fn req_arg_bytes(args: &[Value], idx: usize) -> Result<Vec<u8>, String> {
+    match args.get(idx) {
+        Some(Value::Object(obj)) => {
+            if let Some(Value::Array(arr)) = obj.get("$bytes") {
+                parse_byte_array(arr)
+            } else {
+                Err("invalid_argument".to_string())
+            }
+        }
+        Some(Value::Array(arr)) => parse_byte_array(arr),
+        Some(Value::String(s)) => Ok(s.as_bytes().to_vec()),
+        _ => Err("invalid_argument".to_string()),
+    }
+}
+
 fn handle_request(req_bytes: &[u8]) -> Result<Value, String> {
     let req: Value =
         serde_json::from_slice(req_bytes).map_err(|_| "invalid_argument".to_string())?;
@@ -249,6 +304,32 @@ fn handle_request(req_bytes: &[u8]) -> Result<Value, String> {
             );
             let (status, body) =
                 host_http_call("POST", &url, Some(content_type), token, Some(content))?;
+            if !(200..300).contains(&status) {
+                return Err(map_status_err(status));
+            }
+            let parsed: Value =
+                serde_json::from_str(&body).map_err(|_| "network_error".to_string())?;
+            Ok(parse_storage_object(bucket, object_path, &parsed))
+        }
+        "upload_bytes" => {
+            let bucket = req_str(&args, 0)?;
+            let object_path = req_str(&args, 1)?.trim_start_matches('/');
+            let data = req_arg_bytes(&args, 2)?;
+            let content_type = opt_str(&args, 3).unwrap_or("application/octet-stream");
+            let token = opt_str(&args, 4);
+
+            let url = format!(
+                "{}/b/{bucket}/o?uploadType=media&name={}",
+                storage_api_base(),
+                percent_encode(object_path)
+            );
+            let (status, body) = host_http_call_body(
+                "POST",
+                &url,
+                Some(content_type),
+                token,
+                HttpBody::Bytes(&data),
+            )?;
             if !(200..300).contains(&status) {
                 return Err(map_status_err(status));
             }

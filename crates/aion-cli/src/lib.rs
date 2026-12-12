@@ -3164,4 +3164,97 @@ entry = "app.aion"
 
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn client_ws_ext_checks_simulates_and_builds_web_bundle() {
+        let src = r#"
+#EXT:ws = "aion/ws@1.0"
+
+#S_conn:str = ""
+#S_open:bool = false
+#S_msgs:list<str> = []
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, justify:start, align:stretch, gap:12]{#N_btn_conn, #N_btn_send, #N_btn_poll}
+#N_btn_conn:BTN[w:180, h:44, r:8, bg:#2563EB]{#N_lbl_conn}
+  @tap->{ #S_conn = ws.connect("wss://echo.example.com/ws"); #S_open = ws.is_open(#S_conn) }
+  @err->TOAST("WS error")
+#N_lbl_conn:TXT[size:14, weight:600, color:#FFFFFF]{"Conectar"}
+#N_btn_send:BTN[w:180, h:44, r:8, bg:#0EA5E9]{#N_lbl_send}
+  @tap->ws.send(#S_conn, "hola")
+#N_lbl_send:TXT[size:14, weight:600, color:#FFFFFF]{"Enviar"}
+#N_btn_poll:BTN[w:180, h:44, r:8, bg:#10B981]{#N_lbl_poll}
+  @tap->#S_msgs = ws.poll(#S_conn)
+#N_lbl_poll:TXT[size:14, weight:600, color:#FFFFFF]{"Leer"}
+"#;
+        let reg = build_registry(None).unwrap();
+        let prog = parse_program(src).expect("parse ws app");
+        let report = check_program(&prog, &reg);
+        assert!(report.ok, "{}", report.to_json_pretty().unwrap());
+
+        // Verify client-only scope rejects server-side ws.connect
+        let bad_srv = r#"
+#EXT:ws = "aion/ws@1.0"
+#SRV_main:HTTP[port:8080]
+#API_bad:#SRV_main.GET["/bad"] OUT{id:str} {
+  let id = ws.connect("wss://echo.example.com/ws")
+  -> RET
+}
+"#;
+        let bad_prog = parse_program(bad_srv).expect("parse bad server ws");
+        let bad_report = check_program(&bad_prog, &reg);
+        assert!(!bad_report.ok);
+        assert!(
+            bad_report.diagnostics.iter().any(|d| d.code == "E_EXT_CLIENT_ONLY"),
+            "expected E_EXT_CLIENT_ONLY, got: {}",
+            bad_report.to_json_pretty().unwrap()
+        );
+
+        // Simulate headlessly with ext_mocks
+        let sim_res = crate::sim::run_sim(
+            &prog,
+            &json!({
+                "steps": [
+                    { "tap": "#N_btn_conn" },
+                    { "tap": "#N_btn_send" },
+                    { "tap": "#N_btn_poll" }
+                ],
+                "ext_mocks": {
+                    "ws.connect": "ws_1",
+                    "ws.is_open": true,
+                    "ws.send": true,
+                    "ws.poll": [["hola desde servidor"]]
+                },
+                "assert": {
+                    "#S_conn": "ws_1",
+                    "#S_open": true,
+                    "#S_msgs": ["hola desde servidor"]
+                }
+            }),
+        )
+        .expect("ws sim should run");
+        assert!(sim_res.0["ok"].as_bool().unwrap(), "sim failed: {}", sim_res.0);
+
+        // Verify Web/Desktop bundle includes built-in WebSocket runtime
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_ws_web_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let web_out = tmp.join("web");
+        web_build::build_web_bundle(
+            &prog,
+            &web_build::WebBuildOptions {
+                out_dir: web_out.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let html = fs::read_to_string(web_out.join("index.html")).unwrap();
+        assert!(html.contains("invokeBuiltInWsExt"));
+        assert!(html.contains("moduleId === 'aion/ws'"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

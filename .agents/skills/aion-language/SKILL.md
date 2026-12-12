@@ -18,6 +18,7 @@ description: >-
 3. **External Modules (`#EXT`):** Databases and third-party services are NEVER hardcoded in the language. Always call MCP tool `aion_inspect_ext` first to inspect exact available `#EXT` functions, argument types, and error codes.
 4. **Mandatory `@err` Handler:** Every UI node (`#N`) that invokes `CALL(#API..., ...)` or an async `#EXT` function (directly, inside a block, or via `RUN(#ACT_...)`) MUST also declare `@err->...` (e.g. `@err->TOAST("Error")`), otherwise `aion_check` rejects it with `E_MISSING_ERR_HANDLER` (including a ready-to-apply `suggested_patch`). Calling server-only `#EXT` functions from UI emits `E_EXT_SERVER_ONLY`, and calling client-only `#EXT` functions from `#API`/`#MW`/`#FN` emits `E_EXT_CLIENT_ONLY`.
 5. **Layout Safety & Strict Types:** Every UI tree is statically laid out with Taffy for `mobile` (`390x844`) and `desktop` (`1440x900`). Any child exceeding its non-scrollable container emits `E_UI_OVERFLOW` with `suggested_patch`. `MODAL`, `SW`, `visible`, and `if` guards require strict `bool` (never `0`/`1`), and `CANVAS` commands are statically schema-checked (`E_CANVAS_*`).
+6. **Direct Client Networking (NEVER Create a Proxy Backend):** When building a Frontend, Web, Desktop, or Mobile app that talks to an existing external REST API, **ALWAYS** declare `#SRV_api:REMOTE[url:"...", auth:#S_token]` and call it directly from the client — **NEVER** create a local `#SRV_main:HTTP` server just to forward/proxy requests with `aion/http`. For local/compute-only Desktop apps (SQLite, filesystem, math, native dialogs), omit `#SRV` completely. Only declare `#SRV_main:HTTP` when the user explicitly needs a custom backend server.
 
 ## 2. Installed CLI & MCP Tools
 > For full CLI flags (Android/iOS/Web/Windows builds, `aion dev android`, `aion ext install/sync`, `aion.toml` versioning, and Docker ARM64 deployment), read `references/deploy_and_cli.md`.
@@ -139,7 +140,7 @@ The 16 frozen base primitives (zero nesting, canonical `key:value` syntax — le
 - `FLEX[dir:col|row, justify:start|center|end|space_between|space_around, align:start|center|end|stretch, gap:12, scroll:true?]{#N_a, #N_b}` — Flexbox container with optional card & responsive props (`pad`, `pad_x`, `pad_y`, `bg`, `r`, `border`, `shadow:none|sm|md|lg`, `w`, `h`, `w_mobile`, `w_desktop`, `dir_mobile`, `dir_desktop`, `wrap`, `max_w`, `grow`).
 - `NAV[w:100%, h:56, bg:#0F172A, pad_x:16?]{#N_tab1, #N_tab2}` — Horizontal navigation bar.
 - `ROUTER[initial:#N_screen1]{#N_screen1, #N_screen2, ...}` — Multi-screen container (shows ONLY the active screen; switches live via `@tap->NAV(#N_screen2)` without restarting or creating extra servers).
-- `LIST[dir:col|row, gap:8, bind:#S_list?, noscroll:true?]{#N_row}` — Scrollable list container. When bound to a `list<#M>` signal `#S_list`, dynamically repeats `#N_row` for every element exposing `{item.field}` and `index`.
+- `LIST[dir:col|row, gap:8, bind:#S_list?, noscroll:true?]{#N_row}` — Scrollable list container. When bound to a `list<#M>` signal `#S_list`, dynamically repeats `#N_row` for every element exposing `{item.field}` and `index`. Optional `swipe_start:#N_actions` (swipe right reveals leading actions) and `swipe_end:#N_actions` (swipe left reveals trailing actions) on dynamic vertical lists: `#N_actions` is a `FLEX` of `BTN`/`ICON`/`TXT` rendered per row, sharing `item`/`index`, so `@tap` handlers on its buttons act on that row (e.g. `@tap->REMOVE(#S_list, index)`). Works on web, Android and iOS.
 - `TXT[size:16, weight:600, color:#0F172A]{"Text with {#S_val}, {#C_pct}, or {item.field}"}` — Reactive text label.
 - `INP[w:240, h:44, r:8, bg:#FFFFFF, bind:#S_bound]{"Placeholder..."}` — Text input bound to mutable signal `#S_bound` (value coerced to `i32`/`f64`/`str`). Supports `type:password|email|number`, `multiline:true` (`<textarea>`), `color:`, `placeholder_color:`, `border:`, and `visible:#S_bool`.
 - `SEL[w:240, h:44, r:8, bg:#FFFFFF, bind:#S_bound, options:#S_list?, value_field:"id"?, label_field:"name"?, searchable:true?]{"MXN|Peso MXN", "USD|Dolar USD"}` — Native dropdown or searchable combobox (`searchable:true`, handles hundreds/thousands of items via Web popover, Android `AlertDialog`+`ListView`, iOS `.sheet`+`List`). Supports static options or dynamic `list<T>` signals (`options:#S_list`, `value_field`, `label_field`), `placeholder:`, `color:`, `border:`, and `visible:#S_bool`. Selecting writes `value` into `#S_bound` and fires `@change` (and `@tap`) handlers. **Use `SEL` instead of faking dropdowns with BTN + ROUTER.**
@@ -153,7 +154,7 @@ The 16 frozen base primitives (zero nesting, canonical `key:value` syntax — le
 - `BTN[w:140, h:44, r:8, bg:#2563EB]{#N_label} @tap->... @err->...` — Interactive button.
 
 ### Multi-Screen Navigation Rule (IMPORTANT)
-**NEVER** create multiple `#SRV` servers or multiple `.aion` apps for separate screens. Always use **ONE `#SRV_main`** and **ONE `#N_router:ROUTER[initial:#N_scr_budget]{#N_scr_budget, #N_scr_cards}`** switched from `NAV` buttons via `@tap->NAV(#N_scr_cards)`:
+**NEVER** create multiple `#SRV` servers or multiple `.aion` apps for separate screens. Use **ONE `#N_router:ROUTER[initial:#N_scr_budget]{#N_scr_budget, #N_scr_cards}`** switched from `NAV` buttons via `@tap->NAV(#N_scr_cards)` (omit `#SRV` for local/compute apps, use `#SRV_api:REMOTE` for external REST APIs, or a single `#SRV_main:HTTP` only when implementing a custom backend):
 ```aion
 #N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
 #N_shell:FLEX[dir:col, justify:start, align:stretch, gap:0]{#N_nav, #N_router}
@@ -181,6 +182,7 @@ The 16 frozen base primitives (zero nesting, canonical `key:value` syntax — le
 - Note: non-interactive containers (`FLEX`/`ROOT`/`NAV`) never intercept taps, so a `BTN` with `FLEX`/`TXT` children is always clickable.
 - **Local SQLite on Desktop, Android, iOS, Backend & `aion_sim` (`#EXT:db = "aion/sqlite@1.0"`):** UI events (`@init`, `@tap`, `#ACT_*`) can call `db.open("app.db")`, `db.exec("CREATE TABLE IF NOT EXISTS ...", [])`, `db.exec("INSERT INTO ... VALUES (?, ?)", [#S_a, #S_b])`, `#S_rows = db.query("SELECT ...", [])` / `db.query_one(...)`, and `db.tx_begin()`/`db.tx_commit()`/`db.tx_rollback()`. Compiles 100% natively to Desktop (`rusqlite` over native IPC), Android `SQLiteDatabase`, iOS `SQLite3`, and executes in-memory inside `aion_sim`.
 - **Native Desktop OS Bridge (`#EXT:desk = "aion/desktop@1.0"` + `#EXT:fs = "aion/fs@1.0"`):** In desktop apps (`aion build desktop` / `aion_build_desktop`), UI events and `#ACT_*` blocks can invoke `desk.open_file(title, exts?) -> str`, `desk.open_files(title, exts?) -> list<str>`, `desk.save_file(title, default_name?, exts?) -> str`, `desk.pick_dir(title) -> str`, `desk.confirm(title, msg) -> bool`, `desk.alert(title, msg)`, `desk.set_title(title)`, `desk.set_size(w, h)`, `desk.minimize()`, `desk.maximize(enabled?)`, `desk.set_fullscreen(enabled)`, `desk.set_always_on_top(enabled)`, `desk.window_info()`, `desk.open_external(url_or_path) -> bool`, and `desk.quit()`, paired with client-side `fs.read_text`/`fs.write_text`/`fs.read_csv`/`fs.write_csv` on user-selected paths (and simulable headlessly in `aion_sim` via `desktop_mocks` and `fs_mocks`).
+- **Direct Client WebSockets (`#EXT:ws = "aion/ws@1.0"`, `scope: "client"`):** Web and Desktop apps can open direct `ws://`/`wss://` connections with zero local backend via `ws.connect(url) -> str` (async, requires `@err`), `ws.send(conn_id, message) -> bool`, `ws.poll(conn_id) -> list<str>` (drain incoming messages on `@tick`), `ws.is_open(conn_id) -> bool`, and `ws.close(conn_id) -> void`. Simulable headlessly in `aion_sim` via `ext_mocks`.
 - **Client/Server Scoped `#EXT` & `ext_mocks` in `aion_sim`:** `#EXT` functions declare optional `scope` (`client`, `server`, `web`, `android`, `ios`, `desktop`) in `manifest.json` alongside optional `web` (`entry`, `sources`, `client_wasm` Web Worker runner), `android` (`dependencies`, `gradle_plugins`, `config_files`, `service_classes`), `ios` (`spm_packages`, `frameworks`, `info_plist`, `sources`, `resources`, `service_classes`), and `rust` platform specs (e.g. `aion/biometrics@1.0` for Android `BiometricPrompt` + iOS `LocalAuthentication` Face ID / Touch ID). Public client app config (such as Firebase `FIREBASE_PROJECT_ID`) can be placed under `[client_env]` in `aion.toml` (exposed to client `#EXT` runtimes as `clientEnv` in `aion_bundle.json`). In `aion_sim`, pass `ext_mocks: { "auth.sign_in_email": { "uid": "u1", ... } }` (or `{"$err": "invalid_credentials"}` to verify `@err` fallback paths) to test client `#EXT` flows headlessly.
 - Opt-in local persistence across Web (`localStorage`), Android (`SharedPreferences`), and iOS (`UserDefaults`):
   `#S_gastos:list<#M_Gasto> = [] @persist`
@@ -211,7 +213,27 @@ The 16 frozen base primitives (zero nesting, canonical `key:value` syntax — le
 - Direct signal mutation (always use semantic IDs like `#N_home`, `#S_pts`, `#C_pct`, `#ACT_reset`, `#M_Gasto`, `#API_save`):
   `@tap->#S_pts = 0`
 
-## 5. Complete Valid Example
+## 5. Complete Valid Examples
+
+### 5.1 Frontend / Desktop Direct REST (`#SRV:REMOTE` — Zero Local Backend)
+Use this pattern whenever a Web, Desktop, or Mobile app consumes an external REST API:
+```aion
+#SRV_api:REMOTE[url:"https://api.example.com", auth:#S_token]
+
+#M_User:User{id:str, name:str}
+#API_list_users:#SRV_api.GET["/v1/users"] OUT{list<#M_User>}
+
+#S_token:str = "" @sensitive
+#S_users:list<#M_User> = []
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_main} @init->CALL(#API_list_users, {})=>#S_users=res @err->TOAST("Error cargando usuarios")
+#N_main:FLEX[dir:col, justify:start, align:stretch, gap:12]{#N_title, #N_list}
+#N_title:TXT[size:20, weight:700, color:#0F172A]{"Usuarios"}
+#N_list:LIST[dir:col, gap:8, bind:#S_users]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#334155]{"{item.name}"}
+```
+
+### 5.2 Full-Stack App (Only When Building a Custom Backend)
 ```aion
 #CFG:ENV{MONGO_URI, FB_PROJ_ID}
 #EXT:db = "aion/mongo@1.2"

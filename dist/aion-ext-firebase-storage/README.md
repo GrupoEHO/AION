@@ -12,6 +12,7 @@ aion ext install github.com/GrupoEHO/aion-ext-firebase-storage --global
 
 ## Functions (`aion/firebase-storage@1.0.0`)
 - `storage.upload_text(bucket, object_path, content, content_type?, token?) -> @StorageObject`
+- `storage.upload_bytes(bucket, object_path, data, content_type?, token?) -> @StorageObject`
 - `storage.download_text(bucket, object_path, token?) -> str`
 - `storage.get_metadata(bucket, object_path, token?) -> @StorageObject`
 - `storage.delete_object(bucket, object_path, token?) -> void`

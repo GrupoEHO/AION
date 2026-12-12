@@ -189,6 +189,11 @@ pub fn compute_layout(
                     referenced_children.insert(ch.clone());
                 }
             }
+            // Swipe action panels are rendered per row by each runtime, not laid out as roots.
+            if ui.widget == "LIST" {
+                referenced_children.extend(ui.swipe_start().cloned());
+                referenced_children.extend(ui.swipe_end().cloned());
+            }
         }
     }
 

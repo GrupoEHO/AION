@@ -1,0 +1,15 @@
+#M_Task:Task{id:str, title:str}
+#S_tasks:list<#M_Task> = [{id:"1", title:"Comprar leche"}, {id:"2", title:"Llamar al banco"}, {id:"3", title:"Enviar reporte"}]
+#S_msg:str = "Desliza una fila"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, gap:12]{#N_msg_txt, #N_list}
+#N_msg_txt:TXT[size:14, weight:500, color:#475569]{"{#S_msg}"}
+#N_list:LIST[dir:col, gap:8, bind:#S_tasks, swipe_start:#N_done, swipe_end:#N_del, h:400]{#N_row}
+#N_row:FLEX[dir:row, pad:14, bg:#FFFFFF, r:0]{#N_row_title}
+#N_row_title:TXT[size:16, weight:500, color:#0F172A]{"{item.title}"}
+#N_done:FLEX[dir:row, bg:#16A34A]{#N_done_btn}
+#N_done_btn:BTN[w:88, h:48, r:0, bg:#16A34A]{#N_done_lbl} @tap->SET(#S_msg, "Hecho: {item.title}")
+#N_done_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Hecho"}
+#N_del:FLEX[dir:row, bg:#DC2626]{#N_del_btn}
+#N_del_btn:BTN[w:88, h:48, r:0, bg:#DC2626]{#N_del_lbl} @tap->REMOVE(#S_tasks, index)
+#N_del_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Borrar"}

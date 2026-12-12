@@ -570,7 +570,7 @@ pub(crate) fn client_ext_runtime_js() -> &'static str {
         "        const xhr = new XMLHttpRequest();",
         "        xhr.open(String(req.method || 'GET').toUpperCase(), String(req.url || ''), false);",
         "        if (req.headers && typeof req.headers === 'object') { for (const [hk, hv] of Object.entries(req.headers)) { try { xhr.setRequestHeader(hk, String(hv)); } catch (_) {} } }",
-        "        xhr.send(req.body !== undefined && req.body !== null ? String(req.body) : null);",
+        "        if (Array.isArray(req.body_bytes)) { xhr.send(new Uint8Array(req.body_bytes)); } else { xhr.send(req.body !== undefined && req.body !== null ? String(req.body) : null); }",
         "        const hdrs = {};",
         "        for (const line of (xhr.getAllResponseHeaders() || '').split(/\\r?\\n/)) { const idx = line.indexOf(':'); if (idx > 0) hdrs[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim(); }",
         "        const enc = new TextEncoder().encode(JSON.stringify({ status: xhr.status, body: xhr.responseText || '', headers: hdrs }));",
@@ -629,9 +629,75 @@ pub(crate) fn client_ext_runtime_js() -> &'static str {
       });
     }
 
+    const __aionWsConns = new Map();
+    let __aionWsSeq = 1;
+
+    function invokeBuiltInWsExt(method, evArgs) {
+      if (method === 'connect') {
+        const url = String(evArgs[0] ?? '').trim();
+        if (!/^wss?:\/\//i.test(url)) {
+          return Promise.reject(new Error('invalid_url: WebSocket URL must start with ws:// or wss://'));
+        }
+        if (typeof WebSocket === 'undefined') {
+          return Promise.reject(new Error('connect_failed: WebSocket API unavailable in this runtime'));
+        }
+        return new Promise((resolve, reject) => {
+          let settled = false;
+          const id = 'ws_' + (__aionWsSeq++);
+          const queue = [];
+          try {
+            const ws = new WebSocket(url);
+            ws.addEventListener('open', () => {
+              __aionWsConns.set(id, { ws, queue });
+              if (!settled) { settled = true; resolve(id); }
+            });
+            ws.addEventListener('message', (ev) => {
+              queue.push(typeof ev.data === 'string' ? ev.data : String(ev.data ?? ''));
+            });
+            ws.addEventListener('close', () => {
+              const entry = __aionWsConns.get(id);
+              if (entry) entry.closed = true;
+            });
+            ws.addEventListener('error', () => {
+              if (!settled) { settled = true; reject(new Error('connect_failed: WebSocket connection failed')); }
+            });
+          } catch (e) {
+            if (!settled) { settled = true; reject(new Error('connect_failed: ' + String(e))); }
+          }
+        });
+      }
+      const connId = String(evArgs[0] ?? '');
+      const entry = __aionWsConns.get(connId);
+      if (method === 'send') {
+        if (!entry || !entry.ws || entry.ws.readyState !== 1) {
+          throw new Error('not_connected: WebSocket `' + connId + '` is not open');
+        }
+        entry.ws.send(String(evArgs[1] ?? ''));
+        return true;
+      }
+      if (method === 'poll') {
+        if (!entry) return [];
+        return entry.queue.splice(0, entry.queue.length);
+      }
+      if (method === 'is_open') {
+        return Boolean(entry && entry.ws && entry.ws.readyState === 1);
+      }
+      if (method === 'close') {
+        if (entry && entry.ws) {
+          try { entry.ws.close(); } catch (_) {}
+          __aionWsConns.delete(connId);
+        }
+        return null;
+      }
+      throw new Error('Unknown aion/ws method: ' + method);
+    }
+
     async function invokeClientExt(alias, method, evArgs) {
       const moduleId = resolveExtModuleId(alias);
       if (!moduleId) return null;
+      if (moduleId === 'aion/ws') {
+        return await invokeBuiltInWsExt(method, evArgs);
+      }
       const globalImpl = window.__AION_EXT__?.[moduleId] || window.__AION_EXT__?.[alias];
       if (globalImpl && typeof globalImpl[method] === 'function') {
         return await globalImpl[method](...evArgs, bundle?.clientEnv || {});
@@ -2037,7 +2103,7 @@ fn generate_wasm_index_html(
           }}
         }} else if (ui.widget === 'ICON') {{
           const size = getUiArg(ui, 'size', 0) ?? 24;
-          const color = getUiArg(ui, 'color', 1) ?? '#0F172A';
+          const color = resolveColor(getUiArg(ui, 'color', 1), '#0F172A');
           const name = ui.body?.body_kind === 'text'
             ? ((typeof wasmApp !== 'undefined' && wasmApp) ? resolveText(ui.body.value.template, currentSignals(), null) : resolveText(ui.body.value.template, null)).trim()
             : '';
@@ -3603,7 +3669,7 @@ fn generate_prod_index_html(
           }}
         }} else if (ui.widget === 'ICON') {{
           const size = getUiArg(ui, 'size', 0) ?? 24;
-          const color = getUiArg(ui, 'color', 1) ?? '#0F172A';
+          const color = resolveColor(getUiArg(ui, 'color', 1), '#0F172A');
           const name = ui.body?.body_kind === 'text'
             ? ((typeof wasmApp !== 'undefined' && wasmApp) ? resolveText(ui.body.value.template, currentSignals(), null) : resolveText(ui.body.value.template, null)).trim()
             : '';

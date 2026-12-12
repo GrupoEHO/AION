@@ -3082,9 +3082,15 @@ struct AionNodeView: View {
                             }
                         }
                     } else {
+                        let swipeStart = store.uiStringOpt(args, "swipe_start", -1)
+                        let swipeEnd = store.uiStringOpt(args, "swipe_end", -1)
                         VStack(spacing: store.uiFloat(args, "gap", 1, 8) * scale) {
                             ForEach(Array(items.enumerated()), id: \.offset) { idx, elem in
-                                AionDynamicRowView(store: store, tplId: tplId, item: elem, index: idx, scale: scale)
+                                if swipeStart != nil || swipeEnd != nil {
+                                    AionSwipeRowView(store: store, tplId: tplId, startId: swipeStart, endId: swipeEnd, item: elem, index: idx, scale: scale)
+                                } else {
+                                    AionDynamicRowView(store: store, tplId: tplId, item: elem, index: idx, scale: scale)
+                                }
                             }
                         }
                     }
@@ -3095,6 +3101,91 @@ struct AionNodeView: View {
         default:
             Color.clear
                 .allowsHitTesting(false)
+        }
+    }
+}
+
+struct AionSwipeWidthKey: PreferenceKey {
+    static var defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+/// Dynamic LIST row that reveals `swipe_start` / `swipe_end` action panels on horizontal drag.
+struct AionSwipeRowView: View {
+    @ObservedObject var store: AionStore
+    let tplId: String
+    let startId: String?
+    let endId: String?
+    let item: Any
+    let index: Int
+    let scale: CGFloat
+    @State private var offset: CGFloat = 0
+    @State private var base: CGFloat = 0
+    @State private var dragging = false
+    @State private var startW: CGFloat = 0
+    @State private var endW: CGFloat = 0
+
+    private func clamp(_ v: CGFloat) -> CGFloat {
+        return max(-endW, min(startW, v))
+    }
+
+    private func panel(_ id: String, key: String) -> some View {
+        AionDynamicRowView(store: store, tplId: id, item: item, index: index, scale: scale)
+            .fixedSize(horizontal: true, vertical: false)
+            .background(GeometryReader { g in
+                Color.clear.preference(key: AionSwipeWidthKey.self, value: [key: g.size.width])
+            })
+    }
+
+    var body: some View {
+        ZStack {
+            HStack(spacing: 0) {
+                if let s = startId {
+                    panel(s, key: "start")
+                        .opacity(offset > 0 ? 1 : 0)
+                        .allowsHitTesting(offset > 0)
+                }
+                Spacer(minLength: 0)
+                if let e = endId {
+                    panel(e, key: "end")
+                        .opacity(offset < 0 ? 1 : 0)
+                        .allowsHitTesting(offset < 0)
+                }
+            }
+            AionDynamicRowView(store: store, tplId: tplId, item: item, index: index, scale: scale)
+                .background(Color.white)
+                .offset(x: offset)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12)
+                        .onChanged { v in
+                            if !dragging {
+                                if abs(v.translation.width) < abs(v.translation.height) { return }
+                                dragging = true
+                                base = offset
+                            }
+                            offset = clamp(base + v.translation.width)
+                        }
+                        .onEnded { _ in
+                            guard dragging else { return }
+                            dragging = false
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                if offset > 0 { offset = offset > startW / 2 ? startW : 0 }
+                                else { offset = -offset > endW / 2 ? -endW : 0 }
+                            }
+                        }
+                )
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        if offset != 0 { withAnimation(.easeOut(duration: 0.18)) { offset = 0 } }
+                    }
+                )
+        }
+        .clipped()
+        .onPreferenceChange(AionSwipeWidthKey.self) { w in
+            startW = w["start"] ?? 0
+            endW = w["end"] ?? 0
         }
     }
 }

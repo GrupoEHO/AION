@@ -806,6 +806,72 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
       return runNodeEvent(ui, 'tap', null);
     }
 
+    // Swipe-to-reveal actions for dynamic LIST rows (`swipe_start` / `swipe_end`).
+    function wrapSwipeRow(rowEl, startId, endId, nodeMap, itemCtx) {
+      const wrap = document.createElement('div');
+      wrap.className = 'aion-swipe-row';
+      wrap.style.cssText = 'position:relative;overflow:hidden;flex:none;border-radius:' + (rowEl.style.borderRadius || '0');
+      const makePanel = (id, side) => {
+        if (!id) return null;
+        const panel = document.createElement('div');
+        panel.style.cssText = 'position:absolute;top:0;bottom:0;display:flex;align-items:stretch;' + side + ':0;';
+        const c = renderDynamicNode(id, nodeMap, itemCtx);
+        if (c) {
+          c.style.height = '100%';
+          c.style.borderRadius = '0';
+          c.style.border = 'none';
+          c.style.boxSizing = 'border-box';
+          panel.appendChild(c);
+        }
+        wrap.appendChild(panel);
+        return panel;
+      };
+      const startPanel = makePanel(startId, 'left');
+      const endPanel = makePanel(endId, 'right');
+      const fg = document.createElement('div');
+      fg.style.cssText = 'position:relative;touch-action:pan-y;background:#FFFFFF;';
+      fg.appendChild(rowEl);
+      wrap.appendChild(fg);
+      let x = 0, startX = 0, startY = 0, base = 0, dragging = false, moved = false;
+      const maxStart = () => (startPanel ? startPanel.offsetWidth : 0);
+      const maxEnd = () => (endPanel ? endPanel.offsetWidth : 0);
+      const setX = (v, animate) => {
+        x = Math.max(-maxEnd(), Math.min(maxStart(), v));
+        fg.style.transition = animate ? 'transform .18s ease-out' : 'none';
+        fg.style.transform = 'translateX(' + x + 'px)';
+      };
+      fg.addEventListener('pointerdown', ev => {
+        if (ev.button !== undefined && ev.button !== 0) return;
+        dragging = true; moved = false;
+        startX = ev.clientX; startY = ev.clientY; base = x;
+      });
+      fg.addEventListener('pointermove', ev => {
+        if (!dragging) return;
+        const dx = ev.clientX - startX, dy = ev.clientY - startY;
+        if (!moved) {
+          if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(dy)) return;
+          moved = true;
+          try { fg.setPointerCapture(ev.pointerId); } catch (_) {}
+        }
+        setX(base + dx, false);
+      });
+      const endDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        if (!moved) return;
+        if (x > 0) setX(x > maxStart() / 2 ? maxStart() : 0, true);
+        else setX(-x > maxEnd() / 2 ? -maxEnd() : 0, true);
+      };
+      fg.addEventListener('pointerup', endDrag);
+      fg.addEventListener('pointercancel', endDrag);
+      // Swallow the click after a drag (or while open) so the row's own @tap does not fire.
+      fg.addEventListener('click', ev => {
+        if (moved) { moved = false; ev.stopPropagation(); ev.preventDefault(); }
+        else if (x !== 0) { setX(0, true); ev.stopPropagation(); ev.preventDefault(); }
+      }, true);
+      return wrap;
+    }
+
     function renderDynamicNode(tplId, nodeMap, itemCtx) {
       const ui = nodeMap[tplId];
       if (!ui || ui.node_type !== 'ui') return null;
@@ -1114,7 +1180,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           if (ui.body?.body_kind === 'text') el.src = resolveText(ui.body.value.template, null);
         } else if (ui.widget === 'ICON') {
           const size = getUiArg(ui, 'size', 0) ?? 24;
-          const color = getUiArg(ui, 'color', 1) ?? '#0F172A';
+          const color = resolveColor(getUiArg(ui, 'color', 1), '#0F172A');
           const name = ui.body?.body_kind === 'text' ? resolveText(ui.body.value.template, null).trim() : '';
           const d = (bundle.icons && bundle.icons[name]) || '';
           el = document.createElement('div');
@@ -1303,9 +1369,15 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
               const items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
               const tplId = ui.body?.body_kind === 'children' ? ui.body.value[0] : null;
               if (tplId) {
+                const swipeStart = getUiArg(ui, 'swipe_start', null);
+                const swipeEnd = getUiArg(ui, 'swipe_end', null);
+                const swipeable = (lDir !== 'h' && lDir !== 'row') && (swipeStart || swipeEnd);
                 items.forEach((item, index) => {
                   const rowEl = renderDynamicNode(tplId, nodeMap, { item, index });
-                  if (rowEl) el.appendChild(rowEl);
+                  if (!rowEl) return;
+                  el.appendChild(swipeable
+                    ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, { item, index })
+                    : rowEl);
                 });
               }
             } else if (isStaticScrollList) {
