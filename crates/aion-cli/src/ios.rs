@@ -2836,6 +2836,12 @@ struct AionChartView: View {
     var gaugeValue: Double = 0
     var gaugeMax: Double = 100
     var trackHex: String = "#E2E8F0"
+    var showTitle: Bool = true
+    var showLabels: Bool = true
+    var showValues: Bool = true
+    var showAxes: Bool = true
+    var labelColor: String = "#64748B"
+    var labelSize: CGFloat = 10
     private let palette = ["#2563EB", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6", "#06B6D4", "#EC4899"]
 
     var body: some View {
@@ -2983,7 +2989,7 @@ struct AionChartView: View {
                     ctx.stroke(poly, with: .color(Color(aionHex: accentHex)), lineWidth: 2 * scale)
                 }
             }
-            if let t = title, !t.isEmpty {
+            if showTitle, let t = title, !t.isEmpty {
                 Text(t)
                     .font(.system(size: 13 * scale, weight: .semibold))
                     .foregroundColor(Color(aionHex: "#0F172A"))
@@ -3261,6 +3267,12 @@ struct AionNodeView: View {
             let trackHex = store.resolveColor(store.uiString(args, "track", -1, "#E2E8F0"), "#E2E8F0")
             let title = store.uiStringOpt(args, "title", -1).map { store.resolveText($0) }
             let showGrid = store.uiString(args, "show_grid", -1, "true").lowercased() != "false"
+            let showTitle = store.uiString(args, "show_title", -1, "true").lowercased() != "false"
+            let showLabels = store.uiString(args, "show_labels", -1, "true").lowercased() != "false"
+            let showValues = store.uiString(args, "show_values", -1, "true").lowercased() != "false"
+            let showAxes = store.uiString(args, "show_axes", -1, "true").lowercased() != "false"
+            let labelColor = store.resolveColor(store.uiString(args, "label_color", -1, "#64748B"), "#64748B")
+            let labelSize = store.uiFloat(args, "label_size", -1, 10) * scale
             let donut = chartType == "DonutChart" || store.uiString(args, "donut", -1, "false").lowercased() == "true"
             let ticks = Int(store.uiFloat(args, "ticks", -1, 4))
             let barR = store.uiFloat(args, "radius", -1, 6) * scale
@@ -3281,7 +3293,13 @@ struct AionNodeView: View {
                 scale: scale,
                 gaugeValue: gVal,
                 gaugeMax: gMax,
-                trackHex: trackHex
+                trackHex: trackHex,
+                showTitle: showTitle,
+                showLabels: showLabels,
+                showValues: showValues,
+                showAxes: showAxes,
+                labelColor: labelColor,
+                labelSize: labelSize
             )
         case "BTN":
             let radius = store.uiFloat(args, "r", 2, 8) * scale

@@ -1667,8 +1667,10 @@ public class MainActivity extends Activity {{
                 final String accentRaw = getUiString(args, "color", -1, "#2563EB");
                 final String trackRaw = getUiString(args, "track", -1, "#E2E8F0");
                 final String titleRaw = getUiString(args, "title", -1, null);
+                final boolean showTitle = !"false".equalsIgnoreCase(getUiString(args, "show_title", -1, "true")) && titleRaw != null && !titleRaw.isEmpty();
                 final String unitRaw = getUiString(args, "unit", -1, "%");
                 final boolean showGrid = !"false".equalsIgnoreCase(getUiString(args, "show_grid", -1, "true"));
+                final boolean showValues = !"false".equalsIgnoreCase(getUiString(args, "show_values", -1, "true"));
                 final boolean donut = "DonutChart".equals(chartType) || "true".equalsIgnoreCase(getUiString(args, "donut", -1, "false"));
                 final int ticks = Math.max(2, Math.round(getUiFloat(args, "ticks", -1, 4f)));
                 final float barR = getUiFloat(args, "radius", -1, 6f) * scale;
@@ -1688,10 +1690,10 @@ public class MainActivity extends Activity {{
                         p.setStyle(android.graphics.Paint.Style.FILL);
                         p.setColor(bgCol);
                         c.drawRoundRect(new android.graphics.RectF(0, 0, cw, ch), 12f * scale, 12f * scale, p);
-                        float padT = (titleRaw != null && !titleRaw.isEmpty()) ? 32f * scale : 16f * scale;
+                        float padT = showTitle ? 32f * scale : 16f * scale;
                         float padB = 26f * scale, padL = 32f * scale, padR = 16f * scale;
                         float pw = Math.max(20f, cw - padL - padR), ph = Math.max(20f, ch - padT - padB);
-                        if (titleRaw != null && !titleRaw.isEmpty()) {{
+                        if (showTitle) {{
                             p.setColor(parseColorSafe("#0F172A", Color.BLACK));
                             p.setTextSize(13f * scale);
                             c.drawText(resolveText(titleRaw, null), 14f * scale, 21f * scale, p);
@@ -1711,10 +1713,12 @@ public class MainActivity extends Activity {{
                                 p.setColor(accCol);
                                 c.drawArc(oval, 180f, 180f * pct, false, p);
                             }}
-                            p.setStyle(android.graphics.Paint.Style.FILL);
-                            p.setColor(parseColorSafe("#0F172A", Color.BLACK));
-                            p.setTextSize(20f * scale);
-                            c.drawText(Math.round(gaugeVal) + unitRaw, cx - 18f * scale, cy - 8f * scale, p);
+                            if (showValues) {{
+                                p.setStyle(android.graphics.Paint.Style.FILL);
+                                p.setColor(parseColorSafe("#0F172A", Color.BLACK));
+                                p.setTextSize(20f * scale);
+                                c.drawText(Math.round(gaugeVal) + unitRaw, cx - 18f * scale, cy - 8f * scale, p);
+                            }}
                             return;
                         }}
                         Object raw = dataSig != null ? signals.get(dataSig) : null;

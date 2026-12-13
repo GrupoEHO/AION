@@ -28,7 +28,7 @@
   "fns": {},
   "widgets": {
     "LineChart": {
-      "desc": "Interactive line/area chart inspired by fl_chart (curved bezier, gradient fill, grid, dots, axes, touch tooltips).",
+      "desc": "Interactive line/area chart inspired by fl_chart (curved bezier, gradient fill, grid, dots, TXT labels/axes).",
       "args": [
         { "n": "w", "t": "any" },
         { "n": "h", "t": "any" },
@@ -39,13 +39,17 @@
         { "n": "show_grid", "t": "bool", "opt": true },
         { "n": "show_dots", "t": "bool", "opt": true },
         { "n": "show_axes", "t": "bool", "opt": true },
+        { "n": "show_labels", "t": "bool", "opt": true },
+        { "n": "show_title", "t": "bool", "opt": true },
+        { "n": "label_color", "t": "str", "opt": true },
+        { "n": "label_size", "t": "f64", "opt": true },
         { "n": "bg", "t": "str", "opt": true },
         { "n": "title", "t": "str", "opt": true }
       ],
       "events": ["tap"]
     },
     "AreaChart": {
-      "desc": "Smooth filled area chart with vertical gradient, optional dots, grid and axis labels.",
+      "desc": "Smooth filled area chart with vertical gradient, optional dots, grid and TXT labels/axes.",
       "args": [
         { "n": "w", "t": "any" },
         { "n": "h", "t": "any" },
@@ -54,13 +58,18 @@
         { "n": "curved", "t": "bool", "opt": true },
         { "n": "show_grid", "t": "bool", "opt": true },
         { "n": "show_dots", "t": "bool", "opt": true },
+        { "n": "show_axes", "t": "bool", "opt": true },
+        { "n": "show_labels", "t": "bool", "opt": true },
+        { "n": "show_title", "t": "bool", "opt": true },
+        { "n": "label_color", "t": "str", "opt": true },
+        { "n": "label_size", "t": "f64", "opt": true },
         { "n": "bg", "t": "str", "opt": true },
         { "n": "title", "t": "str", "opt": true }
       ],
       "events": ["tap"]
     },
     "BarChart": {
-      "desc": "Interactive vertical bar chart inspired by fl_chart (rounded bars, per-bar colors, grid, value labels, touch tooltips).",
+      "desc": "Interactive vertical bar chart inspired by fl_chart (rounded bars, per-bar colors, grid, TXT value & axis labels).",
       "args": [
         { "n": "w", "t": "any" },
         { "n": "h", "t": "any" },
@@ -69,14 +78,19 @@
         { "n": "bar_width", "t": "f64", "opt": true },
         { "n": "radius", "t": "f64", "opt": true },
         { "n": "show_grid", "t": "bool", "opt": true },
+        { "n": "show_axes", "t": "bool", "opt": true },
+        { "n": "show_labels", "t": "bool", "opt": true },
         { "n": "show_values", "t": "bool", "opt": true },
+        { "n": "show_title", "t": "bool", "opt": true },
+        { "n": "label_color", "t": "str", "opt": true },
+        { "n": "label_size", "t": "f64", "opt": true },
         { "n": "bg", "t": "str", "opt": true },
         { "n": "title", "t": "str", "opt": true }
       ],
       "events": ["tap"]
     },
     "HorizontalBarChart": {
-      "desc": "Horizontal bar chart for rankings, leaderboards and category comparisons with rounded bars and value labels.",
+      "desc": "Horizontal bar chart for rankings, leaderboards and category comparisons with rounded bars and TXT labels.",
       "args": [
         { "n": "w", "t": "any" },
         { "n": "h", "t": "any" },
@@ -85,14 +99,18 @@
         { "n": "bar_height", "t": "f64", "opt": true },
         { "n": "radius", "t": "f64", "opt": true },
         { "n": "show_grid", "t": "bool", "opt": true },
+        { "n": "show_labels", "t": "bool", "opt": true },
         { "n": "show_values", "t": "bool", "opt": true },
+        { "n": "show_title", "t": "bool", "opt": true },
+        { "n": "label_color", "t": "str", "opt": true },
+        { "n": "label_size", "t": "f64", "opt": true },
         { "n": "bg", "t": "str", "opt": true },
         { "n": "title", "t": "str", "opt": true }
       ],
       "events": ["tap"]
     },
     "PieChart": {
-      "desc": "Interactive pie/donut chart inspired by fl_chart (centerSpaceRadius donut mode, percentage labels, legend, touch highlight).",
+      "desc": "Interactive pie/donut chart inspired by fl_chart (centerSpaceRadius donut mode, TXT percentage labels & legend).",
       "args": [
         { "n": "w", "t": "any" },
         { "n": "h", "t": "any" },
@@ -100,27 +118,34 @@
         { "n": "donut", "t": "bool", "opt": true },
         { "n": "show_labels", "t": "bool", "opt": true },
         { "n": "show_legend", "t": "bool", "opt": true },
+        { "n": "show_title", "t": "bool", "opt": true },
+        { "n": "label_color", "t": "str", "opt": true },
+        { "n": "label_size", "t": "f64", "opt": true },
         { "n": "bg", "t": "str", "opt": true },
         { "n": "title", "t": "str", "opt": true }
       ],
       "events": ["tap"]
     },
     "DonutChart": {
-      "desc": "Dedicated donut/ring chart with center total or custom label, percentage slices and optional legend.",
+      "desc": "Dedicated donut/ring chart with TXT center total or custom label, percentage slices and optional legend.",
       "args": [
         { "n": "w", "t": "any" },
         { "n": "h", "t": "any" },
         { "n": "data", "t": "any" },
         { "n": "center_text", "t": "str", "opt": true },
         { "n": "show_labels", "t": "bool", "opt": true },
+        { "n": "show_values", "t": "bool", "opt": true },
         { "n": "show_legend", "t": "bool", "opt": true },
+        { "n": "show_title", "t": "bool", "opt": true },
+        { "n": "label_color", "t": "str", "opt": true },
+        { "n": "label_size", "t": "f64", "opt": true },
         { "n": "bg", "t": "str", "opt": true },
         { "n": "title", "t": "str", "opt": true }
       ],
       "events": ["tap"]
     },
     "GaugeChart": {
-      "desc": "Semicircular radial gauge / speedometer chart for KPIs, scores and progress metrics.",
+      "desc": "Semicircular radial gauge / speedometer chart for KPIs, scores and progress metrics with TXT labels.",
       "args": [
         { "n": "w", "t": "any" },
         { "n": "h", "t": "any" },
@@ -129,13 +154,18 @@
         { "n": "color", "t": "str", "opt": true },
         { "n": "track", "t": "str", "opt": true },
         { "n": "unit", "t": "str", "opt": true },
+        { "n": "show_values", "t": "bool", "opt": true },
+        { "n": "show_labels", "t": "bool", "opt": true },
+        { "n": "show_title", "t": "bool", "opt": true },
+        { "n": "label_color", "t": "str", "opt": true },
+        { "n": "label_size", "t": "f64", "opt": true },
         { "n": "bg", "t": "str", "opt": true },
         { "n": "title", "t": "str", "opt": true }
       ],
       "events": ["tap"]
     },
     "ScatterChart": {
-      "desc": "Interactive scatter/bubble plot inspired by fl_chart (x/y points, optional per-point r/size, customizable dot radius, grid).",
+      "desc": "Interactive scatter/bubble plot inspired by fl_chart (x/y points, optional per-point r/size, grid, TXT axes).",
       "args": [
         { "n": "w", "t": "any" },
         { "n": "h", "t": "any" },
@@ -143,19 +173,28 @@
         { "n": "color", "t": "str", "opt": true },
         { "n": "dot_radius", "t": "f64", "opt": true },
         { "n": "show_grid", "t": "bool", "opt": true },
+        { "n": "show_axes", "t": "bool", "opt": true },
+        { "n": "show_labels", "t": "bool", "opt": true },
+        { "n": "show_title", "t": "bool", "opt": true },
+        { "n": "label_color", "t": "str", "opt": true },
+        { "n": "label_size", "t": "f64", "opt": true },
         { "n": "bg", "t": "str", "opt": true },
         { "n": "title", "t": "str", "opt": true }
       ],
       "events": ["tap"]
     },
     "RadarChart": {
-      "desc": "Interactive radar/spider chart inspired by fl_chart (concentric polygon ticks, axis labels, filled polygon).",
+      "desc": "Interactive radar/spider chart inspired by fl_chart (concentric polygon ticks, TXT axis labels, filled polygon).",
       "args": [
         { "n": "w", "t": "any" },
         { "n": "h", "t": "any" },
         { "n": "data", "t": "any" },
         { "n": "color", "t": "str", "opt": true },
         { "n": "ticks", "t": "i32", "opt": true },
+        { "n": "show_labels", "t": "bool", "opt": true },
+        { "n": "show_title", "t": "bool", "opt": true },
+        { "n": "label_color", "t": "str", "opt": true },
+        { "n": "label_size", "t": "f64", "opt": true },
         { "n": "bg", "t": "str", "opt": true },
         { "n": "title", "t": "str", "opt": true }
       ],
