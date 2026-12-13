@@ -11,7 +11,7 @@ use aion_ast::{
 };
 use aion_ext::{ExtRegistry, ExtValue};
 
-use crate::proto::{ext_value_to_json, json_to_ext_value};
+use crate::proto::{ext_value_to_json, json_to_ext_value, ExtValueJson};
 use crate::{RuntimeConfig, RuntimeNetError};
 
 static UID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -103,10 +103,10 @@ impl RequestContext {
         params: HashMap<String, String>,
         query: HashMap<String, String>,
     ) -> Self {
-        let mut map = HashMap::new();
+        let mut map = HashMap::with_capacity(headers.len());
         for (name, val) in headers {
             if let Ok(s) = val.to_str() {
-                map.insert(name.as_str().to_ascii_lowercase(), s.to_string());
+                map.insert(name.as_str().to_string(), s.to_string());
             }
         }
         Self {
@@ -118,6 +118,62 @@ impl RequestContext {
             files: HashMap::new(),
             vars: BTreeMap::new(),
             cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Lightweight HTTP request context builder that skips header cloning, raw body copying,
+    /// and per-request `Arc<AtomicBool>` allocation when unused by the target route/middlewares.
+    pub fn for_http_request(
+        headers: &axum::http::HeaderMap,
+        params: HashMap<String, String>,
+        query: HashMap<String, String>,
+        body: &[u8],
+        needs_headers: bool,
+        needs_raw_body: bool,
+        is_multipart: bool,
+        cancelled: Arc<AtomicBool>,
+    ) -> Self {
+        let hdr_map = if needs_headers || is_multipart {
+            let mut map = HashMap::with_capacity(headers.len());
+            for (name, val) in headers {
+                if let Ok(s) = val.to_str() {
+                    map.insert(name.as_str().to_string(), s.to_string());
+                }
+            }
+            map
+        } else {
+            HashMap::new()
+        };
+
+        let (form_fields, files) = if is_multipart {
+            if let Some(ct) = hdr_map.get("content-type") {
+                if let Some(boundary) = extract_multipart_boundary(ct) {
+                    parse_multipart_body(body, &boundary)
+                } else {
+                    (HashMap::new(), HashMap::new())
+                }
+            } else {
+                (HashMap::new(), HashMap::new())
+            }
+        } else {
+            (HashMap::new(), HashMap::new())
+        };
+
+        let raw_body = if needs_raw_body || is_multipart {
+            body.to_vec()
+        } else {
+            Vec::new()
+        };
+
+        Self {
+            headers: hdr_map,
+            params,
+            query,
+            raw_body,
+            form_fields,
+            files,
+            vars: BTreeMap::new(),
+            cancelled,
         }
     }
 
@@ -166,11 +222,45 @@ enum StmtSignal {
     Continue,
 }
 
+/// Precomputed `#EXT` and `#FN` lookup index, built once per server startup to avoid
+/// per-request AST scans and `HashMap` allocations.
+#[derive(Debug, Clone)]
+pub struct ProgramIndex {
+    pub ext_map: HashMap<String, ExtNode>,
+    pub fn_map: HashMap<String, FnNode>,
+}
+
+impl ProgramIndex {
+    pub fn from_program(program: &Program) -> Self {
+        let mut ext_map = HashMap::new();
+        let mut fn_map = HashMap::new();
+        for node in &program.nodes {
+            match &node.kind {
+                NodeKind::Ext(ext) => {
+                    ext_map.insert(ext.alias.clone(), ext.clone());
+                }
+                NodeKind::Fn(f) => {
+                    fn_map.insert(node.id.as_str().to_string(), f.clone());
+                }
+                _ => {}
+            }
+        }
+        Self { ext_map, fn_map }
+    }
+}
+
+enum EvalLookup<'a> {
+    Indexed(&'a ProgramIndex),
+    Dynamic {
+        ext_map: HashMap<&'a str, &'a ExtNode>,
+        fn_map: HashMap<&'a str, &'a FnNode>,
+    },
+}
+
 struct EvalEnv<'a> {
     registry: &'a ExtRegistry,
     config: &'a RuntimeConfig,
-    ext_map: HashMap<&'a str, &'a ExtNode>,
-    fn_map: HashMap<&'a str, &'a FnNode>,
+    lookup: EvalLookup<'a>,
 }
 
 impl<'a> EvalEnv<'a> {
@@ -178,8 +268,38 @@ impl<'a> EvalEnv<'a> {
         Self {
             registry,
             config,
-            ext_map: collect_ext_map(program),
-            fn_map: collect_fn_map(program),
+            lookup: EvalLookup::Dynamic {
+                ext_map: collect_ext_map(program),
+                fn_map: collect_fn_map(program),
+            },
+        }
+    }
+
+    fn from_index(
+        index: &'a ProgramIndex,
+        registry: &'a ExtRegistry,
+        config: &'a RuntimeConfig,
+    ) -> Self {
+        Self {
+            registry,
+            config,
+            lookup: EvalLookup::Indexed(index),
+        }
+    }
+
+    #[inline]
+    fn get_ext(&self, alias: &str) -> Option<&ExtNode> {
+        match &self.lookup {
+            EvalLookup::Indexed(idx) => idx.ext_map.get(alias),
+            EvalLookup::Dynamic { ext_map, .. } => ext_map.get(alias).copied(),
+        }
+    }
+
+    #[inline]
+    fn get_fn(&self, id: &str) -> Option<&FnNode> {
+        match &self.lookup {
+            EvalLookup::Indexed(idx) => idx.fn_map.get(id),
+            EvalLookup::Dynamic { fn_map, .. } => fn_map.get(id).copied(),
         }
     }
 }
@@ -194,10 +314,32 @@ pub fn eval_middleware(
     ctx: &mut RequestContext,
 ) -> Result<EvalOutcome, RuntimeNetError> {
     let env = EvalEnv::new(program, registry, config);
+    eval_middleware_with_env(&env, ctx_param, body, ctx)
+}
+
+/// Evaluates a `#MW` middleware body using a precomputed [`ProgramIndex`].
+pub fn eval_middleware_indexed(
+    index: &ProgramIndex,
+    registry: &ExtRegistry,
+    config: &RuntimeConfig,
+    ctx_param: &str,
+    body: &[Stmt],
+    ctx: &mut RequestContext,
+) -> Result<EvalOutcome, RuntimeNetError> {
+    let env = EvalEnv::from_index(index, registry, config);
+    eval_middleware_with_env(&env, ctx_param, body, ctx)
+}
+
+fn eval_middleware_with_env(
+    env: &EvalEnv<'_>,
+    ctx_param: &str,
+    body: &[Stmt],
+    ctx: &mut RequestContext,
+) -> Result<EvalOutcome, RuntimeNetError> {
     let mut locals: HashMap<String, ExtValue> = HashMap::new();
     let mut last_val = ExtValue::Void;
 
-    match eval_block(&env, ctx_param, ctx, None, &mut locals, body, &mut last_val, 0)? {
+    match eval_block(env, ctx_param, ctx, None, &mut locals, body, &mut last_val, 0)? {
         Some(StmtSignal::Outcome(outcome)) => Ok(outcome),
         _ => Ok(EvalOutcome::Next),
     }
@@ -213,10 +355,32 @@ pub fn eval_api(
     input: &BTreeMap<String, ExtValue>,
 ) -> Result<EvalOutcome, RuntimeNetError> {
     let env = EvalEnv::new(program, registry, config);
+    eval_api_with_env(&env, body, ctx, input)
+}
+
+/// Evaluates an `#API` handler body using a precomputed [`ProgramIndex`].
+pub fn eval_api_indexed(
+    index: &ProgramIndex,
+    registry: &ExtRegistry,
+    config: &RuntimeConfig,
+    body: &[Stmt],
+    ctx: &mut RequestContext,
+    input: &BTreeMap<String, ExtValue>,
+) -> Result<EvalOutcome, RuntimeNetError> {
+    let env = EvalEnv::from_index(index, registry, config);
+    eval_api_with_env(&env, body, ctx, input)
+}
+
+fn eval_api_with_env(
+    env: &EvalEnv<'_>,
+    body: &[Stmt],
+    ctx: &mut RequestContext,
+    input: &BTreeMap<String, ExtValue>,
+) -> Result<EvalOutcome, RuntimeNetError> {
     let mut locals: HashMap<String, ExtValue> = HashMap::new();
     let mut last_val = ExtValue::Void;
 
-    match eval_block(&env, "ctx", ctx, Some(input), &mut locals, body, &mut last_val, 0)? {
+    match eval_block(env, "ctx", ctx, Some(input), &mut locals, body, &mut last_val, 0)? {
         Some(StmtSignal::Outcome(outcome)) => Ok(outcome),
         _ => Ok(EvalOutcome::Ret(last_val)),
     }
@@ -529,7 +693,7 @@ fn eval_expr(
                     if target == ctx_param || target == "ctx" {
                         return eval_ctx_method(ctx, field, eval_args);
                     }
-                    if let Some(ext_node) = env.ext_map.get(target.as_str()) {
+                    if let Some(ext_node) = env.get_ext(target.as_str()) {
                         return env
                             .registry
                             .invoke(&ext_node.module_id, &ext_node.version_req, field, eval_args)
@@ -546,14 +710,16 @@ fn eval_expr(
                             "maximum function call depth ({MAX_CALL_DEPTH}) exceeded calling `{fn_id}`"
                         )));
                     }
-                    let Some(fn_node) = env.fn_map.get(fn_id.as_str()) else {
+                    let Some(fn_node) = env.get_fn(fn_id.as_str()) else {
                         return Err(RuntimeNetError::Eval(format!(
                             "undefined function `{fn_id}`"
                         )));
                     };
-                    let mut fn_locals: HashMap<String, ExtValue> = HashMap::new();
-                    for (idx, param) in fn_node.params.iter().enumerate() {
-                        let val = eval_args.get(idx).cloned().unwrap_or(ExtValue::Void);
+                    let mut fn_locals: HashMap<String, ExtValue> =
+                        HashMap::with_capacity(fn_node.params.len());
+                    let mut args_iter = eval_args.into_iter();
+                    for param in &fn_node.params {
+                        let val = args_iter.next().unwrap_or(ExtValue::Void);
                         fn_locals.insert(param.name.clone(), val);
                     }
                     let mut fn_last = ExtValue::Void;
@@ -1051,8 +1217,7 @@ fn eval_std_fn(
         "LOG" => {
             let msg = match args.first() {
                 Some(ExtValue::Map(_)) | Some(ExtValue::List(_)) => {
-                    serde_json::to_string(&ext_value_to_json(args.first().unwrap()))
-                        .unwrap_or_default()
+                    serde_json::to_string(&ExtValueJson(args.first().unwrap())).unwrap_or_default()
                 }
                 Some(v) => ext_value_to_string(v),
                 None => String::new(),

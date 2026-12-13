@@ -556,6 +556,141 @@ pub fn ext_value_to_json(val: &ExtValue) -> serde_json::Value {
     }
 }
 
+/// Zero-intermediate-tree JSON serializer wrapper for [`ExtValue`].
+pub struct ExtValueJson<'a>(pub &'a ExtValue);
+
+impl serde::Serialize for ExtValueJson<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::{SerializeMap, SerializeSeq};
+        match self.0 {
+            ExtValue::I32(n) => serializer.serialize_i32(*n),
+            ExtValue::F64(f) => {
+                if f.is_finite() {
+                    serializer.serialize_f64(*f)
+                } else {
+                    serializer.serialize_none()
+                }
+            }
+            ExtValue::Str(s) => serializer.serialize_str(s),
+            ExtValue::Bool(b) => serializer.serialize_bool(*b),
+            ExtValue::Bytes(b) => {
+                let mut seq = serializer.serialize_seq(Some(b.len()))?;
+                for byte in b {
+                    seq.serialize_element(byte)?;
+                }
+                seq.end()
+            }
+            ExtValue::Ts(t) => serializer.serialize_i64(*t),
+            ExtValue::List(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(&ExtValueJson(item))?;
+                }
+                seq.end()
+            }
+            ExtValue::Map(m) => {
+                let mut map = serializer.serialize_map(Some(m.len()))?;
+                for (k, v) in m {
+                    map.serialize_entry(k, &ExtValueJson(v))?;
+                }
+                map.end()
+            }
+            ExtValue::Void => serializer.serialize_none(),
+        }
+    }
+}
+
+/// Serializes an [`ExtValue`] directly to JSON bytes without allocating an intermediate `serde_json::Value`.
+#[inline]
+pub fn ext_value_to_json_bytes(val: &ExtValue) -> Vec<u8> {
+    serde_json::to_vec(&ExtValueJson(val)).unwrap_or_else(|_| b"null".to_vec())
+}
+
+/// Zero-intermediate-tree JSON deserializer wrapper for [`ExtValue`].
+struct ExtValueDe(ExtValue);
+
+impl<'de> serde::Deserialize<'de> for ExtValueDe {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ExtValueVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ExtValueVisitor {
+            type Value = ExtValueDe;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any valid JSON value")
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(ExtValueDe(ExtValue::Void))
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(ExtValueDe(ExtValue::Bool(v)))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                if let Ok(i32_v) = i32::try_from(v) {
+                    Ok(ExtValueDe(ExtValue::I32(i32_v)))
+                } else {
+                    Ok(ExtValueDe(ExtValue::Ts(v)))
+                }
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                if let Ok(i32_v) = i32::try_from(v) {
+                    Ok(ExtValueDe(ExtValue::I32(i32_v)))
+                } else if let Ok(i64_v) = i64::try_from(v) {
+                    Ok(ExtValueDe(ExtValue::Ts(i64_v)))
+                } else {
+                    Ok(ExtValueDe(ExtValue::F64(v as f64)))
+                }
+            }
+
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(ExtValueDe(ExtValue::F64(v)))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(ExtValueDe(ExtValue::Str(v.to_owned())))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(ExtValueDe(ExtValue::Str(v)))
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(elem) = seq.next_element::<ExtValueDe>()? {
+                    items.push(elem.0);
+                }
+                Ok(ExtValueDe(ExtValue::List(items)))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut out = BTreeMap::new();
+                while let Some((k, v)) = map.next_entry::<String, ExtValueDe>()? {
+                    out.insert(k, v.0);
+                }
+                Ok(ExtValueDe(ExtValue::Map(out)))
+            }
+        }
+
+        deserializer.deserialize_any(ExtValueVisitor)
+    }
+}
+
 pub fn json_to_ext_value(val: &serde_json::Value) -> ExtValue {
     match val {
         serde_json::Value::Null => ExtValue::Void,
@@ -594,9 +729,9 @@ pub fn json_bytes_to_input_map(
     if bytes.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let val: serde_json::Value = serde_json::from_slice(bytes)
+    let decoded: ExtValueDe = serde_json::from_slice(bytes)
         .map_err(|e| RuntimeNetError::Codec(format!("invalid JSON request body: {e}")))?;
-    match json_to_ext_value(&val) {
+    match decoded.0 {
         ExtValue::Map(m) => Ok(m),
         _ => Err(RuntimeNetError::Codec(
             "JSON request body must be an object".to_string(),

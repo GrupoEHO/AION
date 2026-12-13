@@ -1,10 +1,16 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Component, Path as StdPath, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use aion_ast::{ApiNode, HttpMethod, MwNode, NodeId, NodeKind, Program, PropValue};
+use aion_ast::{
+    ApiNode, Expr, ExprKind, FlowControl, HttpMethod, MwNode, NodeId, NodeKind, Program, PropValue,
+    Stmt,
+};
 use aion_ext::{ExtRegistry, ExtValue};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
@@ -14,14 +20,23 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 
-use crate::eval::{eval_api, eval_middleware, EvalOutcome, RequestContext};
-use crate::proto::{
-    ext_value_to_json, json_bytes_to_input_map, ProtoSchema,
+use crate::eval::{
+    eval_api_indexed, eval_middleware_indexed, EvalOutcome, ProgramIndex, RequestContext,
 };
+use crate::proto::{ext_value_to_json_bytes, json_bytes_to_input_map, ProtoSchema};
 use crate::{RuntimeConfig, RuntimeNetError};
 
 pub const PROTOBUF_MIME: &str = "application/x-protobuf";
 pub const JSON_MIME: &str = "application/json";
+
+const HDR_X_CONTENT_TYPE_OPTIONS: header::HeaderName =
+    header::HeaderName::from_static("x-content-type-options");
+const HDR_X_FRAME_OPTIONS: header::HeaderName = header::HeaderName::from_static("x-frame-options");
+const HDR_REFERRER_POLICY: header::HeaderName = header::HeaderName::from_static("referrer-policy");
+const HDR_X_RATELIMIT_LIMIT: header::HeaderName =
+    header::HeaderName::from_static("x-ratelimit-limit");
+const HDR_X_RATELIMIT_REMAINING: header::HeaderName =
+    header::HeaderName::from_static("x-ratelimit-remaining");
 
 /// Execution mode for the HTTP server (Gin-style request logging toggle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,14 +193,128 @@ impl RateLimiter {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct RouteNeeds {
+    has_path_params: bool,
+    needs_query: bool,
+    needs_headers: bool,
+    needs_raw_body: bool,
+}
+
+fn scan_route_needs_in_stmts(stmts: &[Stmt], ctx_ident: &str, needs: &mut RouteNeeds) {
+    for s in stmts {
+        match s {
+            Stmt::Let {
+                value,
+                fallback_err,
+                ..
+            } => {
+                scan_route_needs_in_expr(value, ctx_ident, needs);
+                if let Some(err) = fallback_err {
+                    scan_route_needs_in_expr(&err.message, ctx_ident, needs);
+                }
+            }
+            Stmt::Assign { value, .. } => scan_route_needs_in_expr(value, ctx_ident, needs),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                scan_route_needs_in_expr(cond, ctx_ident, needs);
+                scan_route_needs_in_stmts(then_body, ctx_ident, needs);
+                if let Some(eb) = else_body {
+                    scan_route_needs_in_stmts(eb, ctx_ident, needs);
+                }
+            }
+            Stmt::For { iter, body, .. } => {
+                scan_route_needs_in_expr(iter, ctx_ident, needs);
+                scan_route_needs_in_stmts(body, ctx_ident, needs);
+            }
+            Stmt::Expr {
+                expr,
+                fallback_err,
+                flow,
+                ..
+            } => {
+                scan_route_needs_in_expr(expr, ctx_ident, needs);
+                if let Some(err) = fallback_err {
+                    scan_route_needs_in_expr(&err.message, ctx_ident, needs);
+                }
+                if let Some(FlowControl::Err(err)) = flow {
+                    scan_route_needs_in_expr(&err.message, ctx_ident, needs);
+                }
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        }
+    }
+}
+
+fn scan_route_needs_in_expr(expr: &Expr, ctx_ident: &str, needs: &mut RouteNeeds) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Member { object, field } = &callee.kind {
+                if let ExprKind::Ident(target) = &object.kind {
+                    if target == ctx_ident || target == "ctx" {
+                        match field.as_str() {
+                            "hdr" => needs.needs_headers = true,
+                            "query" => needs.needs_query = true,
+                            "raw_body" | "raw_body_str" => needs.needs_raw_body = true,
+                            "form_field" | "file_bytes" | "file_name" | "file_content_type"
+                            | "has_file" => {
+                                needs.needs_headers = true;
+                                needs.needs_raw_body = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            scan_route_needs_in_expr(callee, ctx_ident, needs);
+            for a in args {
+                scan_route_needs_in_expr(a, ctx_ident, needs);
+            }
+        }
+        ExprKind::Member { object, .. } | ExprKind::Not(object) => {
+            scan_route_needs_in_expr(object, ctx_ident, needs);
+        }
+        ExprKind::Binary { left, right, .. } => {
+            scan_route_needs_in_expr(left, ctx_ident, needs);
+            scan_route_needs_in_expr(right, ctx_ident, needs);
+        }
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            scan_route_needs_in_expr(cond, ctx_ident, needs);
+            scan_route_needs_in_expr(then_expr, ctx_ident, needs);
+            scan_route_needs_in_expr(else_expr, ctx_ident, needs);
+        }
+        ExprKind::List(items) => {
+            for i in items {
+                scan_route_needs_in_expr(i, ctx_ident, needs);
+            }
+        }
+        ExprKind::Object(entries) => {
+            for (_, v) in entries {
+                scan_route_needs_in_expr(v, ctx_ident, needs);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[derive(Clone)]
 struct AppState {
-    program: Arc<Program>,
+    index: Arc<ProgramIndex>,
     registry: Arc<ExtRegistry>,
     config: Arc<RuntimeConfig>,
     schema: Arc<ProtoSchema>,
     middlewares: Arc<HashMap<NodeId, MwNode>>,
     apis: Arc<HashMap<NodeId, ApiNode>>,
+    route_needs: Arc<HashMap<NodeId, RouteNeeds>>,
+    never_cancelled: Arc<AtomicBool>,
     mode: ServerMode,
     timeout_ms: u64,
     cors_policy: Option<CorsPolicy>,
@@ -225,7 +354,7 @@ fn extract_srv_security(program: &Program, config: &RuntimeConfig) -> SrvSecurit
                         }
                         "timeout_ms" => {
                             if let PropValue::Int(n) = prop.value {
-                                if n > 0 {
+                                if n >= 0 {
                                     timeout_ms = n as u64;
                                 }
                             }
@@ -348,19 +477,38 @@ pub fn build_router(
         }
     }
 
+    let mut route_needs = HashMap::with_capacity(apis.len());
+    for (api_id, api) in &apis {
+        let mut needs = RouteNeeds {
+            has_path_params: api.path.split('/').any(|seg| seg.starts_with(':') || (seg.starts_with('{') && seg.ends_with('}'))),
+            ..RouteNeeds::default()
+        };
+        for mw_id in &api.middlewares {
+            if let Some(mw) = middlewares.get(mw_id) {
+                scan_route_needs_in_stmts(&mw.body, &mw.ctx_param, &mut needs);
+            }
+        }
+        scan_route_needs_in_stmts(&api.body, "ctx", &mut needs);
+        route_needs.insert(api_id.clone(), needs);
+    }
+
     let mode = resolve_server_mode(&program, &config);
     let web_dir = resolve_web_dir(&config);
     let embedded_web = config.embedded_web.clone();
     let has_static_web = web_dir.is_some() || embedded_web.is_some();
     let sec = extract_srv_security(&program, &config);
     let max_body = sec.max_body;
+    let index = Arc::new(ProgramIndex::from_program(&program));
+    let route_needs_arc = Arc::new(route_needs);
     let state = AppState {
-        program: Arc::new(program),
+        index,
         registry,
         config: Arc::new(config),
         schema,
         middlewares: Arc::new(middlewares),
         apis: Arc::new(apis),
+        route_needs: Arc::clone(&route_needs_arc),
+        never_cancelled: Arc::new(AtomicBool::new(false)),
         mode,
         timeout_ms: sec.timeout_ms,
         cors_policy: sec.cors_policy,
@@ -373,21 +521,92 @@ pub fn build_router(
 
     for (api_id, method, path) in routes {
         let axum_path = normalize_axum_path(&path);
-        let handler = move |state: State<AppState>,
-                            params: Path<HashMap<String, String>>,
-                            query: Query<HashMap<String, String>>,
-                            headers: HeaderMap,
-                            body: Bytes| {
-            let api_id = api_id.clone();
-            async move { handle_api_request(state, api_id, params.0, query.0, headers, body).await }
-        };
+        let needs = route_needs_arc
+            .get(&api_id)
+            .copied()
+            .unwrap_or_default();
 
-        let method_router = match method {
-            HttpMethod::Get => get(handler),
-            HttpMethod::Post => post(handler),
-            HttpMethod::Put => put(handler),
-            HttpMethod::Patch => patch(handler),
-            HttpMethod::Delete => delete(handler),
+        let method_router = match (needs.has_path_params, needs.needs_query) {
+            (false, false) => {
+                let handler = move |state: State<AppState>, headers: HeaderMap, body: Bytes| {
+                    let api_id = api_id.clone();
+                    async move {
+                        handle_api_request(
+                            state,
+                            api_id,
+                            HashMap::new(),
+                            HashMap::new(),
+                            headers,
+                            body,
+                        )
+                        .await
+                    }
+                };
+                match method {
+                    HttpMethod::Get => get(handler),
+                    HttpMethod::Post => post(handler),
+                    HttpMethod::Put => put(handler),
+                    HttpMethod::Patch => patch(handler),
+                    HttpMethod::Delete => delete(handler),
+                }
+            }
+            (true, false) => {
+                let handler = move |state: State<AppState>,
+                                    params: Path<HashMap<String, String>>,
+                                    headers: HeaderMap,
+                                    body: Bytes| {
+                    let api_id = api_id.clone();
+                    async move {
+                        handle_api_request(state, api_id, params.0, HashMap::new(), headers, body)
+                            .await
+                    }
+                };
+                match method {
+                    HttpMethod::Get => get(handler),
+                    HttpMethod::Post => post(handler),
+                    HttpMethod::Put => put(handler),
+                    HttpMethod::Patch => patch(handler),
+                    HttpMethod::Delete => delete(handler),
+                }
+            }
+            (false, true) => {
+                let handler = move |state: State<AppState>,
+                                    query: Query<HashMap<String, String>>,
+                                    headers: HeaderMap,
+                                    body: Bytes| {
+                    let api_id = api_id.clone();
+                    async move {
+                        handle_api_request(state, api_id, HashMap::new(), query.0, headers, body)
+                            .await
+                    }
+                };
+                match method {
+                    HttpMethod::Get => get(handler),
+                    HttpMethod::Post => post(handler),
+                    HttpMethod::Put => put(handler),
+                    HttpMethod::Patch => patch(handler),
+                    HttpMethod::Delete => delete(handler),
+                }
+            }
+            (true, true) => {
+                let handler = move |state: State<AppState>,
+                                    params: Path<HashMap<String, String>>,
+                                    query: Query<HashMap<String, String>>,
+                                    headers: HeaderMap,
+                                    body: Bytes| {
+                    let api_id = api_id.clone();
+                    async move {
+                        handle_api_request(state, api_id, params.0, query.0, headers, body).await
+                    }
+                };
+                match method {
+                    HttpMethod::Get => get(handler),
+                    HttpMethod::Post => post(handler),
+                    HttpMethod::Put => put(handler),
+                    HttpMethod::Patch => patch(handler),
+                    HttpMethod::Delete => delete(handler),
+                }
+            }
         };
         router = router.route(&axum_path, method_router);
     }
@@ -446,26 +665,23 @@ pub async fn serve(
     .map_err(|e| RuntimeNetError::Io(format!("server error: {e}")))
 }
 
+#[inline]
+fn apply_base_security_headers(resp: &mut Response) {
+    let hdrs = resp.headers_mut();
+    hdrs.insert(HDR_X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    hdrs.insert(HDR_X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    hdrs.insert(HDR_REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+}
+
 fn apply_security_headers(
     resp: &mut Response,
     cors_policy: &Option<CorsPolicy>,
     req_origin: Option<&str>,
 ) {
-    let hdrs = resp.headers_mut();
-    hdrs.insert(
-        header::HeaderName::from_static("x-content-type-options"),
-        HeaderValue::from_static("nosniff"),
-    );
-    hdrs.insert(
-        header::HeaderName::from_static("x-frame-options"),
-        HeaderValue::from_static("DENY"),
-    );
-    hdrs.insert(
-        header::HeaderName::from_static("referrer-policy"),
-        HeaderValue::from_static("no-referrer"),
-    );
+    apply_base_security_headers(resp);
     if let Some(policy) = cors_policy {
         if let Some(allowed_origin) = policy.resolve_origin(req_origin) {
+            let hdrs = resp.headers_mut();
             hdrs.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed_origin);
             hdrs.insert(
                 header::ACCESS_CONTROL_ALLOW_METHODS,
@@ -488,16 +704,60 @@ fn apply_security_headers(
     }
 }
 
+/// Polls `next.run(req)` eagerly and only arms a Tokio sleep timer if the handler yields (`Poll::Pending`).
+#[inline]
+async fn run_with_lazy_timeout(req: Request, next: Next, timeout_ms: u64) -> Result<Response, ()> {
+    if timeout_ms == 0 {
+        return Ok(next.run(req).await);
+    }
+    let fut = next.run(req);
+    tokio::pin!(fut);
+    let mut sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(resp) = Future::poll(fut.as_mut(), cx) {
+            return Poll::Ready(Ok(resp));
+        }
+        let sl = sleep.get_or_insert_with(|| {
+            Box::pin(tokio::time::sleep(Duration::from_millis(timeout_ms)))
+        });
+        if Future::poll(sl.as_mut(), cx).is_ready() {
+            return Poll::Ready(Err(()));
+        }
+        Poll::Pending
+    })
+    .await
+}
+
 async fn request_logger_middleware(
     State(state): State<AppState>,
     req: Request,
     next: Next,
 ) -> Response {
-    let req_origin = req
-        .headers()
-        .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+    if state.mode == ServerMode::Prod
+        && state.cors_policy.is_none()
+        && state.rate_limiter.is_none()
+    {
+        let mut resp = match run_with_lazy_timeout(req, next, state.timeout_ms).await {
+            Ok(r) => r,
+            Err(_) => (
+                StatusCode::REQUEST_TIMEOUT,
+                [(header::CONTENT_TYPE, HeaderValue::from_static(JSON_MIME))],
+                r#"{"status":408,"error":"request_timeout"}"#,
+            )
+                .into_response(),
+        };
+        apply_base_security_headers(&mut resp);
+        return resp;
+    }
+
+    let req_origin = if state.cors_policy.is_some() {
+        req.headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+    } else {
+        None
+    };
 
     if req.method() == Method::OPTIONS && state.cors_policy.is_some() {
         let mut resp = StatusCode::NO_CONTENT.into_response();
@@ -519,11 +779,10 @@ async fn request_logger_middleware(
                 resp.headers_mut().insert(header::RETRY_AFTER, hv);
             }
             if let Ok(hv) = HeaderValue::from_str(&limiter.max_requests.to_string()) {
-                resp.headers_mut()
-                    .insert(header::HeaderName::from_static("x-ratelimit-limit"), hv);
+                resp.headers_mut().insert(HDR_X_RATELIMIT_LIMIT, hv);
             }
             resp.headers_mut().insert(
-                header::HeaderName::from_static("x-ratelimit-remaining"),
+                HDR_X_RATELIMIT_REMAINING,
                 HeaderValue::from_static("0"),
             );
             apply_security_headers(&mut resp, &state.cors_policy, req_origin.as_deref());
@@ -548,12 +807,7 @@ async fn request_logger_middleware(
         (method, path, client_ip, Some(Instant::now()))
     };
 
-    let mut resp = match tokio::time::timeout(
-        Duration::from_millis(state.timeout_ms),
-        next.run(req),
-    )
-    .await
-    {
+    let mut resp = match run_with_lazy_timeout(req, next, state.timeout_ms).await {
         Ok(r) => r,
         Err(_) => (
             StatusCode::REQUEST_TIMEOUT,
@@ -565,14 +819,10 @@ async fn request_logger_middleware(
 
     if let Some((limit, remaining)) = rate_limit_headers {
         if let Ok(hv) = HeaderValue::from_str(&limit.to_string()) {
-            resp.headers_mut()
-                .insert(header::HeaderName::from_static("x-ratelimit-limit"), hv);
+            resp.headers_mut().insert(HDR_X_RATELIMIT_LIMIT, hv);
         }
         if let Ok(hv) = HeaderValue::from_str(&remaining.to_string()) {
-            resp.headers_mut().insert(
-                header::HeaderName::from_static("x-ratelimit-remaining"),
-                hv,
-            );
+            resp.headers_mut().insert(HDR_X_RATELIMIT_REMAINING, hv);
         }
     }
 
@@ -899,7 +1149,30 @@ async fn handle_api_request(
         );
     };
 
-    let mut ctx = RequestContext::from_request(&headers, params, query).with_raw_body(body.to_vec());
+    let needs = state
+        .route_needs
+        .get(&api_id)
+        .copied()
+        .unwrap_or_default();
+    let is_multipart = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| {
+            let b = s.as_bytes();
+            b.len() >= 19 && b[..19].eq_ignore_ascii_case(b"multipart/form-data")
+        })
+        .unwrap_or(false);
+
+    let mut ctx = RequestContext::for_http_request(
+        &headers,
+        params,
+        query,
+        &body,
+        needs.needs_headers,
+        needs.needs_raw_body,
+        is_multipart,
+        Arc::clone(&state.never_cancelled),
+    );
 
     // 1. Run `#MW` middleware pipeline.
     for mw_id in &api.middlewares {
@@ -911,8 +1184,8 @@ async fn handle_api_request(
                 &format!("missing middleware `{mw_id}`"),
             );
         };
-        match eval_middleware(
-            &state.program,
+        match eval_middleware_indexed(
+            &state.index,
             &state.registry,
             &state.config,
             &mw.ctx_param,
@@ -938,11 +1211,6 @@ async fn handle_api_request(
     }
 
     // 2. Decode request body (`IN{...}`).
-    let is_multipart = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_ascii_lowercase().starts_with("multipart/form-data"))
-        .unwrap_or(false);
     let input_map = if api.input_fields.is_empty() && is_multipart {
         std::collections::BTreeMap::new()
     } else if req_is_proto {
@@ -972,8 +1240,8 @@ async fn handle_api_request(
     };
 
     // 3. Evaluate `#API` body.
-    match eval_api(
-        &state.program,
+    match eval_api_indexed(
+        &state.index,
         &state.registry,
         &state.config,
         &api.body,
@@ -1024,8 +1292,7 @@ fn encode_success_response(
             ),
         }
     } else {
-        let json = ext_value_to_json(val);
-        let body = serde_json::to_vec(&json).unwrap_or_else(|_| b"null".to_vec());
+        let body = ext_value_to_json_bytes(val);
         let mut resp = (StatusCode::OK, body).into_response();
         resp.headers_mut()
             .insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON_MIME));

@@ -26,7 +26,42 @@ All 4 stacks were tested against the exact same live HTTP contract suites (`test
 
 ---
 
-## 2. HTTP Runtime Performance (`run_perf_bench.ps1`)
+## 2. HTTP Runtime Performance
+
+### 2.1 Post-Optimization Run — macOS Apple Silicon (`2026-12-13`)
+
+Measured with `benchmarks/backend/loadgen` (keep-alive HTTP/1.1, **concurrency = 32**, **duration = 3s**, **warmup = 500ms**, **`0` errors across all 15 runs**) after backend AOT & runtime optimizations (cached CORS via `OnceLock`, lazy request timeout, static extractor & `AionCtx` pruning, zero-clone `UPPER(TRIM(...))` / `&str` / borrow-iteration in `for`, stack-buffer HMAC hex verification, `ProgramIndex`, direct `ExtValue` JSON codec, and `[profile.release]` `lto = "thin"`):
+
+#### Profile A — `POST /v1/quote` (JSON parse + validation + math)
+| Stack | Throughput (`req/s`) | `p50` (ms) | `p95` (ms) | `p99` (ms) | RAM (`RSS MB`) | Binary Size | Errors |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **AION-AOT (`aion build server --codegen-rust`)** | **118,936.0** | **0.204** | **0.706** | **1.034** | **5.5** | **1.2 MB** | 0 |
+| **Rust (`axum`, hand-written)** | 114,772.0 | 0.204 | 0.750 | 1.168 | 6.0 | — | 0 |
+| **Go (`net/http`)** | 107,134.6 | 0.225 | 0.790 | 1.169 | 21.0 | 8.0 MB | 0 |
+| **AION-stub (`aion build server`)** | 106,522.4 | 0.253 | 0.655 | 0.982 | 9.8 | 13 MB | 0 |
+| **AION-run (`aion run --prod`)** | 100,623.0 | 0.260 | 0.690 | 1.142 | 13.7 | — | 0 |
+
+#### Profile B — `GET /v1/me` (HMAC-SHA256 Auth Middleware)
+| Stack | Throughput (`req/s`) | `p50` (ms) | `p95` (ms) | `p99` (ms) | RAM (`RSS MB`) | Binary Size | Errors |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Rust (`axum`, hand-written)** | **125,826.2** | 0.208 | 0.620 | 0.883 | 6.2 | — | 0 |
+| **AION-AOT (`aion build server --codegen-rust`)** | **123,428.0** | **0.200** | 0.667 | 0.968 | **5.5** | **1.2 MB** | 0 |
+| **AION-stub (`aion build server`)** | 107,724.1 | 0.268 | **0.589** | **0.814** | 9.6 | 13 MB | 0 |
+| **AION-run (`aion run --prod`)** | 103,339.3 | 0.274 | 0.628 | 0.903 | 13.8 | — | 0 |
+| **Go (`net/http`)** | 95,471.3 | 0.240 | 0.885 | 1.466 | 20.8 | 8.0 MB | 0 |
+
+#### Profile C — `POST /v1/orders/process` (20-item Loop + Regex + JSON Aggregation)
+| Stack | Throughput (`req/s`) | `p50` (ms) | `p95` (ms) | `p99` (ms) | RAM (`RSS MB`) | Binary Size | Errors |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **AION-AOT (`aion build server --codegen-rust`)** | **102,426.7** | **0.263** | **0.658** | **1.019** | **7.0** | **2.3 MB** | 0 |
+| **Rust (`axum`, hand-written)** | 95,595.8 | 0.272 | 0.713 | 1.221 | 7.1 | — | 0 |
+| **Go (`net/http`)** | 77,790.1 | 0.295 | 1.173 | 1.779 | 21.9 | 8.3 MB | 0 |
+| **AION-run (`aion run --prod`)** | 71,429.8 | 0.423 | 0.761 | 1.034 | 14.9 | — | 0 |
+| **AION-stub (`aion build server`)** | 70,010.0 | 0.433 | 0.781 | 1.099 | 11.0 | 13 MB | 0 |
+
+---
+
+### 2.2 Earlier Baseline — Windows 11 `x86_64` (`2026-12-06`, `run_perf_bench.ps1`)
 
 Measured with `benchmarks/backend/loadgen/loadgen.exe` (keep-alive HTTP/1.1, **concurrency = 32**, **duration = 3s**, **warmup = 500ms**, **`0` errors across all 12 runs**):
 
@@ -63,8 +98,8 @@ Measured with `benchmarks/backend/loadgen/loadgen.exe` (keep-alive HTTP/1.1, **c
 ## 3. Key Engineering Takeaways
 
 1. **Half the Code/Tokens vs Go & Rust:** AION required **49.7% fewer tokens than Go**, **42.5% fewer than Node.js**, and **52.6% fewer than Rust** across identical REST APIs, while verifying schemas, middlewares, and `#EXT` calls in ~28 ms.
-2. **AION-AOT (`aion build server`) Beats Go on Auth & CPU Pipelines:** Compiling `.aion` AOT to standalone Rust/Axum (`aion build server`) delivered **32.3k–36.8k req/s** and **~9.4–11.4 MB RAM** — beating **Go by +38.5%** on the 20-item regex pipeline (`32,297` vs `23,316 req/s`, `41%` less RAM) and **Node.js by +95%** (`5.3×` less RAM), reaching **86%–88% of hand-written Rust** with **52.6% fewer tokens**.
-3. **4× Speedup in `aion run` Interpreter Too (`5,634 → 22,528 req/s`):** Applying zero-clone member/locals access, in-place `LIST_PUSH`, and lock-free `thread_local!` regex caching in `crates/aion-runtime-net/src/eval.rs` brought even the zero-compile `aion run` interpreter right up to Go's speed on Profile C (`22.5k` vs `23.3k req/s`) and ahead of Go on Profile B (`36.3k` vs `35.8k req/s`).
+2. **AION-AOT (`--codegen-rust`) Beats Go Across All 3 Profiles & Matches/Exceeds Hand-Written Rust:** With cached CORS (`OnceLock`), lazy timeout polling, static extractor & `AionCtx` pruning, zero-clone string/loop codegen, stack-buffer HMAC verification, and ThinLTO, AION-AOT beat **Go by +11.0% on Profile A**, **+29.3% on Profile B**, and **+31.7% on Profile C** while using **3.1×–3.8× less RAM** (`5.5–7.0 MB` vs `20.8–21.9 MB`) and **1.2–2.3 MB binaries** (vs `8.0–8.3 MB` for Go), reaching **98%–107% of hand-written Rust**.
+3. **Standalone Bundle (`aion build server`) & `aion run --prod` Runtime Optimizations:** Adding `ProgramIndex` (zero per-request AST scans), direct `ExtValue` JSON serialization/deserialization (zero intermediate `serde_json::Value`), route-specialized extractors, and lazy timeouts brought even the zero-toolchain standalone bundle (`AION-stub`) to parity with Go on Profile A (`106.5k` vs `107.1k req/s`), **+12.8% faster than Go on Profile B** (`107.7k` vs `95.5k req/s`), and lower `p95`/`p99` tail latency across all 3 profiles at **half Go's RAM** (`9.6–11.0 MB`).
 4. **Mixed Numeric Comparisons Fixed:** `eval_binary` in `crates/aion-runtime-net/src/eval.rs` now supports mixed `I32`/`F64` for `<=` and `>=` (matching `<` and `>`), covered by unit tests and `cargo test --workspace` (0 failed).
 
 ---
