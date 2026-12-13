@@ -44,6 +44,21 @@
       ],
       "events": ["tap"]
     },
+    "AreaChart": {
+      "desc": "Smooth filled area chart with vertical gradient, optional dots, grid and axis labels.",
+      "args": [
+        { "n": "w", "t": "any" },
+        { "n": "h", "t": "any" },
+        { "n": "data", "t": "any" },
+        { "n": "color", "t": "str", "opt": true },
+        { "n": "curved", "t": "bool", "opt": true },
+        { "n": "show_grid", "t": "bool", "opt": true },
+        { "n": "show_dots", "t": "bool", "opt": true },
+        { "n": "bg", "t": "str", "opt": true },
+        { "n": "title", "t": "str", "opt": true }
+      ],
+      "events": ["tap"]
+    },
     "BarChart": {
       "desc": "Interactive vertical bar chart inspired by fl_chart (rounded bars, per-bar colors, grid, value labels, touch tooltips).",
       "args": [
@@ -52,6 +67,22 @@
         { "n": "data", "t": "any" },
         { "n": "color", "t": "str", "opt": true },
         { "n": "bar_width", "t": "f64", "opt": true },
+        { "n": "radius", "t": "f64", "opt": true },
+        { "n": "show_grid", "t": "bool", "opt": true },
+        { "n": "show_values", "t": "bool", "opt": true },
+        { "n": "bg", "t": "str", "opt": true },
+        { "n": "title", "t": "str", "opt": true }
+      ],
+      "events": ["tap"]
+    },
+    "HorizontalBarChart": {
+      "desc": "Horizontal bar chart for rankings, leaderboards and category comparisons with rounded bars and value labels.",
+      "args": [
+        { "n": "w", "t": "any" },
+        { "n": "h", "t": "any" },
+        { "n": "data", "t": "any" },
+        { "n": "color", "t": "str", "opt": true },
+        { "n": "bar_height", "t": "f64", "opt": true },
         { "n": "radius", "t": "f64", "opt": true },
         { "n": "show_grid", "t": "bool", "opt": true },
         { "n": "show_values", "t": "bool", "opt": true },
@@ -74,8 +105,37 @@
       ],
       "events": ["tap"]
     },
+    "DonutChart": {
+      "desc": "Dedicated donut/ring chart with center total or custom label, percentage slices and optional legend.",
+      "args": [
+        { "n": "w", "t": "any" },
+        { "n": "h", "t": "any" },
+        { "n": "data", "t": "any" },
+        { "n": "center_text", "t": "str", "opt": true },
+        { "n": "show_labels", "t": "bool", "opt": true },
+        { "n": "show_legend", "t": "bool", "opt": true },
+        { "n": "bg", "t": "str", "opt": true },
+        { "n": "title", "t": "str", "opt": true }
+      ],
+      "events": ["tap"]
+    },
+    "GaugeChart": {
+      "desc": "Semicircular radial gauge / speedometer chart for KPIs, scores and progress metrics.",
+      "args": [
+        { "n": "w", "t": "any" },
+        { "n": "h", "t": "any" },
+        { "n": "value", "t": "f64" },
+        { "n": "max", "t": "f64", "opt": true },
+        { "n": "color", "t": "str", "opt": true },
+        { "n": "track", "t": "str", "opt": true },
+        { "n": "unit", "t": "str", "opt": true },
+        { "n": "bg", "t": "str", "opt": true },
+        { "n": "title", "t": "str", "opt": true }
+      ],
+      "events": ["tap"]
+    },
     "ScatterChart": {
-      "desc": "Interactive scatter plot inspired by fl_chart (x/y points, customizable dot radius, grid, touch tooltips).",
+      "desc": "Interactive scatter/bubble plot inspired by fl_chart (x/y points, optional per-point r/size, customizable dot radius, grid).",
       "args": [
         { "n": "w", "t": "any" },
         { "n": "h", "t": "any" },
@@ -98,6 +158,19 @@
         { "n": "ticks", "t": "i32", "opt": true },
         { "n": "bg", "t": "str", "opt": true },
         { "n": "title", "t": "str", "opt": true }
+      ],
+      "events": ["tap"]
+    },
+    "SparklineChart": {
+      "desc": "Compact inline trend sparkline without axes or grid, ideal for KPI cards and tables.",
+      "args": [
+        { "n": "w", "t": "any" },
+        { "n": "h", "t": "any" },
+        { "n": "data", "t": "any" },
+        { "n": "color", "t": "str", "opt": true },
+        { "n": "curved", "t": "bool", "opt": true },
+        { "n": "fill", "t": "bool", "opt": true },
+        { "n": "bg", "t": "str", "opt": true }
       ],
       "events": ["tap"]
     }

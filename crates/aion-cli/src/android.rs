@@ -1660,17 +1660,21 @@ public class MainActivity extends Activity {{
                 listUpdaters.add(populate);
                 populate.run();
                 view = sv;
-            }} else if (widget.endsWith(".LineChart") || widget.endsWith(".BarChart") || widget.endsWith(".PieChart") || widget.endsWith(".ScatterChart") || widget.endsWith(".RadarChart")) {{
+            }} else if (widget.endsWith(".LineChart") || widget.endsWith(".AreaChart") || widget.endsWith(".BarChart") || widget.endsWith(".HorizontalBarChart") || widget.endsWith(".PieChart") || widget.endsWith(".DonutChart") || widget.endsWith(".GaugeChart") || widget.endsWith(".ScatterChart") || widget.endsWith(".RadarChart") || widget.endsWith(".SparklineChart")) {{
                 final String chartType = widget.substring(widget.lastIndexOf('.') + 1);
                 final String dataSig = getUiString(args, "data", 2, null);
                 final String bgRaw = getUiString(args, "bg", -1, "#FFFFFF");
                 final String accentRaw = getUiString(args, "color", -1, "#2563EB");
+                final String trackRaw = getUiString(args, "track", -1, "#E2E8F0");
                 final String titleRaw = getUiString(args, "title", -1, null);
+                final String unitRaw = getUiString(args, "unit", -1, "%");
                 final boolean showGrid = !"false".equalsIgnoreCase(getUiString(args, "show_grid", -1, "true"));
-                final boolean donut = "true".equalsIgnoreCase(getUiString(args, "donut", -1, "false"));
+                final boolean donut = "DonutChart".equals(chartType) || "true".equalsIgnoreCase(getUiString(args, "donut", -1, "false"));
                 final int ticks = Math.max(2, Math.round(getUiFloat(args, "ticks", -1, 4f)));
                 final float barR = getUiFloat(args, "radius", -1, 6f) * scale;
                 final float dotR = getUiFloat(args, "dot_radius", -1, 6f) * scale;
+                final float gaugeVal = getUiFloat(args, "value", 2, 0f);
+                final float gaugeMax = Math.max(0.001f, getUiFloat(args, "max", -1, 100f));
                 final String[] palette = new String[] {{"#2563EB", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6", "#06B6D4", "#EC4899"}};
                 View chartView = new View(this) {{
                     @Override protected void onDraw(android.graphics.Canvas c) {{
@@ -1692,12 +1696,33 @@ public class MainActivity extends Activity {{
                             p.setTextSize(13f * scale);
                             c.drawText(resolveText(titleRaw, null), 14f * scale, 21f * scale, p);
                         }}
+                        if ("GaugeChart".equals(chartType)) {{
+                            float pct = Math.max(0f, Math.min(1f, gaugeVal / gaugeMax));
+                            float cx = cw / 2f, cy = padT + ph * 0.82f;
+                            float r = Math.max(24f * scale, Math.min(pw * 0.45f, ph * 0.72f));
+                            float lw = Math.max(10f * scale, r * 0.2f);
+                            android.graphics.RectF oval = new android.graphics.RectF(cx - r, cy - r, cx + r, cy + r);
+                            p.setStyle(android.graphics.Paint.Style.STROKE);
+                            p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                            p.setStrokeWidth(lw);
+                            p.setColor(parseColorSafe(resolveColor(trackRaw, "#E2E8F0"), Color.LTGRAY));
+                            c.drawArc(oval, 180f, 180f, false, p);
+                            if (pct > 0f) {{
+                                p.setColor(accCol);
+                                c.drawArc(oval, 180f, 180f * pct, false, p);
+                            }}
+                            p.setStyle(android.graphics.Paint.Style.FILL);
+                            p.setColor(parseColorSafe("#0F172A", Color.BLACK));
+                            p.setTextSize(20f * scale);
+                            c.drawText(Math.round(gaugeVal) + unitRaw, cx - 18f * scale, cy - 8f * scale, p);
+                            return;
+                        }}
                         Object raw = dataSig != null ? signals.get(dataSig) : null;
                         if (!(raw instanceof JSONArray)) return;
                         JSONArray arr = (JSONArray) raw;
                         int n = arr.length();
                         if (n == 0) return;
-                        if (showGrid && ("LineChart".equals(chartType) || "BarChart".equals(chartType) || "ScatterChart".equals(chartType))) {{
+                        if (showGrid && ("LineChart".equals(chartType) || "AreaChart".equals(chartType) || "BarChart".equals(chartType) || "ScatterChart".equals(chartType))) {{
                             p.setStyle(android.graphics.Paint.Style.STROKE);
                             p.setStrokeWidth(1f * scale);
                             p.setColor(parseColorSafe("#E2E8F0", Color.LTGRAY));
@@ -1706,35 +1731,51 @@ public class MainActivity extends Activity {{
                                 c.drawLine(padL, gy, padL + pw, gy, p);
                             }}
                         }}
-                        if ("LineChart".equals(chartType)) {{
-                            double maxY = 1.0, minY = 0.0;
+                        if ("LineChart".equals(chartType) || "AreaChart".equals(chartType) || "SparklineChart".equals(chartType)) {{
+                            double maxY = 1.0, minY = "SparklineChart".equals(chartType) ? Double.MAX_VALUE : 0.0;
                             for (int i = 0; i < n; i++) {{
                                 JSONObject o = arr.optJSONObject(i);
-                                double v = o != null ? o.optDouble("y", o.optDouble("value", 0.0)) : 0.0;
+                                double v = o != null ? o.optDouble("y", o.optDouble("value", 0.0)) : arr.optDouble(i, 0.0);
                                 if (v > maxY) maxY = v;
                                 if (v < minY) minY = v;
                             }}
-                            maxY *= 1.1;
+                            if (minY == Double.MAX_VALUE) minY = 0.0;
+                            if (!"SparklineChart".equals(chartType)) maxY *= 1.1;
+                            float lPadL = "SparklineChart".equals(chartType) ? 6f * scale : padL;
+                            float lPadT = "SparklineChart".equals(chartType) ? 6f * scale : padT;
+                            float lpw = "SparklineChart".equals(chartType) ? Math.max(10f, cw - 12f * scale) : pw;
+                            float lph = "SparklineChart".equals(chartType) ? Math.max(10f, ch - 12f * scale) : ph;
                             android.graphics.Path path = new android.graphics.Path();
+                            android.graphics.Path fillP = new android.graphics.Path();
                             for (int i = 0; i < n; i++) {{
                                 JSONObject o = arr.optJSONObject(i);
-                                double v = o != null ? o.optDouble("y", o.optDouble("value", 0.0)) : 0.0;
-                                float x = padL + (n == 1 ? pw / 2f : (pw * i) / (n - 1));
-                                float y = padT + ph - (float)(((v - minY) / Math.max(0.001, maxY - minY)) * ph);
-                                if (i == 0) path.moveTo(x, y); else path.lineTo(x, y);
+                                double v = o != null ? o.optDouble("y", o.optDouble("value", 0.0)) : arr.optDouble(i, 0.0);
+                                float x = lPadL + (n == 1 ? lpw / 2f : (lpw * i) / (n - 1));
+                                float y = lPadT + lph - (float)(((v - minY) / Math.max(0.001, maxY - minY)) * lph);
+                                if (i == 0) {{ path.moveTo(x, y); fillP.moveTo(x, y); }} else {{ path.lineTo(x, y); fillP.lineTo(x, y); }}
+                            }}
+                            if ("AreaChart".equals(chartType) && n > 1) {{
+                                fillP.lineTo(lPadL + lpw, lPadT + lph);
+                                fillP.lineTo(lPadL, lPadT + lph);
+                                fillP.close();
+                                p.setStyle(android.graphics.Paint.Style.FILL);
+                                p.setColor((accCol & 0x00FFFFFF) | 0x44000000);
+                                c.drawPath(fillP, p);
                             }}
                             p.setStyle(android.graphics.Paint.Style.STROKE);
-                            p.setStrokeWidth(2.5f * scale);
+                            p.setStrokeWidth(("SparklineChart".equals(chartType) ? 2f : 2.5f) * scale);
                             p.setColor(accCol);
                             c.drawPath(path, p);
-                            for (int i = 0; i < n; i++) {{
-                                JSONObject o = arr.optJSONObject(i);
-                                double v = o != null ? o.optDouble("y", o.optDouble("value", 0.0)) : 0.0;
-                                float x = padL + (n == 1 ? pw / 2f : (pw * i) / (n - 1));
-                                float y = padT + ph - (float)(((v - minY) / Math.max(0.001, maxY - minY)) * ph);
-                                p.setStyle(android.graphics.Paint.Style.FILL);
-                                p.setColor(accCol);
-                                c.drawCircle(x, y, 4f * scale, p);
+                            if (!"SparklineChart".equals(chartType)) {{
+                                for (int i = 0; i < n; i++) {{
+                                    JSONObject o = arr.optJSONObject(i);
+                                    double v = o != null ? o.optDouble("y", o.optDouble("value", 0.0)) : 0.0;
+                                    float x = lPadL + (n == 1 ? lpw / 2f : (lpw * i) / (n - 1));
+                                    float y = lPadT + lph - (float)(((v - minY) / Math.max(0.001, maxY - minY)) * lph);
+                                    p.setStyle(android.graphics.Paint.Style.FILL);
+                                    p.setColor(accCol);
+                                    c.drawCircle(x, y, 4f * scale, p);
+                                }}
                             }}
                         }} else if ("BarChart".equals(chartType)) {{
                             double maxV = 1.0;
@@ -1756,7 +1797,27 @@ public class MainActivity extends Activity {{
                                 p.setColor(parseColorSafe(colStr, accCol));
                                 c.drawRoundRect(new android.graphics.RectF(bx, by, bx + bw, padT + ph), barR, barR, p);
                             }}
-                        }} else if ("PieChart".equals(chartType)) {{
+                        }} else if ("HorizontalBarChart".equals(chartType)) {{
+                            double maxV = 1.0;
+                            for (int i = 0; i < n; i++) {{
+                                JSONObject o = arr.optJSONObject(i);
+                                double v = o != null ? o.optDouble("value", o.optDouble("y", 0.0)) : 0.0;
+                                if (v > maxV) maxV = v;
+                            }}
+                            maxV *= 1.15;
+                            float hPadL = 64f * scale, hpw = Math.max(20f, cw - hPadL - 28f * scale);
+                            float slot = ph / n, bh = slot * 0.58f;
+                            for (int i = 0; i < n; i++) {{
+                                JSONObject o = arr.optJSONObject(i);
+                                double v = o != null ? o.optDouble("value", o.optDouble("y", 0.0)) : 0.0;
+                                float bw = Math.max(2f, (float)((v / maxV) * hpw));
+                                float by = padT + slot * i + (slot - bh) / 2f;
+                                String colStr = o != null ? o.optString("color", palette[i % palette.length]) : palette[i % palette.length];
+                                p.setStyle(android.graphics.Paint.Style.FILL);
+                                p.setColor(parseColorSafe(colStr, accCol));
+                                c.drawRoundRect(new android.graphics.RectF(hPadL, by, hPadL + bw, by + bh), barR, barR, p);
+                            }}
+                        }} else if ("PieChart".equals(chartType) || "DonutChart".equals(chartType)) {{
                             double total = 0.001;
                             for (int i = 0; i < n; i++) {{
                                 JSONObject o = arr.optJSONObject(i);

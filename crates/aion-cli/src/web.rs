@@ -1349,10 +1349,10 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           const mask = 'radial-gradient(farthest-side, transparent calc(100% - ' + thick + 'px), #000 calc(100% - ' + thick + 'px))';
           el.style.webkitMask = mask;
           el.style.mask = mask;
-        } else if (/\.(LineChart|BarChart|PieChart|ScatterChart|RadarChart)$/.test(ui.widget)) {
+        } else if (/\.(LineChart|AreaChart|BarChart|HorizontalBarChart|PieChart|DonutChart|GaugeChart|ScatterChart|RadarChart|SparklineChart)$/.test(ui.widget)) {
           const chartType = ui.widget.split('.').pop();
           const dataArg = getUiArg(ui, 'data', 2);
-          const rawData = typeof dataArg === 'string' && dataArg.startsWith('#S') ? sigVal(dataArg) : dataArg;
+          const rawData = typeof dataArg === 'string' && (dataArg.startsWith('#S') || dataArg.startsWith('#C')) ? sigVal(dataArg) : dataArg;
           const items = Array.isArray(rawData) ? rawData : [];
           const bgHex = resolveColor(getUiArg(ui, 'bg', null), '#FFFFFF');
           const accent = resolveColor(getUiArg(ui, 'color', null), '#2563EB');
@@ -1363,8 +1363,8 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           el.className = 'aion-node';
           el.style.borderRadius = '12px';
           el.style.background = bgHex;
-          const cw = Math.max(120, Math.round(b.width || 320));
-          const ch = Math.max(120, Math.round(b.height || 220));
+          const cw = Math.max(80, Math.round(b.width || 320));
+          const ch = Math.max(32, Math.round(b.height || 220));
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           el.width = Math.round(cw * dpr);
           el.height = Math.round(ch * dpr);
@@ -1380,19 +1380,19 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
               ctx.font = '600 13px system-ui,sans-serif';
               ctx.fillText(String(title), 14, 21);
             }
-            if (chartType === 'LineChart' && items.length > 0) {
+            if ((chartType === 'LineChart' || chartType === 'AreaChart') && items.length > 0) {
               const ys = items.map(it => Number(it.y ?? it.value ?? 0));
               const maxY = Math.max(1, ...ys) * 1.1;
               const minY = Math.min(0, ...ys);
               const curved = getUiArg(ui, 'curved', null) !== false;
-              const fillArea = getUiArg(ui, 'fill', null) !== false;
+              const fillArea = chartType === 'AreaChart' ? true : (getUiArg(ui, 'fill', null) !== false);
               const showDots = getUiArg(ui, 'show_dots', null) !== false;
               if (showGrid) {
                 ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
                 for (let g = 0; g <= 4; g++) {
                   const gy = padT + (ph * g) / 4;
                   ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
-                  ctx.fillStyle = '#94A3B8'; ctx.font = '10px system-ui,sans-serif';
+                  ctx.fillStyle = '#94A3B8'; ctx.font = '10px system-ui,sans-serif'; ctx.textAlign = 'left';
                   ctx.fillText(String(Math.round(maxY - ((maxY - minY) * g) / 4)), 6, gy + 3);
                 }
               }
@@ -1413,7 +1413,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
               if (fillArea) {
                 trace(); ctx.lineTo(pts[pts.length - 1].x, padT + ph); ctx.lineTo(pts[0].x, padT + ph); ctx.closePath();
                 const grad = ctx.createLinearGradient(0, padT, 0, padT + ph);
-                grad.addColorStop(0, accent + '44'); grad.addColorStop(1, accent + '05');
+                grad.addColorStop(0, accent + (chartType === 'AreaChart' ? '66' : '44')); grad.addColorStop(1, accent + '05');
                 ctx.fillStyle = grad; ctx.fill();
               }
               trace(); ctx.strokeStyle = accent; ctx.lineWidth = 2.5; ctx.stroke();
@@ -1426,6 +1426,33 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
                 ctx.fillStyle = '#64748B'; ctx.font = '10px system-ui,sans-serif'; ctx.textAlign = 'center';
                 ctx.fillText(p.label, p.x, padT + ph + 15);
               });
+            } else if (chartType === 'SparklineChart' && items.length > 0) {
+              const ys = items.map(it => typeof it === 'number' ? it : Number(it.y ?? it.value ?? 0));
+              const maxY = Math.max(...ys), minY = Math.min(...ys);
+              const span = Math.max(0.001, maxY - minY);
+              const sp = 6, spw = Math.max(10, cw - sp * 2), sph = Math.max(10, ch - sp * 2);
+              const curved = getUiArg(ui, 'curved', null) !== false;
+              const fillArea = getUiArg(ui, 'fill', null) !== false;
+              const pts = ys.map((v, i) => ({
+                x: sp + (ys.length === 1 ? spw / 2 : (spw * i) / (ys.length - 1)),
+                y: sp + sph - ((v - minY) / span) * sph
+              }));
+              const trace = () => {
+                ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+                for (let i = 1; i < pts.length; i++) {
+                  if (curved) {
+                    const mx = (pts[i - 1].x + pts[i].x) / 2;
+                    ctx.bezierCurveTo(mx, pts[i - 1].y, mx, pts[i].y, pts[i].x, pts[i].y);
+                  } else ctx.lineTo(pts[i].x, pts[i].y);
+                }
+              };
+              if (fillArea && pts.length > 1) {
+                trace(); ctx.lineTo(pts[pts.length - 1].x, sp + sph); ctx.lineTo(pts[0].x, sp + sph); ctx.closePath();
+                const grad = ctx.createLinearGradient(0, sp, 0, sp + sph);
+                grad.addColorStop(0, accent + '44'); grad.addColorStop(1, accent + '00');
+                ctx.fillStyle = grad; ctx.fill();
+              }
+              trace(); ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
             } else if (chartType === 'BarChart' && items.length > 0) {
               const vals = items.map(it => Number(it.value ?? it.y ?? 0));
               const maxV = Math.max(1, ...vals) * 1.15;
@@ -1453,12 +1480,42 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
                   ctx.fillStyle = '#0F172A'; ctx.fillText(String(v), bx + bw / 2, by - 5);
                 }
               });
-            } else if (chartType === 'PieChart' && items.length > 0) {
+            } else if (chartType === 'HorizontalBarChart' && items.length > 0) {
+              const vals = items.map(it => Number(it.value ?? it.y ?? 0));
+              const maxV = Math.max(1, ...vals) * 1.15;
+              const barR = Number(getUiArg(ui, 'radius', null) ?? 6);
+              const showVals = getUiArg(ui, 'show_values', null) !== false;
+              const hPadL = 68, hPadR = showVals ? 38 : 16;
+              const hpw = Math.max(20, cw - hPadL - hPadR);
+              if (showGrid) {
+                ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
+                for (let g = 0; g <= 4; g++) {
+                  const gx = hPadL + (hpw * g) / 4;
+                  ctx.beginPath(); ctx.moveTo(gx, padT); ctx.lineTo(gx, padT + ph); ctx.stroke();
+                }
+              }
+              const slot = ph / items.length;
+              const bh = Math.min(Number(getUiArg(ui, 'bar_height', null) ?? slot * 0.58), slot * 0.82);
+              items.forEach((it, i) => {
+                const v = Number(it.value ?? it.y ?? 0);
+                const bw = Math.max(2, (v / maxV) * hpw);
+                const by = padT + slot * i + (slot - bh) / 2;
+                ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]);
+                ctx.beginPath(); ctx.roundRect(hPadL, by, bw, bh, [0, barR, barR, 0]); ctx.fill();
+                ctx.fillStyle = '#475569'; ctx.font = '10px system-ui,sans-serif'; ctx.textAlign = 'right';
+                ctx.fillText(String(it.label ?? i), hPadL - 8, by + bh / 2 + 3.5);
+                if (showVals) {
+                  ctx.fillStyle = '#0F172A'; ctx.textAlign = 'left';
+                  ctx.fillText(String(v), hPadL + bw + 6, by + bh / 2 + 3.5);
+                }
+              });
+            } else if ((chartType === 'PieChart' || chartType === 'DonutChart') && items.length > 0) {
               const total = Math.max(0.001, items.reduce((s, it) => s + Math.max(0, Number(it.value ?? 0)), 0));
-              const donut = getUiArg(ui, 'donut', null) === true;
+              const donut = chartType === 'DonutChart' || getUiArg(ui, 'donut', null) === true;
               const showLabels = getUiArg(ui, 'show_labels', null) !== false;
-              const cx = cw / 2, cy = padT + ph / 2 + 4;
-              const r = Math.max(24, Math.min(pw, ph) * 0.44);
+              const showLegend = getUiArg(ui, 'show_legend', null) === true;
+              const cx = showLegend ? cw * 0.36 : cw / 2, cy = padT + ph / 2 + 4;
+              const r = Math.max(24, Math.min(showLegend ? cw * 0.3 : pw, ph) * 0.44);
               let ang = -Math.PI / 2;
               items.forEach((it, i) => {
                 const v = Math.max(0, Number(it.value ?? 0));
@@ -1476,7 +1533,44 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
               if (donut) {
                 ctx.beginPath(); ctx.arc(cx, cy, r * 0.52, 0, Math.PI * 2);
                 ctx.fillStyle = bgHex; ctx.fill();
+                const centerText = getUiArg(ui, 'center_text', null);
+                if (centerText || chartType === 'DonutChart') {
+                  ctx.fillStyle = '#0F172A'; ctx.font = '700 14px system-ui,sans-serif'; ctx.textAlign = 'center';
+                  ctx.fillText(String(centerText ?? Math.round(total)), cx, cy + 5);
+                }
               }
+              if (showLegend) {
+                const lx = cw * 0.68, lyStart = padT + 14;
+                items.forEach((it, i) => {
+                  const ly = lyStart + i * 20;
+                  ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]);
+                  ctx.fillRect(lx, ly - 8, 10, 10);
+                  ctx.fillStyle = '#334155'; ctx.font = '11px system-ui,sans-serif'; ctx.textAlign = 'left';
+                  ctx.fillText(String(it.label ?? i), lx + 15, ly + 1);
+                });
+              }
+            } else if (chartType === 'GaugeChart') {
+              const rawVal = getUiArg(ui, 'value', 2);
+              const valNum = Number(typeof rawVal === 'string' && (rawVal.startsWith('#S') || rawVal.startsWith('#C')) ? sigVal(rawVal) : (rawVal ?? 0));
+              const maxV = Math.max(0.001, Number(getUiArg(ui, 'max', null) ?? 100));
+              const pct = Math.max(0, Math.min(1, valNum / maxV));
+              const trackCol = resolveColor(getUiArg(ui, 'track', null), '#E2E8F0');
+              const unit = String(getUiArg(ui, 'unit', null) ?? '%');
+              const cx = cw / 2, cy = padT + ph * 0.82;
+              const r = Math.max(28, Math.min(pw * 0.45, ph * 0.72));
+              const lw = Math.max(10, r * 0.2);
+              ctx.lineCap = 'round';
+              ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI, Math.PI * 2);
+              ctx.strokeStyle = trackCol; ctx.lineWidth = lw; ctx.stroke();
+              if (pct > 0) {
+                ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI, Math.PI + Math.PI * pct);
+                ctx.strokeStyle = accent; ctx.lineWidth = lw; ctx.stroke();
+              }
+              ctx.fillStyle = '#0F172A'; ctx.font = '700 22px system-ui,sans-serif'; ctx.textAlign = 'center';
+              ctx.fillText(Math.round(valNum) + unit, cx, cy - 8);
+              ctx.fillStyle = '#64748B'; ctx.font = '10px system-ui,sans-serif';
+              ctx.fillText('0', cx - r, cy + 16);
+              ctx.fillText(String(Math.round(maxV)), cx + r, cy + 16);
             } else if (chartType === 'ScatterChart' && items.length > 0) {
               const xs = items.map(it => Number(it.x ?? 0)), ys = items.map(it => Number(it.y ?? 0));
               const maxX = Math.max(1, ...xs) * 1.1, maxY = Math.max(1, ...ys) * 1.1;
@@ -1491,7 +1585,8 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
               items.forEach((it, i) => {
                 const px = padL + (Number(it.x ?? 0) / maxX) * pw;
                 const py = padT + ph - (Number(it.y ?? 0) / maxY) * ph;
-                ctx.beginPath(); ctx.arc(px, py, dr, 0, Math.PI * 2);
+                const pr = Number(it.r ?? it.size ?? dr);
+                ctx.beginPath(); ctx.arc(px, py, pr, 0, Math.PI * 2);
                 ctx.fillStyle = resolveColor(it.color, accent); ctx.fill();
               });
             } else if (chartType === 'RadarChart' && items.length >= 3) {

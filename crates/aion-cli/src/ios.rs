@@ -2833,6 +2833,9 @@ struct AionChartView: View {
     let barRadius: CGFloat
     let dotRadius: CGFloat
     let scale: CGFloat
+    var gaugeValue: Double = 0
+    var gaugeMax: Double = 100
+    var trackHex: String = "#E2E8F0"
     private let palette = ["#2563EB", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6", "#06B6D4", "#EC4899"]
 
     var body: some View {
@@ -2845,7 +2848,22 @@ struct AionChartView: View {
                 let padT: CGFloat = (title?.isEmpty == false) ? 32 * scale : 16 * scale
                 let padB: CGFloat = 24 * scale, padL: CGFloat = 28 * scale, padR: CGFloat = 16 * scale
                 let pw = max(20, cw - padL - padR), ph = max(20, ch - padT - padB)
-                if showGrid && (chartType == "LineChart" || chartType == "BarChart" || chartType == "ScatterChart") {
+                if chartType == "GaugeChart" {
+                    let pct = max(0.0, min(1.0, gaugeValue / max(0.001, gaugeMax)))
+                    let cx = cw / 2, cy = padT + ph * 0.82
+                    let r = max(24 * scale, min(pw * 0.45, ph * 0.72))
+                    let lw = max(10 * scale, r * 0.2)
+                    var trackP = Path()
+                    trackP.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: .radians(.pi), endAngle: .radians(.pi * 2), clockwise: false)
+                    ctx.stroke(trackP, with: .color(Color(aionHex: trackHex)), style: StrokeStyle(lineWidth: lw, lineCap: .round))
+                    if pct > 0 {
+                        var valP = Path()
+                        valP.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: .radians(.pi), endAngle: .radians(.pi + .pi * pct), clockwise: false)
+                        ctx.stroke(valP, with: .color(Color(aionHex: accentHex)), style: StrokeStyle(lineWidth: lw, lineCap: .round))
+                    }
+                    return
+                }
+                if showGrid && (chartType == "LineChart" || chartType == "AreaChart" || chartType == "BarChart" || chartType == "ScatterChart") {
                     for g in 0...4 {
                         let gy = padT + (ph * CGFloat(g)) / 4
                         var p = Path(); p.move(to: CGPoint(x: padL, y: gy)); p.addLine(to: CGPoint(x: padL + pw, y: gy))
@@ -2860,17 +2878,29 @@ struct AionChartView: View {
                     if let v = d[k] as? NSNumber { return v.doubleValue }
                     return def
                 }
-                if chartType == "LineChart" {
+                if chartType == "LineChart" || chartType == "AreaChart" || chartType == "SparklineChart" {
                     let ys = items.map { num($0, "y", num($0, "value", 0)) }
-                    let maxY = max(1.0, (ys.max() ?? 1.0) * 1.1)
-                    let minY = min(0.0, ys.min() ?? 0.0)
+                    let isSpark = chartType == "SparklineChart"
+                    let maxY = isSpark ? (ys.max() ?? 1.0) : max(1.0, (ys.max() ?? 1.0) * 1.1)
+                    let minY = isSpark ? (ys.min() ?? 0.0) : min(0.0, ys.min() ?? 0.0)
+                    let lPadL: CGFloat = isSpark ? 6 * scale : padL
+                    let lPadT: CGFloat = isSpark ? 6 * scale : padT
+                    let lpw: CGFloat = isSpark ? max(10, cw - 12 * scale) : pw
+                    let lph: CGFloat = isSpark ? max(10, ch - 12 * scale) : ph
                     var path = Path()
                     for (i, yv) in ys.enumerated() {
-                        let x = padL + (n == 1 ? pw / 2 : (pw * CGFloat(i)) / CGFloat(n - 1))
-                        let y = padT + ph - CGFloat((yv - minY) / max(0.001, maxY - minY)) * ph
+                        let x = lPadL + (n == 1 ? lpw / 2 : (lpw * CGFloat(i)) / CGFloat(n - 1))
+                        let y = lPadT + lph - CGFloat((yv - minY) / max(0.001, maxY - minY)) * lph
                         if i == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
                     }
-                    ctx.stroke(path, with: .color(Color(aionHex: accentHex)), lineWidth: 2.5 * scale)
+                    if chartType == "AreaChart" && n > 1 {
+                        var fillP = path
+                        fillP.addLine(to: CGPoint(x: lPadL + lpw, y: lPadT + lph))
+                        fillP.addLine(to: CGPoint(x: lPadL, y: lPadT + lph))
+                        fillP.closeSubpath()
+                        ctx.fill(fillP, with: .color(Color(aionHex: accentHex).opacity(0.28)))
+                    }
+                    ctx.stroke(path, with: .color(Color(aionHex: accentHex)), lineWidth: (isSpark ? 2.0 : 2.5) * scale)
                 } else if chartType == "BarChart" {
                     let vals = items.map { num($0, "value", num($0, "y", 0)) }
                     let maxV = max(1.0, (vals.max() ?? 1.0) * 1.15)
@@ -2884,7 +2914,21 @@ struct AionChartView: View {
                         let rect = CGRect(x: bx, y: by, width: bw, height: bh)
                         ctx.fill(Path(roundedRect: rect, cornerRadius: barRadius), with: .color(Color(aionHex: col)))
                     }
-                } else if chartType == "PieChart" {
+                } else if chartType == "HorizontalBarChart" {
+                    let vals = items.map { num($0, "value", num($0, "y", 0)) }
+                    let maxV = max(1.0, (vals.max() ?? 1.0) * 1.15)
+                    let hPadL: CGFloat = 60 * scale
+                    let hpw = max(20, cw - hPadL - 24 * scale)
+                    let slot = ph / CGFloat(n), bh = slot * 0.58
+                    for (i, it) in items.enumerated() {
+                        let v = vals[i]
+                        let bw = max(2, CGFloat(v / maxV) * hpw)
+                        let by = padT + slot * CGFloat(i) + (slot - bh) / 2
+                        let col = (it["color"] as? String) ?? palette[i % palette.count]
+                        let rect = CGRect(x: hPadL, y: by, width: bw, height: bh)
+                        ctx.fill(Path(roundedRect: rect, cornerRadius: barRadius), with: .color(Color(aionHex: col)))
+                    }
+                } else if chartType == "PieChart" || chartType == "DonutChart" {
                     let vals = items.map { max(0.0, num($0, "value", 0)) }
                     let total = max(0.001, vals.reduce(0, +))
                     let cx = cw / 2, cy = padT + ph / 2
@@ -2900,7 +2944,7 @@ struct AionChartView: View {
                         ctx.fill(p, with: .color(Color(aionHex: col)))
                         ang += sweep
                     }
-                    if donut {
+                    if donut || chartType == "DonutChart" {
                         let ir = r * 0.52
                         ctx.fill(Path(ellipseIn: CGRect(x: cx - ir, y: cy - ir, width: ir * 2, height: ir * 2)), with: .color(Color(aionHex: bgHex)))
                     }
@@ -3208,18 +3252,21 @@ struct AionNodeView: View {
                     )
                 }
             }
-        case let w where w.hasSuffix(".LineChart") || w.hasSuffix(".BarChart") || w.hasSuffix(".PieChart") || w.hasSuffix(".ScatterChart") || w.hasSuffix(".RadarChart"):
+        case let w where w.hasSuffix(".LineChart") || w.hasSuffix(".AreaChart") || w.hasSuffix(".BarChart") || w.hasSuffix(".HorizontalBarChart") || w.hasSuffix(".PieChart") || w.hasSuffix(".DonutChart") || w.hasSuffix(".GaugeChart") || w.hasSuffix(".ScatterChart") || w.hasSuffix(".RadarChart") || w.hasSuffix(".SparklineChart"):
             let chartType = String(w.split(separator: ".").last ?? "LineChart")
             let dataSig = store.uiStringOpt(args, "data", 2)
             let rawList = (dataSig.flatMap { store.signals[$0] as? [[String: Any]] }) ?? []
             let bgHex = store.resolveColor(store.uiString(args, "bg", -1, "#FFFFFF"), "#FFFFFF")
             let accentHex = store.resolveColor(store.uiString(args, "color", -1, "#2563EB"), "#2563EB")
+            let trackHex = store.resolveColor(store.uiString(args, "track", -1, "#E2E8F0"), "#E2E8F0")
             let title = store.uiStringOpt(args, "title", -1).map { store.resolveText($0) }
             let showGrid = store.uiString(args, "show_grid", -1, "true").lowercased() != "false"
-            let donut = store.uiString(args, "donut", -1, "false").lowercased() == "true"
+            let donut = chartType == "DonutChart" || store.uiString(args, "donut", -1, "false").lowercased() == "true"
             let ticks = Int(store.uiFloat(args, "ticks", -1, 4))
             let barR = store.uiFloat(args, "radius", -1, 6) * scale
             let dotR = store.uiFloat(args, "dot_radius", -1, 6) * scale
+            let gVal = Double(store.uiFloat(args, "value", 2, 0))
+            let gMax = Double(store.uiFloat(args, "max", -1, 100))
             AionChartView(
                 chartType: chartType,
                 items: rawList,
@@ -3231,7 +3278,10 @@ struct AionNodeView: View {
                 ticks: ticks,
                 barRadius: barR,
                 dotRadius: dotR,
-                scale: scale
+                scale: scale,
+                gaugeValue: gVal,
+                gaugeMax: gMax,
+                trackHex: trackHex
             )
         case "BTN":
             let radius = store.uiFloat(args, "r", 2, 8) * scale

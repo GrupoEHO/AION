@@ -24,6 +24,13 @@
   { label:"Vie", value:73, color:"#8B5CF6" }
 ]
 
+#S_hbar:list<#M_Bar> = [
+  { label:"Rust", value:95, color:"#F59E0B" },
+  { label:"TypeScript", value:82, color:"#2563EB" },
+  { label:"Swift", value:76, color:"#EF4444" },
+  { label:"Kotlin", value:71, color:"#8B5CF6" }
+]
+
 #S_pie:list<#M_Slice> = [
   { label:"Web", value:45, color:"#2563EB" },
   { label:"Android", value:30, color:"#10B981" },
@@ -48,11 +55,16 @@
 ]
 
 #N_root:ROOT[w:100%, h:100%, bg:#F8FAFC]{#N_scroll}
-#N_scroll:FLEX[dir:col, justify:start, align:center, gap:16, pad:16, w:100%, h:100%, scroll:true]{#N_hdr, #N_line, #N_bar, #N_pie, #N_scatter, #N_radar}
-#N_hdr:TXT[size:20, weight:700, color:#0F172A]{"AION Charts (fl_chart)"}
+#N_scroll:FLEX[dir:col, justify:start, align:center, gap:16, pad:16, w:100%, h:100%, scroll:true]{#N_hdr, #N_line, #N_area, #N_bar, #N_hbar, #N_pie, #N_donut, #N_gauge, #N_scatter, #N_radar, #N_spark}
+#N_hdr:TXT[size:20, weight:700, color:#0F172A]{"AION Charts (10 tipos de gráficas)"}
 
 #N_line:charts.LineChart[w:350, h:220, data:#S_line, color:#2563EB, curved:true, fill:true, show_grid:true, show_dots:true, title:"Ingresos Mensuales (LineChart)"]{}
+#N_area:charts.AreaChart[w:350, h:220, data:#S_line, color:#10B981, curved:true, show_grid:true, show_dots:true, title:"Crecimiento Acumulado (AreaChart)"]{}
 #N_bar:charts.BarChart[w:350, h:220, data:#S_bars, radius:6, show_grid:true, show_values:true, title:"Pedidos por Día (BarChart)"]{}
-#N_pie:charts.PieChart[w:350, h:220, data:#S_pie, donut:true, show_labels:true, title:"Tráfico por Plataforma (PieChart)"]{}
+#N_hbar:charts.HorizontalBarChart[w:350, h:220, data:#S_hbar, radius:6, show_grid:true, show_values:true, title:"Ranking por Lenguaje (HorizontalBarChart)"]{}
+#N_pie:charts.PieChart[w:350, h:220, data:#S_pie, donut:false, show_labels:true, show_legend:true, title:"Tráfico por Plataforma (PieChart)"]{}
+#N_donut:charts.DonutChart[w:350, h:220, data:#S_pie, center_text:"100%", show_labels:true, show_legend:true, title:"Distribución (DonutChart)"]{}
+#N_gauge:charts.GaugeChart[w:350, h:190, value:78, max:100, color:#2563EB, track:#E2E8F0, unit:"%", title:"Rendimiento KPI (GaugeChart)"]{}
 #N_scatter:charts.ScatterChart[w:350, h:220, data:#S_scatter, color:#10B981, dot_radius:6, show_grid:true, title:"Dispersión (ScatterChart)"]{}
 #N_radar:charts.RadarChart[w:350, h:240, data:#S_radar, color:#8B5CF6, ticks:4, title:"Métricas AION (RadarChart)"]{}
+#N_spark:charts.SparklineChart[w:350, h:72, data:#S_line, color:#F59E0B, curved:true, fill:true]{}
