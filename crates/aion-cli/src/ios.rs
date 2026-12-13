@@ -262,6 +262,24 @@ pub fn build_ios_app(
         generate_ios_ext_bridge_swift(&plugin_bundle),
     )
     .map_err(|e| format!("write AionExtBridge.swift: {e}"))?;
+    let appicon_dir = src_dir.join("Assets.xcassets/AppIcon.appiconset");
+    fs::create_dir_all(&appicon_dir).map_err(|e| format!("mkdir AppIcon.appiconset: {e}"))?;
+    fs::write(
+        src_dir.join("Assets.xcassets/Contents.json"),
+        "{\n  \"info\" : {\n    \"author\" : \"xcode\",\n    \"version\" : 1\n  }\n}\n",
+    )
+    .map_err(|e| format!("write Assets.xcassets/Contents.json: {e}"))?;
+    fs::write(
+        appicon_dir.join("Contents.json"),
+        "{\n  \"images\" : [\n    {\n      \"filename\" : \"AppIcon-1024.png\",\n      \"idiom\" : \"universal\",\n      \"platform\" : \"ios\",\n      \"size\" : \"1024x1024\"\n    }\n  ],\n  \"info\" : {\n    \"author\" : \"xcode\",\n    \"version\" : 1\n  }\n}\n",
+    )
+    .map_err(|e| format!("write AppIcon.appiconset/Contents.json: {e}"))?;
+    fs::write(
+        appicon_dir.join("AppIcon-1024.png"),
+        include_bytes!("../../../assets/icons/ios/AppIcon-1024.png").as_slice(),
+    )
+    .map_err(|e| format!("write AppIcon-1024.png: {e}"))?;
+
     fs::write(src_dir.join("Info.plist"), generate_info_plist(opts, &plugin_bundle))
         .map_err(|e| format!("write Info.plist: {e}"))?;
     fs::write(
@@ -879,6 +897,7 @@ fn generate_pbxproj(
 		A10000000000000000000011 /* AionApp.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AionApp.swift; sourceTree = "<group>"; }};
 		A10000000000000000000012 /* aion_bundle.json */ = {{isa = PBXFileReference; lastKnownFileType = text.json; path = aion_bundle.json; sourceTree = "<group>"; }};
 		A10000000000000000000013 /* Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; }};
+		A10000000000000000000014 /* Assets.xcassets */ = {{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; }};
 {file_refs}/* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -906,6 +925,7 @@ fn generate_pbxproj(
 				A10000000000000000000011 /* AionApp.swift */,
 				A10000000000000000000012 /* aion_bundle.json */,
 				A10000000000000000000013 /* Info.plist */,
+				A10000000000000000000014 /* Assets.xcassets */,
 {group_children}			);
 			path = AionApp;
 			sourceTree = "<group>";
@@ -992,6 +1012,7 @@ fn generate_pbxproj(
 		A10000000000000000000061 /* Debug */ = {{
 			isa = XCBuildConfiguration;
 			buildSettings = {{
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = "{build_number}";
 {team_setting}				GENERATE_INFOPLIST_FILE = NO;
@@ -1014,6 +1035,7 @@ fn generate_pbxproj(
 		A10000000000000000000062 /* Release */ = {{
 			isa = XCBuildConfiguration;
 			buildSettings = {{
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = "{build_number}";
 {team_setting}				GENERATE_INFOPLIST_FILE = NO;
@@ -2730,6 +2752,204 @@ struct AionStageView: View {
     }
 }
 
+struct AionInputView: View {
+    let radius: CGFloat
+    let bg: String
+    let borderHex: String
+    let focusBorderHex: String
+    let textCol: String
+    let phCol: String
+    let placeholder: String
+    let floatLabel: String?
+    let inpType: String
+    let multiline: Bool
+    let scale: CGFloat
+    let binding: Binding<String>
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        let floated = isFocused || !binding.wrappedValue.isEmpty
+        ZStack(alignment: multiline ? .topLeading : .leading) {
+            Group {
+                if multiline {
+                    TextField(placeholder, text: binding, axis: .vertical)
+                        .lineLimit(1...6)
+                } else if inpType == "password" {
+                    SecureField(placeholder, text: binding)
+                } else if inpType == "email" {
+                    TextField(placeholder, text: binding)
+                        .keyboardType(.emailAddress)
+                        .textInputAutocapitalization(.never)
+                } else if inpType == "number" {
+                    TextField(placeholder, text: binding)
+                        .keyboardType(.decimalPad)
+                } else {
+                    TextField(placeholder, text: binding)
+                }
+            }
+            .focused($isFocused)
+            .font(.system(size: 14 * scale))
+            .foregroundColor(Color(aionHex: textCol))
+            .padding(.horizontal, 12 * scale)
+            .padding(.vertical, multiline ? 10 * scale : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: multiline ? .topLeading : .leading)
+            .background(
+                RoundedRectangle(cornerRadius: radius)
+                    .fill(Color(aionHex: bg))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: radius)
+                            .stroke(
+                                Color(aionHex: isFocused ? focusBorderHex : borderHex),
+                                lineWidth: isFocused ? max(1.5, 2 * scale) : max(1, 1.5 * scale)
+                            )
+                    )
+            )
+            if let lbl = floatLabel, !lbl.isEmpty {
+                Text(lbl)
+                    .font(.system(size: (floated ? 11 : 14) * scale, weight: floated ? .semibold : .regular))
+                    .foregroundColor(Color(aionHex: isFocused ? focusBorderHex : phCol))
+                    .padding(.horizontal, 4 * scale)
+                    .background(floated ? Color(aionHex: bg) : Color.clear)
+                    .offset(
+                        x: 10 * scale,
+                        y: floated ? (multiline ? -7 * scale : -22 * scale) : (multiline ? 10 * scale : 0)
+                    )
+                    .allowsHitTesting(false)
+                    .animation(.easeOut(duration: 0.16), value: floated)
+            }
+        }
+    }
+}
+
+struct AionChartView: View {
+    let chartType: String
+    let items: [[String: Any]]
+    let bgHex: String
+    let accentHex: String
+    let title: String?
+    let showGrid: Bool
+    let donut: Bool
+    let ticks: Int
+    let barRadius: CGFloat
+    let dotRadius: CGFloat
+    let scale: CGFloat
+    private let palette = ["#2563EB", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6", "#06B6D4", "#EC4899"]
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 12 * scale)
+                .fill(Color(aionHex: bgHex))
+            Canvas { ctx, size in
+                let cw = size.width, ch = size.height
+                guard cw > 20, ch > 20 else { return }
+                let padT: CGFloat = (title?.isEmpty == false) ? 32 * scale : 16 * scale
+                let padB: CGFloat = 24 * scale, padL: CGFloat = 28 * scale, padR: CGFloat = 16 * scale
+                let pw = max(20, cw - padL - padR), ph = max(20, ch - padT - padB)
+                if showGrid && (chartType == "LineChart" || chartType == "BarChart" || chartType == "ScatterChart") {
+                    for g in 0...4 {
+                        let gy = padT + (ph * CGFloat(g)) / 4
+                        var p = Path(); p.move(to: CGPoint(x: padL, y: gy)); p.addLine(to: CGPoint(x: padL + pw, y: gy))
+                        ctx.stroke(p, with: .color(Color(aionHex: "#E2E8F0")), lineWidth: 1)
+                    }
+                }
+                let n = items.count
+                guard n > 0 else { return }
+                let num: ([String: Any], String, Double) -> Double = { d, k, def in
+                    if let v = d[k] as? Double { return v }
+                    if let v = d[k] as? Int { return Double(v) }
+                    if let v = d[k] as? NSNumber { return v.doubleValue }
+                    return def
+                }
+                if chartType == "LineChart" {
+                    let ys = items.map { num($0, "y", num($0, "value", 0)) }
+                    let maxY = max(1.0, (ys.max() ?? 1.0) * 1.1)
+                    let minY = min(0.0, ys.min() ?? 0.0)
+                    var path = Path()
+                    for (i, yv) in ys.enumerated() {
+                        let x = padL + (n == 1 ? pw / 2 : (pw * CGFloat(i)) / CGFloat(n - 1))
+                        let y = padT + ph - CGFloat((yv - minY) / max(0.001, maxY - minY)) * ph
+                        if i == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
+                    }
+                    ctx.stroke(path, with: .color(Color(aionHex: accentHex)), lineWidth: 2.5 * scale)
+                } else if chartType == "BarChart" {
+                    let vals = items.map { num($0, "value", num($0, "y", 0)) }
+                    let maxV = max(1.0, (vals.max() ?? 1.0) * 1.15)
+                    let slot = pw / CGFloat(n), bw = slot * 0.56
+                    for (i, it) in items.enumerated() {
+                        let v = vals[i]
+                        let bh = max(2, CGFloat(v / maxV) * ph)
+                        let bx = padL + slot * CGFloat(i) + (slot - bw) / 2
+                        let by = padT + ph - bh
+                        let col = (it["color"] as? String) ?? palette[i % palette.count]
+                        let rect = CGRect(x: bx, y: by, width: bw, height: bh)
+                        ctx.fill(Path(roundedRect: rect, cornerRadius: barRadius), with: .color(Color(aionHex: col)))
+                    }
+                } else if chartType == "PieChart" {
+                    let vals = items.map { max(0.0, num($0, "value", 0)) }
+                    let total = max(0.001, vals.reduce(0, +))
+                    let cx = cw / 2, cy = padT + ph / 2
+                    let r = max(20, min(pw, ph) * 0.44)
+                    var ang: Double = -.pi / 2
+                    for (i, it) in items.enumerated() {
+                        let sweep = (vals[i] / total) * .pi * 2
+                        var p = Path()
+                        p.move(to: CGPoint(x: cx, y: cy))
+                        p.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: .radians(ang), endAngle: .radians(ang + sweep), clockwise: false)
+                        p.closeSubpath()
+                        let col = (it["color"] as? String) ?? palette[i % palette.count]
+                        ctx.fill(p, with: .color(Color(aionHex: col)))
+                        ang += sweep
+                    }
+                    if donut {
+                        let ir = r * 0.52
+                        ctx.fill(Path(ellipseIn: CGRect(x: cx - ir, y: cy - ir, width: ir * 2, height: ir * 2)), with: .color(Color(aionHex: bgHex)))
+                    }
+                } else if chartType == "ScatterChart" {
+                    let maxX = max(1.0, (items.map { num($0, "x", 0) }.max() ?? 1.0) * 1.1)
+                    let maxY = max(1.0, (items.map { num($0, "y", 0) }.max() ?? 1.0) * 1.1)
+                    for it in items {
+                        let px = padL + CGFloat(num(it, "x", 0) / maxX) * pw
+                        let py = padT + ph - CGFloat(num(it, "y", 0) / maxY) * ph
+                        let col = (it["color"] as? String) ?? accentHex
+                        ctx.fill(Path(ellipseIn: CGRect(x: px - dotRadius, y: py - dotRadius, width: dotRadius * 2, height: dotRadius * 2)), with: .color(Color(aionHex: col)))
+                    }
+                } else if chartType == "RadarChart" && n >= 3 {
+                    let cx = cw / 2, cy = padT + ph / 2
+                    let r = max(20, min(pw, ph) * 0.42)
+                    let maxV = max(1.0, items.map { num($0, "value", 0) }.max() ?? 1.0)
+                    for t in 1...max(2, ticks) {
+                        var ring = Path()
+                        for i in 0..<n {
+                            let a = -.pi / 2 + (.pi * 2 * Double(i)) / Double(n)
+                            let rr = r * CGFloat(t) / CGFloat(max(2, ticks))
+                            let pt = CGPoint(x: cx + CGFloat(cos(a)) * rr, y: cy + CGFloat(sin(a)) * rr)
+                            if i == 0 { ring.move(to: pt) } else { ring.addLine(to: pt) }
+                        }
+                        ring.closeSubpath()
+                        ctx.stroke(ring, with: .color(Color(aionHex: "#E2E8F0")), lineWidth: 1)
+                    }
+                    var poly = Path()
+                    for (i, it) in items.enumerated() {
+                        let a = -.pi / 2 + (.pi * 2 * Double(i)) / Double(n)
+                        let rr = r * CGFloat(num(it, "value", 0) / maxV)
+                        let pt = CGPoint(x: cx + CGFloat(cos(a)) * rr, y: cy + CGFloat(sin(a)) * rr)
+                        if i == 0 { poly.move(to: pt) } else { poly.addLine(to: pt) }
+                    }
+                    poly.closeSubpath()
+                    ctx.stroke(poly, with: .color(Color(aionHex: accentHex)), lineWidth: 2 * scale)
+                }
+            }
+            if let t = title, !t.isEmpty {
+                Text(t)
+                    .font(.system(size: 13 * scale, weight: .semibold))
+                    .foregroundColor(Color(aionHex: "#0F172A"))
+                    .padding(.leading, 14 * scale)
+                    .padding(.top, 8 * scale)
+            }
+        }
+    }
+}
+
 struct AionNodeView: View {
     @ObservedObject var store: AionStore
     let ui: [String: Any]
@@ -2988,6 +3208,31 @@ struct AionNodeView: View {
                     )
                 }
             }
+        case let w where w.hasSuffix(".LineChart") || w.hasSuffix(".BarChart") || w.hasSuffix(".PieChart") || w.hasSuffix(".ScatterChart") || w.hasSuffix(".RadarChart"):
+            let chartType = String(w.split(separator: ".").last ?? "LineChart")
+            let dataSig = store.uiStringOpt(args, "data", 2)
+            let rawList = (dataSig.flatMap { store.signals[$0] as? [[String: Any]] }) ?? []
+            let bgHex = store.resolveColor(store.uiString(args, "bg", -1, "#FFFFFF"), "#FFFFFF")
+            let accentHex = store.resolveColor(store.uiString(args, "color", -1, "#2563EB"), "#2563EB")
+            let title = store.uiStringOpt(args, "title", -1).map { store.resolveText($0) }
+            let showGrid = store.uiString(args, "show_grid", -1, "true").lowercased() != "false"
+            let donut = store.uiString(args, "donut", -1, "false").lowercased() == "true"
+            let ticks = Int(store.uiFloat(args, "ticks", -1, 4))
+            let barR = store.uiFloat(args, "radius", -1, 6) * scale
+            let dotR = store.uiFloat(args, "dot_radius", -1, 6) * scale
+            AionChartView(
+                chartType: chartType,
+                items: rawList,
+                bgHex: bgHex,
+                accentHex: accentHex,
+                title: title,
+                showGrid: showGrid,
+                donut: donut,
+                ticks: ticks,
+                barRadius: barR,
+                dotRadius: dotR,
+                scale: scale
+            )
         case "BTN":
             let radius = store.uiFloat(args, "r", 2, 8) * scale
             let bg = store.resolveColor(store.uiString(args, "bg", 3, "#2563EB"), "#2563EB")
@@ -3010,11 +3255,14 @@ struct AionNodeView: View {
             let radius = store.uiFloat(args, "r", 2, 8) * scale
             let bg = store.resolveColor(store.uiString(args, "bg", 3, "#FFFFFF"), "#FFFFFF")
             let borderHex = store.resolveColor(store.uiString(args, "border", -1, "#CBD5E1"), "#CBD5E1")
+            let focusBorderHex = store.resolveColor(store.uiString(args, "focus_border", -1, "#2563EB"), "#2563EB")
             let textCol = store.resolveColor(store.uiString(args, "color", -1, "#0F172A"), "#0F172A")
+            let phCol = store.resolveColor(store.uiString(args, "placeholder_color", -1, "#64748B"), "#64748B")
+            let floatLabel = store.uiStringOpt(args, "label", -1).map { store.resolveText($0) }
             let boundSig = store.uiStringOpt(args, "bind", 4)
             let inpType = store.uiString(args, "type", -1, "text").lowercased()
             let multiline = store.hasUiFlag(args, "multiline")
-            let placeholder = store.resolveText(((bodyDict?["value"] as? [String: Any])?["template"] as? String) ?? "")
+            let placeholder = (floatLabel?.isEmpty == false) ? "" : store.resolveText(((bodyDict?["value"] as? [String: Any])?["template"] as? String) ?? "")
             let binding = Binding(
                 get: { boundSig.map { store.signalString($0) } ?? "" },
                 set: { newVal in
@@ -3023,35 +3271,19 @@ struct AionNodeView: View {
                     }
                 }
             )
-            Group {
-                if multiline {
-                    TextField(placeholder, text: binding, axis: .vertical)
-                        .lineLimit(1...6)
-                } else if inpType == "password" {
-                    SecureField(placeholder, text: binding)
-                } else if inpType == "email" {
-                    TextField(placeholder, text: binding)
-                        .keyboardType(.emailAddress)
-                        .textInputAutocapitalization(.never)
-                } else if inpType == "number" {
-                    TextField(placeholder, text: binding)
-                        .keyboardType(.decimalPad)
-                } else {
-                    TextField(placeholder, text: binding)
-                }
-            }
-            .font(.system(size: 14 * scale))
-            .foregroundColor(Color(aionHex: textCol))
-            .padding(.horizontal, 12 * scale)
-            .padding(.vertical, multiline ? 10 * scale : 0)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: multiline ? .topLeading : .leading)
-            .background(
-                RoundedRectangle(cornerRadius: radius)
-                    .fill(Color(aionHex: bg))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: radius)
-                            .stroke(Color(aionHex: borderHex), lineWidth: max(1, 1.5 * scale))
-                    )
+            AionInputView(
+                radius: radius,
+                bg: bg,
+                borderHex: borderHex,
+                focusBorderHex: focusBorderHex,
+                textCol: textCol,
+                phCol: phCol,
+                placeholder: placeholder,
+                floatLabel: floatLabel,
+                inpType: inpType,
+                multiline: multiline,
+                scale: scale,
+                binding: binding
             )
         case "TXT":
             let fontSize = store.uiFloat(args, "size", 0, 16) * scale

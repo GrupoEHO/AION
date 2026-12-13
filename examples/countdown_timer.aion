@@ -52,7 +52,7 @@
 #N_lbl_apply:TXT[size:14, weight:600, color:#FFFFFF]{"Aplicar"}
 
 #N_add:FLEX[dir:row, justify:space_between, align:center, gap:8]{#N_inp_name, #N_btn_add}
-#N_inp_name:INP[w:200, h:44, r:8, bg:#FFFFFF, bind:#S_new_name]{"Nombre del preset"}
+#N_inp_name:INP[w:200, h:48, r:8, bg:#FFFFFF, border:#CBD5E1, focus_border:#2563EB, label:"Nombre del preset", bind:#S_new_name]{}
 #N_btn_add:BTN[w:140, h:44, r:8, bg:#16A34A]{#N_lbl_add} @tap -> PUSH(#S_presets, {id:UID(), name:#S_new_name, secs:#S_h * 3600 + #S_m * 60 + #S_s})
 #N_lbl_add:TXT[size:14, weight:600, color:#FFFFFF]{"+ Preset"}
 

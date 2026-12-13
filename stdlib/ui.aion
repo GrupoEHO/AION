@@ -32,10 +32,14 @@
 
 // --- Inputs & Selectors ---
 
-#CMP_UiTextField(label:str, placeholder:str = "", bind:any, w:str = 100%, h:i32 = 44, bg:str = #FFFFFF, border:str = #CBD5E1) {
+#CMP_UiTextField(label:str, placeholder:str = "", bind:any, w:str = 100%, h:i32 = 44, bg:str = #FFFFFF, border:str = #CBD5E1, focus_border:str = #2563EB) {
   #N_wrap:FLEX[dir:col, justify:start, align:stretch, gap:6, w:w, h:72]{#N_lbl, #N_inp}
   #N_lbl:TXT[size:13, weight:600, color:#334155]{"{label}"}
-  #N_inp:INP[w:100%, h:h, r:8, bg:bg, bind:bind, border:border]{"{placeholder}"}
+  #N_inp:INP[w:100%, h:h, r:8, bg:bg, bind:bind, border:border, focus_border:focus_border]{"{placeholder}"}
+}
+
+#CMP_UiOutlinedField(label:str, bind:any, w:str = 100%, h:i32 = 52, bg:str = #FFFFFF, border:str = #CBD5E1, focus_border:str = #2563EB) {
+  #N_inp:INP[w:w, h:h, r:8, bg:bg, bind:bind, border:border, focus_border:focus_border, label:label]{}
 }
 
 #CMP_UiDropdown(label:str, bind:any, w:str = 100%, h:i32 = 44, bg:str = #FFFFFF, border:str = #CBD5E1) {

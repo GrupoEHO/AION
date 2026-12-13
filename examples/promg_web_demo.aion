@@ -20,7 +20,7 @@
 #N_nav:NAV[w:100%, h:56, bg:#0F172A]{#N_nav_title}
 #N_title:TXT[size:22, weight:700, color:#0F172A]{"PROMG · Demo Web AION"}
 #N_counter:TXT[size:16, weight:600, color:#2563EB]{"Feedbacks enviados: {#S_total}"}
-#N_inp_draft:INP[w:340, h:44, r:8, bg:#FFFFFF, bind:#S_draft]{"Escribe una sugerencia..."}
+#N_inp_draft:INP[w:340, h:48, r:8, bg:#FFFFFF, border:#CBD5E1, focus_border:#2563EB, label:"Escribe una sugerencia...", bind:#S_draft]{}
 #N_btn_send:BTN[w:220, h:46, r:8, bg:#2563EB]{#N_btn_lbl} @tap->CALL(#API_feedback, {title:#S_draft, current:#S_total})=>#S_total=res.total @err->TOAST("Error al enviar")
 #N_footer:TXT[size:14, weight:400, color:#475569]{"{#S_status} · Borrador: {#S_draft}"}
 #N_nav_title:TXT[size:15, weight:700, color:#FFFFFF]{"AION Web · Taffy + Signals"}

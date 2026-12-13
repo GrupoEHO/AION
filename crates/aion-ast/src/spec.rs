@@ -122,6 +122,8 @@ pub const BASE_UI_WIDGETS: &[BaseWidgetSpec] = &[
             "color",
             "placeholder_color",
             "border",
+            "focus_border",
+            "label",
             "grow",
             "max_w",
             "w_mobile",
@@ -730,6 +732,13 @@ pub const STD_UI_COMPONENTS: &[StdUiComponentSpec] = &[
         signature: "UiTextField[label:str, placeholder:\"\", bind:#S_val, w:100%, h:44, bg:#FFFFFF, border:#CBD5E1]",
         accepts_slot: false,
         description: "Labeled text input forwarding @change to inner INP.",
+    },
+    StdUiComponentSpec {
+        name: "UiOutlinedField",
+        category: "inputs",
+        signature: "UiOutlinedField[label:str, bind:#S_val, w:100%, h:52, bg:#FFFFFF, border:#CBD5E1, focus_border:#2563EB]",
+        accepts_slot: false,
+        description: "Material outlined text input with floating label and focus border.",
     },
     StdUiComponentSpec {
         name: "UiDropdown",

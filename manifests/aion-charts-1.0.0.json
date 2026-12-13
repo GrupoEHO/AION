@@ -1,0 +1,105 @@
+{
+  "abi": 1,
+  "id": "aion/charts",
+  "ver": "1.0.0",
+  "caps": ["ui"],
+  "types": {
+    "ChartPoint": {
+      "x": "f64",
+      "y": "f64",
+      "label": "str"
+    },
+    "BarItem": {
+      "label": "str",
+      "value": "f64",
+      "color": "str"
+    },
+    "PieSlice": {
+      "label": "str",
+      "value": "f64",
+      "color": "str"
+    },
+    "RadarEntry": {
+      "label": "str",
+      "value": "f64"
+    }
+  },
+  "errs": ["E_INVALID_DATA"],
+  "fns": {},
+  "widgets": {
+    "LineChart": {
+      "desc": "Interactive line/area chart inspired by fl_chart (curved bezier, gradient fill, grid, dots, axes, touch tooltips).",
+      "args": [
+        { "n": "w", "t": "any" },
+        { "n": "h", "t": "any" },
+        { "n": "data", "t": "any" },
+        { "n": "color", "t": "str", "opt": true },
+        { "n": "curved", "t": "bool", "opt": true },
+        { "n": "fill", "t": "bool", "opt": true },
+        { "n": "show_grid", "t": "bool", "opt": true },
+        { "n": "show_dots", "t": "bool", "opt": true },
+        { "n": "show_axes", "t": "bool", "opt": true },
+        { "n": "bg", "t": "str", "opt": true },
+        { "n": "title", "t": "str", "opt": true }
+      ],
+      "events": ["tap"]
+    },
+    "BarChart": {
+      "desc": "Interactive vertical bar chart inspired by fl_chart (rounded bars, per-bar colors, grid, value labels, touch tooltips).",
+      "args": [
+        { "n": "w", "t": "any" },
+        { "n": "h", "t": "any" },
+        { "n": "data", "t": "any" },
+        { "n": "color", "t": "str", "opt": true },
+        { "n": "bar_width", "t": "f64", "opt": true },
+        { "n": "radius", "t": "f64", "opt": true },
+        { "n": "show_grid", "t": "bool", "opt": true },
+        { "n": "show_values", "t": "bool", "opt": true },
+        { "n": "bg", "t": "str", "opt": true },
+        { "n": "title", "t": "str", "opt": true }
+      ],
+      "events": ["tap"]
+    },
+    "PieChart": {
+      "desc": "Interactive pie/donut chart inspired by fl_chart (centerSpaceRadius donut mode, percentage labels, legend, touch highlight).",
+      "args": [
+        { "n": "w", "t": "any" },
+        { "n": "h", "t": "any" },
+        { "n": "data", "t": "any" },
+        { "n": "donut", "t": "bool", "opt": true },
+        { "n": "show_labels", "t": "bool", "opt": true },
+        { "n": "show_legend", "t": "bool", "opt": true },
+        { "n": "bg", "t": "str", "opt": true },
+        { "n": "title", "t": "str", "opt": true }
+      ],
+      "events": ["tap"]
+    },
+    "ScatterChart": {
+      "desc": "Interactive scatter plot inspired by fl_chart (x/y points, customizable dot radius, grid, touch tooltips).",
+      "args": [
+        { "n": "w", "t": "any" },
+        { "n": "h", "t": "any" },
+        { "n": "data", "t": "any" },
+        { "n": "color", "t": "str", "opt": true },
+        { "n": "dot_radius", "t": "f64", "opt": true },
+        { "n": "show_grid", "t": "bool", "opt": true },
+        { "n": "bg", "t": "str", "opt": true },
+        { "n": "title", "t": "str", "opt": true }
+      ],
+      "events": ["tap"]
+    },
+    "RadarChart": {
+      "desc": "Interactive radar/spider chart inspired by fl_chart (concentric polygon ticks, axis labels, filled polygon).",
+      "args": [
+        { "n": "w", "t": "any" },
+        { "n": "h", "t": "any" },
+        { "n": "data", "t": "any" },
+        { "n": "color", "t": "str", "opt": true },
+        { "n": "ticks", "t": "i32", "opt": true },
+        { "n": "bg", "t": "str", "opt": true },
+        { "n": "title", "t": "str", "opt": true }
+      ],
+      "events": ["tap"]
+    }
+  }
+}

@@ -4324,10 +4324,14 @@ impl<'a> Checker<'a> {
                             let _ = self.eval_expr(node_id, &args[3], &patch_locals, None);
                         }
                     } else {
-                        let _ = self.eval_expr(node_id, &args[3], ui_locals, None);
+                        let mut patch_locals = ui_locals.clone();
+                        patch_locals.insert("cur".to_string(), AionType::Any);
+                        let _ = self.eval_expr(node_id, &args[3], &patch_locals, None);
                     }
                 } else {
-                    let _ = self.eval_expr(node_id, &args[3], ui_locals, None);
+                    let mut patch_locals = ui_locals.clone();
+                    patch_locals.insert("cur".to_string(), AionType::Any);
+                    let _ = self.eval_expr(node_id, &args[3], &patch_locals, None);
                 }
             }
             "REMOVE_WHERE" => {

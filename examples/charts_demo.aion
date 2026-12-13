@@ -1,0 +1,58 @@
+// Demo de la librería externa aion/charts@1.0.0 (inspirada en fl_chart)
+// Ejecutar preview: aion web examples/charts_demo.aion
+#EXT:charts = "aion/charts@1.0.0"
+
+#M_Point:Point{ x:f64, y:f64, label:str }
+#M_Bar:Bar{ label:str, value:f64, color:str }
+#M_Slice:Slice{ label:str, value:f64, color:str }
+#M_Radar:Radar{ label:str, value:f64 }
+
+#S_line:list<#M_Point> = [
+  { x:0, y:18, label:"Ene" },
+  { x:1, y:32, label:"Feb" },
+  { x:2, y:27, label:"Mar" },
+  { x:3, y:48, label:"Abr" },
+  { x:4, y:61, label:"May" },
+  { x:5, y:54, label:"Jun" }
+]
+
+#S_bars:list<#M_Bar> = [
+  { label:"Lun", value:42, color:"#2563EB" },
+  { label:"Mar", value:68, color:"#3B82F6" },
+  { label:"Mié", value:55, color:"#0EA5E9" },
+  { label:"Jue", value:84, color:"#10B981" },
+  { label:"Vie", value:73, color:"#8B5CF6" }
+]
+
+#S_pie:list<#M_Slice> = [
+  { label:"Web", value:45, color:"#2563EB" },
+  { label:"Android", value:30, color:"#10B981" },
+  { label:"iOS", value:15, color:"#F59E0B" },
+  { label:"Desktop", value:10, color:"#8B5CF6" }
+]
+
+#S_scatter:list<#M_Point> = [
+  { x:12, y:24, label:"A" },
+  { x:28, y:52, label:"B" },
+  { x:45, y:38, label:"C" },
+  { x:64, y:76, label:"D" },
+  { x:82, y:62, label:"E" }
+]
+
+#S_radar:list<#M_Radar> = [
+  { label:"Velocidad", value:92 },
+  { label:"Seguridad", value:88 },
+  { label:"UI", value:85 },
+  { label:"Mobile", value:90 },
+  { label:"Backend", value:95 }
+]
+
+#N_root:ROOT[w:100%, h:100%, bg:#F8FAFC]{#N_scroll}
+#N_scroll:FLEX[dir:col, justify:start, align:center, gap:16, pad:16, w:100%, h:100%, scroll:true]{#N_hdr, #N_line, #N_bar, #N_pie, #N_scatter, #N_radar}
+#N_hdr:TXT[size:20, weight:700, color:#0F172A]{"AION Charts (fl_chart)"}
+
+#N_line:charts.LineChart[w:350, h:220, data:#S_line, color:#2563EB, curved:true, fill:true, show_grid:true, show_dots:true, title:"Ingresos Mensuales (LineChart)"]{}
+#N_bar:charts.BarChart[w:350, h:220, data:#S_bars, radius:6, show_grid:true, show_values:true, title:"Pedidos por Día (BarChart)"]{}
+#N_pie:charts.PieChart[w:350, h:220, data:#S_pie, donut:true, show_labels:true, title:"Tráfico por Plataforma (PieChart)"]{}
+#N_scatter:charts.ScatterChart[w:350, h:220, data:#S_scatter, color:#10B981, dot_radius:6, show_grid:true, title:"Dispersión (ScatterChart)"]{}
+#N_radar:charts.RadarChart[w:350, h:240, data:#S_radar, color:#8B5CF6, ticks:4, title:"Métricas AION (RadarChart)"]{}

@@ -398,6 +398,19 @@ pub fn build_android_aab(
     )
     .map_err(|e| format!("write app/build.gradle.kts: {e}"))?;
 
+    for (density, bytes) in [
+        ("mipmap-mdpi", include_bytes!("../../../assets/icons/android/mipmap-mdpi/ic_launcher.png").as_slice()),
+        ("mipmap-hdpi", include_bytes!("../../../assets/icons/android/mipmap-hdpi/ic_launcher.png").as_slice()),
+        ("mipmap-xhdpi", include_bytes!("../../../assets/icons/android/mipmap-xhdpi/ic_launcher.png").as_slice()),
+        ("mipmap-xxhdpi", include_bytes!("../../../assets/icons/android/mipmap-xxhdpi/ic_launcher.png").as_slice()),
+        ("mipmap-xxxhdpi", include_bytes!("../../../assets/icons/android/mipmap-xxxhdpi/ic_launcher.png").as_slice()),
+    ] {
+        let res_dir = app_dir.join("src/main/res").join(density);
+        fs::create_dir_all(&res_dir).map_err(|e| format!("mkdir {density}: {e}"))?;
+        fs::write(res_dir.join("ic_launcher.png"), bytes)
+            .map_err(|e| format!("write {density}/ic_launcher.png: {e}"))?;
+    }
+
     fs::write(
         app_dir.join("src/main/AndroidManifest.xml"),
         generate_manifest(&opts.app_name, &plugin_bundle),
@@ -823,6 +836,7 @@ fn generate_manifest(app_name: &str, plugins: &AndroidPluginBundle) -> String {
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 {extra_perms}{extra_features}
     <application
+        android:icon="@mipmap/ic_launcher"
         android:label="{safe_name}"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
@@ -1277,8 +1291,18 @@ public class MainActivity extends Activity {{
                 final String bgRaw = getUiString(args, "bg", 3, "#FFFFFF");
                 final String boundSig = getUiString(args, "bind", 4, null);
                 final String borderRaw = getUiString(args, "border", -1, "#CBD5E1");
+                final String focusBorderRaw = getUiString(args, "focus_border", -1, "#2563EB");
+                final String floatLabelRaw = getUiString(args, "label", -1, null);
+                final boolean hasFloatLabel = floatLabelRaw != null && !floatLabelRaw.isEmpty();
                 final String colorRaw = getUiString(args, "color", -1, "#0F172A");
                 final String phColorRaw = getUiString(args, "placeholder_color", -1, "#94A3B8");
+                final boolean[] inpFocused = new boolean[] {{ false }};
+                final TextView floatLbl = hasFloatLabel ? new TextView(this) : null;
+                if (floatLbl != null) {{
+                    floatLbl.setText(resolveText(floatLabelRaw, null));
+                    floatLbl.setPadding(Math.round(4f * scale), 0, Math.round(4f * scale), 0);
+                    floatLbl.setSingleLine(true);
+                }}
                 String inpType = getUiString(args, "type", -1, "text");
                 boolean multiline = hasUiFlag(args, "multiline");
                 if (multiline) {{
@@ -1298,15 +1322,19 @@ public class MainActivity extends Activity {{
                 int padX = Math.round(12f * scale);
                 int padY = multiline ? Math.round(10f * scale) : 0;
                 inp.setPadding(padX, padY, padX, padY);
-                if (body != null && "text".equals(body.optString("body_kind"))) {{
+                if (!hasFloatLabel && body != null && "text".equals(body.optString("body_kind"))) {{
                     inp.setHint(resolveText(body.getJSONObject("value").optString("template", ""), null));
                 }}
                 Runnable applyInpStyle = () -> {{
+                    String activeBorder = inpFocused[0]
+                        ? resolveColor(focusBorderRaw, "#2563EB")
+                        : (borderRaw != null ? resolveColor(borderRaw, "#CBD5E1") : null);
+                    int activeStroke = inpFocused[0] ? Math.max(strokePx, Math.round(2f * scale)) : strokePx;
                     inp.setBackground(makeBoxDrawable(
                         resolveColor(bgRaw, "#FFFFFF"),
                         radius,
-                        borderRaw != null ? resolveColor(borderRaw, "#CBD5E1") : null,
-                        strokePx
+                        activeBorder,
+                        activeStroke
                     ));
                     inp.setTextColor(parseColorSafe(resolveColor(colorRaw, "#0F172A"), Color.BLACK));
                     inp.setHintTextColor(parseColorSafe(resolveColor(phColorRaw, "#94A3B8"), Color.GRAY));
@@ -1319,23 +1347,50 @@ public class MainActivity extends Activity {{
                             try {{ inp.setText(nextStr); }} finally {{ updatingWidgets = prev; }}
                         }}
                     }}
+                    if (floatLbl != null) {{
+                        boolean floated = inpFocused[0] || inp.getText().length() > 0;
+                        floatLbl.setTextSize(TypedValue.COMPLEX_UNIT_PX, (floated ? 11f : 14f) * scale);
+                        floatLbl.setTranslationX(Math.round(10f * scale));
+                        floatLbl.setTranslationY(floated ? -Math.round(7f * scale) : Math.round(14f * scale));
+                        floatLbl.setBackgroundColor(floated ? parseColorSafe(resolveColor(bgRaw, "#FFFFFF"), Color.WHITE) : Color.TRANSPARENT);
+                        floatLbl.setTextColor(parseColorSafe(
+                            inpFocused[0] ? resolveColor(focusBorderRaw, "#2563EB") : resolveColor(phColorRaw, "#64748B"),
+                            Color.GRAY
+                        ));
+                    }}
                 }};
+                inp.setOnFocusChangeListener((v, hasFocus) -> {{
+                    inpFocused[0] = hasFocus;
+                    applyInpStyle.run();
+                }});
                 styleUpdaters.add(applyInpStyle);
                 applyInpStyle.run();
-                if (boundSig != null) {{
+                if (boundSig != null || hasFloatLabel) {{
                     inp.addTextChangedListener(new TextWatcher() {{
                         @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {{}}
                         @Override public void onTextChanged(CharSequence s, int a, int b, int c) {{
                             if (updatingWidgets) return;
-                            signals.put(boundSig, coerceSignal(boundSig, s.toString()));
-                            recomputeComputedSignals();
-                            savePersistedSignals();
-                            updateTexts();
+                            if (boundSig != null) {{
+                                signals.put(boundSig, coerceSignal(boundSig, s.toString()));
+                                recomputeComputedSignals();
+                                savePersistedSignals();
+                                updateTexts();
+                            }}
+                            if (floatLbl != null) applyInpStyle.run();
                         }}
                         @Override public void afterTextChanged(Editable s) {{}}
                     }});
                 }}
-                view = inp;
+                if (floatLbl != null) {{
+                    FrameLayout wrap = new FrameLayout(this);
+                    wrap.setClipChildren(false);
+                    wrap.setClipToPadding(false);
+                    wrap.addView(inp, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+                    wrap.addView(floatLbl, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
+                    view = wrap;
+                }} else {{
+                    view = inp;
+                }}
             }} else if ("SEL".equals(widget) || "SELECT".equals(widget)) {{
                 final float radius = getUiFloat(args, "r", 2, 8f) * scale;
                 final String bgRaw = getUiString(args, "bg", 3, "#FFFFFF");
@@ -1605,6 +1660,187 @@ public class MainActivity extends Activity {{
                 listUpdaters.add(populate);
                 populate.run();
                 view = sv;
+            }} else if (widget.endsWith(".LineChart") || widget.endsWith(".BarChart") || widget.endsWith(".PieChart") || widget.endsWith(".ScatterChart") || widget.endsWith(".RadarChart")) {{
+                final String chartType = widget.substring(widget.lastIndexOf('.') + 1);
+                final String dataSig = getUiString(args, "data", 2, null);
+                final String bgRaw = getUiString(args, "bg", -1, "#FFFFFF");
+                final String accentRaw = getUiString(args, "color", -1, "#2563EB");
+                final String titleRaw = getUiString(args, "title", -1, null);
+                final boolean showGrid = !"false".equalsIgnoreCase(getUiString(args, "show_grid", -1, "true"));
+                final boolean donut = "true".equalsIgnoreCase(getUiString(args, "donut", -1, "false"));
+                final int ticks = Math.max(2, Math.round(getUiFloat(args, "ticks", -1, 4f)));
+                final float barR = getUiFloat(args, "radius", -1, 6f) * scale;
+                final float dotR = getUiFloat(args, "dot_radius", -1, 6f) * scale;
+                final String[] palette = new String[] {{"#2563EB", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6", "#06B6D4", "#EC4899"}};
+                View chartView = new View(this) {{
+                    @Override protected void onDraw(android.graphics.Canvas c) {{
+                        super.onDraw(c);
+                        float cw = getWidth(), ch = getHeight();
+                        if (cw <= 0 || ch <= 0) return;
+                        android.graphics.Paint p = new android.graphics.Paint();
+                        p.setAntiAlias(true);
+                        int bgCol = parseColorSafe(resolveColor(bgRaw, "#FFFFFF"), Color.WHITE);
+                        int accCol = parseColorSafe(resolveColor(accentRaw, "#2563EB"), Color.BLUE);
+                        p.setStyle(android.graphics.Paint.Style.FILL);
+                        p.setColor(bgCol);
+                        c.drawRoundRect(new android.graphics.RectF(0, 0, cw, ch), 12f * scale, 12f * scale, p);
+                        float padT = (titleRaw != null && !titleRaw.isEmpty()) ? 32f * scale : 16f * scale;
+                        float padB = 26f * scale, padL = 32f * scale, padR = 16f * scale;
+                        float pw = Math.max(20f, cw - padL - padR), ph = Math.max(20f, ch - padT - padB);
+                        if (titleRaw != null && !titleRaw.isEmpty()) {{
+                            p.setColor(parseColorSafe("#0F172A", Color.BLACK));
+                            p.setTextSize(13f * scale);
+                            c.drawText(resolveText(titleRaw, null), 14f * scale, 21f * scale, p);
+                        }}
+                        Object raw = dataSig != null ? signals.get(dataSig) : null;
+                        if (!(raw instanceof JSONArray)) return;
+                        JSONArray arr = (JSONArray) raw;
+                        int n = arr.length();
+                        if (n == 0) return;
+                        if (showGrid && ("LineChart".equals(chartType) || "BarChart".equals(chartType) || "ScatterChart".equals(chartType))) {{
+                            p.setStyle(android.graphics.Paint.Style.STROKE);
+                            p.setStrokeWidth(1f * scale);
+                            p.setColor(parseColorSafe("#E2E8F0", Color.LTGRAY));
+                            for (int g = 0; g <= 4; g++) {{
+                                float gy = padT + (ph * g) / 4f;
+                                c.drawLine(padL, gy, padL + pw, gy, p);
+                            }}
+                        }}
+                        if ("LineChart".equals(chartType)) {{
+                            double maxY = 1.0, minY = 0.0;
+                            for (int i = 0; i < n; i++) {{
+                                JSONObject o = arr.optJSONObject(i);
+                                double v = o != null ? o.optDouble("y", o.optDouble("value", 0.0)) : 0.0;
+                                if (v > maxY) maxY = v;
+                                if (v < minY) minY = v;
+                            }}
+                            maxY *= 1.1;
+                            android.graphics.Path path = new android.graphics.Path();
+                            for (int i = 0; i < n; i++) {{
+                                JSONObject o = arr.optJSONObject(i);
+                                double v = o != null ? o.optDouble("y", o.optDouble("value", 0.0)) : 0.0;
+                                float x = padL + (n == 1 ? pw / 2f : (pw * i) / (n - 1));
+                                float y = padT + ph - (float)(((v - minY) / Math.max(0.001, maxY - minY)) * ph);
+                                if (i == 0) path.moveTo(x, y); else path.lineTo(x, y);
+                            }}
+                            p.setStyle(android.graphics.Paint.Style.STROKE);
+                            p.setStrokeWidth(2.5f * scale);
+                            p.setColor(accCol);
+                            c.drawPath(path, p);
+                            for (int i = 0; i < n; i++) {{
+                                JSONObject o = arr.optJSONObject(i);
+                                double v = o != null ? o.optDouble("y", o.optDouble("value", 0.0)) : 0.0;
+                                float x = padL + (n == 1 ? pw / 2f : (pw * i) / (n - 1));
+                                float y = padT + ph - (float)(((v - minY) / Math.max(0.001, maxY - minY)) * ph);
+                                p.setStyle(android.graphics.Paint.Style.FILL);
+                                p.setColor(accCol);
+                                c.drawCircle(x, y, 4f * scale, p);
+                            }}
+                        }} else if ("BarChart".equals(chartType)) {{
+                            double maxV = 1.0;
+                            for (int i = 0; i < n; i++) {{
+                                JSONObject o = arr.optJSONObject(i);
+                                double v = o != null ? o.optDouble("value", o.optDouble("y", 0.0)) : 0.0;
+                                if (v > maxV) maxV = v;
+                            }}
+                            maxV *= 1.15;
+                            float slot = pw / n, bw = slot * 0.56f;
+                            for (int i = 0; i < n; i++) {{
+                                JSONObject o = arr.optJSONObject(i);
+                                double v = o != null ? o.optDouble("value", o.optDouble("y", 0.0)) : 0.0;
+                                float bh = Math.max(2f, (float)((v / maxV) * ph));
+                                float bx = padL + slot * i + (slot - bw) / 2f;
+                                float by = padT + ph - bh;
+                                String colStr = o != null ? o.optString("color", palette[i % palette.length]) : palette[i % palette.length];
+                                p.setStyle(android.graphics.Paint.Style.FILL);
+                                p.setColor(parseColorSafe(colStr, accCol));
+                                c.drawRoundRect(new android.graphics.RectF(bx, by, bx + bw, padT + ph), barR, barR, p);
+                            }}
+                        }} else if ("PieChart".equals(chartType)) {{
+                            double total = 0.001;
+                            for (int i = 0; i < n; i++) {{
+                                JSONObject o = arr.optJSONObject(i);
+                                total += Math.max(0.0, o != null ? o.optDouble("value", 0.0) : 0.0);
+                            }}
+                            float cx = cw / 2f, cy = padT + ph / 2f;
+                            float r = Math.max(20f, Math.min(pw, ph) * 0.44f);
+                            android.graphics.RectF oval = new android.graphics.RectF(cx - r, cy - r, cx + r, cy + r);
+                            float ang = -90f;
+                            for (int i = 0; i < n; i++) {{
+                                JSONObject o = arr.optJSONObject(i);
+                                double v = Math.max(0.0, o != null ? o.optDouble("value", 0.0) : 0.0);
+                                float sweep = (float)((v / total) * 360.0);
+                                String colStr = o != null ? o.optString("color", palette[i % palette.length]) : palette[i % palette.length];
+                                p.setStyle(android.graphics.Paint.Style.FILL);
+                                p.setColor(parseColorSafe(colStr, accCol));
+                                c.drawArc(oval, ang, sweep, true, p);
+                                ang += sweep;
+                            }}
+                            if (donut) {{
+                                p.setStyle(android.graphics.Paint.Style.FILL);
+                                p.setColor(bgCol);
+                                c.drawCircle(cx, cy, r * 0.52f, p);
+                            }}
+                        }} else if ("ScatterChart".equals(chartType)) {{
+                            double maxX = 1.0, maxY = 1.0;
+                            for (int i = 0; i < n; i++) {{
+                                JSONObject o = arr.optJSONObject(i);
+                                if (o != null) {{
+                                    maxX = Math.max(maxX, o.optDouble("x", 0.0));
+                                    maxY = Math.max(maxY, o.optDouble("y", 0.0));
+                                }}
+                            }}
+                            maxX *= 1.1; maxY *= 1.1;
+                            for (int i = 0; i < n; i++) {{
+                                JSONObject o = arr.optJSONObject(i);
+                                if (o == null) continue;
+                                float px = padL + (float)((o.optDouble("x", 0.0) / maxX) * pw);
+                                float py = padT + ph - (float)((o.optDouble("y", 0.0) / maxY) * ph);
+                                p.setStyle(android.graphics.Paint.Style.FILL);
+                                p.setColor(parseColorSafe(o.optString("color", accentRaw), accCol));
+                                c.drawCircle(px, py, dotR, p);
+                            }}
+                        }} else if ("RadarChart".equals(chartType) && n >= 3) {{
+                            float cx = cw / 2f, cy = padT + ph / 2f;
+                            float r = Math.max(20f, Math.min(pw, ph) * 0.42f);
+                            double maxV = 1.0;
+                            for (int i = 0; i < n; i++) {{
+                                JSONObject o = arr.optJSONObject(i);
+                                if (o != null) maxV = Math.max(maxV, o.optDouble("value", 0.0));
+                            }}
+                            p.setStyle(android.graphics.Paint.Style.STROKE);
+                            p.setStrokeWidth(1f * scale);
+                            p.setColor(parseColorSafe("#E2E8F0", Color.LTGRAY));
+                            for (int t = 1; t <= ticks; t++) {{
+                                android.graphics.Path ring = new android.graphics.Path();
+                                for (int i = 0; i < n; i++) {{
+                                    double a = -Math.PI / 2.0 + (Math.PI * 2.0 * i) / n;
+                                    float rr = (r * t) / ticks;
+                                    float x = cx + (float)(Math.cos(a) * rr), y = cy + (float)(Math.sin(a) * rr);
+                                    if (i == 0) ring.moveTo(x, y); else ring.lineTo(x, y);
+                                }}
+                                ring.close();
+                                c.drawPath(ring, p);
+                            }}
+                            android.graphics.Path poly = new android.graphics.Path();
+                            for (int i = 0; i < n; i++) {{
+                                JSONObject o = arr.optJSONObject(i);
+                                double a = -Math.PI / 2.0 + (Math.PI * 2.0 * i) / n;
+                                double v = o != null ? o.optDouble("value", 0.0) : 0.0;
+                                float rr = (float)((v / maxV) * r);
+                                float x = cx + (float)(Math.cos(a) * rr), y = cy + (float)(Math.sin(a) * rr);
+                                if (i == 0) poly.moveTo(x, y); else poly.lineTo(x, y);
+                            }}
+                            poly.close();
+                            p.setStyle(android.graphics.Paint.Style.STROKE);
+                            p.setStrokeWidth(2f * scale);
+                            p.setColor(accCol);
+                            c.drawPath(poly, p);
+                        }}
+                    }}
+                }};
+                styleUpdaters.add(chartView::invalidate);
+                view = chartView;
             }} else if (widget.contains(".") && extWidgetClasses.containsKey(widget)) {{
                 String clsName = extWidgetClasses.get(widget);
                 AionExtHost host = createExtHost(ui, args, scale);

@@ -80,3 +80,36 @@
   - `aion patch <file> <patch.json>`: Aplica `PatchDelta` transaccionalmente y valida.
   - `aion run <file>`: Levanta `aion-runtime-net` con los plugins cargados.
 - [x] **6.2 Servidor MCP (Model Context Protocol) sobre `stdio`:** Exponer las herramientas `aion_check`, `aion_patch`, `aion_inspect_ext` y `aion_layout_tree` para integración directa con agentes de IA.
+
+---
+
+## HITO 7: Ecosistema Multiplataforma, `aion/ui` y Plugins WASM [COMPLETADO]
+**Objetivo:** Llevar AION de un prototipo a una plataforma full-stack multiplataforma lista para producción con librería estándar UI, paridad de eventos y ecosistema extensible sin registro central.
+
+- [x] **7.1 Librería Estándar UI (`#USE "aion/ui"`) y Componentes Planos (`#CMP` + `#SLOT`):**
+  - Kit de componentes embebido (`UiBtn`, `UiCard`, `UiTextField`, `UiDropdown`, `UiSearchSelect`, `UiDialog`, `UiSidebar`, `UiDataTable`, `UiResponsiveRow`, etc.) 100% en AION puro sobre las 16 primitivas congeladas.
+  - Helpers declarativos de colecciones (`UPDATE_WHERE`, `REMOVE_WHERE`, `FILTER`, `FILTER_CONTAINS`, `SORT_BY`, `SUM_WHERE`, `CLAMP`, `MAP_GET`) y `SWIPE` en `LIST`.
+  - Modularidad multi-archivo 1:1 con `#USE` recursivo y diagnóstico de colisiones.
+- [x] **7.2 Targets Móviles y Web (`build web`, `build android`, `build ios`, `build ipa`):**
+  - Preview web con Hot Reload (`aion web`), runtime WebAssembly (`aion-web-wasm`), `aion dev android` y soporte `aion/sqlite` nativo en Android (`SQLiteDatabase`) e iOS (`SQLite3`).
+  - Suite de conformidad multiplataforma (`aion conformance`) y benchmarks reproducibles (AION vs React+TS vs Flutter, y backend AION vs Go vs Node vs Rust).
+- [x] **7.3 Plugins `#EXT` Dinámicos (WASM + Nativos) y Dispositivo:**
+  - Runtime WebAssembly (`wasmi` con *fuel*, sandbox de capacidades y *pooling* de instancias), `aion ext install/sync` vía GitHub y `aion.lock` con pinning SHA-256.
+  - Plugins nativos y de dispositivo: `aion/desktop@1.0.0`, `aion/biometrics@1.0.0` (con soporte `Info.plist` en iOS y servicios híbridos cliente), `aion/camera`, `aion/barcode`, `aion/fcm`, `aion/firestore`, `aion/firebase-storage`, `aion/ws`, `aion/pdf`, `aion/sat`.
+- [x] **7.4 Ergonomía MCP Extendida (16 herramientas):**
+  - `aion_create`, `aion_spec`, `aion_query`, `aion_sim` (simulador headless determinista), `aion check --fix` con `suggested_patch` y herramientas `aion_build_*`.
+
+---
+
+## HITO 8: Compilación Nativa/AOT, Seguridad, Rendimiento y Targets IoT/Desktop [COMPLETADO]
+**Objetivo:** Eliminar dependencias de compilación en despliegue, endurecer la seguridad por defecto y expandir AION a escritorio nativo, servidores AOT y microcontroladores.
+
+- [x] **8.1 Compilador AOT de Backend (`aion build server`) y Rendimiento:**
+  - Generación de código Rust/Axum AOT con soporte nativo `RustExtSpec` (`aion/http`, `aion/sqlite`).
+  - Optimizaciones en `aion-runtime-net` (zero-clone en locales/miembros, `LIST_PUSH` in-place, caché lock-free de regex).
+- [x] **8.2 Builds *Standalone* Zero-Rust (`AIONBIN1`):**
+  - Empaquetado de binarios autónomos mediante *stubs* precompilados (`aion-server-stub`, `aion-desktop-stub`, `aion-embedded-stub`) y flujo de publicación en GitHub Releases.
+  - Targets `aion build desktop`, `aion build windows`, `aion build embedded` y `aion build esp32` (generación C para ESP-IDF con manifiestos `aion/esp32-gpio`, `adc`, `i2c`, `wifi`, `mqtt`).
+- [x] **8.3 Endurecimiento de Seguridad por Defecto:**
+  - Protección SSRF y sandbox en `aion/http` y `aion/fs`, detección estática `E_DYNAMIC_SQL` y `W_CFG_EXPOSURE`.
+  - Controles declarativos en `#SRV`: `cors`, `cors_env`, `cors_credentials`, `cors_headers`, `rate_limit`, `rate_window_ms`, `max_body` y `timeout_ms`.

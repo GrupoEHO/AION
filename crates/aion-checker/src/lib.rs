@@ -808,6 +808,10 @@ mod tests {
 
         // Every repository example and stdlib/ui.aion must be 100% canonical (0 errors, 0 warnings).
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut reg = reg;
+        if let Ok(m_json) = std::fs::read_to_string(base.join("manifests/aion-charts-1.0.0.json")) {
+            let _ = reg.register_manifest_json(&m_json);
+        }
         let mut files_to_check = vec![base.join("stdlib/ui.aion")];
         if let Ok(entries) = std::fs::read_dir(base.join("examples")) {
             for entry in entries.flatten() {

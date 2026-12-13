@@ -882,6 +882,7 @@ fn generate_wasm_index_html(
   <meta name="aion-version" content="{full_version}" />
   <meta name="aion-sdk" content="{aion_version}" />
   <title>{safe_title}</title>
+  <link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAABGdBTUEAALGPC/xhBQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAARGVYSWZNTQAqAAAACAABh2kABAAAAAEAAAAaAAAAAAADoAEAAwAAAAEAAQAAoAIABAAAAAEAAABAoAMABAAAAAEAAABAAAAAAEZRQrAAAAHNaVRYdFhNTDpjb20uYWRvYmUueG1wAAAAAAA8eDp4bXBtZXRhIHhtbG5zOng9ImFkb2JlOm5zOm1ldGEvIiB4OnhtcHRrPSJYTVAgQ29yZSA2LjAuMCI+CiAgIDxyZGY6UkRGIHhtbG5zOnJkZj0iaHR0cDovL3d3dy53My5vcmcvMTk5OS8wMi8yMi1yZGYtc3ludGF4LW5zIyI+CiAgICAgIDxyZGY6RGVzY3JpcHRpb24gcmRmOmFib3V0PSIiCiAgICAgICAgICAgIHhtbG5zOmV4aWY9Imh0dHA6Ly9ucy5hZG9iZS5jb20vZXhpZi8xLjAvIj4KICAgICAgICAgPGV4aWY6Q29sb3JTcGFjZT4xPC9leGlmOkNvbG9yU3BhY2U+CiAgICAgICAgIDxleGlmOlBpeGVsWERpbWVuc2lvbj4xMDI0PC9leGlmOlBpeGVsWERpbWVuc2lvbj4KICAgICAgICAgPGV4aWY6UGl4ZWxZRGltZW5zaW9uPjEwMjQ8L2V4aWY6UGl4ZWxZRGltZW5zaW9uPgogICAgICA8L3JkZjpEZXNjcmlwdGlvbj4KICAgPC9yZGY6UkRGPgo8L3g6eG1wbWV0YT4Kwe07qQAADY9JREFUaAXVWvtXE1ceJzOZSQghvAJIkAhSrGIVfB4f1VpXoa5Aa3mpZ9ftsfvjtj+u+4/0sf1tt63LY6vWtY9tQUBP67q2HhCrYMtDBcEgSgCFJJOZ/dzcyc3kSYB4evYeTGbuvd/v9/N93kfUbdq6M+nXa4qiQLhOp1syBP2SKRNCuBzoFAAXggOmWLo1QnjF9xpbXAw8dChIAdoVm2N8qOKdRSQqUU2GAKOQwtkxqAEFKG6EJInKsBaNESZSwjCKQEfsCQRjlMbpoF1kPIxCzQGKL8ZsKiVcN0oIduFDVAa1ULTRaP2gpYQyQxrlIeCBKBOW2w2IMVDG4B4nleqBBcVEs8SChKiR0IB8+CpmDMQhQ7E5s9HnXkZJIvrKPKuYi9UkRLGQ1+cbQl402avN0sSihzLP0QOyLBcUFCB6HoyM6DjVUvBDYnV4jh4A0JN/fPvEH054ZRnPCskChG6C2/PygMvlKt9Uvm3bdkWRS0tLe3t7RYPIkiFIE6qUNs4Wo6Pfs766ixf8RWRFh6JxBomWEPj0en1dfQPP41tsaDyKr4jVlBDqSI0Kb/FIDJ1DDROJWzj/WD0ej2f37t3btm7Fg9vt2bptG17xTGmCzA97RYQfi33QGHQgDW5Epceqjs+IJT9afxA5ZaXIJpPp6NFjHE/iE/A4jmtsbEwxmRRfMlASRuhFYkTSIR6JmKMq4Ge6fOsnIfr379+/5sUXmcklSSpZ++K+/fvnXS41DYLjNMQnfjBxfYcoEBdNjEkonVlZ1tr6BiwAbBpAw/R19fVZWVnoxysqEhtd5kOCFYDVq6urUf4ljQIwsOSRCgrs1TU1brd7OfYO1zaRCsC6+fkrq6pqWPBo5QH64aoqW36+JJFsJrGUgIANzQGtxEU/I9Zra2uzrFYEUjixGl21b2J3QUcTokHCPACrI3EPHDwIS4ejpz2oqRUHK9euXQtf0TSgOR1tfjz9CVMAwkitNJtlJWB+4EMNZTgUWTGbU48dO0Z6ArPY+FIeAtyXQu2ngdXLN23atWu31vyCIHz//XdXr/5HFEX/xCS3x71jx87y8nKX24VsjpHQSJB4ciQBCgCEKBqOH/+dIIoMEEw/Pzd/+pNPP/7b3589m6OhgoUS5ZMX9NhcCHqBTVbVC4Yc/MYsoD6AlpInQAFYfc/ePWVlZVrzGwzi5cuXBgZ++fnnO50dF/FKJUMqNhdlZeW797ysnU9GoZxmedA8qqC1X7AINcpyFcDuwJxqbmhs0Pobcf/kyZPWlmbs4fS8/uyZz6anp3helQUddJzu+PHjFouFWlGLjCji23XjIIe/kKHw1+Uq4EJhqagsLn4BNZRxR3h8/vnng0NDPLajgn54ePiLC18IguoEWE6SvC+UlFRUVGhXDMD2SjLP6/R63Keo2P3fjHfow7IUQGnPzsk+8matJJEjC+UN0A8ejF44f17AFtrX4IZzZ8+NjIywioQa6pHk2ob6nJxsumj4yBXrCqPNbmF1DJ3KQtVqWQrAfkeOHMnPt3m9AfMD7tlz5yYnH0ETqgBwP3z48MxnZzCEmOA4nUEUnc6pjosXfX6DlRVrrrFsa+6addZHD2fAjED3W4Qyifa59BMZZBcWFR367WEkJeMOiIODA+3ffqMtnRg1GAztbd9UVx0uKVkzMzvd1vZta3PrwMCgaNBnWU2rVqdnZBkRPEO/TM/OeFRHkfiHqxZIg6UrANfX19elpaW5XIGlF8Zsbm5xOp1AzLTCAzDNzs42NzXv3LWrtbW5r68P9s20GvML0nLyzIIAlN6ZaXnkrhNZoxYjEpILoMcMVQFMxB9IYhcvhgkVsHT9S6/s28/Mjy2yIAo9N3ouX+rUmp/FqFEUOzs7vm1rk2VvRqZp5ao0a46R43VeBSnN6Xlu+BenxyWjQFEplDDaek0BBxRgyOJ8QHxjR2A0Glkth+0RVKdPn3a7XFjXIvLBHZExmc+3Z9jsqQYDJ0vYW8BipNKMjTydeDjH0Eckj9ipeiB+24MLdgG7dr28bft2oCfXx76GS4eurs7u69dD0Mu+MEC8CaLOXmDJW2lONmENliUPOfEAu56s2fLQwGPfFZ5qfgxFsz0VxwAvOgdQHGD4o0cbEdbs2AUcCPGmpibKPfCJKigrvKDk2Uz5dkuKWY9XWjdVHOT+gn9w3zn/FL6QRFGIJ+4D/MPOxNqhyM+w+quv/gYJQNcgsr3RJYlGsf1iW39/H6oQIyOHAk7JzjOWbcldU5plMvNAz0bpA0rqk0n32Ohsekbaxg0bkQ0hExZ8ZTm24EwyAQjS09Pr6uu0VoQrJicnz5z5zIeeQAR0WfFmWoUNm62lG63mNAHz2S6bhDyqhe8uAhengz8/fvp0vqrq8J9P/SUtzaLlTEQu1BangNvteu3QoaLCIt8CpPLGtvns2bP37t7Tkw0mhyJjSefXl2W/VJ6bnmHAK4ImEgzsdLgHI7NPHs8VrlpVU/O63V5w+HCVdnMBKqptJHK1bxEKIOJttrw3jhzxaLY9ep6/f+/+l198CfNjPTZb9Gs3ZG3cnGfNSU7CXQRBzipeAAZgCYJ+Ztp9d2AK90ZvvXUyMyNrbm6upro6Ly+PpRYIIq7H2s5FKADbvPFmbU5OjlYAx3PNzf9ACCWb9KvXpG/cYl1hMyfxsoSYCQS8v7b4ehD3AOaccg/emX72zIXzzct797o8bskrZ2XnwECsNEfW3u8WMMNfvAogZoqLiysrKtnKBe4Intu3bl1sbzeI+nUbsu1FFoADDhLgAfTEjviHxvFJqPQz066+m4+7r41PPXatWJF78u2TxNCYo0OBdldUvlZSUsJCNIL7KC8fdKAPKOC3kn88+Bv2bGhoTLVok0yH4G5pbnHNufLyUyzponrdoIIhqOkfOCFvETbTTqmvd7LnB8fEuCtJ4STJXVS0urCwkLkUsWGxpDYexaFZhcM4aOFotVIVoF3RdEDwlJeV7X1ln9a52C9cu3btypUrKRaDfXUmM3NAEtFE4XQK3DLt9PTdfHTjx3HH2Jws090aDqJCd3f31av/1W494OE9e/fi0AyhWhMwtgw9HVUViKioSqMkYYN19Ngx7M9Y9sCcLtd8S3OTxyPl2symFB5oafPVDSIFuBEw007v7d7J3usOx5hLIdDJdTpmYhoaylpzcxNZ0X21Ff0QIQoCvE1245HLV8CxmB8IoWg6uObdO3ft3rxlKy4UKER84vze0d7e3dNtSTPkF2jjikzBTQpwzjjd/Tcf98LqD+YUbNIi2QoHg5s3ejo6LgY5weXevHnzjp07mMOZemAegjOgAJEc1lAIk03J2DbDMGh0nITE1FRrawvWJpvdjP2Zb8hnV45YfgaxfnOy98eJCUBHBPFkKGrT6VpbWqannTSw6DRIqm9oNOJGPuxHzhA+CyiAQDxYcWDtulJSFvwwELvffP3l3eG76ZnJuStSoCQsxHE4qnMz04A+4Yv1ZzJWqtjQfebEAjI8NPjvr7/CdlBFr0vyeKXSdesr/YdmYjy/+RahAJBlZ2cjHNWl1OcAhKbDMXH+/L/0Al9UnCEacG6EArC6p+/G5I1rDx0PcGPFw+whkmK86gUBh+aH4+Mk7n0NtoL0ujpyI4+HGLSxPADz17xes9Juxz6esYDBIGx0dDzTasrOS4bfYfXbvQ4UR8f4M3JjQliGBCqjjvzAc/zY2Ni5M2fxkxqbIXmllavsVdXVOGCwzvCHqAoAPa7CsfPBLy5wH00jWOjOnTsXLlxITtGvLsmYdbpv3XiEWHeMzZNY9x+mwsUs2IMk/urrr4YGB5kTQOJ2uQ8dOmTLs7F1LZxPkAJwHN5pFwxQW1ebmWGVJS85tSCiFfKL4j9bmp1TUyaTEXvg7h8c46NPsfL68s8XYeESYvZQieST45xTTmQzgg+C6DkJC5w1K/tIbR2KdQgbBjVIATZJ8nhKS9cfOHAQazvthAdSUlL6+/qufPddstEwO+Mauz+r4BqK9xdwRrzUB4NB6Orq6Ou/DUFqwVCSUEkrKivXry9lq7VaUv05zefZCiCRKoQHGryY9Kd33il+AXsSXJnocFqHWXp6ej766K+OiQmOoCZtqVCD6JjjwBChMjw8lJubiwsvvSCS9FUU/LyZmpZ66dJlLIwBSvJDG0EbUIAOItzxM8T27dt/f+KEJHtFQUQGY8vwwfvvf/LJxxMTE75TS4BPYp8QSA6Ho72t7dZPP6WYU202m9FgRDYW2Ffe+unW/Xs4cgSynIpWFcCL1hLvvvtuUWEhKK9fu/bee++dPv3p6MgIwgUtsYjDuZFSoNPdHxnp6uxExKZaUvNsK0ymlFRLWmdHJ3wQ4vmAApQXQCPx8UtjR2fnhx9+0NLUNDo6gm0zoIdQhstOWA+uKnDBy3Gjo6NdXV0IXU7H4RLkyZPH/f39IUYM8gjix2w248hy6tQp7BPBAnsVbHsShmwxjGAvGA4UN6BBdzd+f9iyZQvyG2Vda0pdyP/cBWhkElIeNtDOW4xosqNcMm0UQb7rO44DqpCFOcgDIMYwdECLwiiu7kSjh1ASVBReCIJlAQ3h9au8qgqghtK/aCBijwZKWBj9AoTR5S5ISEUFPACCGG0BdtGJYxPGGI0xpMUZUEDb+3/0/D+JYQiKj28ypAAAAABJRU5ErkJggg==" />
   <style>
     * {{ box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; scrollbar-width: thin; scrollbar-color: rgba(100,116,139,.35) transparent; }}
     ::-webkit-scrollbar {{ width: 5px; height: 5px; }}
@@ -895,7 +896,14 @@ fn generate_wasm_index_html(
     .aion-btn:hover {{ opacity: .9; }}
     .aion-inp {{ border: 1px solid #CBD5E1; padding: 0 12px; color: #0F172A; font-size: 14px; outline: none; }}
     .aion-inp::placeholder {{ color: var(--aion-ph, #94A3B8); }}
-    .aion-inp:focus {{ border-color: #2563EB; box-shadow: 0 0 0 2px rgba(37,99,235,.2); }}
+    .aion-inp {{ transition: border-color .18s ease, box-shadow .18s ease; }}
+    .aion-inp:focus {{ border-color: var(--aion-focus-border, #2563EB) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--aion-focus-border, #2563EB) 22%, transparent); }}
+    .aion-inp-wrap {{ position: absolute; display: block; overflow: visible !important; }}
+    .aion-inp-wrap > .aion-inp {{ width: 100%; height: 100%; box-sizing: border-box; }}
+    .aion-inp-lbl {{ position: absolute; left: 10px; top: 50%; transform: translateY(-50%); padding: 0 4px; font-size: 14px; color: var(--aion-ph, #64748B); background: transparent; pointer-events: none; transition: top .16s ease, transform .16s ease, font-size .16s ease, color .16s ease, background .16s ease; white-space: nowrap; }}
+    .aion-inp-wrap.aion-multiline > .aion-inp-lbl {{ top: 14px; transform: none; }}
+    .aion-inp-wrap > .aion-inp:focus + .aion-inp-lbl, .aion-inp-wrap > .aion-inp:not(:placeholder-shown) + .aion-inp-lbl {{ top: 0; transform: translateY(-50%); font-size: 11px; font-weight: 600; background: var(--aion-inp-bg, #FFFFFF); }}
+    .aion-inp-wrap > .aion-inp:focus + .aion-inp-lbl {{ color: var(--aion-focus-border, #2563EB); }}
     .aion-sel {{ border: 1px solid #CBD5E1; padding: 0 10px; color: #0F172A; font-size: 14px; outline: none; cursor: pointer; }}
     .aion-txt {{ white-space: nowrap; pointer-events: none; }}
     #toast {{ position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #0F172A; color: #F8FAFC; padding: 10px 18px; border-radius: 8px; display: none; font-size: 14px; z-index: 99; box-shadow: 0 10px 25px rgba(0,0,0,.25); }}
@@ -1783,6 +1791,71 @@ fn generate_wasm_index_html(
 
     async function handleNodeClick(ui) {{ return runNodeEvent(ui, 'tap', null); }}
 
+    // Swipe-to-reveal actions for dynamic LIST rows (`swipe_start` / `swipe_end`).
+    function wrapSwipeRow(rowEl, startId, endId, nodeMap, signals, itemCtx) {{
+      const wrap = document.createElement('div');
+      wrap.className = 'aion-swipe-row';
+      wrap.style.cssText = 'position:relative;overflow:hidden;flex:none;border-radius:' + (rowEl.style.borderRadius || '0');
+      const makePanel = (id, side) => {{
+        if (!id) return null;
+        const panel = document.createElement('div');
+        panel.style.cssText = 'position:absolute;top:0;bottom:0;display:flex;align-items:stretch;' + side + ':0;';
+        const c = renderDynamicNode(id, nodeMap, signals, itemCtx);
+        if (c) {{
+          c.style.height = '100%';
+          c.style.borderRadius = '0';
+          c.style.border = 'none';
+          c.style.boxSizing = 'border-box';
+          panel.appendChild(c);
+        }}
+        wrap.appendChild(panel);
+        return panel;
+      }};
+      const startPanel = makePanel(startId, 'left');
+      const endPanel = makePanel(endId, 'right');
+      const fg = document.createElement('div');
+      fg.style.cssText = 'position:relative;touch-action:pan-y;background:#FFFFFF;';
+      fg.appendChild(rowEl);
+      wrap.appendChild(fg);
+      let x = 0, startX = 0, startY = 0, base = 0, dragging = false, moved = false;
+      const maxStart = () => (startPanel ? startPanel.offsetWidth : 0);
+      const maxEnd = () => (endPanel ? endPanel.offsetWidth : 0);
+      const setX = (v, animate) => {{
+        x = Math.max(-maxEnd(), Math.min(maxStart(), v));
+        fg.style.transition = animate ? 'transform .18s ease-out' : 'none';
+        fg.style.transform = 'translateX(' + x + 'px)';
+      }};
+      fg.addEventListener('pointerdown', ev => {{
+        if (ev.button !== undefined && ev.button !== 0) return;
+        dragging = true; moved = false;
+        startX = ev.clientX; startY = ev.clientY; base = x;
+      }});
+      fg.addEventListener('pointermove', ev => {{
+        if (!dragging) return;
+        const dx = ev.clientX - startX, dy = ev.clientY - startY;
+        if (!moved) {{
+          if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(dy)) return;
+          moved = true;
+          try {{ fg.setPointerCapture(ev.pointerId); }} catch (_) {{}}
+        }}
+        setX(base + dx, false);
+      }});
+      const endDrag = () => {{
+        if (!dragging) return;
+        dragging = false;
+        if (!moved) return;
+        if (x > 0) setX(x > maxStart() / 2 ? maxStart() : 0, true);
+        else setX(-x > maxEnd() / 2 ? -maxEnd() : 0, true);
+      }};
+      fg.addEventListener('pointerup', endDrag);
+      fg.addEventListener('pointercancel', endDrag);
+      fg.addEventListener('click', ev => {{
+        if (moved) {{ moved = false; ev.stopPropagation(); ev.preventDefault(); }}
+        else if (x !== 0) {{ setX(0, true); ev.stopPropagation(); ev.preventDefault(); }}
+      }}, true);
+      return wrap;
+    }}
+
     function renderDynamicNode(tplId, nodeMap, signals, itemCtx) {{
       const ui = nodeMap[tplId];
       if (!ui || ui.node_type !== 'ui') return null;
@@ -1925,27 +1998,47 @@ fn generate_wasm_index_html(
           el.onclick = () => handleNodeClick(ui);
         }} else if (ui.widget === 'INP') {{
           const isMultiline = hasUiFlag(ui, 'multiline');
-          el = document.createElement(isMultiline ? 'textarea' : 'input');
-          el.className = 'aion-node aion-inp';
-          if (!isMultiline) el.type = String(getUiArg(ui, 'type', null) || 'text');
-          else {{ el.style.padding = '8px 12px'; el.style.resize = 'none'; }}
+          const inpEl = document.createElement(isMultiline ? 'textarea' : 'input');
+          const floatLabel = getUiArg(ui, 'label', null);
+          const focusBorder = resolveColor(getUiArg(ui, 'focus_border', null), null);
+          inpEl.className = floatLabel ? 'aion-inp' : 'aion-node aion-inp';
+          if (!isMultiline) inpEl.type = String(getUiArg(ui, 'type', null) || 'text');
+          else {{ inpEl.style.padding = '8px 12px'; inpEl.style.resize = 'none'; }}
           const boundSig = getUiArg(ui, 'bind', 4);
-          el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
-          el.style.background = resolveColor(getUiArg(ui, 'bg', 3), '#FFFFFF');
+          const bg = resolveColor(getUiArg(ui, 'bg', 3), '#FFFFFF');
+          inpEl.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
+          inpEl.style.background = bg;
           const inpColor = resolveColor(getUiArg(ui, 'color', null), null);
-          if (inpColor) el.style.color = inpColor;
-          applyBorderStyle(el, getUiArg(ui, 'border', null));
-          applyShadowStyle(el, getUiArg(ui, 'shadow', null));
+          if (inpColor) inpEl.style.color = inpColor;
+          applyBorderStyle(inpEl, getUiArg(ui, 'border', null));
+          applyShadowStyle(inpEl, getUiArg(ui, 'shadow', null));
           const phColor = resolveColor(getUiArg(ui, 'placeholder_color', null), null);
-          if (phColor) el.style.setProperty('--aion-ph', phColor);
-          if (ui.body?.body_kind === 'text') el.placeholder = ui.body.value.template;
+          if (phColor) inpEl.style.setProperty('--aion-ph', phColor);
+          if (focusBorder) inpEl.style.setProperty('--aion-focus-border', focusBorder);
+          if (floatLabel) inpEl.placeholder = ' ';
+          else if (ui.body?.body_kind === 'text') inpEl.placeholder = ui.body.value.template;
           if (boundSig) {{
-            el.value = signals[boundSig] ?? '';
-            el.addEventListener('input', e => {{
+            inpEl.value = signals[boundSig] ?? '';
+            inpEl.addEventListener('input', e => {{
               wasmApp.set_signal(boundSig, JSON.stringify(coerceVal(boundSig, e.target.value)));
               savePersisted();
               refreshTexts();
             }});
+          }}
+          if (floatLabel) {{
+            const wrap = document.createElement('div');
+            wrap.className = 'aion-node aion-inp-wrap' + (isMultiline ? ' aion-multiline' : '');
+            wrap.style.setProperty('--aion-inp-bg', bg);
+            if (phColor) wrap.style.setProperty('--aion-ph', phColor);
+            if (focusBorder) wrap.style.setProperty('--aion-focus-border', focusBorder);
+            const lblEl = document.createElement('label');
+            lblEl.className = 'aion-inp-lbl';
+            lblEl.textContent = resolveText(String(floatLabel), signals, null);
+            wrap.appendChild(inpEl);
+            wrap.appendChild(lblEl);
+            el = wrap;
+          }} else {{
+            el = inpEl;
           }}
           if ((ui.events || []).some(ev => ev.event.startsWith('key:'))) {{
             el.addEventListener('keydown', async e => {{
@@ -2247,6 +2340,458 @@ fn generate_wasm_index_html(
           const mask = 'radial-gradient(farthest-side, transparent calc(100% - ' + thick + 'px), #000 calc(100% - ' + thick + 'px))';
           el.style.webkitMask = mask;
           el.style.mask = mask;
+        }} else if (/\.(LineChart|BarChart|PieChart|ScatterChart|RadarChart)$/.test(ui.widget)) {{
+          const chartType = ui.widget.split('.').pop();
+          const dataArg = getUiArg(ui, 'data', 2);
+          const rawData = typeof dataArg === 'string' && dataArg.startsWith('#S') ? signals[dataArg] : dataArg;
+          const items = Array.isArray(rawData) ? rawData : [];
+          const bgHex = resolveColor(getUiArg(ui, 'bg', null), '#FFFFFF');
+          const accent = resolveColor(getUiArg(ui, 'color', null), '#2563EB');
+          const title = getUiArg(ui, 'title', null);
+          const showGrid = getUiArg(ui, 'show_grid', null) !== false;
+          const palette = ['#2563EB', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#06B6D4', '#EC4899'];
+          el = document.createElement('canvas');
+          el.className = 'aion-node';
+          el.style.borderRadius = '12px';
+          el.style.background = bgHex;
+          const cw = Math.max(120, Math.round(b.width || 320));
+          const ch = Math.max(120, Math.round(b.height || 220));
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          el.width = Math.round(cw * dpr);
+          el.height = Math.round(ch * dpr);
+          const ctx = el.getContext('2d');
+          if (ctx) {{
+            ctx.scale(dpr, dpr);
+            ctx.fillStyle = bgHex;
+            ctx.fillRect(0, 0, cw, ch);
+            const padT = title ? 32 : 16, padB = 28, padL = 36, padR = 16;
+            const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
+            if (title) {{
+              ctx.fillStyle = '#0F172A';
+              ctx.font = '600 13px system-ui,sans-serif';
+              ctx.fillText(String(title), 14, 21);
+            }}
+            if (chartType === 'LineChart' && items.length > 0) {{
+              const ys = items.map(it => Number(it.y ?? it.value ?? 0));
+              const maxY = Math.max(1, ...ys) * 1.1;
+              const minY = Math.min(0, ...ys);
+              const curved = getUiArg(ui, 'curved', null) !== false;
+              const fillArea = getUiArg(ui, 'fill', null) !== false;
+              const showDots = getUiArg(ui, 'show_dots', null) !== false;
+              if (showGrid) {{
+                ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
+                for (let g = 0; g <= 4; g++) {{
+                  const gy = padT + (ph * g) / 4;
+                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+                  ctx.fillStyle = '#94A3B8'; ctx.font = '10px system-ui,sans-serif';
+                  ctx.fillText(String(Math.round(maxY - ((maxY - minY) * g) / 4)), 6, gy + 3);
+                }}
+              }}
+              const pts = items.map((it, i) => ({{
+                x: padL + (items.length === 1 ? pw / 2 : (pw * i) / (items.length - 1)),
+                y: padT + ph - ((Number(it.y ?? it.value ?? 0) - minY) / Math.max(0.001, maxY - minY)) * ph,
+                label: String(it.label ?? i)
+              }}));
+              const trace = () => {{
+                ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+                for (let i = 1; i < pts.length; i++) {{
+                  if (curved) {{
+                    const mx = (pts[i - 1].x + pts[i].x) / 2;
+                    ctx.bezierCurveTo(mx, pts[i - 1].y, mx, pts[i].y, pts[i].x, pts[i].y);
+                  }} else ctx.lineTo(pts[i].x, pts[i].y);
+                }}
+              }};
+              if (fillArea) {{
+                trace(); ctx.lineTo(pts[pts.length - 1].x, padT + ph); ctx.lineTo(pts[0].x, padT + ph); ctx.closePath();
+                const grad = ctx.createLinearGradient(0, padT, 0, padT + ph);
+                grad.addColorStop(0, accent + '44'); grad.addColorStop(1, accent + '05');
+                ctx.fillStyle = grad; ctx.fill();
+              }}
+              trace(); ctx.strokeStyle = accent; ctx.lineWidth = 2.5; ctx.stroke();
+              pts.forEach(p => {{
+                if (showDots) {{
+                  ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+                  ctx.fillStyle = '#FFFFFF'; ctx.fill();
+                  ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
+                }}
+                ctx.fillStyle = '#64748B'; ctx.font = '10px system-ui,sans-serif'; ctx.textAlign = 'center';
+                ctx.fillText(p.label, p.x, padT + ph + 15);
+              }});
+            }} else if (chartType === 'BarChart' && items.length > 0) {{
+              const vals = items.map(it => Number(it.value ?? it.y ?? 0));
+              const maxV = Math.max(1, ...vals) * 1.15;
+              const barR = Number(getUiArg(ui, 'radius', null) ?? 6);
+              const showVals = getUiArg(ui, 'show_values', null) !== false;
+              if (showGrid) {{
+                ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
+                for (let g = 0; g <= 4; g++) {{
+                  const gy = padT + (ph * g) / 4;
+                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+                }}
+              }}
+              const slot = pw / items.length;
+              const bw = Math.min(Number(getUiArg(ui, 'bar_width', null) ?? slot * 0.56), slot * 0.8);
+              items.forEach((it, i) => {{
+                const v = Number(it.value ?? it.y ?? 0);
+                const bh = Math.max(2, (v / maxV) * ph);
+                const bx = padL + slot * i + (slot - bw) / 2;
+                const by = padT + ph - bh;
+                ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]);
+                ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, [barR, barR, 0, 0]); ctx.fill();
+                ctx.fillStyle = '#64748B'; ctx.font = '10px system-ui,sans-serif'; ctx.textAlign = 'center';
+                ctx.fillText(String(it.label ?? i), bx + bw / 2, padT + ph + 15);
+                if (showVals) {{
+                  ctx.fillStyle = '#0F172A'; ctx.fillText(String(v), bx + bw / 2, by - 5);
+                }}
+              }});
+            }} else if (chartType === 'PieChart' && items.length > 0) {{
+              const total = Math.max(0.001, items.reduce((s, it) => s + Math.max(0, Number(it.value ?? 0)), 0));
+              const donut = getUiArg(ui, 'donut', null) === true;
+              const showLabels = getUiArg(ui, 'show_labels', null) !== false;
+              const cx = cw / 2, cy = padT + ph / 2 + 4;
+              const r = Math.max(24, Math.min(pw, ph) * 0.44);
+              let ang = -Math.PI / 2;
+              items.forEach((it, i) => {{
+                const v = Math.max(0, Number(it.value ?? 0));
+                const slice = (v / total) * Math.PI * 2;
+                ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, r, ang, ang + slice); ctx.closePath();
+                ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]); ctx.fill();
+                if (showLabels && slice > 0.25) {{
+                  const mid = ang + slice / 2;
+                  const lr = donut ? r * 0.74 : r * 0.62;
+                  ctx.fillStyle = '#FFFFFF'; ctx.font = '600 11px system-ui,sans-serif'; ctx.textAlign = 'center';
+                  ctx.fillText(Math.round((v / total) * 100) + '%', cx + Math.cos(mid) * lr, cy + Math.sin(mid) * lr + 4);
+                }}
+                ang += slice;
+              }});
+              if (donut) {{
+                ctx.beginPath(); ctx.arc(cx, cy, r * 0.52, 0, Math.PI * 2);
+                ctx.fillStyle = bgHex; ctx.fill();
+              }}
+            }} else if (chartType === 'ScatterChart' && items.length > 0) {{
+              const xs = items.map(it => Number(it.x ?? 0)), ys = items.map(it => Number(it.y ?? 0));
+              const maxX = Math.max(1, ...xs) * 1.1, maxY = Math.max(1, ...ys) * 1.1;
+              const dr = Number(getUiArg(ui, 'dot_radius', null) ?? 6);
+              if (showGrid) {{
+                ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
+                for (let g = 0; g <= 4; g++) {{
+                  const gy = padT + (ph * g) / 4;
+                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+                }}
+              }}
+              items.forEach((it, i) => {{
+                const px = padL + (Number(it.x ?? 0) / maxX) * pw;
+                const py = padT + ph - (Number(it.y ?? 0) / maxY) * ph;
+                ctx.beginPath(); ctx.arc(px, py, dr, 0, Math.PI * 2);
+                ctx.fillStyle = resolveColor(it.color, accent); ctx.fill();
+              }});
+            }} else if (chartType === 'RadarChart' && items.length >= 3) {{
+              const cx = cw / 2, cy = padT + ph / 2 + 4;
+              const r = Math.max(24, Math.min(pw, ph) * 0.42);
+              const ticks = Math.max(2, Number(getUiArg(ui, 'ticks', null) ?? 4));
+              const maxV = Math.max(1, ...items.map(it => Number(it.value ?? 0)));
+              const n = items.length;
+              for (let t = 1; t <= ticks; t++) {{
+                ctx.beginPath();
+                for (let i = 0; i < n; i++) {{
+                  const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
+                  const rr = (r * t) / ticks;
+                  const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
+                  if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+                }}
+                ctx.closePath(); ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1; ctx.stroke();
+              }}
+              ctx.beginPath();
+              items.forEach((it, i) => {{
+                const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
+                const rr = (Number(it.value ?? 0) / maxV) * r;
+                const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
+                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+              }});
+              ctx.closePath(); ctx.fillStyle = accent + '33'; ctx.fill();
+              ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
+              items.forEach((it, i) => {{
+                const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
+                ctx.fillStyle = '#475569'; ctx.font = '10px system-ui,sans-serif'; ctx.textAlign = 'center';
+                ctx.fillText(String(it.label ?? i), cx + Math.cos(a) * (r + 14), cy + Math.sin(a) * (r + 14) + 3);
+              }});
+            }}
+          }}
+        }} else if (/\.(LineChart|BarChart|PieChart|ScatterChart|RadarChart)$/.test(ui.widget)) {{
+          const chartType = ui.widget.split('.').pop();
+          const dataArg = getUiArg(ui, 'data', 2);
+          const rawData = typeof dataArg === 'string' && dataArg.startsWith('#S') ? signals[dataArg] : dataArg;
+          const items = Array.isArray(rawData) ? rawData : [];
+          const bgHex = resolveColor(getUiArg(ui, 'bg', null), '#FFFFFF');
+          const accent = resolveColor(getUiArg(ui, 'color', null), '#2563EB');
+          const title = getUiArg(ui, 'title', null);
+          const showGrid = getUiArg(ui, 'show_grid', null) !== false;
+          const palette = ['#2563EB', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#06B6D4', '#EC4899'];
+          el = document.createElement('canvas');
+          el.className = 'aion-node';
+          el.style.borderRadius = '12px';
+          el.style.background = bgHex;
+          const cw = Math.max(120, Math.round(b.width || 320));
+          const ch = Math.max(120, Math.round(b.height || 220));
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          el.width = Math.round(cw * dpr);
+          el.height = Math.round(ch * dpr);
+          const ctx = el.getContext('2d');
+          if (ctx) {{
+            ctx.scale(dpr, dpr);
+            ctx.fillStyle = bgHex;
+            ctx.fillRect(0, 0, cw, ch);
+            const padT = title ? 32 : 16, padB = 28, padL = 36, padR = 16;
+            const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
+            if (title) {{
+              ctx.fillStyle = '#0F172A';
+              ctx.font = '600 13px system-ui,sans-serif';
+              ctx.fillText(String(title), 14, 21);
+            }}
+            if (chartType === 'LineChart' && items.length > 0) {{
+              const ys = items.map(it => Number(it.y ?? it.value ?? 0));
+              const maxY = Math.max(1, ...ys) * 1.1;
+              const minY = Math.min(0, ...ys);
+              const curved = getUiArg(ui, 'curved', null) !== false;
+              const fillArea = getUiArg(ui, 'fill', null) !== false;
+              const showDots = getUiArg(ui, 'show_dots', null) !== false;
+              if (showGrid) {{
+                ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
+                for (let g = 0; g <= 4; g++) {{
+                  const gy = padT + (ph * g) / 4;
+                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+                  ctx.fillStyle = '#94A3B8'; ctx.font = '10px system-ui,sans-serif';
+                  ctx.fillText(String(Math.round(maxY - ((maxY - minY) * g) / 4)), 6, gy + 3);
+                }}
+              }}
+              const pts = items.map((it, i) => ({{
+                x: padL + (items.length === 1 ? pw / 2 : (pw * i) / (items.length - 1)),
+                y: padT + ph - ((Number(it.y ?? it.value ?? 0) - minY) / Math.max(0.001, maxY - minY)) * ph,
+                label: String(it.label ?? i)
+              }}));
+              const trace = () => {{
+                ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+                for (let i = 1; i < pts.length; i++) {{
+                  if (curved) {{
+                    const mx = (pts[i - 1].x + pts[i].x) / 2;
+                    ctx.bezierCurveTo(mx, pts[i - 1].y, mx, pts[i].y, pts[i].x, pts[i].y);
+                  }} else ctx.lineTo(pts[i].x, pts[i].y);
+                }}
+              }};
+              if (fillArea) {{
+                trace(); ctx.lineTo(pts[pts.length - 1].x, padT + ph); ctx.lineTo(pts[0].x, padT + ph); ctx.closePath();
+                const grad = ctx.createLinearGradient(0, padT, 0, padT + ph);
+                grad.addColorStop(0, accent + '44'); grad.addColorStop(1, accent + '05');
+                ctx.fillStyle = grad; ctx.fill();
+              }}
+              trace(); ctx.strokeStyle = accent; ctx.lineWidth = 2.5; ctx.stroke();
+              pts.forEach(p => {{
+                if (showDots) {{
+                  ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+                  ctx.fillStyle = '#FFFFFF'; ctx.fill();
+                  ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
+                }}
+                ctx.fillStyle = '#64748B'; ctx.font = '10px system-ui,sans-serif'; ctx.textAlign = 'center';
+                ctx.fillText(p.label, p.x, padT + ph + 15);
+              }});
+            }} else if (chartType === 'BarChart' && items.length > 0) {{
+              const vals = items.map(it => Number(it.value ?? it.y ?? 0));
+              const maxV = Math.max(1, ...vals) * 1.15;
+              const barR = Number(getUiArg(ui, 'radius', null) ?? 6);
+              const showVals = getUiArg(ui, 'show_values', null) !== false;
+              if (showGrid) {{
+                ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
+                for (let g = 0; g <= 4; g++) {{
+                  const gy = padT + (ph * g) / 4;
+                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+                }}
+              }}
+              const slot = pw / items.length;
+              const bw = Math.min(Number(getUiArg(ui, 'bar_width', null) ?? slot * 0.56), slot * 0.8);
+              items.forEach((it, i) => {{
+                const v = Number(it.value ?? it.y ?? 0);
+                const bh = Math.max(2, (v / maxV) * ph);
+                const bx = padL + slot * i + (slot - bw) / 2;
+                const by = padT + ph - bh;
+                ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]);
+                ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, [barR, barR, 0, 0]); ctx.fill();
+                ctx.fillStyle = '#64748B'; ctx.font = '10px system-ui,sans-serif'; ctx.textAlign = 'center';
+                ctx.fillText(String(it.label ?? i), bx + bw / 2, padT + ph + 15);
+                if (showVals) {{
+                  ctx.fillStyle = '#0F172A'; ctx.fillText(String(v), bx + bw / 2, by - 5);
+                }}
+              }});
+            }} else if (chartType === 'PieChart' && items.length > 0) {{
+              const total = Math.max(0.001, items.reduce((s, it) => s + Math.max(0, Number(it.value ?? 0)), 0));
+              const donut = getUiArg(ui, 'donut', null) === true;
+              const showLabels = getUiArg(ui, 'show_labels', null) !== false;
+              const cx = cw / 2, cy = padT + ph / 2 + 4;
+              const r = Math.max(24, Math.min(pw, ph) * 0.44);
+              let ang = -Math.PI / 2;
+              items.forEach((it, i) => {{
+                const v = Math.max(0, Number(it.value ?? 0));
+                const slice = (v / total) * Math.PI * 2;
+                ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, r, ang, ang + slice); ctx.closePath();
+                ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]); ctx.fill();
+                if (showLabels && slice > 0.25) {{
+                  const mid = ang + slice / 2;
+                  const lr = donut ? r * 0.74 : r * 0.62;
+                  ctx.fillStyle = '#FFFFFF'; ctx.font = '600 11px system-ui,sans-serif'; ctx.textAlign = 'center';
+                  ctx.fillText(Math.round((v / total) * 100) + '%', cx + Math.cos(mid) * lr, cy + Math.sin(mid) * lr + 4);
+                }}
+                ang += slice;
+              }});
+              if (donut) {{
+                ctx.beginPath(); ctx.arc(cx, cy, r * 0.52, 0, Math.PI * 2);
+                ctx.fillStyle = bgHex; ctx.fill();
+              }}
+            }} else if (chartType === 'ScatterChart' && items.length > 0) {{
+              const xs = items.map(it => Number(it.x ?? 0)), ys = items.map(it => Number(it.y ?? 0));
+              const maxX = Math.max(1, ...xs) * 1.1, maxY = Math.max(1, ...ys) * 1.1;
+              const dr = Number(getUiArg(ui, 'dot_radius', null) ?? 6);
+              if (showGrid) {{
+                ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
+                for (let g = 0; g <= 4; g++) {{
+                  const gy = padT + (ph * g) / 4;
+                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+                }}
+              }}
+              items.forEach((it, i) => {{
+                const px = padL + (Number(it.x ?? 0) / maxX) * pw;
+                const py = padT + ph - (Number(it.y ?? 0) / maxY) * ph;
+                ctx.beginPath(); ctx.arc(px, py, dr, 0, Math.PI * 2);
+                ctx.fillStyle = resolveColor(it.color, accent); ctx.fill();
+              }});
+            }} else if (chartType === 'RadarChart' && items.length >= 3) {{
+              const cx = cw / 2, cy = padT + ph / 2 + 4;
+              const r = Math.max(24, Math.min(pw, ph) * 0.42);
+              const ticks = Math.max(2, Number(getUiArg(ui, 'ticks', null) ?? 4));
+              const maxV = Math.max(1, ...items.map(it => Number(it.value ?? 0)));
+              const n = items.length;
+              for (let t = 1; t <= ticks; t++) {{
+                ctx.beginPath();
+                for (let i = 0; i < n; i++) {{
+                  const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
+                  const rr = (r * t) / ticks;
+                  const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
+                  if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+                }}
+                ctx.closePath(); ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1; ctx.stroke();
+              }}
+              ctx.beginPath();
+              items.forEach((it, i) => {{
+                const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
+                const rr = (Number(it.value ?? 0) / maxV) * r;
+                const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
+                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+              }});
+              ctx.closePath(); ctx.fillStyle = accent + '33'; ctx.fill();
+              ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
+              items.forEach((it, i) => {{
+                const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
+                ctx.fillStyle = '#475569'; ctx.font = '10px system-ui,sans-serif'; ctx.textAlign = 'center';
+                ctx.fillText(String(it.label ?? i), cx + Math.cos(a) * (r + 14), cy + Math.sin(a) * (r + 14) + 3);
+              }});
+            }}
+          }}
+        }} else if (/\.(LineChart|BarChart|PieChart|ScatterChart|RadarChart)$/.test(ui.widget)) {{
+          const chartType = ui.widget.split('.').pop();
+          const dataArg = getUiArg(ui, 'data', 2);
+          const rawData = typeof dataArg === 'string' && (dataArg.startsWith('#S') || dataArg.startsWith('#C')) ? sigVal(dataArg) : dataArg;
+          const items = Array.isArray(rawData) ? rawData : [];
+          const bgHex = resolveColor(getUiArg(ui, 'bg', null), '#FFFFFF');
+          const accent = resolveColor(getUiArg(ui, 'color', null), '#2563EB');
+          const title = getUiArg(ui, 'title', null);
+          const showGrid = getUiArg(ui, 'show_grid', null) !== false;
+          const showDots = getUiArg(ui, 'show_dots', null) !== false;
+          const curved = getUiArg(ui, 'curved', null) !== false;
+          const fillArea = getUiArg(ui, 'fill', null) !== false;
+          el = document.createElement('canvas');
+          el.className = 'aion-node';
+          el.style.borderRadius = '12px';
+          el.style.background = bgHex;
+          const cw = Math.max(120, Math.round(box.width || 320));
+          const ch = Math.max(120, Math.round(box.height || 210));
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          el.width = Math.round(cw * dpr);
+          el.height = Math.round(ch * dpr);
+          const ctx = el.getContext('2d');
+          if (ctx) {{
+            ctx.scale(dpr, dpr);
+            ctx.fillStyle = bgHex;
+            ctx.fillRect(0, 0, cw, ch);
+            const padT = title ? 32 : 16, padB = 26, padL = 36, padR = 16;
+            const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
+            if (title) {{
+              ctx.fillStyle = '#E2E8F0';
+              ctx.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
+              ctx.fillText(String(title), 14, 20);
+            }}
+            if (chartType === 'LineChart' && items.length > 0) {{
+              const ys = items.map(it => Number(it.y ?? it.value ?? 0));
+              const maxY = Math.max(1, ...ys);
+              const minY = Math.min(0, ...ys);
+              const spanY = Math.max(1e-6, maxY - minY);
+              if (showGrid) {{
+                ctx.strokeStyle = 'rgba(148,163,184,0.18)';
+                ctx.lineWidth = 1;
+                ctx.fillStyle = '#94A3B8';
+                ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
+                for (let g = 0; g <= 4; g++) {{
+                  const gy = padT + (ph * g) / 4;
+                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+                  const lbl = Math.round(maxY - (spanY * g) / 4);
+                  ctx.fillText(String(lbl), 6, gy + 3);
+                }}
+              }}
+              const pts = items.map((it, idx) => ({{
+                x: padL + (items.length === 1 ? pw / 2 : (pw * idx) / (items.length - 1)),
+                y: padT + ph - ((Number(it.y ?? it.value ?? 0) - minY) / spanY) * ph,
+                label: String(it.label ?? '')
+              }}));
+              const tracePath = () => {{
+                ctx.beginPath();
+                ctx.moveTo(pts[0].x, pts[0].y);
+                for (let i = 1; i < pts.length; i++) {{
+                  if (curved) {{
+                    const mx = (pts[i - 1].x + pts[i].x) / 2;
+                    ctx.bezierCurveTo(mx, pts[i - 1].y, mx, pts[i].y, pts[i].x, pts[i].y);
+                  }} else {{
+                    ctx.lineTo(pts[i].x, pts[i].y);
+                  }}
+                }}
+              }};
+              if (fillArea && pts.length > 1) {{
+                tracePath();
+                ctx.lineTo(pts[pts.length - 1].x, padT + ph);
+                ctx.lineTo(pts[0].x, padT + ph);
+                ctx.closePath();
+                const grad = ctx.createLinearGradient(0, padT, 0, padT + ph);
+                grad.addColorStop(0, accent + '44');
+                grad.addColorStop(1, accent + '00');
+                ctx.fillStyle = grad;
+                ctx.fill();
+              }}
+              tracePath();
+              ctx.strokeStyle = accent;
+              ctx.lineWidth = 2.5;
+              ctx.stroke();
+              if (showDots) {{
+                for (const p of pts) {{
+                  ctx.beginPath();
+                  ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+                  ctx.fillStyle = accent;
+                  ctx.fill();
+                }}
+              }}
+              ctx.fillStyle = '#94A3B8';
+              ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
+              const step = Math.max(1, Math.ceil(pts.length / 7));
+              for (let i = 0; i < pts.length; i += step) {{
+                if (pts[i].label) ctx.fillText(pts[i].label, pts[i].x - 6, padT + ph + 15);
+              }}
+            }}
+          }}
         }} else if (ui.widget === 'TXT') {{
           el = document.createElement('span');
           el.className = 'aion-node aion-txt';
@@ -2294,9 +2839,15 @@ fn generate_wasm_index_html(
               const items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
               const tplId = ui.body?.body_kind === 'children' ? ui.body.value[0] : null;
               if (tplId) {{
+                const swipeStart = getUiArg(ui, 'swipe_start', null);
+                const swipeEnd = getUiArg(ui, 'swipe_end', null);
+                const swipeable = (lDir !== 'h' && lDir !== 'row') && (swipeStart || swipeEnd);
                 items.forEach((item, index) => {{
                   const rowEl = renderDynamicNode(tplId, nodeMap, signals, {{ item, index }});
-                  if (rowEl) el.appendChild(rowEl);
+                  if (!rowEl) return;
+                  el.appendChild(swipeable
+                    ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, signals, {{ item, index }})
+                    : rowEl);
                 }});
               }}
             }} else if (isStaticScrollList) {{
@@ -2424,6 +2975,7 @@ fn generate_prod_index_html(
   <meta name="aion-version" content="{full_version}" />
   <meta name="aion-sdk" content="{aion_version}" />
   <title>{safe_title}</title>
+  <link rel="icon" type="image/png" href="data:image/png;base64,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" />
   <style>
     * {{ box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; scrollbar-width: thin; scrollbar-color: rgba(100,116,139,.35) transparent; }}
     ::-webkit-scrollbar {{ width: 5px; height: 5px; }}
@@ -2437,7 +2989,14 @@ fn generate_prod_index_html(
     .aion-btn:hover {{ opacity: .9; }}
     .aion-inp {{ border: 1px solid #CBD5E1; padding: 0 12px; color: #0F172A; font-size: 14px; outline: none; }}
     .aion-inp::placeholder {{ color: var(--aion-ph, #94A3B8); }}
-    .aion-inp:focus {{ border-color: #2563EB; box-shadow: 0 0 0 2px rgba(37,99,235,.2); }}
+    .aion-inp {{ transition: border-color .18s ease, box-shadow .18s ease; }}
+    .aion-inp:focus {{ border-color: var(--aion-focus-border, #2563EB) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--aion-focus-border, #2563EB) 22%, transparent); }}
+    .aion-inp-wrap {{ position: absolute; display: block; overflow: visible !important; }}
+    .aion-inp-wrap > .aion-inp {{ width: 100%; height: 100%; box-sizing: border-box; }}
+    .aion-inp-lbl {{ position: absolute; left: 10px; top: 50%; transform: translateY(-50%); padding: 0 4px; font-size: 14px; color: var(--aion-ph, #64748B); background: transparent; pointer-events: none; transition: top .16s ease, transform .16s ease, font-size .16s ease, color .16s ease, background .16s ease; white-space: nowrap; }}
+    .aion-inp-wrap.aion-multiline > .aion-inp-lbl {{ top: 14px; transform: none; }}
+    .aion-inp-wrap > .aion-inp:focus + .aion-inp-lbl, .aion-inp-wrap > .aion-inp:not(:placeholder-shown) + .aion-inp-lbl {{ top: 0; transform: translateY(-50%); font-size: 11px; font-weight: 600; background: var(--aion-inp-bg, #FFFFFF); }}
+    .aion-inp-wrap > .aion-inp:focus + .aion-inp-lbl {{ color: var(--aion-focus-border, #2563EB); }}
     .aion-sel {{ border: 1px solid #CBD5E1; padding: 0 10px; color: #0F172A; font-size: 14px; outline: none; cursor: pointer; }}
     .aion-txt {{ white-space: nowrap; pointer-events: none; }}
     #toast {{ position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #0F172A; color: #F8FAFC; padding: 10px 18px; border-radius: 8px; display: none; font-size: 14px; z-index: 99; box-shadow: 0 10px 25px rgba(0,0,0,.25); }}
@@ -3345,6 +3904,71 @@ fn generate_prod_index_html(
 
     async function handleNodeClick(ui) {{ return runNodeEvent(ui, 'tap', null); }}
 
+    // Swipe-to-reveal actions for dynamic LIST rows (`swipe_start` / `swipe_end`).
+    function wrapSwipeRow(rowEl, startId, endId, nodeMap, itemCtx) {{
+      const wrap = document.createElement('div');
+      wrap.className = 'aion-swipe-row';
+      wrap.style.cssText = 'position:relative;overflow:hidden;flex:none;border-radius:' + (rowEl.style.borderRadius || '0');
+      const makePanel = (id, side) => {{
+        if (!id) return null;
+        const panel = document.createElement('div');
+        panel.style.cssText = 'position:absolute;top:0;bottom:0;display:flex;align-items:stretch;' + side + ':0;';
+        const c = renderDynamicNode(id, nodeMap, itemCtx);
+        if (c) {{
+          c.style.height = '100%';
+          c.style.borderRadius = '0';
+          c.style.border = 'none';
+          c.style.boxSizing = 'border-box';
+          panel.appendChild(c);
+        }}
+        wrap.appendChild(panel);
+        return panel;
+      }};
+      const startPanel = makePanel(startId, 'left');
+      const endPanel = makePanel(endId, 'right');
+      const fg = document.createElement('div');
+      fg.style.cssText = 'position:relative;touch-action:pan-y;background:#FFFFFF;';
+      fg.appendChild(rowEl);
+      wrap.appendChild(fg);
+      let x = 0, startX = 0, startY = 0, base = 0, dragging = false, moved = false;
+      const maxStart = () => (startPanel ? startPanel.offsetWidth : 0);
+      const maxEnd = () => (endPanel ? endPanel.offsetWidth : 0);
+      const setX = (v, animate) => {{
+        x = Math.max(-maxEnd(), Math.min(maxStart(), v));
+        fg.style.transition = animate ? 'transform .18s ease-out' : 'none';
+        fg.style.transform = 'translateX(' + x + 'px)';
+      }};
+      fg.addEventListener('pointerdown', ev => {{
+        if (ev.button !== undefined && ev.button !== 0) return;
+        dragging = true; moved = false;
+        startX = ev.clientX; startY = ev.clientY; base = x;
+      }});
+      fg.addEventListener('pointermove', ev => {{
+        if (!dragging) return;
+        const dx = ev.clientX - startX, dy = ev.clientY - startY;
+        if (!moved) {{
+          if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(dy)) return;
+          moved = true;
+          try {{ fg.setPointerCapture(ev.pointerId); }} catch (_) {{}}
+        }}
+        setX(base + dx, false);
+      }});
+      const endDrag = () => {{
+        if (!dragging) return;
+        dragging = false;
+        if (!moved) return;
+        if (x > 0) setX(x > maxStart() / 2 ? maxStart() : 0, true);
+        else setX(-x > maxEnd() / 2 ? -maxEnd() : 0, true);
+      }};
+      fg.addEventListener('pointerup', endDrag);
+      fg.addEventListener('pointercancel', endDrag);
+      fg.addEventListener('click', ev => {{
+        if (moved) {{ moved = false; ev.stopPropagation(); ev.preventDefault(); }}
+        else if (x !== 0) {{ setX(0, true); ev.stopPropagation(); ev.preventDefault(); }}
+      }}, true);
+      return wrap;
+    }}
+
     function renderDynamicNode(tplId, nodeMap, itemCtx) {{
       const ui = nodeMap[tplId];
       if (!ui || ui.node_type !== 'ui') return null;
@@ -3489,27 +4113,47 @@ fn generate_prod_index_html(
           el.onclick = () => handleNodeClick(ui);
         }} else if (ui.widget === 'INP') {{
           const isMultiline = hasUiFlag(ui, 'multiline');
-          el = document.createElement(isMultiline ? 'textarea' : 'input');
-          el.className = 'aion-node aion-inp';
-          if (!isMultiline) el.type = String(getUiArg(ui, 'type', null) || 'text');
-          else {{ el.style.padding = '8px 12px'; el.style.resize = 'none'; }}
+          const inpEl = document.createElement(isMultiline ? 'textarea' : 'input');
+          const floatLabel = getUiArg(ui, 'label', null);
+          const focusBorder = resolveColor(getUiArg(ui, 'focus_border', null), null);
+          inpEl.className = floatLabel ? 'aion-inp' : 'aion-node aion-inp';
+          if (!isMultiline) inpEl.type = String(getUiArg(ui, 'type', null) || 'text');
+          else {{ inpEl.style.padding = '8px 12px'; inpEl.style.resize = 'none'; }}
           const boundSig = getUiArg(ui, 'bind', 4);
-          el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
-          el.style.background = resolveColor(getUiArg(ui, 'bg', 3), '#FFFFFF');
+          const bg = resolveColor(getUiArg(ui, 'bg', 3), '#FFFFFF');
+          inpEl.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
+          inpEl.style.background = bg;
           const inpColor = resolveColor(getUiArg(ui, 'color', null), null);
-          if (inpColor) el.style.color = inpColor;
-          applyBorderStyle(el, getUiArg(ui, 'border', null));
-          applyShadowStyle(el, getUiArg(ui, 'shadow', null));
+          if (inpColor) inpEl.style.color = inpColor;
+          applyBorderStyle(inpEl, getUiArg(ui, 'border', null));
+          applyShadowStyle(inpEl, getUiArg(ui, 'shadow', null));
           const phColor = resolveColor(getUiArg(ui, 'placeholder_color', null), null);
-          if (phColor) el.style.setProperty('--aion-ph', phColor);
-          if (ui.body?.body_kind === 'text') el.placeholder = ui.body.value.template;
+          if (phColor) inpEl.style.setProperty('--aion-ph', phColor);
+          if (focusBorder) inpEl.style.setProperty('--aion-focus-border', focusBorder);
+          if (floatLabel) inpEl.placeholder = ' ';
+          else if (ui.body?.body_kind === 'text') inpEl.placeholder = ui.body.value.template;
           if (boundSig) {{
-            el.value = signals[boundSig] ?? '';
-            el.addEventListener('input', e => {{
+            inpEl.value = signals[boundSig] ?? '';
+            inpEl.addEventListener('input', e => {{
               signals[boundSig] = coerceVal(boundSig, e.target.value);
               savePersisted();
               updateSignalsUI();
             }});
+          }}
+          if (floatLabel) {{
+            const wrap = document.createElement('div');
+            wrap.className = 'aion-node aion-inp-wrap' + (isMultiline ? ' aion-multiline' : '');
+            wrap.style.setProperty('--aion-inp-bg', bg);
+            if (phColor) wrap.style.setProperty('--aion-ph', phColor);
+            if (focusBorder) wrap.style.setProperty('--aion-focus-border', focusBorder);
+            const lblEl = document.createElement('label');
+            lblEl.className = 'aion-inp-lbl';
+            lblEl.textContent = resolveText(String(floatLabel), null);
+            wrap.appendChild(inpEl);
+            wrap.appendChild(lblEl);
+            el = wrap;
+          }} else {{
+            el = inpEl;
           }}
           if ((ui.events || []).some(ev => ev.event.startsWith('key:'))) {{
             el.addEventListener('keydown', async e => {{
@@ -3813,6 +4457,104 @@ fn generate_prod_index_html(
           const mask = 'radial-gradient(farthest-side, transparent calc(100% - ' + thick + 'px), #000 calc(100% - ' + thick + 'px))';
           el.style.webkitMask = mask;
           el.style.mask = mask;
+        }} else if (/\.(LineChart|BarChart|PieChart|ScatterChart|RadarChart)$/.test(ui.widget)) {{
+          const chartType = ui.widget.split('.').pop();
+          const dataArg = getUiArg(ui, 'data', 2);
+          const rawData = typeof dataArg === 'string' && (dataArg.startsWith('#S') || dataArg.startsWith('#C')) ? sigVal(dataArg) : dataArg;
+          const items = Array.isArray(rawData) ? rawData : [];
+          const bgHex = resolveColor(getUiArg(ui, 'bg', null), '#FFFFFF');
+          const accent = resolveColor(getUiArg(ui, 'color', null), '#2563EB');
+          const title = getUiArg(ui, 'title', null);
+          const showGrid = getUiArg(ui, 'show_grid', null) !== false;
+          const showDots = getUiArg(ui, 'show_dots', null) !== false;
+          const curved = getUiArg(ui, 'curved', null) !== false;
+          const fillArea = getUiArg(ui, 'fill', null) !== false;
+          el = document.createElement('canvas');
+          el.className = 'aion-node';
+          el.style.borderRadius = '12px';
+          el.style.background = bgHex;
+          const cw = Math.max(120, Math.round(box.width || 320));
+          const ch = Math.max(120, Math.round(box.height || 210));
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          el.width = Math.round(cw * dpr);
+          el.height = Math.round(ch * dpr);
+          const ctx = el.getContext('2d');
+          if (ctx) {{
+            ctx.scale(dpr, dpr);
+            ctx.fillStyle = bgHex;
+            ctx.fillRect(0, 0, cw, ch);
+            const padT = title ? 32 : 16, padB = 26, padL = 36, padR = 16;
+            const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
+            if (title) {{
+              ctx.fillStyle = '#E2E8F0';
+              ctx.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
+              ctx.fillText(String(title), 14, 20);
+            }}
+            if (chartType === 'LineChart' && items.length > 0) {{
+              const ys = items.map(it => Number(it.y ?? it.value ?? 0));
+              const maxY = Math.max(1, ...ys);
+              const minY = Math.min(0, ...ys);
+              const spanY = Math.max(1e-6, maxY - minY);
+              if (showGrid) {{
+                ctx.strokeStyle = 'rgba(148,163,184,0.18)';
+                ctx.lineWidth = 1;
+                ctx.fillStyle = '#94A3B8';
+                ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
+                for (let g = 0; g <= 4; g++) {{
+                  const gy = padT + (ph * g) / 4;
+                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+                  const lbl = Math.round(maxY - (spanY * g) / 4);
+                  ctx.fillText(String(lbl), 6, gy + 3);
+                }}
+              }}
+              const pts = items.map((it, idx) => ({{
+                x: padL + (items.length === 1 ? pw / 2 : (pw * idx) / (items.length - 1)),
+                y: padT + ph - ((Number(it.y ?? it.value ?? 0) - minY) / spanY) * ph,
+                label: String(it.label ?? '')
+              }}));
+              const tracePath = () => {{
+                ctx.beginPath();
+                ctx.moveTo(pts[0].x, pts[0].y);
+                for (let i = 1; i < pts.length; i++) {{
+                  if (curved) {{
+                    const mx = (pts[i - 1].x + pts[i].x) / 2;
+                    ctx.bezierCurveTo(mx, pts[i - 1].y, mx, pts[i].y, pts[i].x, pts[i].y);
+                  }} else {{
+                    ctx.lineTo(pts[i].x, pts[i].y);
+                  }}
+                }}
+              }};
+              if (fillArea && pts.length > 1) {{
+                tracePath();
+                ctx.lineTo(pts[pts.length - 1].x, padT + ph);
+                ctx.lineTo(pts[0].x, padT + ph);
+                ctx.closePath();
+                const grad = ctx.createLinearGradient(0, padT, 0, padT + ph);
+                grad.addColorStop(0, accent + '44');
+                grad.addColorStop(1, accent + '00');
+                ctx.fillStyle = grad;
+                ctx.fill();
+              }}
+              tracePath();
+              ctx.strokeStyle = accent;
+              ctx.lineWidth = 2.5;
+              ctx.stroke();
+              if (showDots) {{
+                for (const p of pts) {{
+                  ctx.beginPath();
+                  ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+                  ctx.fillStyle = accent;
+                  ctx.fill();
+                }}
+              }}
+              ctx.fillStyle = '#94A3B8';
+              ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
+              const step = Math.max(1, Math.ceil(pts.length / 7));
+              for (let i = 0; i < pts.length; i += step) {{
+                if (pts[i].label) ctx.fillText(pts[i].label, pts[i].x - 6, padT + ph + 15);
+              }}
+            }}
+          }}
         }} else if (ui.widget === 'TXT') {{
           el = document.createElement('span');
           el.className = 'aion-node aion-txt';
@@ -3860,9 +4602,15 @@ fn generate_prod_index_html(
               const items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
               const tplId = ui.body?.body_kind === 'children' ? ui.body.value[0] : null;
               if (tplId) {{
+                const swipeStart = getUiArg(ui, 'swipe_start', null);
+                const swipeEnd = getUiArg(ui, 'swipe_end', null);
+                const swipeable = (lDir !== 'h' && lDir !== 'row') && (swipeStart || swipeEnd);
                 items.forEach((item, index) => {{
                   const rowEl = renderDynamicNode(tplId, nodeMap, {{ item, index }});
-                  if (rowEl) el.appendChild(rowEl);
+                  if (!rowEl) return;
+                  el.appendChild(swipeable
+                    ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, {{ item, index }})
+                    : rowEl);
                 }});
               }}
             }} else if (isStaticScrollList) {{
