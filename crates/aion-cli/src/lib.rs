@@ -811,6 +811,14 @@ mod tests {
         assert!(res.ok);
         assert!(tmp.join("settings.gradle.kts").is_file());
         assert!(tmp.join("app/build.gradle.kts").is_file());
+        assert!(tmp.join("app/proguard-rules.pro").is_file());
+        let app_gradle = fs::read_to_string(tmp.join("app/build.gradle.kts")).unwrap();
+        assert!(app_gradle.contains("isMinifyEnabled = true"));
+        assert!(app_gradle.contains("isShrinkResources = true"));
+        assert!(app_gradle.contains("getDefaultProguardFile(\"proguard-android-optimize.txt\")"));
+        assert!(app_gradle.contains("\"proguard-rules.pro\""));
+        let proguard = fs::read_to_string(tmp.join("app/proguard-rules.pro")).unwrap();
+        assert!(proguard.contains("-keep interface dev.aion.ext.AionExtHost { *; }"));
         assert!(tmp.join("app/src/main/AndroidManifest.xml").is_file());
         assert!(tmp.join("app/src/main/assets/aion_bundle.json").is_file());
         assert!(tmp
@@ -1645,6 +1653,9 @@ entry = "app.aion"
         let gradle_kts = fs::read_to_string(out_dir.join("app/build.gradle.kts")).unwrap();
         assert!(gradle_kts.contains("androidx.camera:camera-core:1.4.1"));
         assert!(gradle_kts.contains("com.google.mlkit:barcode-scanning:17.3.0"));
+        let proguard = fs::read_to_string(out_dir.join("app/proguard-rules.pro")).unwrap();
+        assert!(proguard.contains("-keep class dev.aion.ext.camera.AionCameraView"));
+        assert!(proguard.contains("-keep class dev.aion.ext.barcode.AionBarcodeScannerView"));
 
         assert!(out_dir.join("app/src/main/java/dev/aion/ext/AionExtHost.java").is_file());
         assert!(out_dir.join("app/src/main/java/dev/aion/ext/camera/AionCameraView.java").is_file());
@@ -2785,6 +2796,9 @@ entry = "app.aion"
             fs::read_to_string(android_out.join("app/build.gradle.kts")).unwrap();
         assert!(app_gradle.contains("com.google.gms.google-services"));
         assert!(app_gradle.contains("com.google.firebase:firebase-auth:23.1.0"));
+        let proguard =
+            fs::read_to_string(android_out.join("app/proguard-rules.pro")).unwrap();
+        assert!(proguard.contains("-keep class dev.aion.ext.fb.AionFbAuthService"));
         let settings_gradle =
             fs::read_to_string(android_out.join("settings.gradle.kts")).unwrap();
         assert!(settings_gradle.contains("com.google.gms.google-services"));
