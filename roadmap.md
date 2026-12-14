@@ -113,3 +113,27 @@
 - [x] **8.3 Endurecimiento de Seguridad por Defecto:**
   - Protección SSRF y sandbox en `aion/http` y `aion/fs`, detección estática `E_DYNAMIC_SQL` y `W_CFG_EXPOSURE`.
   - Controles declarativos en `#SRV`: `cors`, `cors_env`, `cors_credentials`, `cors_headers`, `rate_limit`, `rate_window_ms`, `max_body` y `timeout_ms`.
+
+---
+
+## HITO 9: Madurez del Lenguaje, IR Compartida, `#THEME`, `#TEST` y Release `v0.2.0` [COMPLETADO]
+**Objetivo:** Cerrar los huecos del sistema de tipos y ergonomía para aplicaciones grandes, eliminar la duplicación entre targets mediante una IR compartida y modularización del verificador, y publicar el corte `v0.2.0`.
+
+- [x] **9.1 Sistema de Tipos Estricto y Acciones Parametrizadas (`aion-core`):**
+  - Enums nominales planos (`#E_<Nombre>:ENUM{Val1, Val2, ...}`) verificados estáticamente por `aion-checker` (cero strings mágicos en estados finitos) y soportados en `aion_spec`, Protobuf y todos los targets.
+  - Tipo opcional explícito (`opt<T>`) con operador de respaldo `??` para consultas que pueden no devolver resultado (`find_one`, `query_one`, `FIND`) y campos opcionales en `#M`.
+  - Parámetros tipados en acciones nombradas (`#ACT_<id>(param:tipo) { ... }` e invocación `RUN(#ACT_<id>, arg)`), eliminando señales temporales repetitivas en filas de `LIST` y botones.
+  - Validaciones declarativas y valores por defecto en campos de `#M` (rangos, longitud mínima/máxima, defaults).
+- [x] **9.2 Tokens de Diseño (`#THEME`) y Testing Nativo (`#TEST`):**
+  - Nodo declarativo `#THEME` (paletas `light`/`dark` y tokens semánticos verificados estáticamente: `theme.primary`, `theme.surface`, `theme.text`, etc.) integrado en `aion/ui` y en todos los targets visuales sin alterar las 16 primitivas congeladas.
+  - Bloques `#TEST_<nombre>` de primera clase en `.aion` ejecutables con `aion test <file.aion>` (pruebas deterministas headless de UI sobre `aion_sim` y pruebas en memoria de `#API` con mocks `#EXT`), versionables en Git y CI.
+- [x] **9.3 Refactorización del Compilador e IR Intermedia (`aion-ir`):**
+  - Dividir `crates/aion-checker/src/checker.rs` (~6,950 LOC) en módulos cohesivos (`expr`, `types`, `ui`, `layout`, `ext`, `security`, `flow`).
+  - Introducir un crate `aion-ir` con representación intermedia normalizada (componentes `#CMP` expandidos, defaults aplicados, tokens `#THEME` resueltos, expresiones tipadas) compartida por `web_build`, `android`, `ios`, `desktop`, `embedded` y `sim` para eliminar deriva entre plataformas.
+- [x] **9.4 Paridad de Targets, Tooling Humano (`aion lsp`) y Salud del Workspace:**
+  - Ampliar `aion conformance` con pruebas de paridad exacta entre el intérprete (`aion run`) y el compilador AOT (`aion build server`) sobre HTTP/JSON/Protobuf.
+  - Implementar servidor LSP ligero (`aion lsp`) reutilizando `aion-parser`, `aion-checker` y `aion_query` (diagnósticos inline, *go-to-definition* entre `#N_*`/`#S_*`/`#ACT_*`/`#E_*`, hover con tipos).
+  - Agregar validación automática en CI para los crates excluidos del workspace (`aion-desktop-stub`, `aion-embedded-stub`, plugins `*-wasm`), sincronizar `aion_spec` / `SKILL.md` (incluyendo `aion/charts`) y limpiar el directorio legacy `AION/`.
+- [x] **9.5 Corte de Versión `v0.2.0`:**
+  - Actualizar la versión del toolchain de `0.1.0` → `0.2.0` en `Cargo.toml`, `crates/aion-desktop-stub/Cargo.toml`, `crates/aion-embedded-stub/Cargo.toml` y `.github/workflows/release-stubs.yml` (manteniendo `"0.1.0"` como versión inicial por defecto de proyectos de usuario nuevos).
+  - Verificar `cargo test --workspace` y `aion conformance`, etiquetar `v0.2.0` y publicar los stubs precompilados `AIONBIN1` correspondientes en GitHub Releases.

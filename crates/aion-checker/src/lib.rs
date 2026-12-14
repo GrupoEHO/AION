@@ -1649,4 +1649,108 @@ mod tests {
         let rep = check_program(&prog, &reg);
         assert!(rep.ok, "expected valid POS program, got: {rep:?}");
     }
+
+    #[test]
+    fn hito_9_1_enums_opt_coalesce_param_actions_and_field_constraints() {
+        let valid_src = r#"
+#E_Status:ENUM{Idle, Loading, Done, Error}
+#M_User:User{
+  id:str,
+  name:str[min_len:2, max_len:60],
+  age:i32[min:0, max:150, default:18],
+  status:#E_Status[default:#E_Status.Idle],
+  bio:opt<str>[default:null],
+  email:str[pattern:"^[^@]+@[^@]+\\.[^@]+$"]
+}
+#S_status:#E_Status = #E_Status.Idle
+#S_nick:opt<str> = null
+#S_selected:str = ""
+#C_display_name:str = #S_nick ?? "Anon"
+#C_is_done:bool = #S_status == #E_Status.Done
+#ACT_select(id:str, st:#E_Status) {
+  #S_selected = id;
+  #S_status = st
+}
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, justify:start, align:start, gap:8]{#N_lbl, #N_btn}
+#N_lbl:TXT[size:16, weight:600, color:#0F172A]{"{#C_display_name} - {#S_status}"}
+#N_btn:BTN[w:160, h:44, r:8, bg:#2563EB]{#N_btn_lbl} @tap->RUN(#ACT_select, "u_42", #E_Status.Done)
+#N_btn_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Marcar"}
+"#;
+        let prog = parse_program(valid_src).expect("should parse 9.1 features");
+        let reg = ExtRegistry::new();
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "expected valid 9.1 program, got: {rep:?}");
+
+        // Format roundtrip preserves #E, opt<T>, ??, parameterized #ACT, and #M constraints
+        let formatted = aion_ast::format_program(&prog);
+        let reparsed = parse_program(&formatted).expect("formatted 9.1 program should reparse");
+        let rep2 = check_program(&reparsed, &reg);
+        assert!(rep2.ok, "expected reparsed 9.1 program to pass, got: {rep2:?}");
+
+        // Unknown enum variant -> E_UNKNOWN_ENUM_VARIANT
+        let bad_variant = r#"
+#E_Status:ENUM{Idle, Done}
+#S_s:#E_Status = #E_Status.Pending
+"#;
+        let rep_v = check_program(&parse_program(bad_variant).expect("parse"), &reg);
+        assert!(
+            rep_v.diagnostics.iter().any(|d| d.code == "E_UNKNOWN_ENUM_VARIANT"),
+            "expected E_UNKNOWN_ENUM_VARIANT, got: {rep_v:?}"
+        );
+
+        // Comparing enum with raw string -> E_TYPE_MISMATCH
+        let bad_cmp = r#"
+#E_Status:ENUM{Idle, Done}
+#S_s:#E_Status = #E_Status.Idle
+#C_ok:bool = #S_s == "Idle"
+"#;
+        let rep_c = check_program(&parse_program(bad_cmp).expect("parse"), &reg);
+        assert!(
+            rep_c.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"),
+            "expected E_TYPE_MISMATCH on enum vs str, got: {rep_c:?}"
+        );
+
+        // Assigning opt<str> directly to str without ?? -> E_TYPE_MISMATCH
+        let bad_opt = r#"
+#S_nick:opt<str> = null
+#C_plain:str = #S_nick
+"#;
+        let rep_o = check_program(&parse_program(bad_opt).expect("parse"), &reg);
+        assert!(
+            rep_o.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"),
+            "expected E_TYPE_MISMATCH assigning opt<str> to str, got: {rep_o:?}"
+        );
+
+        // Parameterized #ACT wrong arg count -> E_ARG_COUNT
+        let bad_act = r#"
+#S_x:str = ""
+#ACT_set(v:str) { #S_x = v }
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#FFFFFF]{#N_btn}
+#N_btn:BTN[w:120, h:40, r:8, bg:#2563EB]{#N_lbl} @tap->RUN(#ACT_set)
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Go"}
+"#;
+        let rep_a = check_program(&parse_program(bad_act).expect("parse"), &reg);
+        assert!(
+            rep_a.diagnostics.iter().any(|d| d.code == "E_ARG_COUNT"),
+            "expected E_ARG_COUNT on RUN, got: {rep_a:?}"
+        );
+
+        // Unknown field constraint & min > max
+        let bad_constraints = r#"
+#M_Bad:Bad{
+  age:i32[min:100, max:10],
+  name:str[bogus:1]
+}
+"#;
+        let rep_m = check_program(&parse_program(bad_constraints).expect("parse"), &reg);
+        assert!(
+            rep_m.diagnostics.iter().any(|d| d.code == "E_INVALID_PROP"),
+            "expected E_INVALID_PROP for min > max, got: {rep_m:?}"
+        );
+        assert!(
+            rep_m.diagnostics.iter().any(|d| d.code == "E_UNKNOWN_FIELD_CONSTRAINT"),
+            "expected E_UNKNOWN_FIELD_CONSTRAINT, got: {rep_m:?}"
+        );
+    }
 }

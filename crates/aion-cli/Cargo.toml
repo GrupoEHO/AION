@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 aion-ast.workspace = true
 aion-checker.workspace = true
+aion-ir.workspace = true
 aion-ext.workspace = true
 aion-ext-crypto = { path = "../../plugins/aion-ext-crypto" }
 aion-ext-fs = { path = "../../plugins/aion-ext-fs" }

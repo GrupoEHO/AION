@@ -645,6 +645,11 @@ fn eval_expr(
             }
         }
         ExprKind::Member { object, field } => {
+            if let ExprKind::NodeRef(id) = &object.kind {
+                if id.prefix() == Some(aion_ast::NodePrefix::Enum) {
+                    return Ok(ExtValue::Str(field.clone()));
+                }
+            }
             if let ExprKind::Ident(ns) = &object.kind {
                 if ns == "CFG" {
                     return env
@@ -770,6 +775,14 @@ fn eval_expr(
             Ok(ExtValue::List(list))
         }
         ExprKind::Binary { op, left, right } => {
+            if matches!(op, BinaryOp::Coalesce) {
+                let l = eval_expr(env, ctx_param, ctx, input, locals, left, depth)?;
+                return if matches!(l, ExtValue::Void) {
+                    eval_expr(env, ctx_param, ctx, input, locals, right, depth)
+                } else {
+                    Ok(l)
+                };
+            }
             if matches!(op, BinaryOp::And | BinaryOp::Or) {
                 let l = eval_expr(env, ctx_param, ctx, input, locals, left, depth)?;
                 let lb = match l {

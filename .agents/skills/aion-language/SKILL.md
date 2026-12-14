@@ -23,7 +23,7 @@ description: >-
 ## 2. Installed CLI & MCP Tools
 > For full CLI flags (Android/iOS/Web/Windows builds, `aion dev android`, `aion ext install/sync`, `aion.toml` versioning, and Docker ARM64 deployment), read `references/deploy_and_cli.md`.
 
-- **Core CLI (`aion`):** `aion create <name>`, `aion check <file.aion> [--fix]`, `aion fmt <file.aion> --write`, `aion patch <file.aion> <patch.json> --write`, `aion web <file.aion>`, `aion run <file.aion> [--prod|--debug] [--web-dir <dir>|--no-web]`, `aion conformance` (13-scenario cross-platform parity suite), `aion build <web|android|ios|ipa|windows|desktop|macos|linux|server>`.
+- **Core CLI (`aion`):** `aion create <name>`, `aion check <file.aion> [--fix]`, `aion test <file.aion>` (executes `#TEST_*:UI` and `#TEST_*:API` blocks headlessly), `aion lsp` (stdio LSP server with diagnostics, go-to-definition, and hover), `aion fmt <file.aion> --write`, `aion patch <file.aion> <patch.json> --write`, `aion web <file.aion>`, `aion run <file.aion> [--prod|--debug] [--web-dir <dir>|--no-web]`, `aion conformance` (13-scenario cross-platform parity suite + interpreter/AOT backend parity), `aion build <web|android|ios|ipa|windows|desktop|macos|linux|server>`.
 - **MCP Tools (`aion` server — 16 tools):**
   - `aion_create` (`{ name, dir? }`), `aion_inspect_ext` (`{ module_id?, version? }`), `aion_spec` (single-source-of-truth grammar & 16 primitives).
   - `aion_check` (`{ file_path? | source?, auto_fix?, write? }`) — Full compiler check returning structured JSON diagnostics + `suggested_patch`; `auto_fix: true` iteratively applies deterministic non-destructive fixes.
@@ -35,8 +35,8 @@ description: >-
 
 ## 3. Primitive & Composite Types
 - Primitives: `i32`, `f64`, `str`, `bool`, `bytes`, `ts`, `void`, `any`
-- Composites: `list<T>`, `map<K,V>`
-- Model reference: `#M_User`, `#M_Budget`, ...
+- Composites: `list<T>`, `map<K,V>`, `opt<T>` (unwrap safely with `expr ?? fallback`)
+- Model & Enum references: `#M_User`, `#M_Budget`, `#E_Status` (`#E_Status:ENUM{Idle, Loading, Done, Error}`, variants referenced as `#E_Status.Idle`)
 - External ABI struct: `@AuthUser`, `@MongoDoc` (defined in `#EXT` manifest `types`)
 
 ## 4. Node Syntax Reference
@@ -77,11 +77,14 @@ Built-in SDK `#EXT` modules (4 core local primitives): `aion/http@1.0`, `aion/fs
 - **Scheduled jobs:** `#JOB_sync:CRON[schedule:"30 12 */2 * *", overlap:skip, cancels:#JOB_inv] { ... }` or `#JOB_inv:EVERY[interval:"12h", overlap:cancel_prev] { ... }` (check `ctx.is_cancelled()` inside loops for cooperative cancellation; optional `cancels:#JOB_other` or `cancels:"#JOB_a,#JOB_b"` cancels other running `#JOB`s when this job starts).
 - **CLI tasks:** `#TASK_manual:CLI[flag:"--manual-sync", desc:"..."] { ... }` invoked via `aion run app.aion --manual-sync`.
 
-### Data Models (`#M`)
+### Nominal Enums (`#E`) & Data Models (`#M`) with Constraints/Defaults
 ```aion
-#M_User:User{id:str, uid:str, pts:i32}
-#M_Budget:Budget{id:str, category:str, limit:f64, spent:f64, tags:list<str>}
+#E_Role:ENUM{Admin, Member, Guest}
+#M_User:User{id:str, uid:str, name:str[min_len:2, max_len:80], pts:i32[min:0, default:0], role:#E_Role[default:#E_Role.Member], bio:opt<str>[default:null]}
+#M_Budget:Budget{id:str, category:str, limit:f64[min:0], spent:f64[min:0, default:0.0], tags:list<str>}
 ```
+- `#E_*` enums are strictly nominal (`#E_Role.Admin`); comparing or assigning a raw string emits `E_TYPE_MISMATCH`, and referencing an invalid variant emits `E_UNKNOWN_ENUM_VARIANT`.
+- `#M` and `#API` `IN{...}` fields support declarative constraints `[min, max, min_len, max_len, pattern, default]` (statically verified by `aion-checker` and enforced at runtime with `400 Bad Request` + automatic defaults on `#API` inputs). Fields with `opt<T>` or `default:` are optional when constructing `#M` objects or calling `#API`.
 
 ### API Endpoints (`#API`)
 Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` route params, optional middlewares, `IN{...}`, and `OUT{#M_User}` (or `OUT{field:type}` / `OUT{list<#M_Budget>}`). Return with `-> RET`. Access input fields via `in.<field>`. MongoDB `$`-prefixed keys like `$inc`, `$set` are valid object keys.
@@ -116,7 +119,10 @@ Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` rout
 }
 ```
 - `#C_*` computed signals are read-only and auto-recomputed on source changes; assigning to them emits `E_READONLY_SIGNAL`.
-- `#ACT_*` actions are invoked with `RUN(#ACT_reset)`.
+- `#ACT_*` actions support optional typed parameters (`#ACT_select(id:str, tab:#E_Tab) { #S_sel = id; #S_tab = tab }`) and are invoked with `RUN(#ACT_reset)` or `RUN(#ACT_select, item.id, #E_Tab.Detail)`.
+- `opt<T>` values cannot be assigned directly to `T`; unwrap with the null-coalescing operator `??` (`#C_name:str = #S_nick ?? "Anon"`).
+- **Design tokens (`#THEME`):** Declare light/dark tokens once (`#THEME[mode:#S_dark]{primary:#2563EB | #60A5FA, surface:#FFFFFF | #1E293B, text:#0F172A | #F8FAFC}`) and reference them anywhere as `theme.primary`, `theme.surface`, `theme.text` (statically checked via `E_UNKNOWN_THEME_TOKEN` and lowered reactively across Web, Android, iOS, Desktop, Embedded, and `aion_sim`).
+- **Native tests (`#TEST`):** Embed deterministic `#TEST_flow:UI { tap #N_btn; change #N_inp = "Ana"; assert #S_ok }` and in-memory `#TEST_api:API { call POST "/v1/users" { name: "Ana" } => status 200 }` blocks directly in `.aion` files and run them with `aion test <file.aion>`.
 - Atomic guard blocks run multiple actions under a single guard check: `@tick if #S_running && #S_left == 0 -> { BEEP(); NOTIFY("Done", "0s"); #S_running=false }`.
 - `#CMP_*` components support optional default parameter values (`bg:str = #2563EB`), `#SLOT` for forwarding instance children `{#N_a, #N_b}` or `SEL` options `{"val|Label", ...}`, and automatic `@change` forwarding to single inner `INP`/`SEL`/`SW` widgets. They are instantiated flat (`#N_b1:CMP_StatBadge[label:"Left", value:"{#S_left}s", accent:#22C55E]`) and expanded deterministically without ID collisions; color/style props accept both `color:accent` / `color:{accent}` inside `#CMP` and reactive signals (`bg:#S_badge_bg`, `color:#C_status_color`).
 - **Built-in Standard UI library (`#USE "aion/ui"`):** Opt-in, zero-download frontend component kit shipped inside the `aion` binary (100% pure AION `#CMP_*` over the 16 frozen base primitives, portable across Web/Android/iOS; omitted in backend-only/CLI projects):
@@ -133,7 +139,7 @@ Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` rout
 ### UI Nodes (`#N`) — 16 Frozen Base Primitives + External Libraries
 Any widget outside these 16 direct primitives **must** come from an external library:
 - **Pure-AION UI library:** `#USE "libs/my_components.aion"` (flat-graph include, resolved recursively by `aion`).
-- **Native `#EXT` UI widget:** `#EXT:maps = "aion/maps@1.0"` then `#N_map:maps.MapView[320,240,19.43,-99.13]{}` (verified against the `#EXT` manifest `widgets` section).
+- **Native `#EXT` UI widget:** `#EXT:charts = "aion/charts@1.0"` (10 chart types with configurable `TXT` labels across Web, Desktop, Android, and iOS) or `#EXT:maps = "aion/maps@1.0"` then `#N_map:maps.MapView[320,240,19.43,-99.13]{}` (verified against the `#EXT` manifest `widgets` section).
 
 The 16 frozen base primitives (zero nesting, canonical `key:value` syntax — legacy positional tuples emit `W_POSITIONAL_UI_ARGS`):
 - `ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_main}` — Top-level root container (`100%, 100%`; also supports `pad:16`). Never nest `ROOT` inside `MODAL` or cards.

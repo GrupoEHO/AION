@@ -1211,7 +1211,7 @@ async fn handle_api_request(
     }
 
     // 2. Decode request body (`IN{...}`).
-    let input_map = if api.input_fields.is_empty() && is_multipart {
+    let mut input_map = if api.input_fields.is_empty() && is_multipart {
         std::collections::BTreeMap::new()
     } else if req_is_proto {
         match state.schema.decode_input(&api_id, &body) {
@@ -1238,6 +1238,17 @@ async fn handle_api_request(
             }
         }
     };
+
+    if let Err(validation_err) =
+        apply_and_validate_field_constraints(&mut input_map, &api.input_fields)
+    {
+        return error_response(
+            &state.schema,
+            wants_proto,
+            StatusCode::BAD_REQUEST,
+            &validation_err,
+        );
+    }
 
     // 3. Evaluate `#API` body.
     match eval_api_indexed(
@@ -1266,6 +1277,152 @@ async fn handle_api_request(
             &err.to_string(),
         ),
     }
+}
+
+fn eval_const_default_expr(expr: &aion_ast::Expr) -> ExtValue {
+    match &expr.kind {
+        aion_ast::ExprKind::Int(n) => ExtValue::I32(*n as i32),
+        aion_ast::ExprKind::Float(f) => ExtValue::F64(*f),
+        aion_ast::ExprKind::Str(s) => ExtValue::Str(s.clone()),
+        aion_ast::ExprKind::Bool(b) => ExtValue::Bool(*b),
+        aion_ast::ExprKind::Null => ExtValue::Void,
+        aion_ast::ExprKind::Member { object, field } => {
+            if let aion_ast::ExprKind::NodeRef(id) = &object.kind {
+                if id.prefix() == Some(aion_ast::NodePrefix::Enum) {
+                    return ExtValue::Str(field.clone());
+                }
+            }
+            ExtValue::Void
+        }
+        aion_ast::ExprKind::List(items) => {
+            ExtValue::List(items.iter().map(eval_const_default_expr).collect())
+        }
+        aion_ast::ExprKind::Object(entries) => ExtValue::Map(
+            entries
+                .iter()
+                .map(|(k, v)| (k.clone(), eval_const_default_expr(v)))
+                .collect(),
+        ),
+        _ => ExtValue::Void,
+    }
+}
+
+fn apply_and_validate_field_constraints(
+    input_map: &mut std::collections::BTreeMap<String, ExtValue>,
+    fields: &[aion_ast::FieldDef],
+) -> Result<(), String> {
+    for field in fields {
+        if field.constraints.is_empty() {
+            continue;
+        }
+        let is_missing = match input_map.get(&field.name) {
+            None | Some(ExtValue::Void) => true,
+            _ => false,
+        };
+        if is_missing {
+            if let Some(def_c) = field.constraints.iter().find(|c| c.key == "default") {
+                input_map.insert(field.name.clone(), eval_const_default_expr(&def_c.value));
+            }
+        }
+        let Some(val) = input_map.get(&field.name) else {
+            continue;
+        };
+        if matches!(val, ExtValue::Void) {
+            continue;
+        }
+        for c in &field.constraints {
+            match c.key.as_str() {
+                "min" => {
+                    let bound = match &c.value.kind {
+                        aion_ast::ExprKind::Int(n) => Some(*n as f64),
+                        aion_ast::ExprKind::Float(f) => Some(*f),
+                        _ => None,
+                    };
+                    let actual = match val {
+                        ExtValue::I32(n) => Some(*n as f64),
+                        ExtValue::F64(f) => Some(*f),
+                        _ => None,
+                    };
+                    if let (Some(b), Some(a)) = (bound, actual) {
+                        if a < b {
+                            return Err(format!(
+                                "validation failed: field `{}` value {a} is less than min {b}",
+                                field.name
+                            ));
+                        }
+                    }
+                }
+                "max" => {
+                    let bound = match &c.value.kind {
+                        aion_ast::ExprKind::Int(n) => Some(*n as f64),
+                        aion_ast::ExprKind::Float(f) => Some(*f),
+                        _ => None,
+                    };
+                    let actual = match val {
+                        ExtValue::I32(n) => Some(*n as f64),
+                        ExtValue::F64(f) => Some(*f),
+                        _ => None,
+                    };
+                    if let (Some(b), Some(a)) = (bound, actual) {
+                        if a > b {
+                            return Err(format!(
+                                "validation failed: field `{}` value {a} exceeds max {b}",
+                                field.name
+                            ));
+                        }
+                    }
+                }
+                "min_len" => {
+                    if let aion_ast::ExprKind::Int(bound) = c.value.kind {
+                        let len = match val {
+                            ExtValue::Str(s) => Some(s.chars().count() as i64),
+                            ExtValue::List(l) => Some(l.len() as i64),
+                            _ => None,
+                        };
+                        if let Some(l) = len {
+                            if l < bound {
+                                return Err(format!(
+                                    "validation failed: field `{}` length {l} is less than min_len {bound}",
+                                    field.name
+                                ));
+                            }
+                        }
+                    }
+                }
+                "max_len" => {
+                    if let aion_ast::ExprKind::Int(bound) = c.value.kind {
+                        let len = match val {
+                            ExtValue::Str(s) => Some(s.chars().count() as i64),
+                            ExtValue::List(l) => Some(l.len() as i64),
+                            _ => None,
+                        };
+                        if let Some(l) = len {
+                            if l > bound {
+                                return Err(format!(
+                                    "validation failed: field `{}` length {l} exceeds max_len {bound}",
+                                    field.name
+                                ));
+                            }
+                        }
+                    }
+                }
+                "pattern" => {
+                    if let (aion_ast::ExprKind::Str(pat), ExtValue::Str(s)) = (&c.value.kind, val) {
+                        if let Ok(re) = regex::Regex::new(pat) {
+                            if !re.is_match(s) {
+                                return Err(format!(
+                                    "validation failed: field `{}` does not match pattern `{pat}`",
+                                    field.name
+                                ));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 fn encode_success_response(

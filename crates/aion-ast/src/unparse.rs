@@ -60,12 +60,11 @@ pub fn format_flat_node(node: &FlatNode, out: &mut String) {
             }
             out.push('}');
         }
+        NodeKind::Enum(e) => {
+            let _ = write!(out, "{}:ENUM{{{}}}", node.id, e.variants.join(", "));
+        }
         NodeKind::Model(m) => {
-            let fields: Vec<String> = m
-                .fields
-                .iter()
-                .map(|f| format!("{}:{}", f.name, f.ty))
-                .collect();
+            let fields: Vec<String> = m.fields.iter().map(format_field_def).collect();
             let _ = write!(out, "{}:{}{{{}}}", node.id, m.name, fields.join(", "));
         }
         NodeKind::Api(api) => {
@@ -92,11 +91,7 @@ pub fn format_flat_node(node: &FlatNode, out: &mut String) {
                 bracket_items.join(", ")
             );
             if !api.input_fields.is_empty() {
-                let ins: Vec<String> = api
-                    .input_fields
-                    .iter()
-                    .map(|f| format!("{}:{}", f.name, f.ty))
-                    .collect();
+                let ins: Vec<String> = api.input_fields.iter().map(format_field_def).collect();
                 let _ = write!(out, " IN{{{}}}", ins.join(", "));
             }
             if let Some(output) = &api.output {
@@ -181,7 +176,12 @@ pub fn format_flat_node(node: &FlatNode, out: &mut String) {
             format_expr(&comp.expr, out);
         }
         NodeKind::Action(act) => {
-            let _ = write!(out, "{} {{ ", node.id);
+            if act.params.is_empty() {
+                let _ = write!(out, "{} {{ ", node.id);
+            } else {
+                let params: Vec<String> = act.params.iter().map(format_field_def).collect();
+                let _ = write!(out, "{}({}) {{ ", node.id, params.join(", "));
+            }
             for (i, a) in act.actions.iter().enumerate() {
                 if i > 0 {
                     out.push_str("; ");
@@ -204,6 +204,108 @@ pub fn format_flat_node(node: &FlatNode, out: &mut String) {
                 out.push_str("  ");
                 format_flat_node(inner, out);
                 out.push('\n');
+            }
+            out.push('}');
+        }
+        NodeKind::Theme(theme) => {
+            if let Some(mode) = &theme.mode_signal {
+                let _ = write!(out, "{}[mode:{mode}]{{", node.id);
+            } else {
+                let _ = write!(out, "{}{{", node.id);
+            }
+            let toks: Vec<String> = theme
+                .tokens
+                .iter()
+                .map(|t| match &t.dark {
+                    Some(d) => format!("{}:{} | {}", t.name, t.light, d),
+                    None => format!("{}:{}", t.name, t.light),
+                })
+                .collect();
+            let _ = write!(out, "{}}}", toks.join(", "));
+        }
+        NodeKind::Test(t) => {
+            let _ = writeln!(out, "{}:{} {{", node.id, t.kind);
+            for step in &t.steps {
+                out.push_str("  ");
+                match step {
+                    crate::ast::TestStmt::Tap { node, index, .. } => {
+                        if let Some(idx) = index {
+                            let _ = writeln!(out, "tap {node}[index:{idx}]");
+                        } else {
+                            let _ = writeln!(out, "tap {node}");
+                        }
+                    }
+                    crate::ast::TestStmt::Change { node, value, .. } => {
+                        let _ = write!(out, "change {node} = ");
+                        format_expr(value, out);
+                        out.push('\n');
+                    }
+                    crate::ast::TestStmt::Tick { count, .. } => {
+                        if *count == 1 {
+                            out.push_str("tick\n");
+                        } else {
+                            let _ = writeln!(out, "tick {count}");
+                        }
+                    }
+                    crate::ast::TestStmt::Nav { target, .. } => {
+                        let _ = writeln!(out, "nav {target}");
+                    }
+                    crate::ast::TestStmt::Run { action, args, .. } => {
+                        if args.is_empty() {
+                            let _ = writeln!(out, "run {action}");
+                        } else {
+                            let _ = write!(out, "run {action}(");
+                            for (i, a) in args.iter().enumerate() {
+                                if i > 0 {
+                                    out.push_str(", ");
+                                }
+                                format_expr(a, out);
+                            }
+                            out.push_str(")\n");
+                        }
+                    }
+                    crate::ast::TestStmt::Set { signal, value, .. } => {
+                        let _ = write!(out, "set {signal} = ");
+                        format_expr(value, out);
+                        out.push('\n');
+                    }
+                    crate::ast::TestStmt::MockExt { target, value, .. } => {
+                        let _ = write!(out, "mock ext {} => ", escape_str(target));
+                        format_expr(value, out);
+                        out.push('\n');
+                    }
+                    crate::ast::TestStmt::Assert { expr, .. } => {
+                        out.push_str("assert ");
+                        format_expr(expr, out);
+                        out.push('\n');
+                    }
+                    crate::ast::TestStmt::ApiCall {
+                        method,
+                        path,
+                        payload,
+                        headers,
+                        expect_status,
+                        ..
+                    } => {
+                        let m = match method {
+                            HttpMethod::Get => "GET",
+                            HttpMethod::Post => "POST",
+                            HttpMethod::Put => "PUT",
+                            HttpMethod::Patch => "PATCH",
+                            HttpMethod::Delete => "DELETE",
+                        };
+                        let _ = write!(out, "call {m} {}", escape_str(path));
+                        if let Some(p) = payload {
+                            out.push(' ');
+                            format_expr(p, out);
+                        }
+                        if let Some(h) = headers {
+                            out.push_str(" headers ");
+                            format_expr(h, out);
+                        }
+                        let _ = writeln!(out, " => status {expect_status}");
+                    }
+                }
             }
             out.push('}');
         }
@@ -272,6 +374,7 @@ fn format_ui_arg(a: &UiArg) -> String {
         UiArg::Ident(s) => s.clone(),
         UiArg::Str(s) => escape_str(s),
         UiArg::NodeRef(id) => id.to_string(),
+        UiArg::ThemeToken(tok) => format!("theme.{tok}"),
         UiArg::Named { key, value } => format!("{key}:{}", format_ui_arg(value)),
     }
 }
@@ -519,6 +622,7 @@ fn format_expr(expr: &Expr, out: &mut String) {
                 BinaryOp::Ge => ">=",
                 BinaryOp::And => "&&",
                 BinaryOp::Or => "||",
+                BinaryOp::Coalesce => "??",
             };
             format_expr(left, out);
             let _ = write!(out, " {op_str} ");
@@ -539,6 +643,23 @@ fn format_expr(expr: &Expr, out: &mut String) {
             out.push_str(" : ");
             format_expr(else_expr, out);
         }
+    }
+}
+
+fn format_field_def(f: &crate::ast::FieldDef) -> String {
+    if f.constraints.is_empty() {
+        format!("{}:{}", f.name, f.ty)
+    } else {
+        let cs: Vec<String> = f
+            .constraints
+            .iter()
+            .map(|c| {
+                let mut val = String::new();
+                format_expr(&c.value, &mut val);
+                format!("{}:{}", c.key, val)
+            })
+            .collect();
+        format!("{}:{}[{}]", f.name, f.ty, cs.join(", "))
     }
 }
 

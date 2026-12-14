@@ -150,9 +150,9 @@ pub fn build_web_bundle(
     fs::create_dir_all(&opts.out_dir)
         .map_err(|e| format!("failed to create {}: {e}", opts.out_dir.display()))?;
 
-    let expanded_program = aion_ast::expand_components(program)
-        .map_err(|diags| format!("component expansion error: {:?}", diags))?;
-    let program = &expanded_program;
+    let lowered = aion_ir::LoweredProgram::for_ui_target(program)
+        .map_err(|diags| format!("IR lowering error: {:?}", diags))?;
+    let program = lowered.as_program();
 
     let signal_store = SignalStore::from_program(program);
     let mut initial_signals = serde_json::Map::new();
@@ -1374,6 +1374,9 @@ fn generate_wasm_index_html(
         return null;
       }}
       if (k === 'member') {{
+        if (v.object?.kind?.expr_kind === 'node_ref' && typeof v.object.kind.value === 'string' && /^#E(?!XT)[A-Za-z0-9_]+$/.test(v.object.kind.value)) {{
+          return v.field;
+        }}
         const obj = evalExpr(v.object, resObj, signals, itemCtx);
         return obj && typeof obj === 'object' ? obj[v.field] : null;
       }}
@@ -1494,6 +1497,10 @@ fn generate_wasm_index_html(
         return null;
       }}
       if (k === 'binary') {{
+        if (v.op === 'Coalesce') {{
+          const l = evalExpr(v.left, resObj, signals, itemCtx);
+          return (l !== null && l !== undefined) ? l : evalExpr(v.right, resObj, signals, itemCtx);
+        }}
         const l = evalExpr(v.left, resObj, signals, itemCtx);
         const r = evalExpr(v.right, resObj, signals, itemCtx);
         switch (v.op) {{
@@ -4008,6 +4015,9 @@ fn generate_prod_index_html(
         return null;
       }}
       if (k === 'member') {{
+        if (v.object?.kind?.expr_kind === 'node_ref' && typeof v.object.kind.value === 'string' && /^#E(?!XT)[A-Za-z0-9_]+$/.test(v.object.kind.value)) {{
+          return v.field;
+        }}
         const obj = evalExpr(v.object, resObj, itemCtx);
         return obj && typeof obj === 'object' ? obj[v.field] : null;
       }}
@@ -4128,6 +4138,10 @@ fn generate_prod_index_html(
         return null;
       }}
       if (k === 'binary') {{
+        if (v.op === 'Coalesce') {{
+          const l = evalExpr(v.left, resObj, itemCtx);
+          return (l !== null && l !== undefined) ? l : evalExpr(v.right, resObj, itemCtx);
+        }}
         const l = evalExpr(v.left, resObj, itemCtx);
         const r = evalExpr(v.right, resObj, itemCtx);
         switch (v.op) {{

@@ -27,6 +27,7 @@ pub enum Token {
     Comma,
     Dot,
     Eq,
+    QuestionQuestion,
     Question,
     Semi,
     LBrace,
@@ -43,6 +44,7 @@ pub enum Token {
     Slash,
     Percent,
     Bang,
+    Pipe,
 }
 
 impl fmt::Display for Token {
@@ -71,6 +73,7 @@ impl fmt::Display for Token {
             Token::Comma => write!(f, ","),
             Token::Dot => write!(f, "."),
             Token::Eq => write!(f, "="),
+            Token::QuestionQuestion => write!(f, "??"),
             Token::Question => write!(f, "?"),
             Token::Semi => write!(f, ";"),
             Token::LBrace => write!(f, "{{"),
@@ -87,6 +90,7 @@ impl fmt::Display for Token {
             Token::Slash => write!(f, "/"),
             Token::Percent => write!(f, "%"),
             Token::Bang => write!(f, "!"),
+            Token::Pipe => write!(f, "|"),
         }
     }
 }
@@ -186,6 +190,7 @@ pub fn lexer() -> impl Parser<char, Vec<SpannedToken>, Error = Simple<char>> {
         just(">=").to(Token::Ge),
         just("&&").to(Token::AndAnd),
         just("||").to(Token::OrOr),
+        just("??").to(Token::QuestionQuestion),
     ));
 
     let single_op = choice((
@@ -209,6 +214,7 @@ pub fn lexer() -> impl Parser<char, Vec<SpannedToken>, Error = Simple<char>> {
         just('/').to(Token::Slash),
         just('%').to(Token::Percent),
         just('!').to(Token::Bang),
+        just('|').to(Token::Pipe),
     ));
 
     let token = choice((

@@ -1,0 +1,248 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use aion_ast::{Expr, ExprKind, HttpMethod, NodeKind, Program, TestStmt};
+use aion_ext::ExtRegistry;
+use aion_runtime_net::{build_router, RuntimeConfig};
+use axum::body::Body;
+use axum::http::{Method, Request};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+use crate::sim::run_ui_test_steps;
+
+/// Executes all `#TEST_<name>:UI` and `#TEST_<name>:API` blocks in a parsed AION program.
+/// Returns `(report_json, all_passed)`.
+pub fn run_program_tests(
+    program: &Program,
+    registry: Arc<ExtRegistry>,
+    config: RuntimeConfig,
+) -> (Value, bool) {
+    let mut results = Vec::new();
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+
+    let mut api_router_cache: Option<Result<axum::Router, String>> = None;
+
+    for node in &program.nodes {
+        let NodeKind::Test(test_node) = &node.kind else {
+            continue;
+        };
+
+        let outcome = match test_node.kind.as_str() {
+            "UI" => run_ui_test_steps(program, &test_node.steps),
+            "API" => {
+                if api_router_cache.is_none() {
+                    api_router_cache = Some(
+                        build_router(program.clone(), registry.clone(), config.clone())
+                            .map_err(|e| format!("failed to build in-memory API router: {e}")),
+                    );
+                }
+                match api_router_cache.as_ref().unwrap() {
+                    Ok(router) => run_api_test_steps(router, &test_node.steps),
+                    Err(e) => Err(e.clone()),
+                }
+            }
+            other => Err(format!("unsupported test kind `{other}` (expected UI or API)")),
+        };
+
+        match outcome {
+            Ok(()) => {
+                passed += 1;
+                results.push(json!({
+                    "id": node.id.as_str(),
+                    "kind": test_node.kind,
+                    "passed": true
+                }));
+            }
+            Err(err) => {
+                failed += 1;
+                results.push(json!({
+                    "id": node.id.as_str(),
+                    "kind": test_node.kind,
+                    "passed": false,
+                    "error": err
+                }));
+            }
+        }
+    }
+
+    let ok = failed == 0;
+    let report = json!({
+        "ok": ok,
+        "total": passed + failed,
+        "passed": passed,
+        "failed": failed,
+        "results": results,
+    });
+    (report, ok)
+}
+
+fn run_api_test_steps(router: &axum::Router, steps: &[TestStmt]) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("failed to start tokio runtime: {e}"))?;
+
+    rt.block_on(async {
+        for (idx, step) in steps.iter().enumerate() {
+            let TestStmt::ApiCall {
+                method,
+                path,
+                payload,
+                headers,
+                expect_status,
+                ..
+            } = step
+            else {
+                continue;
+            };
+
+            let http_method = match method {
+                HttpMethod::Get => Method::GET,
+                HttpMethod::Post => Method::POST,
+                HttpMethod::Put => Method::PUT,
+                HttpMethod::Patch => Method::PATCH,
+                HttpMethod::Delete => Method::DELETE,
+            };
+
+            let mut builder = Request::builder().method(http_method).uri(path.as_str());
+
+            if let Some(hdr_expr) = headers {
+                if let Value::Object(map) = eval_const_expr_to_json(hdr_expr) {
+                    for (k, v) in map {
+                        let s = match v {
+                            Value::String(s) => s,
+                            other => other.to_string(),
+                        };
+                        builder = builder.header(k, s);
+                    }
+                }
+            }
+
+            let body = if let Some(p_expr) = payload {
+                builder = builder.header("content-type", "application/json");
+                let bytes = serde_json::to_vec(&eval_const_expr_to_json(p_expr))
+                    .map_err(|e| format!("step #{idx}: failed to serialize payload: {e}"))?;
+                Body::from(bytes)
+            } else {
+                Body::empty()
+            };
+
+            let req = builder
+                .body(body)
+                .map_err(|e| format!("step #{idx}: failed to build request: {e}"))?;
+
+            let resp = router
+                .clone()
+                .oneshot(req)
+                .await
+                .map_err(|e| format!("step #{idx}: request error: {e}"))?;
+
+            let actual = resp.status().as_u16() as i32;
+            if actual != *expect_status {
+                let body_bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                    .await
+                    .unwrap_or_default();
+                let body_str = String::from_utf8_lossy(&body_bytes);
+                return Err(format!(
+                    "step #{idx} ({path}): expected HTTP status {expect_status}, got {actual} (body: {body_str})"
+                ));
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn eval_const_expr_to_json(expr: &Expr) -> Value {
+    match &expr.kind {
+        ExprKind::Int(n) => json!(n),
+        ExprKind::Float(f) => json!(f),
+        ExprKind::Str(s) => json!(s),
+        ExprKind::Bool(b) => json!(b),
+        ExprKind::Null => Value::Null,
+        ExprKind::Member { object, field } => {
+            if let ExprKind::NodeRef(id) = &object.kind {
+                if id.prefix() == Some(aion_ast::NodePrefix::Enum) {
+                    return json!(field);
+                }
+            }
+            Value::Null
+        }
+        ExprKind::List(items) => Value::Array(items.iter().map(eval_const_expr_to_json).collect()),
+        ExprKind::Object(entries) => {
+            let mut m: BTreeMap<String, Value> = BTreeMap::new();
+            for (k, v) in entries {
+                m.insert(k.clone(), eval_const_expr_to_json(v));
+            }
+            serde_json::to_value(m).unwrap_or(Value::Null)
+        }
+        _ => Value::Null,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aion_checker::check_program;
+    use aion_parser::parse_program;
+
+    #[test]
+    fn runs_native_ui_and_api_test_blocks_with_theme_tokens() {
+        let src = r##"
+#E_Status:ENUM{Idle, Done}
+#S_dark:bool = false
+#S_status:#E_Status = #E_Status.Idle
+#S_count:i32 = 0
+#C_surface:str = theme.surface
+#THEME[mode:#S_dark]{
+  primary: #2563EB | #60A5FA,
+  surface: #FFFFFF | #1E293B,
+  text: #0F172A | #F8FAFC
+}
+#ACT_inc(delta:i32, st:#E_Status) {
+  #S_count = #S_count + delta;
+  #S_status = st
+}
+#SRV_main:HTTP[port:8080, proto:on]
+#API_create:#SRV_main.POST["/v1/users"] IN{name:str[min_len:2, max_len:40], age:i32[min:0, default:18]} OUT{ok:bool, age:i32} {
+  {ok: true, age: in.age} -> RET
+}
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:theme.surface]{#N_col}
+#N_col:FLEX[dir:col, justify:start, align:start, gap:12]{#N_lbl, #N_btn, #N_toggle}
+#N_lbl:TXT[size:16, weight:600, color:theme.text]{"{#S_count}"}
+#N_btn:BTN[w:140, h:44, r:8, bg:theme.primary]{#N_btn_lbl} @tap->RUN(#ACT_inc, 3, #E_Status.Done)
+#N_btn_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Add"}
+#N_toggle:SW[w:52, h:30, off:#CBD5E1, on:theme.primary, bind:#S_dark]
+
+#TEST_ui_theme_and_actions:UI {
+  assert #C_surface == "#FFFFFF"
+  change #N_toggle = true
+  assert #C_surface == "#1E293B"
+  tap #N_btn
+  assert #S_count == 3
+  assert #S_status == #E_Status.Done
+}
+
+#TEST_api_constraints:API {
+  call POST "/v1/users" { name: "Ana" } => status 200
+  call POST "/v1/users" { name: "A" } => status 400
+}
+"##;
+        let prog = parse_program(src).expect("should parse #THEME and #TEST");
+        let reg = Arc::new(ExtRegistry::new());
+        let check_rep = check_program(&prog, &reg);
+        assert!(check_rep.ok, "checker failed: {check_rep:?}");
+
+        // Verify formatting roundtrip
+        let formatted = aion_ast::format_program(&prog);
+        let reparsed = parse_program(&formatted).expect("formatted program should reparse");
+        assert!(check_program(&reparsed, &reg).ok);
+
+        let (report, ok) = run_program_tests(&prog, reg, RuntimeConfig::default());
+        assert!(ok, "native #TEST suite failed: {report}");
+        assert_eq!(report["total"], json!(2));
+        assert_eq!(report["passed"], json!(2));
+        assert_eq!(report["failed"], json!(0));
+    }
+}

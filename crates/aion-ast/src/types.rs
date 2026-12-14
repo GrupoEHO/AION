@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-use crate::ast::NodeId;
+use crate::ast::{NodeId, NodePrefix};
 
 /// Primitive and composite types in the AION type system.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -14,10 +14,14 @@ pub enum AionType {
     Ts,
     List(Box<AionType>),
     Map(Box<AionType>, Box<AionType>),
+    /// Explicit optional type `opt<T>` that may hold `null` or a value of type `T`.
+    Opt(Box<AionType>),
     Void,
     Any,
-    /// Reference to a `#M` model node (e.g. `#M0`).
+    /// Reference to a `#M` model node (e.g. `#M_User`).
     ModelRef(NodeId),
+    /// Reference to a `#E` nominal enum node (e.g. `#E_Status`).
+    EnumRef(NodeId),
     /// Reference to an external ABI type `@Type` defined by an `#EXT` module.
     ExtType {
         ext_alias: Option<String>,
@@ -60,6 +64,11 @@ impl AionType {
             return Ok(Self::Map(Box::new(key), Box::new(val)));
         }
 
+        if let Some(inner) = s.strip_prefix("opt<").and_then(|r| r.strip_suffix('>')) {
+            let elem = Self::parse(inner)?;
+            return Ok(Self::Opt(Box::new(elem)));
+        }
+
         if let Some(type_name) = s.strip_prefix('@') {
             if type_name.is_empty() {
                 return Err(format!("empty external type name in `{s}`"));
@@ -72,6 +81,9 @@ impl AionType {
 
         if s.starts_with('#') {
             let node_id = NodeId::parse(s)?;
+            if node_id.prefix() == Some(NodePrefix::Enum) {
+                return Ok(Self::EnumRef(node_id));
+            }
             return Ok(Self::ModelRef(node_id));
         }
 
@@ -96,6 +108,9 @@ impl AionType {
             (AionType::Map(k1, v1), AionType::Map(k2, v2)) => {
                 k1.is_assignable_to(k2) && v1.is_assignable_to(v2)
             }
+            (AionType::Opt(a), AionType::Opt(b)) => a.is_assignable_to(b),
+            (a, AionType::Opt(b)) => a.is_assignable_to(b),
+            (AionType::EnumRef(a), AionType::EnumRef(b)) => a == b,
             (
                 AionType::ExtType { .. },
                 AionType::Map(k, v),
@@ -147,9 +162,11 @@ impl fmt::Display for AionType {
             AionType::Ts => write!(f, "ts"),
             AionType::List(inner) => write!(f, "list<{inner}>"),
             AionType::Map(k, v) => write!(f, "map<{k}, {v}>"),
+            AionType::Opt(inner) => write!(f, "opt<{inner}>"),
             AionType::Void => write!(f, "void"),
             AionType::Any => write!(f, "any"),
             AionType::ModelRef(id) => write!(f, "{id}"),
+            AionType::EnumRef(id) => write!(f, "{id}"),
             AionType::ExtType { ext_alias, name } => match ext_alias {
                 Some(alias) => write!(f, "{alias}.@{name}"),
                 None => write!(f, "@{name}"),

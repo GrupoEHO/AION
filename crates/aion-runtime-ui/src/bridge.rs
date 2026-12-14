@@ -321,9 +321,19 @@ impl UiRuntime {
         action: &EventAction,
         res: Option<&ExtValue>,
     ) -> Result<(), UiError> {
+        let empty = BTreeMap::new();
+        self.run_local_action_with_locals(action, res, &empty)
+    }
+
+    fn run_local_action_with_locals(
+        &mut self,
+        action: &EventAction,
+        res: Option<&ExtValue>,
+        extra_locals: &BTreeMap<String, SignalValue>,
+    ) -> Result<(), UiError> {
         match action {
             EventAction::Toast { message } => {
-                let val = eval_ui_expr(message, &self.signals, res);
+                let val = eval_ui_expr_with_locals(message, &self.signals, res, extra_locals);
                 let text = match val {
                     ExtValue::Str(s) => s,
                     other => format!("{other:?}"),
@@ -333,7 +343,7 @@ impl UiRuntime {
                 Ok(())
             }
             EventAction::Set { signal, value } => {
-                let val = eval_ui_expr(value, &self.signals, res);
+                let val = eval_ui_expr_with_locals(value, &self.signals, res, extra_locals);
                 let dirtied = self.signals.set(signal, ext_to_signal_value(&val))?;
                 self.events_log.push(UiLifecycleEvent::SignalUpdated {
                     signal: signal.clone(),
@@ -343,7 +353,7 @@ impl UiRuntime {
             }
             EventAction::Block { actions } => {
                 for inner in actions {
-                    self.run_local_action(inner, res)?;
+                    self.run_local_action_with_locals(inner, res, extra_locals)?;
                 }
                 Ok(())
             }
@@ -365,13 +375,23 @@ impl UiRuntime {
                     ..
                 }) = args.first()
                 {
-                    let act_actions = self.program.get(act_id).and_then(|n| match &n.kind {
-                        NodeKind::Action(a) => Some(a.actions.clone()),
+                    let act_def = self.program.get(act_id).and_then(|n| match &n.kind {
+                        NodeKind::Action(a) => Some((a.params.clone(), a.actions.clone())),
                         _ => None,
                     });
-                    if let Some(actions) = act_actions {
+                    if let Some((params, actions)) = act_def {
+                        let mut scoped = extra_locals.clone();
+                        for (param, arg_expr) in params.iter().zip(args.iter().skip(1)) {
+                            let val = eval_ui_expr_with_locals(
+                                arg_expr,
+                                &self.signals,
+                                res,
+                                extra_locals,
+                            );
+                            scoped.insert(param.name.clone(), ext_to_signal_value(&val));
+                        }
                         for inner in &actions {
-                            self.run_local_action(inner, res)?;
+                            self.run_local_action_with_locals(inner, res, &scoped)?;
                         }
                     }
                 }
@@ -586,7 +606,16 @@ impl UiRuntime {
 }
 
 fn eval_ui_expr(expr: &Expr, signals: &SignalStore, res: Option<&ExtValue>) -> ExtValue {
-    let mut locals = BTreeMap::new();
+    eval_ui_expr_with_locals(expr, signals, res, &BTreeMap::new())
+}
+
+fn eval_ui_expr_with_locals(
+    expr: &Expr,
+    signals: &SignalStore,
+    res: Option<&ExtValue>,
+    extra_locals: &BTreeMap<String, SignalValue>,
+) -> ExtValue {
+    let mut locals = extra_locals.clone();
     if let Some(r) = res {
         locals.insert("res".to_string(), ext_to_signal_value(r));
     }

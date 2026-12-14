@@ -2505,4 +2505,125 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn backend_interpreter_and_aot_codegen_parity() {
+        let src = r##"
+#E_Tier:ENUM{Free, Pro}
+#SRV_main:HTTP[port:8080, proto:on]
+#MW_auth:PIPE(ctx) {
+  let tok = ctx.hdr("Authorization")
+  if tok != "Bearer ok" { -> ERR(401, "unauthorized") }
+  ctx.set("role", "member") -> NEXT
+}
+#FN_score(base:i32, bonus:opt<i32>) -> i32 {
+  let mut acc = base
+  let b = bonus ?? 5
+  acc = acc + b
+  acc -> RET
+}
+#M_Resp:Resp{ok:bool, tier:#E_Tier, total:i32, role:str}
+#API_calc:#SRV_main.POST["/v1/calc", #MW_auth] IN{base:i32[min:0, max:1000], bonus:opt<i32>[default:null]} OUT{#M_Resp} {
+  let total = #FN_score(in.base, in.bonus)
+  let tier = total >= 50 ? #E_Tier.Pro : #E_Tier.Free
+  {ok: true, tier: tier, total: total, role: ctx.get("role")} -> RET
+}
+"##;
+        let prog = parse_program_with_stdlib(src).expect("parse backend parity program");
+        let reg = std::sync::Arc::new(aion_ext::ExtRegistry::new());
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "checker failed: {rep:?}");
+
+        // 1. Interpreter runtime verification (401, 400 constraint, 200 with ?? default, 200 with explicit bonus)
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let router = aion_runtime_net::build_router(
+            prog.clone(),
+            reg.clone(),
+            aion_runtime_net::RuntimeConfig::new(),
+        )
+        .expect("build interpreter router");
+
+        rt.block_on(async {
+            use axum::body::Body;
+            use axum::http::{Method, Request, StatusCode};
+            use tower::ServiceExt;
+
+            // Missing auth -> 401
+            let r401 = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/v1/calc")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"base": 10}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r401.status(), StatusCode::UNAUTHORIZED);
+
+            // Constraint violation (base < 0) -> 400
+            let r400 = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/v1/calc")
+                        .header("authorization", "Bearer ok")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"base": -5}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r400.status(), StatusCode::BAD_REQUEST);
+
+            // Valid with default bonus (null ?? 5 -> 55 -> Pro) -> 200
+            let r200 = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/v1/calc")
+                        .header("authorization", "Bearer ok")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"base": 50}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r200.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(r200.into_body(), 64 * 1024).await.unwrap();
+            let j: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["ok"], json!(true));
+            assert_eq!(j["total"], json!(55));
+            assert_eq!(j["tier"], json!("Pro"));
+            assert_eq!(j["role"], json!("member"));
+        });
+
+        // 2. AOT server codegen verification (generates complete Rust/Axum project with route, mw, fn, and coalesce)
+        let tmp = std::env::temp_dir().join("aion_conformance_aot_parity");
+        let _ = fs::remove_dir_all(&tmp);
+        let opts = crate::server_build::ServerBuildOptions {
+            out_dir: tmp.clone(),
+            generate_only: true,
+            codegen_rust: true,
+            ..Default::default()
+        };
+        let aot_res = crate::server_build::build_server(&prog, &opts)
+            .expect("AOT server codegen should succeed");
+        let main_rs = Path::new(&aot_res.project_dir).join("src/main.rs");
+        assert!(main_rs.exists());
+        let generated_rs = fs::read_to_string(&main_rs).unwrap();
+        assert!(generated_rs.contains("/v1/calc"), "AOT missing /v1/calc route");
+        assert!(
+            generated_rs.to_lowercase().contains("fn_score"),
+            "AOT missing #FN_score"
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

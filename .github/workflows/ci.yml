@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  workspace-tests:
+    name: Workspace Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run cargo test --workspace
+        run: cargo test --workspace
+
+  excluded-crates-check:
+    name: Check Excluded Stubs & WASM Plugins
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Check WASM #EXT plugins compile for wasm32-unknown-unknown
+        run: |
+          for dir in plugins/aion-ext-*-wasm; do
+            if [ -f "$dir/Cargo.toml" ]; then
+              echo "Checking $dir..."
+              cargo check --manifest-path "$dir/Cargo.toml" --target wasm32-unknown-unknown
+            fi
+          done
+      - name: Check aion-embedded-stub compiles
+        run: cargo check --manifest-path crates/aion-embedded-stub/Cargo.toml

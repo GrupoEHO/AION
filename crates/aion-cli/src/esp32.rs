@@ -183,6 +183,9 @@ fn emit_c_expr(
         ExprKind::Binary { op, left, right } => {
             let l = emit_c_expr(left, ext_aliases, remote_apis);
             let r = emit_c_expr(right, ext_aliases, remote_apis);
+            if matches!(op, BinaryOp::Coalesce) {
+                return format!("(({l}) ? ({l}) : ({r}))");
+            }
             let sym = match op {
                 BinaryOp::Add => "+",
                 BinaryOp::Sub => "-",
@@ -196,6 +199,7 @@ fn emit_c_expr(
                 BinaryOp::Ge => ">=",
                 BinaryOp::And => "&&",
                 BinaryOp::Or => "||",
+                BinaryOp::Coalesce => unreachable!(),
             };
             format!("({l} {sym} {r})")
         }

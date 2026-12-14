@@ -351,6 +351,11 @@ pub fn eval_signal_expr(
             SignalValue::Map(m)
         }
         ExprKind::Member { object, field } => {
+            if let ExprKind::NodeRef(id) = &object.kind {
+                if id.prefix() == Some(aion_ast::NodePrefix::Enum) {
+                    return SignalValue::Str(field.clone());
+                }
+            }
             match eval_signal_expr(object, values, locals) {
                 SignalValue::Map(m) => m.get(field).cloned().unwrap_or(SignalValue::Null),
                 _ => SignalValue::Null,
@@ -681,9 +686,18 @@ pub fn eval_signal_expr(
             SignalValue::Null
         }
         ExprKind::Binary { op, left, right } => {
+            if matches!(op, BinaryOp::Coalesce) {
+                let lv = eval_signal_expr(left, values, locals);
+                return if matches!(lv, SignalValue::Null) {
+                    eval_signal_expr(right, values, locals)
+                } else {
+                    lv
+                };
+            }
             let lv = eval_signal_expr(left, values, locals);
             let rv = eval_signal_expr(right, values, locals);
             match op {
+                BinaryOp::Coalesce => unreachable!(),
                 BinaryOp::Add => {
                     if matches!(lv, SignalValue::Str(_)) || matches!(rv, SignalValue::Str(_)) {
                         SignalValue::Str(format!("{lv}{rv}"))

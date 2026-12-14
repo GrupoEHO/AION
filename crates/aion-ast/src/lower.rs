@@ -269,6 +269,7 @@ fn ui_arg_to_string(arg: &UiArg) -> String {
         UiArg::HexColor(c) => c.clone(),
         UiArg::Ident(s) => s.clone(),
         UiArg::NodeRef(id) => id.to_string(),
+        UiArg::ThemeToken(tok) => format!("theme.{tok}"),
         UiArg::Named { value, .. } => ui_arg_to_string(value),
     }
 }
@@ -281,6 +282,13 @@ fn ui_arg_to_expr(arg: &UiArg, span: Span) -> Expr {
         UiArg::Str(s) | UiArg::HexColor(s) => ExprKind::Str(s.clone()),
         UiArg::Ident(s) => ExprKind::Ident(s.clone()),
         UiArg::NodeRef(id) => ExprKind::NodeRef(id.clone()),
+        UiArg::ThemeToken(tok) => ExprKind::Member {
+            object: Box::new(Expr {
+                kind: ExprKind::Ident("theme".to_string()),
+                span,
+            }),
+            field: tok.clone(),
+        },
         UiArg::Named { value, .. } => return ui_arg_to_expr(value, span),
     };
     Expr { kind, span }
@@ -522,6 +530,382 @@ fn subst_expr(
             cond: Box::new(subst_expr(cond, params, id_remap)),
             then_expr: Box::new(subst_expr(then_expr, params, id_remap)),
             else_expr: Box::new(subst_expr(else_expr, params, id_remap)),
+        },
+        other => other.clone(),
+    };
+    Expr {
+        kind,
+        span: expr.span,
+    }
+}
+
+/// Inlines `RUN(#ACT_id, arg1, ...)` calls to parameterized `#ACT` actions into `EventAction::Block`
+/// with parameters substituted by the caller's argument expressions. This guarantees identical
+/// runtime behavior across Web, Android, iOS, Desktop, and Embedded targets.
+pub fn expand_parameterized_actions(program: &Program) -> Program {
+    let mut param_actions: HashMap<NodeId, &crate::ast::ActionNode> = HashMap::new();
+    for node in &program.nodes {
+        if let NodeKind::Action(act) = &node.kind {
+            if !act.params.is_empty() {
+                param_actions.insert(node.id.clone(), act);
+            }
+        }
+    }
+    if param_actions.is_empty() {
+        return program.clone();
+    }
+
+    let mut out = program.clone();
+    for node in &mut out.nodes {
+        match &mut node.kind {
+            NodeKind::Ui(ui) => {
+                for ev in &mut ui.events {
+                    ev.action = inline_param_action(&ev.action, &param_actions, 0);
+                }
+            }
+            NodeKind::Action(act) => {
+                act.actions = act
+                    .actions
+                    .iter()
+                    .map(|a| inline_param_action(a, &param_actions, 0))
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn inline_param_action(
+    action: &EventAction,
+    param_actions: &HashMap<NodeId, &crate::ast::ActionNode>,
+    depth: usize,
+) -> EventAction {
+    if depth > 16 {
+        return action.clone();
+    }
+    match action {
+        EventAction::Block { actions } => EventAction::Block {
+            actions: actions
+                .iter()
+                .map(|a| inline_param_action(a, param_actions, depth + 1))
+                .collect(),
+        },
+        EventAction::Generic { name, args } if name == "RUN" && args.len() > 1 => {
+            if let Some(Expr {
+                kind: ExprKind::NodeRef(act_id),
+                ..
+            }) = args.first()
+            {
+                if let Some(act_def) = param_actions.get(act_id) {
+                    let mut env: HashMap<String, Expr> = HashMap::new();
+                    for (param, arg_expr) in act_def.params.iter().zip(args.iter().skip(1)) {
+                        env.insert(param.name.clone(), arg_expr.clone());
+                    }
+                    let expanded: Vec<EventAction> = act_def
+                        .actions
+                        .iter()
+                        .map(|inner| {
+                            let subbed = subst_action_exprs(inner, &env);
+                            inline_param_action(&subbed, param_actions, depth + 1)
+                        })
+                        .collect();
+                    return EventAction::Block { actions: expanded };
+                }
+            }
+            action.clone()
+        }
+        other => other.clone(),
+    }
+}
+
+fn subst_action_exprs(action: &EventAction, env: &HashMap<String, Expr>) -> EventAction {
+    match action {
+        EventAction::Call { api, payload, bind } => EventAction::Call {
+            api: api.clone(),
+            payload: subst_expr_locals(payload, env),
+            bind: bind.as_ref().map(|b| SignalAssign {
+                signal: b.signal.clone(),
+                value: subst_expr_locals(&b.value, env),
+                span: b.span,
+            }),
+        },
+        EventAction::Toast { message } => EventAction::Toast {
+            message: subst_expr_locals(message, env),
+        },
+        EventAction::Set { signal, value } => EventAction::Set {
+            signal: signal.clone(),
+            value: subst_expr_locals(value, env),
+        },
+        EventAction::Generic { name, args } => EventAction::Generic {
+            name: name.clone(),
+            args: args.iter().map(|a| subst_expr_locals(a, env)).collect(),
+        },
+        EventAction::Block { actions } => EventAction::Block {
+            actions: actions
+                .iter()
+                .map(|a| subst_action_exprs(a, env))
+                .collect(),
+        },
+    }
+}
+
+fn subst_expr_locals(expr: &Expr, env: &HashMap<String, Expr>) -> Expr {
+    let kind = match &expr.kind {
+        ExprKind::Ident(name) => {
+            if let Some(replacement) = env.get(name) {
+                return replacement.clone();
+            }
+            ExprKind::Ident(name.clone())
+        }
+        ExprKind::Member { object, field } => ExprKind::Member {
+            object: Box::new(subst_expr_locals(object, env)),
+            field: field.clone(),
+        },
+        ExprKind::Call { callee, args } => ExprKind::Call {
+            callee: Box::new(subst_expr_locals(callee, env)),
+            args: args.iter().map(|a| subst_expr_locals(a, env)).collect(),
+        },
+        ExprKind::Object(entries) => ExprKind::Object(
+            entries
+                .iter()
+                .map(|(k, v)| (k.clone(), subst_expr_locals(v, env)))
+                .collect(),
+        ),
+        ExprKind::List(items) => {
+            ExprKind::List(items.iter().map(|i| subst_expr_locals(i, env)).collect())
+        }
+        ExprKind::Binary { op, left, right } => ExprKind::Binary {
+            op: *op,
+            left: Box::new(subst_expr_locals(left, env)),
+            right: Box::new(subst_expr_locals(right, env)),
+        },
+        ExprKind::Not(inner) => ExprKind::Not(Box::new(subst_expr_locals(inner, env))),
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => ExprKind::Ternary {
+            cond: Box::new(subst_expr_locals(cond, env)),
+            then_expr: Box::new(subst_expr_locals(then_expr, env)),
+            else_expr: Box::new(subst_expr_locals(else_expr, env)),
+        },
+        other => other.clone(),
+    };
+    Expr {
+        kind,
+        span: expr.span,
+    }
+}
+
+/// Lowers `#THEME` design tokens (`theme.<token>`) across UI props and expressions.
+/// - Tokens with a `dark` variant and a `mode:#S_bool` signal synthesize reactive computed signals
+///   `#C___theme_<token>:str = #S_bool ? "<dark>" : "<light>"`, making live light/dark switching
+///   work automatically across Web, Android, iOS, Desktop, Embedded, and `aion_sim`.
+/// - Static tokens (no `dark` variant or no `mode` signal) lower directly to hex color literals.
+pub fn expand_theme(program: &Program) -> Program {
+    let mut static_tokens: HashMap<String, String> = HashMap::new();
+    let mut dynamic_tokens: HashMap<String, NodeId> = HashMap::new();
+    let mut synth_nodes: Vec<FlatNode> = Vec::new();
+
+    for node in &program.nodes {
+        if let NodeKind::Theme(theme) = &node.kind {
+            for tok in &theme.tokens {
+                if let (Some(mode_sig), Some(dark_val)) = (&theme.mode_signal, &tok.dark) {
+                    let cid = NodeId::new(format!("#C___theme_{}", tok.name));
+                    let expr = Expr {
+                        kind: ExprKind::Ternary {
+                            cond: Box::new(Expr {
+                                kind: ExprKind::NodeRef(mode_sig.clone()),
+                                span: tok.span,
+                            }),
+                            then_expr: Box::new(Expr {
+                                kind: ExprKind::Str(dark_val.clone()),
+                                span: tok.span,
+                            }),
+                            else_expr: Box::new(Expr {
+                                kind: ExprKind::Str(tok.light.clone()),
+                                span: tok.span,
+                            }),
+                        },
+                        span: tok.span,
+                    };
+                    synth_nodes.push(FlatNode::new(
+                        cid.clone(),
+                        tok.span,
+                        NodeKind::Computed(crate::ast::ComputedNode {
+                            ty: crate::types::AionType::Str,
+                            expr,
+                        }),
+                    ));
+                    dynamic_tokens.insert(tok.name.clone(), cid);
+                } else {
+                    static_tokens.insert(tok.name.clone(), tok.light.clone());
+                }
+            }
+        }
+    }
+
+    if static_tokens.is_empty() && dynamic_tokens.is_empty() {
+        return program.clone();
+    }
+
+    let mut out = program.clone();
+    out.nodes.extend(synth_nodes);
+    for node in &mut out.nodes {
+        match &mut node.kind {
+            NodeKind::Ui(ui) => {
+                for arg in &mut ui.args {
+                    rewrite_ui_arg_theme(arg, &static_tokens, &dynamic_tokens);
+                }
+                for ev in &mut ui.events {
+                    if let Some(g) = &mut ev.guard {
+                        *g = rewrite_expr_theme(g, &static_tokens, &dynamic_tokens);
+                    }
+                    ev.action = rewrite_action_theme(&ev.action, &static_tokens, &dynamic_tokens);
+                }
+            }
+            NodeKind::Signal(sig) => {
+                sig.init = rewrite_expr_theme(&sig.init, &static_tokens, &dynamic_tokens);
+            }
+            NodeKind::Computed(comp) => {
+                comp.expr = rewrite_expr_theme(&comp.expr, &static_tokens, &dynamic_tokens);
+            }
+            NodeKind::Action(act) => {
+                act.actions = act
+                    .actions
+                    .iter()
+                    .map(|a| rewrite_action_theme(a, &static_tokens, &dynamic_tokens))
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn rewrite_ui_arg_theme(
+    arg: &mut UiArg,
+    static_tokens: &HashMap<String, String>,
+    dynamic_tokens: &HashMap<String, NodeId>,
+) {
+    match arg {
+        UiArg::ThemeToken(tok) => {
+            if let Some(cid) = dynamic_tokens.get(tok) {
+                *arg = UiArg::NodeRef(cid.clone());
+            } else if let Some(hex) = static_tokens.get(tok) {
+                *arg = UiArg::HexColor(hex.clone());
+            }
+        }
+        UiArg::Named { value, .. } => {
+            rewrite_ui_arg_theme(value, static_tokens, dynamic_tokens);
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_action_theme(
+    action: &EventAction,
+    static_tokens: &HashMap<String, String>,
+    dynamic_tokens: &HashMap<String, NodeId>,
+) -> EventAction {
+    match action {
+        EventAction::Call { api, payload, bind } => EventAction::Call {
+            api: api.clone(),
+            payload: rewrite_expr_theme(payload, static_tokens, dynamic_tokens),
+            bind: bind.as_ref().map(|b| SignalAssign {
+                signal: b.signal.clone(),
+                value: rewrite_expr_theme(&b.value, static_tokens, dynamic_tokens),
+                span: b.span,
+            }),
+        },
+        EventAction::Toast { message } => EventAction::Toast {
+            message: rewrite_expr_theme(message, static_tokens, dynamic_tokens),
+        },
+        EventAction::Set { signal, value } => EventAction::Set {
+            signal: signal.clone(),
+            value: rewrite_expr_theme(value, static_tokens, dynamic_tokens),
+        },
+        EventAction::Generic { name, args } => EventAction::Generic {
+            name: name.clone(),
+            args: args
+                .iter()
+                .map(|a| rewrite_expr_theme(a, static_tokens, dynamic_tokens))
+                .collect(),
+        },
+        EventAction::Block { actions } => EventAction::Block {
+            actions: actions
+                .iter()
+                .map(|a| rewrite_action_theme(a, static_tokens, dynamic_tokens))
+                .collect(),
+        },
+    }
+}
+
+fn rewrite_expr_theme(
+    expr: &Expr,
+    static_tokens: &HashMap<String, String>,
+    dynamic_tokens: &HashMap<String, NodeId>,
+) -> Expr {
+    if let ExprKind::Member { object, field } = &expr.kind {
+        if let ExprKind::Ident(ns) = &object.kind {
+            if ns == "theme" {
+                if let Some(cid) = dynamic_tokens.get(field) {
+                    return Expr {
+                        kind: ExprKind::NodeRef(cid.clone()),
+                        span: expr.span,
+                    };
+                } else if let Some(hex) = static_tokens.get(field) {
+                    return Expr {
+                        kind: ExprKind::Str(hex.clone()),
+                        span: expr.span,
+                    };
+                }
+            }
+        }
+    }
+    let kind = match &expr.kind {
+        ExprKind::Member { object, field } => ExprKind::Member {
+            object: Box::new(rewrite_expr_theme(object, static_tokens, dynamic_tokens)),
+            field: field.clone(),
+        },
+        ExprKind::Call { callee, args } => ExprKind::Call {
+            callee: Box::new(rewrite_expr_theme(callee, static_tokens, dynamic_tokens)),
+            args: args
+                .iter()
+                .map(|a| rewrite_expr_theme(a, static_tokens, dynamic_tokens))
+                .collect(),
+        },
+        ExprKind::Object(entries) => ExprKind::Object(
+            entries
+                .iter()
+                .map(|(k, v)| (k.clone(), rewrite_expr_theme(v, static_tokens, dynamic_tokens)))
+                .collect(),
+        ),
+        ExprKind::List(items) => ExprKind::List(
+            items
+                .iter()
+                .map(|i| rewrite_expr_theme(i, static_tokens, dynamic_tokens))
+                .collect(),
+        ),
+        ExprKind::Binary { op, left, right } => ExprKind::Binary {
+            op: *op,
+            left: Box::new(rewrite_expr_theme(left, static_tokens, dynamic_tokens)),
+            right: Box::new(rewrite_expr_theme(right, static_tokens, dynamic_tokens)),
+        },
+        ExprKind::Not(inner) => ExprKind::Not(Box::new(rewrite_expr_theme(
+            inner,
+            static_tokens,
+            dynamic_tokens,
+        ))),
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => ExprKind::Ternary {
+            cond: Box::new(rewrite_expr_theme(cond, static_tokens, dynamic_tokens)),
+            then_expr: Box::new(rewrite_expr_theme(then_expr, static_tokens, dynamic_tokens)),
+            else_expr: Box::new(rewrite_expr_theme(else_expr, static_tokens, dynamic_tokens)),
         },
         other => other.clone(),
     };

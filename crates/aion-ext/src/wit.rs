@@ -83,6 +83,7 @@ fn aion_type_to_wit(ty: &AionType) -> String {
         AionType::Bytes => "list<u8>".to_string(),
         AionType::Ts => "s64".to_string(),
         AionType::List(inner) => format!("list<{}>", aion_type_to_wit(inner)),
+        AionType::Opt(inner) => format!("option<{}>", aion_type_to_wit(inner)),
         AionType::Map(k, v) => {
             format!(
                 "list<tuple<{}, {}>>",
@@ -94,6 +95,7 @@ fn aion_type_to_wit(ty: &AionType) -> String {
         AionType::Any => "string".to_string(),
         AionType::Void => "_".to_string(),
         AionType::ModelRef(id) => to_kebab(id.as_str().trim_start_matches('#')),
+        AionType::EnumRef(_) => "string".to_string(),
         AionType::Named(n) => to_kebab(n),
         AionType::Unknown => "string".to_string(),
     }

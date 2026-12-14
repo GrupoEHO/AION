@@ -273,6 +273,7 @@ fn aion_type_to_proto_text(ty: &AionType, model_names: &HashMap<NodeId, String>)
         AionType::Bytes => "bytes".to_string(),
         AionType::Ts => "int64".to_string(),
         AionType::List(inner) => format!("repeated {}", aion_type_to_proto_text(inner, model_names)),
+        AionType::Opt(inner) => format!("optional {}", aion_type_to_proto_text(inner, model_names)),
         AionType::Map(k, v) => format!(
             "map<{}, {}>",
             aion_type_to_proto_text(k, model_names),
@@ -282,6 +283,7 @@ fn aion_type_to_proto_text(ty: &AionType, model_names: &HashMap<NodeId, String>)
             .get(id)
             .cloned()
             .unwrap_or_else(|| id.as_str().trim_start_matches('#').to_string()),
+        AionType::EnumRef(_) => "string".to_string(),
         _ => "string".to_string(),
     }
 }

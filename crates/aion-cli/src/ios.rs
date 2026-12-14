@@ -183,9 +183,9 @@ pub fn build_ios_app(
         .map_err(|e| format!("failed to create {}: {e}", schemes_dir.display()))?;
 
     // 1. Precompute mobile (390x844) Taffy layout + Signals + AST + .proto bundle.
-    let expanded_program = aion_ast::expand_components(program)
-        .map_err(|diags| format!("component expansion error: {:?}", diags))?;
-    let program = &expanded_program;
+    let lowered = aion_ir::LoweredProgram::for_ui_target(program)
+        .map_err(|diags| format!("IR lowering error: {:?}", diags))?;
+    let program = lowered.as_program();
 
     let signal_store = SignalStore::from_program(program);
     let mut initial_signals = serde_json::Map::new();
@@ -2326,9 +2326,17 @@ final class AionStore: ObservableObject {
             return name
         case "member":
             if let val = kind["value"] as? [String: Any],
-               let obj = evalExpr(val["object"] as? [String: Any], res: res, item: item, index: index) as? [String: Any],
                let field = val["field"] as? String {
-                return obj[field] ?? ""
+                if let objExpr = val["object"] as? [String: Any],
+                   let objKind = objExpr["kind"] as? [String: Any],
+                   (objKind["expr_kind"] as? String) == "node_ref",
+                   let nid = objKind["value"] as? String,
+                   nid.hasPrefix("#E"), !nid.hasPrefix("#EXT"), nid.count >= 3 {
+                    return field
+                }
+                if let obj = evalExpr(val["object"] as? [String: Any], res: res, item: item, index: index) as? [String: Any] {
+                    return obj[field] ?? ""
+                }
             }
             return ""
         case "object":
@@ -2547,6 +2555,13 @@ final class AionStore: ObservableObject {
         case "binary":
             if let val = kind["value"] as? [String: Any] {
                 let op = val["op"] as? String ?? ""
+                if op == "Coalesce" {
+                    let l = evalExpr(val["left"] as? [String: Any], res: res, item: item, index: index)
+                    if !(l is NSNull) && !((l as? String) == "" && ((val["left"] as? [String: Any])?["kind"] as? [String: Any])?["expr_kind"] as? String == "null") {
+                        return l
+                    }
+                    return evalExpr(val["right"] as? [String: Any], res: res, item: item, index: index)
+                }
                 let l = evalExpr(val["left"] as? [String: Any], res: res, item: item, index: index)
                 let r = evalExpr(val["right"] as? [String: Any], res: res, item: item, index: index)
                 let ln = (l as? NSNumber)?.doubleValue ?? Double("\(l)") ?? 0

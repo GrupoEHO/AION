@@ -14,9 +14,11 @@ use aion_cli::desktop::{build_desktop_app, DesktopBuildOptions, DesktopPlatform}
 use aion_cli::embedded::{build_embedded_standalone, EmbeddedBuildOptions};
 use aion_cli::esp32::{generate_esp32_project, Esp32BuildOptions, Esp32Chip};
 use aion_cli::ios::{build_ios_app, IosBuildOptions};
+use aion_cli::lsp::serve_lsp_stdio;
 use aion_cli::mcp::{auto_fix_source, serve_mcp_stdio};
 use aion_cli::web::serve_web;
 use aion_cli::server_build::{build_server, ServerBuildOptions};
+use aion_cli::test_runner::run_program_tests;
 use aion_cli::web_build::{build_web_bundle, ProjectMeta, WebBuildOptions};
 use aion_cli::windows::{build_windows_exe, WindowsBuildOptions};
 use aion_cli::ext_pkg::{install_remote_ext, is_remote_ext_source, sync_ext_from_toml};
@@ -185,7 +187,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!(
-            "Usage:\n  aion create <name> [dir]\n  aion parse <file.aion>\n  aion check <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion patch <file.aion> <patch.json> [--manifests-dir <dir>]\n  aion ext <list|install|remove|inspect> [args...]\n  aion devices\n  aion dev android [file.aion] [-d|--device <serial|avd>] [--dev-port <port>] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build appbundle|apk [--release|--debug] [file.aion] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build ios|ipa [--release|--debug] [--simulator] [--no-codesign] [file.aion] [--bundle-id <id>] [--name <name>] [--team-id <id>] [--out <dir>]\n  aion build web [--release|--debug] [--wasm] [file.aion] [--name <name>] [--api-base-url <url>] [--out <dir>]\n  aion build windows [--release|--debug] [--generate-only] [file.aion] [--name <name>] [--width <px>] [--height <px>] [--api-base-url <url>] [--out <dir>]\n  aion build server [--release|--debug] [--generate-only] [--offline] [--target <triple>] [file.aion] [--name <name>] [--out <dir>]\n  aion run <file.aion> [-d|--device <serial|avd>] [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion web <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion mcp [--manifests-dir <dir>] [--ext-dir <dir>]"
+            "Usage:\n  aion create <name> [dir]\n  aion parse <file.aion>\n  aion check <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion test <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion patch <file.aion> <patch.json> [--manifests-dir <dir>]\n  aion ext <list|install|remove|inspect> [args...]\n  aion devices\n  aion dev android [file.aion] [-d|--device <serial|avd>] [--dev-port <port>] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build appbundle|apk [--release|--debug] [file.aion] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build ios|ipa [--release|--debug] [--simulator] [--no-codesign] [file.aion] [--bundle-id <id>] [--name <name>] [--team-id <id>] [--out <dir>]\n  aion build web [--release|--debug] [--wasm] [file.aion] [--name <name>] [--api-base-url <url>] [--out <dir>]\n  aion build windows [--release|--debug] [--generate-only] [file.aion] [--name <name>] [--width <px>] [--height <px>] [--api-base-url <url>] [--out <dir>]\n  aion build server [--release|--debug] [--generate-only] [--offline] [--target <triple>] [file.aion] [--name <name>] [--out <dir>]\n  aion run <file.aion> [-d|--device <serial|avd>] [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion web <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion mcp [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion lsp [--manifests-dir <dir>] [--ext-dir <dir>]"
         );
         process::exit(2);
     }
@@ -213,6 +215,66 @@ fn main() {
                     println!("{{\"ok\":false,\"error\":\"{err}\"}}");
                     process::exit(1);
                 }
+            }
+        }
+        "test" => {
+            let file_arg = args
+                .iter()
+                .skip(2)
+                .enumerate()
+                .find_map(|(idx, a)| {
+                    if a.starts_with('-') {
+                        return None;
+                    }
+                    if idx > 0 {
+                        let prev = args[2 + idx - 1].as_str();
+                        if matches!(prev, "--manifests-dir" | "--ext-dir") {
+                            return None;
+                        }
+                    }
+                    Some(a.as_str())
+                });
+            let Some(file_arg) = file_arg else {
+                eprintln!("Usage: aion test <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]");
+                process::exit(2);
+            };
+            let prog = match parse_file_with_includes(Path::new(file_arg)) {
+                Ok(p) => p,
+                Err(diags) => {
+                    let report = DiagnosticReport::from_diagnostics(diags);
+                    println!("{}", report.to_json_pretty().unwrap());
+                    process::exit(1);
+                }
+            };
+            let reg = match build_registry_with_ext_dir(Some(manifests_dir.as_path()), ext_dir.as_deref()) {
+                Ok(r) => Arc::new(r),
+                Err(e) => {
+                    println!("{{\"ok\":false,\"error\":\"{e}\"}}");
+                    process::exit(1);
+                }
+            };
+            let check_rep = check_program(&prog, &reg);
+            if !check_rep.ok {
+                println!("{}", check_rep.to_json_pretty().unwrap());
+                process::exit(1);
+            }
+            let (report, ok) = run_program_tests(&prog, reg, RuntimeConfig::new());
+            println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            if !ok {
+                process::exit(1);
+            }
+        }
+        "lsp" => {
+            let reg = match build_registry_with_ext_dir(Some(manifests_dir.as_path()), ext_dir.as_deref()) {
+                Ok(r) => Arc::new(r),
+                Err(e) => {
+                    eprintln!("aion lsp error: {e}");
+                    process::exit(1);
+                }
+            };
+            if let Err(e) = serve_lsp_stdio(reg) {
+                eprintln!("aion lsp error: {e}");
+                process::exit(1);
             }
         }
         "parse" => {

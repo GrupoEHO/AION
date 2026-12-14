@@ -92,7 +92,7 @@ impl RType {
             AionType::I32 | AionType::Ts => RType::I32,
             AionType::F64 => RType::F64,
             AionType::Bool => RType::Bool,
-            AionType::Str => RType::Str,
+            AionType::Str | AionType::EnumRef(_) => RType::Str,
             AionType::Void => RType::Void,
             AionType::List(inner) => RType::List(Box::new(Self::from_aion(inner, model_names))),
             AionType::ModelRef(id) => {
@@ -601,6 +601,14 @@ impl<'a> CodegenCtx<'a> {
                 | BinaryOp::Ge
                 | BinaryOp::And
                 | BinaryOp::Or => RType::Bool,
+                BinaryOp::Coalesce => {
+                    let rt = self.infer_expr_type(right, locals, in_fields);
+                    if rt != RType::Value {
+                        rt
+                    } else {
+                        self.infer_expr_type(left, locals, in_fields)
+                    }
+                }
                 BinaryOp::Add => {
                     let lt = self.infer_expr_type(left, locals, in_fields);
                     let rt = self.infer_expr_type(right, locals, in_fields);
@@ -1114,6 +1122,11 @@ impl<'a> CodegenCtx<'a> {
                     in_fn,
                     borrowed_locals,
                 )?;
+                if matches!(op, BinaryOp::Coalesce) {
+                    return Ok(format!(
+                        "{{ let __lv = serde_json::json!({lc}); if __lv.is_null() {{ {rc} }} else {{ serde_json::from_value(__lv).unwrap_or_else(|_| {rc}) }} }}"
+                    ));
+                }
                 let sym = match op {
                     BinaryOp::Add => "+",
                     BinaryOp::Sub => "-",
@@ -1127,6 +1140,7 @@ impl<'a> CodegenCtx<'a> {
                     BinaryOp::Ge => ">=",
                     BinaryOp::And => "&&",
                     BinaryOp::Or => "||",
+                    BinaryOp::Coalesce => unreachable!(),
                 };
                 Ok(format!("({lc} {sym} {rc})"))
             }

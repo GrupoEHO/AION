@@ -2370,7 +2370,9 @@ async fn serve_bundle(
         )
     };
 
-    let program = aion_ast::expand_components(&program).unwrap_or(program);
+    let program = aion_ir::LoweredProgram::for_ui_target(&program)
+        .map(|ir| ir.into_program())
+        .unwrap_or(program);
     let signal_store = SignalStore::from_program(&program);
     let mut initial_signals = serde_json::Map::new();
     for node in &program.nodes {

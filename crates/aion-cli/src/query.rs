@@ -78,6 +78,7 @@ fn query_summary(
     let mut middlewares = Vec::new();
     let mut models = Vec::new();
     let mut apis = Vec::new();
+    let mut enums = Vec::new();
     let mut fns = Vec::new();
     let mut jobs = Vec::new();
     let mut tasks = Vec::new();
@@ -85,6 +86,8 @@ fn query_summary(
     let mut computed = Vec::new();
     let mut actions = Vec::new();
     let mut components = Vec::new();
+    let mut themes = Vec::new();
+    let mut tests = Vec::new();
     let mut screens = Vec::new();
     let mut ui_ids = Vec::new();
     let mut child_refs: BTreeSet<NodeId> = BTreeSet::new();
@@ -108,6 +111,10 @@ fn query_summary(
                 "protocol": s.protocol
             })),
             NodeKind::Mw(_) => middlewares.push(node.id.as_str()),
+            NodeKind::Enum(e) => enums.push(json!({
+                "id": node.id.as_str(),
+                "variants": e.variants
+            })),
             NodeKind::Model(m) => models.push(json!({
                 "id": node.id.as_str(),
                 "name": m.name,
@@ -141,12 +148,23 @@ fn query_summary(
             })),
             NodeKind::Action(a) => actions.push(json!({
                 "id": node.id.as_str(),
+                "params": a.params.iter().map(|p| format!("{}:{}", p.name, p.ty)).collect::<Vec<_>>(),
                 "steps": a.actions.len()
             })),
             NodeKind::Component(c) => components.push(json!({
                 "id": node.id.as_str(),
                 "name": c.name,
                 "params": c.params.iter().map(|p| format!("{}:{}", p.name, p.ty)).collect::<Vec<_>>()
+            })),
+            NodeKind::Theme(t) => themes.push(json!({
+                "id": node.id.as_str(),
+                "mode": t.mode_signal.as_ref().map(|m| m.as_str()),
+                "tokens": t.tokens.iter().map(|tok| tok.name.as_str()).collect::<Vec<_>>()
+            })),
+            NodeKind::Test(t) => tests.push(json!({
+                "id": node.id.as_str(),
+                "kind": t.kind,
+                "steps": t.steps.len()
             })),
             NodeKind::Ui(u) => {
                 ui_ids.push(node.id.clone());
@@ -182,6 +200,9 @@ fn query_summary(
         "roots": roots,
         "screens": screens,
         "ext_modules": ext_modules,
+        "enums": enums,
+        "themes": themes,
+        "tests": tests,
         "servers": servers,
         "middlewares": middlewares,
         "models": models,

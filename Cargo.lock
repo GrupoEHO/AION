@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "aion-ast"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "aion-checker"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ast",
  "aion-ext",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "aion-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ast",
  "aion-checker",
@@ -73,6 +73,7 @@ dependencies = [
  "aion-ext-fs",
  "aion-ext-http",
  "aion-ext-sqlite",
+ "aion-ir",
  "aion-parser",
  "aion-runtime-net",
  "aion-runtime-ui",
@@ -89,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "aion-ext"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ast",
  "reqwest",
@@ -103,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "aion-ext-crypto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ext",
  "base64 0.22.1",
@@ -114,14 +115,14 @@ dependencies = [
 
 [[package]]
 name = "aion-ext-dotenv"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ext",
 ]
 
 [[package]]
 name = "aion-ext-firebase"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ext",
  "base64 0.22.1",
@@ -136,14 +137,14 @@ dependencies = [
 
 [[package]]
 name = "aion-ext-fs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ext",
 ]
 
 [[package]]
 name = "aion-ext-http"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ext",
  "reqwest",
@@ -154,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "aion-ext-mongo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ext",
  "mongodb",
@@ -165,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "aion-ext-sqlite"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ext",
  "rusqlite",
@@ -173,8 +174,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aion-ir"
+version = "0.2.0"
+dependencies = [
+ "aion-ast",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aion-parser"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ast",
  "chumsky",
@@ -184,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "aion-runtime-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ast",
  "aion-ext",
@@ -206,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "aion-runtime-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ast",
  "aion-ext",
@@ -231,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "aion-server-stub"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ext",
  "aion-ext-crypto",
@@ -243,7 +253,7 @@ dependencies = [
 
 [[package]]
 name = "aion-web-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aion-ast",
  "aion-runtime-ui",

@@ -250,9 +250,9 @@ fn build_android_bundle_payload_with_plugins(
     reg: &ExtRegistry,
     plugin_bundle: &AndroidPluginBundle,
 ) -> Result<serde_json::Value, String> {
-    let expanded_program = aion_ast::expand_components(program)
-        .map_err(|diags| format!("component expansion error: {:?}", diags))?;
-    let program = &expanded_program;
+    let lowered = aion_ir::LoweredProgram::for_ui_target(program)
+        .map_err(|diags| format!("IR lowering error: {:?}", diags))?;
+    let program = lowered.as_program();
 
     let signal_store = SignalStore::from_program(program);
     let mut initial_signals = serde_json::Map::new();
@@ -3174,7 +3174,15 @@ public class MainActivity extends Activity {{
         }}
         if ("member".equals(k)) {{
             JSONObject v = kind.optJSONObject("value");
-            Object obj = evalExpr(v.optJSONObject("object"), resObj, itemCtx, indexCtx);
+            JSONObject objExpr = v.optJSONObject("object");
+            JSONObject objKind = objExpr != null ? objExpr.optJSONObject("kind") : null;
+            if (objKind != null && "node_ref".equals(objKind.optString("expr_kind"))) {{
+                String nid = objKind.optString("value", "");
+                if (nid.startsWith("#E") && !nid.startsWith("#EXT") && nid.length() >= 3) {{
+                    return v.optString("field");
+                }}
+            }}
+            Object obj = evalExpr(objExpr, resObj, itemCtx, indexCtx);
             if (obj instanceof JSONObject) {{
                 return ((JSONObject) obj).opt(v.optString("field"));
             }}
@@ -3438,6 +3446,10 @@ public class MainActivity extends Activity {{
             JSONObject v = kind.optJSONObject("value");
             if (v == null) return null;
             String op = v.optString("op");
+            if ("Coalesce".equals(op)) {{
+                Object l = evalExpr(v.optJSONObject("left"), resObj, itemCtx, indexCtx);
+                return (l != null && l != JSONObject.NULL) ? l : evalExpr(v.optJSONObject("right"), resObj, itemCtx, indexCtx);
+            }}
             Object l = evalExpr(v.optJSONObject("left"), resObj, itemCtx, indexCtx);
             Object r = evalExpr(v.optJSONObject("right"), resObj, itemCtx, indexCtx);
             double ln = toNum(l), rn = toNum(r);

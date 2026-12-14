@@ -2,10 +2,11 @@ use std::ops::Range;
 
 use aion_ast::{
     ActionNode, AionType, ApiNode, ApiOutput, BinaryOp, CfgNode, CfgVar, ComponentNode,
-    ComponentParam, ComputedNode, ErrAction, EventAction, EventHandler, Expr, ExprKind, ExtNode,
-    FieldDef, FlatNode, FlowControl, FnNode, HttpMethod, JobNode, ModelNode, MwNode, NodeId,
-    NodeKind, Program, PropValue, SignalAssign, SignalNode, Span, SrvNode, SrvProp, Stmt, TaskNode,
-    UiArg, UiBody, UiNode, UseNode,
+    ComponentParam, ComputedNode, EnumNode, ErrAction, EventAction, EventHandler, Expr, ExprKind,
+    ExtNode, FieldConstraint, FieldDef, FlatNode, FlowControl, FnNode, HttpMethod, JobNode,
+    ModelNode, MwNode, NodeId, NodeKind, NodePrefix, Program, PropValue, SignalAssign, SignalNode,
+    Span, SrvNode, SrvProp, Stmt, TaskNode, TestNode, TestStmt, ThemeNode, ThemeToken, UiArg,
+    UiBody, UiNode, UseNode,
 };
 use chumsky::prelude::*;
 
@@ -35,6 +36,12 @@ fn type_parser() -> impl Parser<Token, AionType, Error = Simple<Token>> + Clone 
             .then_ignore(just(Token::Gt))
             .map(|inner| AionType::List(Box::new(inner)));
 
+        let opt_ty = select! { Token::Ident(s) if s == "opt" => () }
+            .ignore_then(just(Token::Lt))
+            .ignore_then(ty.clone())
+            .then_ignore(just(Token::Gt))
+            .map(|inner| AionType::Opt(Box::new(inner)));
+
         let map_ty = select! { Token::Ident(s) if s == "map" => () }
             .ignore_then(just(Token::Lt))
             .ignore_then(ty.clone())
@@ -45,9 +52,16 @@ fn type_parser() -> impl Parser<Token, AionType, Error = Simple<Token>> + Clone 
 
         let ext_ty = select! { Token::AtIdent(name) => AionType::ExtType { ext_alias: None, name } };
 
-        let model_ref = node_tag_parser().map(|id| AionType::ModelRef(NodeId::new(id)));
+        let model_or_enum_ref = node_tag_parser().map(|id| {
+            let nid = NodeId::new(id);
+            if nid.prefix() == Some(NodePrefix::Enum) {
+                AionType::EnumRef(nid)
+            } else {
+                AionType::ModelRef(nid)
+            }
+        });
 
-        let prim_or_named = select! { Token::Ident(s) if s != "list" && s != "map" => s }.map(|s| match s.as_str() {
+        let prim_or_named = select! { Token::Ident(s) if s != "list" && s != "map" && s != "opt" => s }.map(|s| match s.as_str() {
             "i32" => AionType::I32,
             "f64" => AionType::F64,
             "str" => AionType::Str,
@@ -59,7 +73,7 @@ fn type_parser() -> impl Parser<Token, AionType, Error = Simple<Token>> + Clone 
             _ => AionType::Named(s),
         });
 
-        choice((list_ty, map_ty, ext_ty, model_ref, prim_or_named)).labelled("type")
+        choice((list_ty, opt_ty, map_ty, ext_ty, model_or_enum_ref, prim_or_named)).labelled("type")
     })
 }
 
@@ -71,6 +85,12 @@ fn type_then_eq_parser() -> impl Parser<Token, AionType, Error = Simple<Token>> 
         .then_ignore(just(Token::Ge))
         .map(|inner| AionType::List(Box::new(inner)));
 
+    let fused_opt = select! { Token::Ident(s) if s == "opt" => () }
+        .ignore_then(just(Token::Lt))
+        .ignore_then(type_parser())
+        .then_ignore(just(Token::Ge))
+        .map(|inner| AionType::Opt(Box::new(inner)));
+
     let fused_map = select! { Token::Ident(s) if s == "map" => () }
         .ignore_then(just(Token::Lt))
         .ignore_then(type_parser())
@@ -81,6 +101,7 @@ fn type_then_eq_parser() -> impl Parser<Token, AionType, Error = Simple<Token>> 
 
     choice((
         fused_list,
+        fused_opt,
         fused_map,
         type_parser().then_ignore(just(Token::Eq)),
     ))
@@ -89,12 +110,30 @@ fn type_then_eq_parser() -> impl Parser<Token, AionType, Error = Simple<Token>> 
 fn field_def_parser<'a>(
     src: &'a str,
 ) -> impl Parser<Token, FieldDef, Error = Simple<Token>> + Clone + 'a {
+    let constraint = ident_parser()
+        .then_ignore(just(Token::Colon))
+        .then(expr_parser(src))
+        .map_with_span(move |(key, value), range| FieldConstraint {
+            key,
+            value,
+            span: to_span(src, range),
+        });
+
+    let constraints = constraint
+        .separated_by(just(Token::Comma))
+        .allow_trailing()
+        .delimited_by(just(Token::LBracket), just(Token::RBracket))
+        .or_not()
+        .map(|c| c.unwrap_or_default());
+
     ident_parser()
         .then_ignore(just(Token::Colon))
         .then(type_parser())
-        .map_with_span(move |(name, ty), range| FieldDef {
+        .then(constraints)
+        .map_with_span(move |((name, ty), constraints), range| FieldDef {
             name,
             ty,
+            constraints,
             span: to_span(src, range),
         })
         .labelled("field definition")
@@ -299,7 +338,27 @@ fn expr_parser<'a>(src: &'a str) -> impl Parser<Token, Expr, Error = Simple<Toke
                 }
             });
 
-        logical
+        let coalesce = logical
+            .clone()
+            .then(
+                just(Token::QuestionQuestion)
+                    .to(BinaryOp::Coalesce)
+                    .then(logical)
+                    .repeated(),
+            )
+            .foldl(move |left, (op, right)| {
+                let span = Span::from_range(src, left.span.start, right.span.end);
+                Expr {
+                    kind: ExprKind::Binary {
+                        op,
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    },
+                    span,
+                }
+            });
+
+        coalesce
             .then(
                 just(Token::Question)
                     .ignore_then(expr.clone())
@@ -787,6 +846,10 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         select! { Token::HexColor(c) => UiArg::HexColor(c) },
         string_parser().map(UiArg::Str),
         node_tag_parser().map(|t| UiArg::NodeRef(NodeId::new(t))),
+        select! { Token::Ident(s) if s == "theme" => () }
+            .ignore_then(just(Token::Dot))
+            .ignore_then(ident_parser())
+            .map(UiArg::ThemeToken),
         ident_parser()
             .delimited_by(just(Token::LBrace), just(Token::RBrace))
             .map(UiArg::Ident),
@@ -944,7 +1007,33 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         kind: NodeKind::Computed(ComputedNode { ty, expr }),
     });
 
+    let enum_node = select! {
+        Token::NodeTag(t) if t.starts_with("#E") && !t.starts_with("#EXT") => t
+    }
+    .then_ignore(just(Token::Colon))
+    .then_ignore(select! { Token::Ident(s) if s == "ENUM" => () })
+    .then(
+        ident_parser()
+            .separated_by(just(Token::Comma))
+            .allow_trailing()
+            .delimited_by(just(Token::LBrace), just(Token::RBrace)),
+    )
+    .map_with_span(move |(id, variants), range| FlatNode {
+        id: NodeId::new(id),
+        span: to_span(src, range),
+        source_file: None,
+        kind: NodeKind::Enum(EnumNode { variants }),
+    });
+
     let action_node = select! { Token::NodeTag(t) if t.starts_with("#ACT") => t }
+        .then(
+            field_def_parser(src)
+                .separated_by(just(Token::Comma))
+                .allow_trailing()
+                .delimited_by(just(Token::LParen), just(Token::RParen))
+                .or_not()
+                .map(|p| p.unwrap_or_default()),
+        )
         .then(
             single_action
                 .then_ignore(just(Token::Semi).or_not())
@@ -952,11 +1041,11 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                 .at_least(1)
                 .delimited_by(just(Token::LBrace), just(Token::RBrace)),
         )
-        .map_with_span(move |(id, actions), range| FlatNode {
+        .map_with_span(move |((id, params), actions), range| FlatNode {
             id: NodeId::new(id),
             span: to_span(src, range),
             source_file: None,
-            kind: NodeKind::Action(ActionNode { actions }),
+            kind: NodeKind::Action(ActionNode { params, actions }),
         });
 
     let use_node = select! { Token::NodeTag(t) if t == "#USE" => () }
@@ -1107,6 +1196,195 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             kind: NodeKind::Task(TaskNode { kind, props, body }),
         });
 
+    let theme_mode_prop = select! { Token::Ident(s) if s == "mode" => () }
+        .ignore_then(just(Token::Colon))
+        .ignore_then(node_tag_parser().map(NodeId::new))
+        .delimited_by(just(Token::LBracket), just(Token::RBracket))
+        .or_not();
+
+    let color_val = select! {
+        Token::HexColor(c) => c,
+        Token::Str(s) => s,
+    };
+
+    let theme_token = ident_parser()
+        .then_ignore(just(Token::Colon))
+        .then(color_val.clone())
+        .then(just(Token::Pipe).ignore_then(color_val).or_not())
+        .map_with_span(move |((name, light), dark), range| ThemeToken {
+            name,
+            light,
+            dark,
+            span: to_span(src, range),
+        });
+
+    let theme_node = select! { Token::NodeTag(t) if t == "#THEME" || t.starts_with("#THEME_") => t }
+        .then(theme_mode_prop)
+        .then(
+            theme_token
+                .separated_by(just(Token::Comma))
+                .allow_trailing()
+                .delimited_by(just(Token::LBrace), just(Token::RBrace)),
+        )
+        .map_with_span(move |((id, mode_signal), tokens), range| FlatNode {
+            id: NodeId::new(id),
+            span: to_span(src, range),
+            source_file: None,
+            kind: NodeKind::Theme(ThemeNode {
+                mode_signal,
+                tokens,
+            }),
+        });
+
+    let tap_index = select! { Token::Ident(s) if s == "index" => () }
+        .ignore_then(just(Token::Colon))
+        .ignore_then(select! { Token::Int(n) => n })
+        .delimited_by(just(Token::LBracket), just(Token::RBracket))
+        .or_not();
+
+    let test_tap = select! { Token::Ident(s) if s == "tap" => () }
+        .ignore_then(node_tag_parser().map(NodeId::new))
+        .then(tap_index)
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(move |(node, index), range| TestStmt::Tap {
+            node,
+            index,
+            span: to_span(src, range),
+        });
+
+    let test_change = select! { Token::Ident(s) if s == "change" => () }
+        .ignore_then(node_tag_parser().map(NodeId::new))
+        .then_ignore(just(Token::Eq))
+        .then(expr_parser(src))
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(move |(node, value), range| TestStmt::Change {
+            node,
+            value,
+            span: to_span(src, range),
+        });
+
+    let test_tick = select! { Token::Ident(s) if s == "tick" => () }
+        .ignore_then(select! { Token::Int(n) => n }.or_not())
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(move |count, range| TestStmt::Tick {
+            count: count.unwrap_or(1),
+            span: to_span(src, range),
+        });
+
+    let test_nav = select! { Token::Ident(s) if s == "nav" => () }
+        .ignore_then(node_tag_parser().map(NodeId::new))
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(move |target, range| TestStmt::Nav {
+            target,
+            span: to_span(src, range),
+        });
+
+    let test_run = select! { Token::Ident(s) if s == "run" => () }
+        .ignore_then(node_tag_parser().map(NodeId::new))
+        .then(
+            expr_parser(src)
+                .separated_by(just(Token::Comma))
+                .allow_trailing()
+                .delimited_by(just(Token::LParen), just(Token::RParen))
+                .or_not()
+                .map(|a| a.unwrap_or_default()),
+        )
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(move |(action, args), range| TestStmt::Run {
+            action,
+            args,
+            span: to_span(src, range),
+        });
+
+    let test_set = select! { Token::Ident(s) if s == "set" => () }
+        .ignore_then(node_tag_parser().map(NodeId::new))
+        .then_ignore(just(Token::Eq))
+        .then(expr_parser(src))
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(move |(signal, value), range| TestStmt::Set {
+            signal,
+            value,
+            span: to_span(src, range),
+        });
+
+    let test_mock_ext = select! { Token::Ident(s) if s == "mock" => () }
+        .ignore_then(select! { Token::Ident(s) if s == "ext" => () })
+        .ignore_then(string_parser())
+        .then_ignore(just(Token::FatArrow))
+        .then(expr_parser(src))
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(move |(target, value), range| TestStmt::MockExt {
+            target,
+            value,
+            span: to_span(src, range),
+        });
+
+    let test_assert = select! { Token::Ident(s) if s == "assert" => () }
+        .ignore_then(expr_parser(src))
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(move |expr, range| TestStmt::Assert {
+            expr,
+            span: to_span(src, range),
+        });
+
+    let test_api_call = select! { Token::Ident(s) if s == "call" => () }
+        .ignore_then(ident_parser().try_map(|m, span| {
+            HttpMethod::from_ident(&m).ok_or_else(|| {
+                Simple::custom(
+                    span,
+                    format!("unsupported HTTP method `{m}` in #TEST (expected GET, POST, PUT, PATCH, DELETE)"),
+                )
+            })
+        }))
+        .then(string_parser())
+        .then(expr_parser(src).or_not())
+        .then(
+            select! { Token::Ident(s) if s == "headers" => () }
+                .ignore_then(expr_parser(src))
+                .or_not(),
+        )
+        .then_ignore(just(Token::FatArrow))
+        .then_ignore(select! { Token::Ident(s) if s == "status" => () })
+        .then(select! { Token::Int(n) => n as i32 })
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(
+            move |((((method, path), payload), headers), expect_status), range| TestStmt::ApiCall {
+                method,
+                path,
+                payload,
+                headers,
+                expect_status,
+                span: to_span(src, range),
+            },
+        );
+
+    let test_stmt = choice((
+        test_tap,
+        test_change,
+        test_tick,
+        test_nav,
+        test_run,
+        test_set,
+        test_mock_ext,
+        test_assert,
+        test_api_call,
+    ));
+
+    let test_node = select! { Token::NodeTag(t) if t.starts_with("#TEST") => t }
+        .then_ignore(just(Token::Colon))
+        .then(ident_parser())
+        .then(
+            test_stmt
+                .repeated()
+                .delimited_by(just(Token::LBrace), just(Token::RBrace)),
+        )
+        .map_with_span(move |((id, kind), steps), range| FlatNode {
+            id: NodeId::new(id),
+            span: to_span(src, range),
+            source_file: None,
+            kind: NodeKind::Test(TestNode { kind, steps }),
+        });
+
     let top_node = choice((
         cfg_node,
         ext_node,
@@ -1119,11 +1397,14 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
     .or(choice((
         job_node,
         task_node,
+        enum_node,
         model_node,
         signal_node,
         computed_node,
         action_node,
         cmp_node,
+        theme_node,
+        test_node,
         ui_node,
     )));
 

@@ -9,12 +9,13 @@ use serde_json::{json, Value};
 /// Deterministic headless simulator for AION UI state, computed `#C` signals, `#ACT` actions,
 /// guard blocks, `@init`, `@tap`, `@change`, `@tick`, and assertions.
 pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String> {
-    let expanded = aion_ast::expand_components(program).map_err(|diags| {
+    let lowered = aion_ir::LoweredProgram::for_simulator(program).map_err(|diags| {
         diags
             .first()
             .map(|d| d.message.clone())
-            .unwrap_or_else(|| "component expansion failed".to_string())
+            .unwrap_or_else(|| "IR lowering failed".to_string())
     })?;
+    let expanded = lowered.into_program();
 
     let mut signals = SignalStore::from_program(&expanded);
     let mut signal_types: BTreeMap<NodeId, AionType> = BTreeMap::new();
@@ -403,7 +404,7 @@ impl<'a> SimContext<'a> {
         }
 
         if let Some(act_id) = step.get("run").and_then(Value::as_str) {
-            self.run_action_node(&NodeId::new(act_id), &BTreeMap::new(), 0)?;
+            self.run_action_node(&NodeId::new(act_id), &[], &BTreeMap::new(), 0)?;
             return Ok(());
         }
 
@@ -635,22 +636,28 @@ impl<'a> SimContext<'a> {
     fn run_action_node(
         &mut self,
         act_id: &NodeId,
+        call_args: &[Expr],
         locals: &BTreeMap<String, SignalValue>,
         depth: usize,
     ) -> Result<(), String> {
         if depth > 16 {
             return Err(format!("action recursion limit exceeded at `{act_id}`"));
         }
-        let actions = match self.program.get(act_id) {
+        let (params, actions) = match self.program.get(act_id) {
             Some(n) => match &n.kind {
-                NodeKind::Action(a) => a.actions.clone(),
+                NodeKind::Action(a) => (a.params.clone(), a.actions.clone()),
                 _ => return Err(format!("`{act_id}` is not an `#ACT` node")),
             },
             None => return Err(format!("unknown action `{act_id}`")),
         };
+        let mut scoped = locals.clone();
+        for (param, arg_expr) in params.iter().zip(call_args.iter()) {
+            let val = self.signals.eval_expr(arg_expr, locals);
+            scoped.insert(param.name.clone(), val);
+        }
         self.trace.push(format!("RUN {act_id}"));
         for a in &actions {
-            self.exec_action(a, locals, depth + 1)?;
+            self.exec_action(a, &scoped, depth + 1)?;
         }
         Ok(())
     }
@@ -726,7 +733,7 @@ impl<'a> SimContext<'a> {
                         ..
                     }) = args.first()
                     {
-                        self.run_action_node(act_id, locals, depth + 1)?;
+                        self.run_action_node(act_id, &args[1..], locals, depth + 1)?;
                     }
                     Ok(())
                 }
@@ -1318,4 +1325,188 @@ fn json_values_match(actual: &Value, expected: &Value) -> bool {
         return (a - e).abs() < 1e-4;
     }
     false
+}
+
+/// Executes a declarative `#TEST_<name>:UI` block directly against a fresh deterministic
+/// `SimContext`, supporting interleaved `tap`, `change`, `tick`, `nav`, `run`, `set`,
+/// `mock ext`, and `assert <bool_expr>` steps.
+pub fn run_ui_test_steps(
+    program: &Program,
+    steps: &[aion_ast::TestStmt],
+) -> Result<(), String> {
+    let lowered = aion_ir::LoweredProgram::for_simulator(program).map_err(|diags| {
+        diags
+            .first()
+            .map(|d| d.message.clone())
+            .unwrap_or_else(|| "IR lowering failed".to_string())
+    })?;
+    let expanded = lowered.into_program();
+
+    let mut signals = SignalStore::from_program(&expanded);
+    let mut signal_types: BTreeMap<NodeId, AionType> = BTreeMap::new();
+    let mut active_route: Option<NodeId> = None;
+    let mut sqlite_dbs: BTreeMap<String, SqlitePlugin> = BTreeMap::new();
+    let mut desktop_aliases: BTreeSet<String> = BTreeSet::new();
+    let mut fs_aliases: BTreeSet<String> = BTreeSet::new();
+    let mut ext_aliases: BTreeMap<String, String> = BTreeMap::new();
+
+    for node in &expanded.nodes {
+        match &node.kind {
+            NodeKind::Signal(s) => {
+                signal_types.insert(node.id.clone(), s.ty.clone());
+            }
+            NodeKind::Ext(e) => {
+                if e.module_id == "aion/sqlite" {
+                    sqlite_dbs.insert(e.alias.clone(), SqlitePlugin::new());
+                } else if e.module_id == "aion/desktop" {
+                    desktop_aliases.insert(e.alias.clone());
+                } else if e.module_id == "aion/fs" {
+                    fs_aliases.insert(e.alias.clone());
+                } else {
+                    ext_aliases.insert(e.alias.clone(), e.module_id.clone());
+                }
+            }
+            NodeKind::Ui(ui) if ui.widget == "ROUTER" && active_route.is_none() => {
+                if let Some(UiArg::NodeRef(init)) = ui.get_arg("initial", 0) {
+                    active_route = Some(init.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut ctx = SimContext {
+        program: &expanded,
+        signals: &mut signals,
+        signal_types: &signal_types,
+        sqlite_dbs,
+        desktop_aliases,
+        fs_aliases,
+        ext_aliases,
+        ext_mocks: SimExtMocks::default(),
+        ext_calls: Vec::new(),
+        desktop: SimDesktopState::from_args(None),
+        vfs: BTreeMap::new(),
+        active_route,
+        toasts: Vec::new(),
+        beeps: 0,
+        notifications: Vec::new(),
+        trace: Vec::new(),
+    };
+
+    ctx.dispatch_global_event("init")?;
+
+    for (idx, step) in steps.iter().enumerate() {
+        match step {
+            aion_ast::TestStmt::Tap { node, index, .. } => {
+                let step_json = match index {
+                    Some(i) => json!({ "tap": node.as_str(), "index": i }),
+                    None => json!({ "tap": node.as_str() }),
+                };
+                ctx.exec_step(idx, &step_json)?;
+            }
+            aion_ast::TestStmt::Change { node, value, .. } => {
+                let val = ctx.signals.eval_expr(value, &BTreeMap::new());
+                let step_json = json!({ "change": node.as_str(), "value": serde_json::to_value(&val).unwrap_or(Value::Null) });
+                ctx.exec_step(idx, &step_json)?;
+            }
+            aion_ast::TestStmt::Tick { count, .. } => {
+                let step_json = json!({ "tick": count });
+                ctx.exec_step(idx, &step_json)?;
+            }
+            aion_ast::TestStmt::Nav { target, .. } => {
+                let step_json = json!({ "nav": target.as_str() });
+                ctx.exec_step(idx, &step_json)?;
+            }
+            aion_ast::TestStmt::Run { action, args, .. } => {
+                ctx.run_action_node(action, args, &BTreeMap::new(), 0)?;
+            }
+            aion_ast::TestStmt::Set { signal, value, .. } => {
+                let val = ctx.signals.eval_expr(value, &BTreeMap::new());
+                let coerced = ctx.coerce_for_signal(signal, val);
+                ctx.signals
+                    .set(signal, coerced)
+                    .map_err(|e| format!("step #{idx}: {e}"))?;
+            }
+            aion_ast::TestStmt::MockExt { target, value, .. } => {
+                let val = crate::test_runner::eval_const_expr_to_json(value);
+                ctx.ext_mocks.sticky.insert(target.clone(), val);
+            }
+            aion_ast::TestStmt::Assert { expr, .. } => {
+                let res = ctx.signals.eval_expr(expr, &BTreeMap::new());
+                if !res.is_truthy() {
+                    return Err(format!(
+                        "step #{idx} (line {}): assertion failed (evaluated to `{res}`)",
+                        expr.span.line
+                    ));
+                }
+            }
+            aion_ast::TestStmt::ApiCall { .. } => {
+                return Err(format!(
+                    "step #{idx}: `call` is only valid inside `#TEST_*:API` blocks"
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod hito_9_1_sim_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sim_executes_enums_coalesce_and_parameterized_actions() {
+        let src = r#"
+#E_Status:ENUM{Idle, Done}
+#S_status:#E_Status = #E_Status.Idle
+#S_nick:opt<str> = null
+#S_selected:str = ""
+#C_display:str = #S_nick ?? "Anon"
+#C_is_done:bool = #S_status == #E_Status.Done
+#ACT_select(id:str, st:#E_Status, nick:str) {
+  #S_selected = id;
+  #S_status = st;
+  #S_nick = nick
+}
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->RUN(#ACT_select, "item_7", #E_Status.Done, "Ana")
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Go"}
+"#;
+        let prog = aion_parser::parse_program(src).expect("parse");
+        // Verify initial state before tap (`#S_nick ?? "Anon"` -> `"Anon"`).
+        let (init_res, init_err) = run_sim(
+            &prog,
+            &json!({
+                "steps": [],
+                "assert": {
+                    "#S_status": "Idle",
+                    "#C_display": "Anon",
+                    "#C_is_done": false
+                }
+            }),
+        )
+        .expect("initial sim should succeed");
+        assert!(!init_err, "initial sim returned error: {init_res}");
+        assert_eq!(init_res["ok"], json!(true), "init sim result: {init_res}");
+
+        // Tap button invoking parameterized RUN(#ACT_select, "item_7", #E_Status.Done, "Ana").
+        let (res, is_err) = run_sim(
+            &prog,
+            &json!({
+                "steps": [{ "tap": "#N_btn" }],
+                "assert": {
+                    "#S_selected": "item_7",
+                    "#S_status": "Done",
+                    "#C_display": "Ana",
+                    "#C_is_done": true
+                }
+            }),
+        )
+        .expect("sim should succeed");
+        assert!(!is_err, "sim returned error: {res}");
+        assert_eq!(res["ok"], json!(true), "sim result: {res}");
+    }
 }

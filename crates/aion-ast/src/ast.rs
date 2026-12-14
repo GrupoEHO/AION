@@ -17,11 +17,14 @@ pub enum NodePrefix {
     Fn,
     Job,
     Task,
+    Enum,
     Model,
     Signal,
     Computed,
     Action,
     Component,
+    Theme,
+    Test,
     Ui,
 }
 
@@ -37,11 +40,14 @@ impl fmt::Display for NodePrefix {
             NodePrefix::Fn => write!(f, "FN"),
             NodePrefix::Job => write!(f, "JOB"),
             NodePrefix::Task => write!(f, "TASK"),
+            NodePrefix::Enum => write!(f, "E"),
             NodePrefix::Model => write!(f, "M"),
             NodePrefix::Signal => write!(f, "S"),
             NodePrefix::Computed => write!(f, "C"),
             NodePrefix::Action => write!(f, "ACT"),
             NodePrefix::Component => write!(f, "CMP"),
+            NodePrefix::Theme => write!(f, "THEME"),
+            NodePrefix::Test => write!(f, "TEST"),
             NodePrefix::Ui => write!(f, "N"),
         }
     }
@@ -93,11 +99,21 @@ impl NodeId {
             Some(NodePrefix::Action)
         } else if body.starts_with("CMP") {
             Some(NodePrefix::Component)
+        } else if body == "THEME" || body.starts_with("THEME") {
+            Some(NodePrefix::Theme)
+        } else if body.starts_with("TEST") {
+            Some(NodePrefix::Test)
         } else if body.starts_with('C')
             && body.len() >= 2
             && body[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         {
             Some(NodePrefix::Computed)
+        } else if body.starts_with('E')
+            && !body.starts_with("EXT")
+            && body.len() >= 2
+            && body[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            Some(NodePrefix::Enum)
         } else if body.starts_with('M')
             && body[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         {
@@ -174,6 +190,7 @@ pub enum NodeKind {
     Use(UseNode),
     Srv(SrvNode),
     Mw(MwNode),
+    Enum(EnumNode),
     Model(ModelNode),
     Api(ApiNode),
     Fn(FnNode),
@@ -183,6 +200,8 @@ pub enum NodeKind {
     Computed(ComputedNode),
     Action(ActionNode),
     Component(ComponentNode),
+    Theme(ThemeNode),
+    Test(TestNode),
     Ui(UiNode),
 }
 
@@ -194,7 +213,94 @@ pub struct ComputedNode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActionNode {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<FieldDef>,
     pub actions: Vec<EventAction>,
+}
+
+/// Declarative design tokens node: `#THEME[mode:#S_dark]? { primary: #2563EB | #60A5FA, ... }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeNode {
+    /// Optional `bool` signal/computed ID toggling dark palette (`true` = dark, `false` = light).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_signal: Option<NodeId>,
+    pub tokens: Vec<ThemeToken>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeToken {
+    pub name: String,
+    pub light: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark: Option<String>,
+    pub span: Span,
+}
+
+/// First-class declarative test block: `#TEST_name:UI { ... }` or `#TEST_name:API { ... }`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TestNode {
+    pub kind: String,
+    pub steps: Vec<TestStmt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "step_kind", rename_all = "snake_case")]
+pub enum TestStmt {
+    Tap {
+        node: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<i64>,
+        span: Span,
+    },
+    Change {
+        node: NodeId,
+        value: Expr,
+        span: Span,
+    },
+    Tick {
+        count: i64,
+        span: Span,
+    },
+    Nav {
+        target: NodeId,
+        span: Span,
+    },
+    Run {
+        action: NodeId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<Expr>,
+        span: Span,
+    },
+    Set {
+        signal: NodeId,
+        value: Expr,
+        span: Span,
+    },
+    MockExt {
+        target: String,
+        value: Expr,
+        span: Span,
+    },
+    Assert {
+        expr: Expr,
+        span: Span,
+    },
+    ApiCall {
+        method: HttpMethod,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        headers: Option<Expr>,
+        expect_status: i32,
+        span: Span,
+    },
+}
+
+/// Nominal flat enum node: `#E_Status:ENUM{Idle, Loading, Done, Error}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnumNode {
+    pub variants: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -272,16 +378,27 @@ pub struct MwNode {
     pub body: Vec<Stmt>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelNode {
     pub name: String,
     pub fields: Vec<FieldDef>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Declarative validation or default constraint on a model / input field:
+/// e.g. `min:0`, `max:150`, `min_len:2`, `max_len:80`, `pattern:"^..."`, `default:18`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldConstraint {
+    pub key: String,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldDef {
     pub name: String,
     pub ty: AionType,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<FieldConstraint>,
     pub span: Span,
 }
 
@@ -307,7 +424,7 @@ impl HttpMethod {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "out_kind", content = "value", rename_all = "snake_case")]
 pub enum ApiOutput {
     ModelRef(NodeId),
@@ -497,6 +614,8 @@ pub enum UiArg {
     Ident(String),
     Str(String),
     NodeRef(NodeId),
+    /// Reference to a `#THEME` design token (e.g. `theme.primary`).
+    ThemeToken(String),
     Named {
         key: String,
         value: Box<UiArg>,
@@ -630,6 +749,8 @@ pub enum BinaryOp {
     Ge,
     And,
     Or,
+    /// Null-coalescing operator `??` (evaluates RHS only when LHS is `null`).
+    Coalesce,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
