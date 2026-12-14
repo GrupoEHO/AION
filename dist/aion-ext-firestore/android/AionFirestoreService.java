@@ -28,7 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 
-import dev.aion.app.AionExtHost;
+import dev.aion.ext.AionExtHost;
 
 /**
  * Native Android client bridge for aion/firestore@1.0.0.

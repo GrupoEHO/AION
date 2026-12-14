@@ -1,0 +1,11 @@
+/Users/soporte/gh/AION/crates/aion-embedded-stub/target/debug/deps/arrayvec-1cb1a6c748953b73.d: /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/lib.rs /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/arrayvec_impl.rs /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/arrayvec.rs /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/array_string.rs /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/char.rs /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/errors.rs /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/utils.rs
+
+/Users/soporte/gh/AION/crates/aion-embedded-stub/target/debug/deps/libarrayvec-1cb1a6c748953b73.rmeta: /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/lib.rs /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/arrayvec_impl.rs /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/arrayvec.rs /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/array_string.rs /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/char.rs /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/errors.rs /Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/utils.rs
+
+/Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/lib.rs:
+/Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/arrayvec_impl.rs:
+/Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/arrayvec.rs:
+/Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/array_string.rs:
+/Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/char.rs:
+/Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/errors.rs:
+/Users/soporte/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/arrayvec-0.7.9/src/utils.rs:

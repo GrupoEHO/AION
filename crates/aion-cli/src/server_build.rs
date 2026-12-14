@@ -260,6 +260,8 @@ impl<'a> CodegenCtx<'a> {
                         "aion/fs" => uses_fs = true,
                         "aion/http" => uses_http = true,
                         "aion/sqlite" => uses_sqlite = true,
+                        "aion/charts" | "aion/maps" | "aion/icons-brand" | "aion/camera"
+                        | "aion/barcode" | "aion/desktop" | "aion/biometrics" => {}
                         other => {
                             if let Some(plugin) =
                                 discover_rust_ext_plugin(other, version_req, extra_ext_dir)

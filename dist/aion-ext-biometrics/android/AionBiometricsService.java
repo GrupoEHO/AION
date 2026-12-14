@@ -227,7 +227,7 @@ public final class AionBiometricsService {
         switch (errorCode) {
             case BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED:
             case BiometricPrompt.BIOMETRIC_ERROR_CANCELED:
-            case BiometricPrompt.BIOMETRIC_ERROR_NEGATIVE_BUTTON:
+            case 13: // ERROR_NEGATIVE_BUTTON
                 return "user_cancelled";
             case BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT:
             case BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT:

@@ -91,7 +91,18 @@ public final class AionFirebaseAuthService {
             }
             case "refresh_token": {
                 String refreshToken = reqStr(args, 0, "invalid_token");
-                String apiKey = reqApiKey(host, args, 1);
+                String apiKey = optApiKey(host, args, 1);
+                if (hasFirebaseApp) {
+                    com.google.firebase.auth.FirebaseUser curUser = FirebaseAuth.getInstance().getCurrentUser();
+                    if (curUser != null) {
+                        try {
+                            return sessionFromUser(curUser, curUser.getEmail() != null ? curUser.getEmail() : "");
+                        } catch (Exception ignored) {}
+                    }
+                }
+                if (apiKey.isEmpty() || "__sdk_session__".equals(refreshToken)) {
+                    throw new RuntimeException("invalid_token");
+                }
                 JSONObject body = new JSONObject();
                 body.put("grant_type", "refresh_token");
                 body.put("refresh_token", refreshToken);
@@ -178,7 +189,7 @@ public final class AionFirebaseAuthService {
         out.put("uid", user.getUid());
         out.put("email", user.getEmail() != null ? user.getEmail() : fallbackEmail);
         out.put("id_token", tokRes != null && tokRes.getToken() != null ? tokRes.getToken() : "");
-        out.put("refresh_token", "");
+        out.put("refresh_token", "__sdk_session__");
         out.put("expires_in", 3600);
         return out;
     }
