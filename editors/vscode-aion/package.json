@@ -1,0 +1,58 @@
+{
+  "name": "aion-lang",
+  "displayName": "AION Language Support",
+  "description": "Syntax highlighting, live diagnostics, go-to-definition, and hover for AION (.aion) powered by `aion lsp`.",
+  "version": "0.2.0",
+  "publisher": "grupoeho",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "activationEvents": [
+    "onLanguage:aion"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "aion",
+        "aliases": [
+          "AION",
+          "aion"
+        ],
+        "extensions": [
+          ".aion"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "aion",
+        "scopeName": "source.aion",
+        "path": "./syntaxes/aion.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "AION",
+      "properties": {
+        "aion.lspPath": {
+          "type": "string",
+          "default": "aion",
+          "description": "Path to the `aion` CLI binary used to launch `aion lsp`."
+        },
+        "aion.manifestsDir": {
+          "type": "string",
+          "default": "",
+          "description": "Optional `--manifests-dir` path passed to `aion lsp`."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

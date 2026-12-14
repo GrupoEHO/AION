@@ -1,0 +1,132 @@
+// AION v0.2.0 Showcase: Nominal Enums (#E), opt<T> + ??, #THEME (Light/Dark),
+// Parameterized #ACT, Declarative #M/#API Constraints, and Native #TEST blocks.
+//
+// Run static checks:  aion check examples/task_tracker_v02.aion
+// Run native tests:   aion test examples/task_tracker_v02.aion
+// Preview in browser: aion web examples/task_tracker_v02.aion
+
+#E_Status:ENUM{Todo, Doing, Done}
+#E_Priority:ENUM{Low, Normal, High}
+
+#M_Task:Task{
+  id:str,
+  title:str[min_len:2, max_len:80],
+  status:#E_Status[default:#E_Status.Todo],
+  priority:#E_Priority[default:#E_Priority.Normal],
+  assignee:opt<str>[default:null]
+}
+
+#SRV_main:HTTP[port:8080, proto:on]
+
+#API_create_task:#SRV_main.POST["/v1/tasks"] IN{
+  title:str[min_len:2, max_len:80],
+  priority:#E_Priority[default:#E_Priority.Normal],
+  assignee:opt<str>[default:null]
+} OUT{#M_Task} {
+  let owner = in.assignee ?? "Sin asignar"
+  {
+    id: UID(),
+    title: in.title,
+    status: #E_Status.Todo,
+    priority: in.priority,
+    assignee: owner
+  } -> RET
+}
+
+#S_dark:bool = false
+#S_filter:#E_Status = #E_Status.Todo
+#S_draft_title:str = ""
+#S_draft_assignee:opt<str> = null
+#S_tasks:list<#M_Task> = [
+  {id: "t1", title: "Diseñar #THEME", status: #E_Status.Done, priority: #E_Priority.High, assignee: "Ana"},
+  {id: "t2", title: "Probar aion test", status: #E_Status.Todo, priority: #E_Priority.Normal, assignee: null}
+]
+
+#C_assignee_label:str = #S_draft_assignee ?? "Sin asignar"
+#C_surface_hex:str = theme.surface
+#C_visible_tasks:list<#M_Task> = FILTER(#S_tasks, "status", #S_filter)
+#C_done_count:i32 = COUNT_WHERE(#S_tasks, "status", #E_Status.Done)
+#C_total_count:i32 = COUNT(#S_tasks)
+
+#THEME[mode:#S_dark]{
+  bg: #F8FAFC | #0F172A,
+  surface: #FFFFFF | #1E293B,
+  primary: #2563EB | #60A5FA,
+  text: #0F172A | #F8FAFC,
+  muted: #64748B | #94A3B8,
+  border: #E2E8F0 | #334155
+}
+
+#ACT_set_filter(st:#E_Status) {
+  #S_filter = st
+}
+
+#ACT_mark_status(task_id:str, next_st:#E_Status) {
+  UPDATE_WHERE(#S_tasks, "id", task_id, {status: next_st})
+}
+
+#ACT_add_task(title:str, owner:opt<str>) {
+  PUSH(#S_tasks, {
+    id: UID(),
+    title: title,
+    status: #E_Status.Todo,
+    priority: #E_Priority.Normal,
+    assignee: owner
+  });
+  #S_draft_title = "";
+  #S_draft_assignee = null
+}
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:theme.bg]{#N_shell}
+#N_shell:FLEX[dir:col, justify:start, align:stretch, gap:12, max_w:720, scroll:true]{#N_header, #N_form, #N_tabs, #N_list}
+
+#N_header:FLEX[dir:row, justify:space_between, align:center, gap:8, pad:12, bg:theme.surface, r:12, border:theme.border]{#N_title_box, #N_theme_box}
+#N_title_box:FLEX[dir:col, justify:start, align:start, gap:2]{#N_title, #N_sub}
+#N_title:TXT[size:18, weight:700, color:theme.text]{"Task Tracker v0.2"}
+#N_sub:TXT[size:12, weight:500, color:theme.muted]{"Completadas: {#C_done_count}/{#C_total_count}"}
+#N_theme_box:FLEX[dir:row, justify:end, align:center, gap:8]{#N_dark_lbl, #N_dark_sw}
+#N_dark_lbl:TXT[size:12, weight:600, color:theme.muted]{"Oscuro"}
+#N_dark_sw:SW[w:48, h:28, off:theme.border, on:theme.primary, bind:#S_dark]
+
+#N_form:FLEX[dir:col, justify:start, align:stretch, gap:8, pad:12, bg:theme.surface, r:12, border:theme.border]{#N_inp_title, #N_assignee_hint, #N_btn_add}
+#N_inp_title:INP[w:100%, h:42, r:8, bg:theme.bg, color:theme.text, border:theme.border, bind:#S_draft_title]{"Nueva tarea..."}
+#N_assignee_hint:TXT[size:12, weight:500, color:theme.muted]{"Responsable: {#C_assignee_label}"}
+#N_btn_add:BTN[w:150, h:40, r:8, bg:theme.primary]{#N_btn_add_lbl} @tap if LEN(TRIM(#S_draft_title)) >= 2 -> RUN(#ACT_add_task, TRIM(#S_draft_title), #S_draft_assignee)
+#N_btn_add_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Agregar tarea"}
+
+#N_tabs:FLEX[dir:row, justify:start, align:center, gap:8, wrap:true]{#N_tab_todo, #N_tab_doing, #N_tab_done}
+#N_tab_todo:BTN[w:96, h:36, r:8, bg:theme.surface, border:theme.border]{#N_tab_todo_lbl} @tap->RUN(#ACT_set_filter, #E_Status.Todo)
+#N_tab_todo_lbl:TXT[size:13, weight:600, color:theme.text]{"Todo"}
+#N_tab_doing:BTN[w:96, h:36, r:8, bg:theme.surface, border:theme.border]{#N_tab_doing_lbl} @tap->RUN(#ACT_set_filter, #E_Status.Doing)
+#N_tab_doing_lbl:TXT[size:13, weight:600, color:theme.text]{"Doing"}
+#N_tab_done:BTN[w:96, h:36, r:8, bg:theme.surface, border:theme.border]{#N_tab_done_lbl} @tap->RUN(#ACT_set_filter, #E_Status.Done)
+#N_tab_done_lbl:TXT[size:13, weight:600, color:theme.text]{"Done"}
+
+#N_list:LIST[dir:col, gap:8, bind:#C_visible_tasks]{#N_row}
+#N_row:FLEX[dir:row, justify:space_between, align:center, gap:8, pad:12, h:64, bg:theme.surface, r:10, border:theme.border]{#N_row_info, #N_row_btn}
+#N_row_info:FLEX[dir:col, justify:start, align:start, gap:2]{#N_row_title, #N_row_meta}
+#N_row_title:TXT[size:14, weight:600, color:theme.text]{"{item.title}"}
+#N_row_meta:TXT[size:12, weight:400, color:theme.muted]{"{item.status} · {item.priority}"}
+#N_row_btn:BTN[w:90, h:34, r:8, bg:theme.primary]{#N_row_btn_lbl} @tap->RUN(#ACT_mark_status, item.id, #E_Status.Done)
+#N_row_btn_lbl:TXT[size:12, weight:600, color:#FFFFFF]{"Completar"}
+
+#TEST_ui_theme_enums_and_actions:UI {
+  assert #C_surface_hex == "#FFFFFF"
+  assert #C_assignee_label == "Sin asignar"
+  assert #C_total_count == 2
+  assert #C_done_count == 1
+  change #N_dark_sw = true
+  assert #C_surface_hex == "#1E293B"
+  change #N_inp_title = "Publicar v0.2.0"
+  tap #N_btn_add
+  assert #C_total_count == 3
+  run #ACT_mark_status("t2", #E_Status.Done)
+  assert #C_done_count == 2
+  tap #N_tab_done
+  assert #S_filter == #E_Status.Done
+}
+
+#TEST_api_task_constraints:API {
+  call POST "/v1/tasks" { title: "Validar API" } => status 200
+  call POST "/v1/tasks" { title: "X" } => status 400
+}

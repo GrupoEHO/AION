@@ -1,0 +1,116 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "AION",
+  "scopeName": "source.aion",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#hex-colors" },
+    { "include": "#node-tags" },
+    { "include": "#events-and-attrs" },
+    { "include": "#ui-primitives" },
+    { "include": "#types" },
+    { "include": "#keywords" },
+    { "include": "#std-functions" },
+    { "include": "#numbers" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.aion",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.aion",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.aion",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.aion",
+          "match": "\\\\."
+        },
+        {
+          "name": "meta.interpolation.aion",
+          "match": "\\{(#[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)?|item\\.[A-Za-z0-9_]+|[A-Za-z_][A-Za-z0-9_]*)\\}"
+        }
+      ]
+    },
+    "hex-colors": {
+      "name": "constant.other.color.aion",
+      "match": "#(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})\\b"
+    },
+    "node-tags": {
+      "patterns": [
+        {
+          "name": "entity.name.type.enum.aion",
+          "match": "#E(?!XT)[A-Za-z0-9_]+"
+        },
+        {
+          "name": "entity.name.type.model.aion",
+          "match": "#M(?!W)[A-Za-z0-9_]+"
+        },
+        {
+          "name": "variable.other.signal.aion",
+          "match": "#(?:S(?!RV)|C(?!FG|MP))[A-Za-z0-9_]+"
+        },
+        {
+          "name": "entity.name.function.action.aion",
+          "match": "#(?:ACT|FN|API|MW|JOB|TASK)[A-Za-z0-9_]*"
+        },
+        {
+          "name": "entity.name.class.component.aion",
+          "match": "#(?:CMP|THEME|TEST|SRV|CFG|EXT|USE|SLOT)[A-Za-z0-9_:]*"
+        },
+        {
+          "name": "entity.name.tag.ui.aion",
+          "match": "#N[A-Za-z0-9_]+"
+        }
+      ]
+    },
+    "events-and-attrs": {
+      "patterns": [
+        {
+          "name": "storage.modifier.event.aion",
+          "match": "@(?:tap|change|init|tick[0-9]*|err|loading|drag|hover|online|offline|context|persist|sensitive|key<[^>]+>)"
+        },
+        {
+          "name": "entity.name.type.ext.aion",
+          "match": "@[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "ui-primitives": {
+      "name": "support.class.widget.aion",
+      "match": "\\b(?:ROOT|FLEX|LIST|ROUTER|MODAL|NAV|BTN|INP|SEL|SW|TXT|IMG|ICON|PROG|RING|CANVAS)\\b"
+    },
+    "types": {
+      "name": "storage.type.aion",
+      "match": "\\b(?:i32|f64|str|bool|bytes|ts|void|any|list|map|opt)\\b"
+    },
+    "keywords": {
+      "name": "keyword.control.aion",
+      "match": "\\b(?:let|mut|if|else|for|in|break|continue|true|false|null|ENUM|IN|OUT|HTTP|REMOTE|PIPE|CRON|EVERY|CLI|UI|API|RET|NEXT|ERR|GET|POST|PUT|PATCH|DELETE|theme|tap|change|tick|nav|run|set|mock|ext|assert|call|status|headers)\\b"
+    },
+    "std-functions": {
+      "name": "support.function.std.aion",
+      "match": "\\b(?:CALL|RUN|NAV|TOAST|PUSH|SETAT|REMOVE|UPDATE_WHERE|REMOVE_WHERE|SUM|SUM_WHERE|COUNT|COUNT_WHERE|FILTER|FILTER_CONTAINS|FIND|AT|SORT_BY|LEN|LIST_PUSH|CONTAINS|MAP_GET|TRIM|LOWER|UPPER|REPLACE|SPLIT|JOIN|REGEX_MATCH|REGEX_REPLACE|REGEX_FIND|JSON_PARSE|JSON_STRINGIFY|FMT_TIME|FMT_MONEY|FMT_DATE|CLIPBOARD|ROUND|MIN|MAX|CLAMP|ABS|FLOOR|CEIL|TO_INT|TO_FLOAT|TO_STR|UID|NOW|SLEEP|LOG|BEEP|NOTIFY)\\b"
+    },
+    "numbers": {
+      "name": "constant.numeric.aion",
+      "match": "\\b-?[0-9]+(?:\\.[0-9]+)?%?\\b"
+    },
+    "operators": {
+      "name": "keyword.operator.aion",
+      "match": "->|=>|\\?\\?|&&|\\|\\||==|!=|<=|>=|[?:|+\\-*/=!<>]"
+    }
+  }
+}
