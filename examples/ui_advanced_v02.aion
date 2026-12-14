@@ -1,0 +1,115 @@
+// AION Advanced UI Showcase (Sheets, Drawers, Animations, Native Inputs, Grid, Stack, Skeletons)
+// Preview in browser: aion web examples/ui_advanced_v02.aion
+// Run native tests:   aion test examples/ui_advanced_v02.aion
+
+#USE "aion/ui"
+
+#S_dark:bool = false
+#S_loading:bool = false
+#S_sheet_open:bool = false
+#S_drawer_open:bool = false
+#S_acc_open:bool = false
+#S_tab:str = "home"
+#S_date:str = "2026-12-14"
+#S_time:str = "09:30"
+#S_volume:str = "65"
+#S_accent:str = "#2563EB"
+
+#THEME[mode:#S_dark]{
+  bg: #F8FAFC | #0F172A,
+  surface: #FFFFFF | #1E293B,
+  border: #E2E8F0 | #334155,
+  text: #0F172A | #F8FAFC,
+  muted: #64748B | #94A3B8,
+  primary: #2563EB | #60A5FA
+}
+
+#ACT_open_sheet() { #S_sheet_open = true }
+#ACT_close_sheet() { #S_sheet_open = false }
+#ACT_open_drawer() { #S_drawer_open = true }
+#ACT_close_drawer() { #S_drawer_open = false }
+#ACT_toggle_acc() { #S_acc_open = !#S_acc_open }
+#ACT_set_tab(t:str) { #S_tab = t }
+
+#N_root:ROOT[pad:0, w:100%, h:100%, bg:theme.bg]{#N_shell, #N_sheet, #N_drawer}
+#N_shell:FLEX[dir:col, justify:space_between, align:center, gap:0, w:100%, h:100%]{#N_bar, #N_body, #N_bnav}
+
+#N_bar:UiAppBar[title:"AION UI Avanzada", bg:#0F172A, color:#FFFFFF]{#N_bar_btn}
+#N_bar_btn:UiBtnGhost[label:"Menú", color:#FFFFFF, w:80, h:36] @tap->RUN(#ACT_open_drawer)
+
+#N_body:FLEX[dir:col, justify:start, align:center, gap:0, w:100%, h:0, grow:1, scroll:true]{#N_page}
+#N_page:UiPage[max_w:840, pad:16, gap:16, bg:theme.bg]{#N_kpis, #N_toggles, #N_stack_card, #N_inputs_card, #N_acc_wrap, #N_sheet_row}
+
+// Bloque 3: Grid responsivo (2 columnas en móvil, 4 en escritorio)
+#N_kpis:UiKpiGrid[cols_mobile:2, cols_desktop:4, gap:12]{#N_kpi1, #N_kpi2, #N_kpi3, #N_kpi4}
+#N_kpi1:UiStatCard[label:"Tab activo", value:"{#S_tab}", accent:#2563EB, bg:theme.surface, border:theme.border, label_color:theme.muted, w:150]
+#N_kpi2:UiStatCard[label:"Volumen", value:"{#S_volume}%", accent:#7C3AED, bg:theme.surface, border:theme.border, label_color:theme.muted, w:150]
+#N_kpi3:UiStatCard[label:"Fecha", value:"{#S_date}", accent:#059669, bg:theme.surface, border:theme.border, label_color:theme.muted, w:150]
+#N_kpi4:UiStatCard[label:"Hora", value:"{#S_time}", accent:#D97706, bg:theme.surface, border:theme.border, label_color:theme.muted, w:150]
+
+// Switches para #THEME y Skeleton shimmer
+#N_toggles:FLEX[dir:col, justify:start, align:stretch, gap:8, w:100%]{#N_sw_dark, #N_sw_skel}
+#N_sw_dark:UiSwitchTile[title:"Modo Oscuro", subtitle:"Cambia todos los tokens de #THEME", bind:#S_dark, bg:theme.surface, border:theme.border, title_color:theme.text, sub_color:theme.muted]
+#N_sw_skel:UiSwitchTile[title:"Simular Carga (Skeleton)", subtitle:"Activa shimmer skeleton:#S_loading en la tarjeta", bind:#S_loading, bg:theme.surface, border:theme.border, title_color:theme.text, sub_color:theme.muted]
+
+// Bloque 3: Overlay / Stack + Skeleton shimmer + Animación declarativa
+#N_stack_card:FLEX[stack:true, dir:col, justify:center, align:start, gap:6, pad:16, bg:theme.surface, border:theme.border, r:14, shadow:md, anim:fade, anim_ms:280, skeleton:#S_loading, w:100%, h:112]{#N_stack_title, #N_stack_sub, #N_stack_badge}
+#N_stack_title:TXT[size:16, weight:700, color:theme.text, w:100%]{"Tarjeta con Stack Overlay & Skeleton"}
+#N_stack_sub:TXT[size:13, weight:400, color:theme.muted, w:100%]{"Usa stack:true + top/right/z para posicionar badges flotantes."}
+#N_stack_badge:FLEX[dir:row, justify:center, align:center, gap:0, bg:#DCFCE7, r:12, top:12, right:12, z:5, w:72, h:24]{#N_stack_badge_txt}
+#N_stack_badge_txt:TXT[size:11, weight:700, color:#166534]{"NUEVO"}
+
+// Bloque 2: Controles nativos INP (date, time, range, color)
+#N_inputs_card:UiCard[title:"Controles Nativos (Date, Time, Range, Color)", bg:theme.surface, border:theme.border, title_color:theme.text, h:340]{#N_f_date, #N_f_time, #N_f_slider, #N_f_color_row}
+#N_f_date:UiDateField[label:"Fecha de entrega", bind:#S_date, bg:theme.bg, border:theme.border, label_color:theme.muted, text_color:theme.text]
+#N_f_time:FLEX[dir:col, justify:start, align:stretch, gap:6, w:100%, h:72]{#N_f_time_lbl, #N_f_time_inp}
+#N_f_time_lbl:TXT[size:13, weight:600, color:theme.muted]{"Hora programada"}
+#N_f_time_inp:INP[w:100%, h:44, r:8, bg:theme.bg, color:theme.text, bind:#S_time, type:time, border:theme.border]{}
+#N_f_slider:UiSliderField[label:"Nivel de volumen ({#S_volume}%)", bind:#S_volume, min:0, max:100, step:5, accent:#2563EB, label_color:theme.muted]
+#N_f_color_row:FLEX[dir:row, justify:space_between, align:center, gap:12, w:100%, h:44]{#N_f_color_lbl, #N_f_color_inp}
+#N_f_color_lbl:TXT[size:13, weight:600, color:theme.muted]{"Color de acento ({#S_accent})"}
+#N_f_color_inp:INP[w:64, h:36, r:8, bg:theme.bg, bind:#S_accent, type:color, border:theme.border]{}
+
+// Bloque 3: Accordion desplegable con anim:fade
+#N_acc_wrap:FLEX[dir:col, justify:start, align:stretch, gap:8, w:100%, h:170]{#N_acc_btn, #N_acc}
+#N_acc_btn:UiBtnTonal[label:"Alternar Acordeón", w:180, h:38] @tap->RUN(#ACT_toggle_acc)
+#N_acc:UiAccordion[title:"Detalles técnicos del layout", open:#S_acc_open, bg:theme.surface, border:theme.border, title_color:theme.text]{#N_acc_txt}
+#N_acc_txt:TXT[size:13, weight:400, color:theme.muted, w:100%]{"Taffy calcula CSS Grid para cols/cols_mobile/cols_desktop y Position::Absolute para stack:true."}
+
+// Bloque 1: Botones para abrir Bottom Sheet y Drawer
+#N_sheet_row:FLEX[dir:row, dir_mobile:col, dir_desktop:row, justify:start, align:start, gap:10, w:100%]{#N_btn_sheet, #N_btn_drawer}
+#N_btn_sheet:UiBtnGradient[label:"Abrir Bottom Sheet", w:190] @tap->RUN(#ACT_open_sheet)
+#N_btn_drawer:UiBtnOutlined[label:"Abrir Drawer Lateral", w:190] @tap->RUN(#ACT_open_drawer)
+
+// Bloque 3: Bottom Navigation Bar
+#N_bnav:UiBottomNav[bg:theme.surface, border:theme.border]{#N_tab_home, #N_tab_stats, #N_tab_cfg}
+#N_tab_home:UiBtnGhost[label:"Inicio", color:theme.primary, w:96, h:40] @tap->RUN(#ACT_set_tab, "home")
+#N_tab_stats:UiBtnGhost[label:"Métricas", color:theme.muted, w:96, h:40] @tap->RUN(#ACT_set_tab, "stats")
+#N_tab_cfg:UiBtnGhost[label:"Ajustes", color:theme.muted, w:96, h:40] @tap->RUN(#ACT_set_tab, "cfg")
+
+// Bloque 1: Bottom Sheet animado (sheet:bottom + anim:slide_up)
+#N_sheet:UiBottomSheet[open:#S_sheet_open, title:"Acciones Rápidas", bg:theme.surface, border:theme.border, title_color:theme.text, h:240]{#N_sheet_msg, #N_sheet_close}
+#N_sheet_msg:TXT[size:14, weight:400, color:theme.muted, w:100%]{"Este panel se desliza desde abajo usando MODAL[sheet:bottom] y anim:slide_up."}
+#N_sheet_close:UiBtn[label:"Cerrar Sheet", w:160] @tap->RUN(#ACT_close_sheet)
+
+// Bloque 1: Drawer lateral derecho animado (sheet:right + anim:slide_left)
+#N_drawer:UiDrawer[open:#S_drawer_open, title:"Navegación", bg:theme.surface, border:theme.border, title_color:theme.text, w:300]{#N_drawer_msg, #N_drawer_close}
+#N_drawer_msg:TXT[size:14, weight:400, color:theme.muted, w:100%]{"Este drawer se desliza desde la derecha usando MODAL[sheet:right] y anim:slide_left."}
+#N_drawer_close:UiBtnDanger[label:"Cerrar Drawer", w:160] @tap->RUN(#ACT_close_drawer)
+
+#TEST_ui_advanced:UI {
+  tap #N_btn_sheet
+  assert #S_sheet_open == true
+  tap #N_sheet_close
+  assert #S_sheet_open == false
+  tap #N_btn_drawer
+  assert #S_drawer_open == true
+  tap #N_drawer_close
+  assert #S_drawer_open == false
+  tap #N_acc_btn
+  assert #S_acc_open == true
+  tap #N_tab_stats
+  assert #S_tab == "stats"
+  set #S_loading = true
+  assert #S_loading == true
+}
