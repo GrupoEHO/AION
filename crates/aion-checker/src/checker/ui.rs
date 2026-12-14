@@ -789,6 +789,160 @@ impl<'a> Checker<'a> {
                                         .with_found(format!("{value:?}")),
                                     );
                                 }
+                            } else if key == "sheet" {
+                                let sh = match value.as_ref() {
+                                    UiArg::Ident(s) | UiArg::Str(s) => Some(s.as_str()),
+                                    _ => None,
+                                };
+                                if !matches!(sh, Some("center" | "bottom" | "right")) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "invalid `sheet` on `{}`: expected center, bottom, or right",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("center | bottom | right")
+                                        .with_found(format!("{value:?}")),
+                                    );
+                                }
+                            } else if key == "anim" {
+                                let an = match value.as_ref() {
+                                    UiArg::Ident(s) | UiArg::Str(s) => Some(s.as_str()),
+                                    _ => None,
+                                };
+                                if !matches!(an, Some("none" | "fade" | "slide_up" | "slide_left" | "scale")) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "invalid `anim` on `{}`: expected none, fade, slide_up, slide_left, or scale",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("none | fade | slide_up | slide_left | scale")
+                                        .with_found(format!("{value:?}")),
+                                    );
+                                }
+                            } else if key == "anim_ms" {
+                                if !matches!(value.as_ref(), UiArg::Int(n) if *n > 0) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_PROP",
+                                            Phase::Checker,
+                                            format!(
+                                                "`anim_ms` on `{}` must be a positive integer (milliseconds)",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("i32 > 0"),
+                                    );
+                                }
+                            } else if key == "type" && ui.widget == "INP" {
+                                let tval = match value.as_ref() {
+                                    UiArg::Ident(s) | UiArg::Str(s) => Some(s.as_str()),
+                                    _ => None,
+                                };
+                                if !matches!(
+                                    tval,
+                                    Some("text" | "password" | "email" | "number" | "date" | "time" | "range" | "color")
+                                ) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "invalid INP `type` on `{}`: expected text, password, email, number, date, time, range, or color",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("text | password | email | number | date | time | range | color")
+                                        .with_found(format!("{value:?}")),
+                                    );
+                                }
+                            } else if matches!(key.as_str(), "min" | "max" | "step") && ui.widget == "INP" {
+                                if !matches!(value.as_ref(), UiArg::Int(_) | UiArg::Float(_)) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!("`{key}` on `{}` expects a number", node.id),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("i32 | f64"),
+                                    );
+                                }
+                            } else if matches!(key.as_str(), "cols" | "cols_mobile" | "cols_desktop") {
+                                if !matches!(value.as_ref(), UiArg::Int(n) if *n > 0) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_PROP",
+                                            Phase::Checker,
+                                            format!("`{key}` on `{}` must be an integer >= 1", node.id),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("i32 >= 1"),
+                                    );
+                                }
+                            } else if key == "stack" {
+                                if !matches!(value.as_ref(), UiArg::Bool(_)) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!("`stack` on `{}` requires strict `bool`", node.id),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("bool"),
+                                    );
+                                }
+                            } else if key == "skeleton" {
+                                match value.as_ref() {
+                                    UiArg::Bool(_) => {}
+                                    UiArg::NodeRef(sig_id) => {
+                                        if !matches!(
+                                            self.signal_or_computed_ty(sig_id),
+                                            Some(AionType::Bool) | Some(AionType::Any)
+                                        ) {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E_TYPE_MISMATCH",
+                                                    Phase::Checker,
+                                                    format!("`skeleton` on `{}` requires `bool` signal", node.id),
+                                                    node.span,
+                                                )
+                                                .with_node_id(node.id.as_str())
+                                                .with_expected("bool"),
+                                            );
+                                        }
+                                    }
+                                    _ => {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_TYPE_MISMATCH",
+                                                Phase::Checker,
+                                                format!("`skeleton` on `{}` requires `bool` or `#S_bool`", node.id),
+                                                node.span,
+                                            )
+                                            .with_node_id(node.id.as_str())
+                                            .with_expected("bool | #S_bool"),
+                                        );
+                                    }
+                                }
                             }
                         }
                     }

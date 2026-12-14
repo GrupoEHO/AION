@@ -404,15 +404,24 @@ pub fn build_android_aab(
     )
     .map_err(|e| format!("write app/proguard-rules.pro: {e}"))?;
 
-    for (density, bytes) in [
-        ("mipmap-mdpi", include_bytes!("../../../assets/icons/android/mipmap-mdpi/ic_launcher.png").as_slice()),
-        ("mipmap-hdpi", include_bytes!("../../../assets/icons/android/mipmap-hdpi/ic_launcher.png").as_slice()),
-        ("mipmap-xhdpi", include_bytes!("../../../assets/icons/android/mipmap-xhdpi/ic_launcher.png").as_slice()),
-        ("mipmap-xxhdpi", include_bytes!("../../../assets/icons/android/mipmap-xxhdpi/ic_launcher.png").as_slice()),
-        ("mipmap-xxxhdpi", include_bytes!("../../../assets/icons/android/mipmap-xxxhdpi/ic_launcher.png").as_slice()),
+    let proj_icon_512 = Path::new("assets/icons/icon-512.png");
+    let proj_icon_192 = Path::new("assets/icons/icon-192.png");
+    let custom_hi = fs::read(&proj_icon_512).ok();
+    let custom_lo = fs::read(&proj_icon_192).ok().or_else(|| custom_hi.clone());
+    for (density, default_bytes, use_hi) in [
+        ("mipmap-mdpi", include_bytes!("../../../assets/icons/android/mipmap-mdpi/ic_launcher.png").as_slice(), false),
+        ("mipmap-hdpi", include_bytes!("../../../assets/icons/android/mipmap-hdpi/ic_launcher.png").as_slice(), false),
+        ("mipmap-xhdpi", include_bytes!("../../../assets/icons/android/mipmap-xhdpi/ic_launcher.png").as_slice(), false),
+        ("mipmap-xxhdpi", include_bytes!("../../../assets/icons/android/mipmap-xxhdpi/ic_launcher.png").as_slice(), true),
+        ("mipmap-xxxhdpi", include_bytes!("../../../assets/icons/android/mipmap-xxxhdpi/ic_launcher.png").as_slice(), true),
     ] {
         let res_dir = app_dir.join("src/main/res").join(density);
         fs::create_dir_all(&res_dir).map_err(|e| format!("mkdir {density}: {e}"))?;
+        let bytes = if use_hi {
+            custom_hi.as_deref().unwrap_or(default_bytes)
+        } else {
+            custom_lo.as_deref().unwrap_or(default_bytes)
+        };
         fs::write(res_dir.join("ic_launcher.png"), bytes)
             .map_err(|e| format!("write {density}/ic_launcher.png: {e}"))?;
     }
@@ -1692,7 +1701,7 @@ public class MainActivity extends Activity {{
                 float fontSize = getUiFloat(args, "size", 0, 16f);
                 int weight = Math.round(getUiFloat(args, "weight", 1, 400f));
                 String colorRaw = getUiString(args, "color", 2, "#0F172A");
-                txt.setTextSize(TypedValue.COMPLEX_UNIT_PX, fontSize * scale);
+                txt.setTextSize(TypedValue.COMPLEX_UNIT_PX, fontSize * scale * 1.18f);
                 txt.setTextColor(parseColorSafe(resolveColor(colorRaw, "#0F172A"), Color.BLACK));
                 if (hasUiFlag(args, "wrap")) {{
                     txt.setSingleLine(false);

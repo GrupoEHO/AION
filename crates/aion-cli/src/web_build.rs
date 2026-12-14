@@ -899,6 +899,12 @@ fn generate_wasm_index_html(
     .aion-btn:disabled {{ opacity: 0.48; cursor: not-allowed; filter: grayscale(0.2); }}
     .aion-btn[data-hover-bg]:hover:not(:disabled) {{ background: var(--aion-hover-bg) !important; filter: none; }}
     .aion-btn[data-active-bg]:active:not(:disabled) {{ background: var(--aion-active-bg) !important; filter: none; }}
+    @keyframes aionFadeIn {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
+    @keyframes aionSlideUp {{ from {{ opacity: 0; transform: translateY(24px); }} to {{ opacity: 1; transform: translateY(0); }} }}
+    @keyframes aionSlideLeft {{ from {{ opacity: 0; transform: translateX(32px); }} to {{ opacity: 1; transform: translateX(0); }} }}
+    @keyframes aionScaleIn {{ from {{ opacity: 0; transform: scale(0.94); }} to {{ opacity: 1; transform: scale(1); }} }}
+    @keyframes aionShimmer {{ 0% {{ background-position: 200% 0; }} 100% {{ background-position: -200% 0; }} }}
+    .aion-skeleton {{ background: linear-gradient(90deg, #E2E8F0 25%, #F1F5F9 50%, #E2E8F0 75%) !important; background-size: 200% 100% !important; animation: aionShimmer 1.4s ease-in-out infinite !important; color: transparent !important; border-color: transparent !important; pointer-events: none !important; }}
     .aion-inp {{ border: 1px solid #CBD5E1; padding: 0 12px; color: #0F172A; font-size: 14px; outline: none; }}
     .aion-inp::placeholder {{ color: var(--aion-ph, #94A3B8); }}
     .aion-inp {{ transition: border-color .18s ease, box-shadow .18s ease; }}
@@ -1074,6 +1080,17 @@ fn generate_wasm_index_html(
       if (blur !== undefined && blur !== null && Number(blur) > 0) {{
         el.style.backdropFilter = `blur(${{Number(blur)}}px)`;
         el.style.webkitBackdropFilter = `blur(${{Number(blur)}}px)`;
+      }}
+      const anim = getUiArg(ui, 'anim', null);
+      if (anim && anim !== 'none') {{
+        const ms = Number(getUiArg(ui, 'anim_ms', null) ?? 200);
+        const kf = anim === 'slide_up' ? 'aionSlideUp' : anim === 'slide_left' ? 'aionSlideLeft' : anim === 'scale' ? 'aionScaleIn' : 'aionFadeIn';
+        el.style.animation = `${{kf}} ${{ms}}ms cubic-bezier(0.16, 1, 0.3, 1) both`;
+      }}
+      const zIdx = getUiArg(ui, 'z', null);
+      if (zIdx !== undefined && zIdx !== null) el.style.zIndex = String(zIdx);
+      if (resolveBoolProp(getUiArg(ui, 'skeleton', null))) {{
+        el.classList.add('aion-skeleton');
       }}
     }}
 
@@ -2080,7 +2097,21 @@ fn generate_wasm_index_html(
           const floatLabel = getUiArg(ui, 'label', null);
           const focusBorder = resolveColor(getUiArg(ui, 'focus_border', null), null);
           inpEl.className = floatLabel ? 'aion-inp' : 'aion-node aion-inp';
-          if (!isMultiline) inpEl.type = String(getUiArg(ui, 'type', null) || 'text');
+          if (!isMultiline) {{
+            const inpType = String(getUiArg(ui, 'type', null) || 'text');
+            inpEl.type = inpType;
+            const minV = getUiArg(ui, 'min', null);
+            const maxV = getUiArg(ui, 'max', null);
+            const stepV = getUiArg(ui, 'step', null);
+            if (minV !== undefined && minV !== null) inpEl.min = String(minV);
+            if (maxV !== undefined && maxV !== null) inpEl.max = String(maxV);
+            if (stepV !== undefined && stepV !== null) inpEl.step = String(stepV);
+            if (inpType === 'range') {{
+              inpEl.style.accentColor = focusBorder || '#2563EB';
+              inpEl.style.padding = '0';
+              inpEl.style.cursor = 'pointer';
+            }}
+          }}
           else {{ inpEl.style.padding = '8px 12px'; inpEl.style.resize = 'none'; }}
           const boundSig = getUiArg(ui, 'bind', 4);
           const bg = resolveColor(getUiArg(ui, 'bg', 3), '#FFFFFF');
@@ -3425,7 +3456,14 @@ fn generate_wasm_index_html(
           const isScrollFlex = ui.widget === 'FLEX' && hasUiFlag(ui, 'scroll');
           const isStaticScrollList = ui.widget === 'LIST' && !hasUiFlag(ui, 'noscroll') && !getDynamicListSig(ui);
           el.style.pointerEvents = (ui.widget === 'LIST' || ui.widget === 'MODAL' || isScrollFlex) ? 'auto' : 'none';
-          if (ui.widget === 'MODAL') el.style.background = 'rgba(15,23,42,.55)';
+          if (ui.widget === 'MODAL') {{
+            el.style.background = 'rgba(15,23,42,.55)';
+            el.style.backdropFilter = 'blur(3px)';
+            el.style.webkitBackdropFilter = 'blur(3px)';
+            const mAnim = getUiArg(ui, 'anim', null);
+            const mMs = Number(getUiArg(ui, 'anim_ms', null) ?? 200);
+            if (mAnim !== 'none') el.style.animation = `aionFadeIn ${{mMs}}ms ease-out both`;
+          }}
           if (ui.widget === 'FLEX') {{
             const fBg = resolveColor(getUiArg(ui, 'bg', null), null);
             const fBgEnd = resolveColor(getUiArg(ui, 'bg_end', null), null);
@@ -3451,10 +3489,18 @@ fn generate_wasm_index_html(
             el.style.overflow = hasUiFlag(ui, 'noscroll') ? 'hidden' : 'auto';
             const listSig = getDynamicListSig(ui);
             if (listSig) {{
-              el.style.display = 'flex';
-              const lDir = getUiArg(ui, 'dir', 0);
-              el.style.flexDirection = (lDir === 'h' || lDir === 'row') ? 'row' : 'column';
-              el.style.alignItems = 'stretch';
+              const isDesk = window.innerWidth >= 768;
+              const lCols = getUiArg(ui, isDesk ? 'cols_desktop' : 'cols_mobile', null) ?? getUiArg(ui, 'cols', null);
+              if (lCols && Number(lCols) > 0) {{
+                el.style.display = 'grid';
+                el.style.gridTemplateColumns = `repeat(${{Number(lCols)}}, minmax(0, 1fr))`;
+                el.style.alignContent = 'start';
+              }} else {{
+                el.style.display = 'flex';
+                const lDir = getUiArg(ui, 'dir', 0);
+                el.style.flexDirection = (lDir === 'h' || lDir === 'row') ? 'row' : 'column';
+                el.style.alignItems = 'stretch';
+              }}
               el.style.gap = (getUiArg(ui, 'gap', 1) ?? 8) + 'px';
               const items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
               const tplId = ui.body?.body_kind === 'children' ? ui.body.value[0] : null;
@@ -3612,6 +3658,12 @@ fn generate_prod_index_html(
     .aion-btn:disabled {{ opacity: 0.48; cursor: not-allowed; filter: grayscale(0.2); }}
     .aion-btn[data-hover-bg]:hover:not(:disabled) {{ background: var(--aion-hover-bg) !important; filter: none; }}
     .aion-btn[data-active-bg]:active:not(:disabled) {{ background: var(--aion-active-bg) !important; filter: none; }}
+    @keyframes aionFadeIn {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
+    @keyframes aionSlideUp {{ from {{ opacity: 0; transform: translateY(24px); }} to {{ opacity: 1; transform: translateY(0); }} }}
+    @keyframes aionSlideLeft {{ from {{ opacity: 0; transform: translateX(32px); }} to {{ opacity: 1; transform: translateX(0); }} }}
+    @keyframes aionScaleIn {{ from {{ opacity: 0; transform: scale(0.94); }} to {{ opacity: 1; transform: scale(1); }} }}
+    @keyframes aionShimmer {{ 0% {{ background-position: 200% 0; }} 100% {{ background-position: -200% 0; }} }}
+    .aion-skeleton {{ background: linear-gradient(90deg, #E2E8F0 25%, #F1F5F9 50%, #E2E8F0 75%) !important; background-size: 200% 100% !important; animation: aionShimmer 1.4s ease-in-out infinite !important; color: transparent !important; border-color: transparent !important; pointer-events: none !important; }}
     .aion-inp {{ border: 1px solid #CBD5E1; padding: 0 12px; color: #0F172A; font-size: 14px; outline: none; }}
     .aion-inp::placeholder {{ color: var(--aion-ph, #94A3B8); }}
     .aion-inp {{ transition: border-color .18s ease, box-shadow .18s ease; }}
@@ -3779,6 +3831,17 @@ fn generate_prod_index_html(
       if (blur !== undefined && blur !== null && Number(blur) > 0) {{
         el.style.backdropFilter = `blur(${{Number(blur)}}px)`;
         el.style.webkitBackdropFilter = `blur(${{Number(blur)}}px)`;
+      }}
+      const anim = getUiArg(ui, 'anim', null);
+      if (anim && anim !== 'none') {{
+        const ms = Number(getUiArg(ui, 'anim_ms', null) ?? 200);
+        const kf = anim === 'slide_up' ? 'aionSlideUp' : anim === 'slide_left' ? 'aionSlideLeft' : anim === 'scale' ? 'aionScaleIn' : 'aionFadeIn';
+        el.style.animation = `${{kf}} ${{ms}}ms cubic-bezier(0.16, 1, 0.3, 1) both`;
+      }}
+      const zIdx = getUiArg(ui, 'z', null);
+      if (zIdx !== undefined && zIdx !== null) el.style.zIndex = String(zIdx);
+      if (resolveBoolProp(getUiArg(ui, 'skeleton', null))) {{
+        el.classList.add('aion-skeleton');
       }}
     }}
 
@@ -4815,7 +4878,21 @@ fn generate_prod_index_html(
           const floatLabel = getUiArg(ui, 'label', null);
           const focusBorder = resolveColor(getUiArg(ui, 'focus_border', null), null);
           inpEl.className = floatLabel ? 'aion-inp' : 'aion-node aion-inp';
-          if (!isMultiline) inpEl.type = String(getUiArg(ui, 'type', null) || 'text');
+          if (!isMultiline) {{
+            const inpType = String(getUiArg(ui, 'type', null) || 'text');
+            inpEl.type = inpType;
+            const minV = getUiArg(ui, 'min', null);
+            const maxV = getUiArg(ui, 'max', null);
+            const stepV = getUiArg(ui, 'step', null);
+            if (minV !== undefined && minV !== null) inpEl.min = String(minV);
+            if (maxV !== undefined && maxV !== null) inpEl.max = String(maxV);
+            if (stepV !== undefined && stepV !== null) inpEl.step = String(stepV);
+            if (inpType === 'range') {{
+              inpEl.style.accentColor = focusBorder || '#2563EB';
+              inpEl.style.padding = '0';
+              inpEl.style.cursor = 'pointer';
+            }}
+          }}
           else {{ inpEl.style.padding = '8px 12px'; inpEl.style.resize = 'none'; }}
           const boundSig = getUiArg(ui, 'bind', 4);
           const bg = resolveColor(getUiArg(ui, 'bg', 3), '#FFFFFF');
@@ -5502,7 +5579,14 @@ fn generate_prod_index_html(
           const isScrollFlex = ui.widget === 'FLEX' && hasUiFlag(ui, 'scroll');
           const isStaticScrollList = ui.widget === 'LIST' && !hasUiFlag(ui, 'noscroll') && !getDynamicListSig(ui);
           el.style.pointerEvents = (ui.widget === 'LIST' || ui.widget === 'MODAL' || isScrollFlex) ? 'auto' : 'none';
-          if (ui.widget === 'MODAL') el.style.background = 'rgba(15,23,42,.55)';
+          if (ui.widget === 'MODAL') {{
+            el.style.background = 'rgba(15,23,42,.55)';
+            el.style.backdropFilter = 'blur(3px)';
+            el.style.webkitBackdropFilter = 'blur(3px)';
+            const mAnim = getUiArg(ui, 'anim', null);
+            const mMs = Number(getUiArg(ui, 'anim_ms', null) ?? 200);
+            if (mAnim !== 'none') el.style.animation = `aionFadeIn ${{mMs}}ms ease-out both`;
+          }}
           if (ui.widget === 'FLEX') {{
             const fBg = resolveColor(getUiArg(ui, 'bg', null), null);
             const fBgEnd = resolveColor(getUiArg(ui, 'bg_end', null), null);
@@ -5528,10 +5612,18 @@ fn generate_prod_index_html(
             el.style.overflow = hasUiFlag(ui, 'noscroll') ? 'hidden' : 'auto';
             const listSig = getDynamicListSig(ui);
             if (listSig) {{
-              el.style.display = 'flex';
-              const lDir = getUiArg(ui, 'dir', 0);
-              el.style.flexDirection = (lDir === 'h' || lDir === 'row') ? 'row' : 'column';
-              el.style.alignItems = 'stretch';
+              const isDesk = window.innerWidth >= 768;
+              const lCols = getUiArg(ui, isDesk ? 'cols_desktop' : 'cols_mobile', null) ?? getUiArg(ui, 'cols', null);
+              if (lCols && Number(lCols) > 0) {{
+                el.style.display = 'grid';
+                el.style.gridTemplateColumns = `repeat(${{Number(lCols)}}, minmax(0, 1fr))`;
+                el.style.alignContent = 'start';
+              }} else {{
+                el.style.display = 'flex';
+                const lDir = getUiArg(ui, 'dir', 0);
+                el.style.flexDirection = (lDir === 'h' || lDir === 'row') ? 'row' : 'column';
+                el.style.alignItems = 'stretch';
+              }}
               el.style.gap = (getUiArg(ui, 'gap', 1) ?? 8) + 'px';
               const items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
               const tplId = ui.body?.body_kind === 'children' ? ui.body.value[0] : null;

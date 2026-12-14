@@ -57,6 +57,18 @@
   #N_inp:INP[w:w, h:h, r:8, bg:bg, color:text_color, bind:bind, border:border, focus_border:focus_border, label:label]{}
 }
 
+#CMP_UiDateField(label:str, bind:any, w:str = 100%, h:i32 = 44, bg:str = #FFFFFF, border:str = #CBD5E1, focus_border:str = #2563EB, label_color:str = #334155, text_color:str = #0F172A) {
+  #N_wrap:FLEX[dir:col, justify:start, align:stretch, gap:6, w:w, h:72]{#N_lbl, #N_inp}
+  #N_lbl:TXT[size:13, weight:600, color:label_color]{"{label}"}
+  #N_inp:INP[w:100%, h:h, r:8, bg:bg, color:text_color, bind:bind, type:date, border:border, focus_border:focus_border]{}
+}
+
+#CMP_UiSliderField(label:str, bind:any, min:i32 = 0, max:i32 = 100, step:i32 = 1, accent:str = #2563EB, label_color:str = #334155, w:str = 100%) {
+  #N_wrap:FLEX[dir:col, justify:start, align:stretch, gap:6, w:w, h:56]{#N_lbl, #N_rng}
+  #N_lbl:TXT[size:13, weight:600, color:label_color]{"{label}"}
+  #N_rng:INP[w:100%, h:28, r:8, bg:#00000000, bind:bind, type:range, min:min, max:max, step:step, focus_border:accent]{}
+}
+
 #CMP_UiDropdown(label:str, bind:any, w:str = 100%, h:i32 = 44, bg:str = #FFFFFF, border:str = #CBD5E1, label_color:str = #334155, text_color:str = #0F172A) {
   #N_wrap:FLEX[dir:col, justify:start, align:stretch, gap:6, w:w, h:72]{#N_lbl, #N_sel}
   #N_lbl:TXT[size:13, weight:600, color:label_color]{"{label}"}
@@ -144,8 +156,21 @@
 }
 
 #CMP_UiDialog(open:any, title:str, bg:str = #FFFFFF, border:str = #E2E8F0, title_color:str = #0F172A, justify:str = start, align:str = stretch, w:i32 = 340, h:i32 = 220) {
-  #N_modal:MODAL[open:open]{#N_card}
-  #N_card:FLEX[dir:col, justify:justify, align:align, gap:12, pad:20, bg:bg, border:border, r:14, shadow:lg, w:w, h:h, scroll:true]{#N_title, #SLOT}
+  #N_modal:MODAL[open:open, sheet:center, anim:fade]{#N_card}
+  #N_card:FLEX[dir:col, justify:justify, align:align, gap:12, pad:20, bg:bg, border:border, r:14, shadow:lg, anim:scale, w:w, h:h, scroll:true]{#N_title, #SLOT}
+  #N_title:TXT[size:18, weight:700, color:title_color]{"{title}"}
+}
+
+#CMP_UiBottomSheet(open:any, title:str, bg:str = #FFFFFF, border:str = #E2E8F0, title_color:str = #0F172A, h:i32 = 320) {
+  #N_modal:MODAL[open:open, sheet:bottom, anim:fade]{#N_sheet}
+  #N_sheet:FLEX[dir:col, justify:start, align:stretch, gap:12, pad:20, bg:bg, border:border, r:18, shadow:lg, anim:slide_up, w:100%, max_w:560, h:h, scroll:true]{#N_handle, #N_title, #SLOT}
+  #N_handle:FLEX[dir:row, justify:center, align:center, gap:0, bg:#CBD5E1, r:3, w:40, h:5]{}
+  #N_title:TXT[size:17, weight:700, color:title_color]{"{title}"}
+}
+
+#CMP_UiDrawer(open:any, title:str, bg:str = #FFFFFF, border:str = #E2E8F0, title_color:str = #0F172A, w:i32 = 320) {
+  #N_modal:MODAL[open:open, sheet:right, anim:fade]{#N_panel}
+  #N_panel:FLEX[dir:col, justify:start, align:stretch, gap:12, pad:20, bg:bg, border:border, r:0, shadow:lg, anim:slide_left, w:w, h:100%, scroll:true]{#N_title, #SLOT}
   #N_title:TXT[size:18, weight:700, color:title_color]{"{title}"}
 }
 
@@ -185,4 +210,20 @@
   #N_hdr:FLEX[dir:row, justify:space_between, align:center, gap:8, pad_x:14, pad_y:10, bg:header_bg, border:border, w:100%, h:42]{#N_title}
   #N_title:TXT[size:14, weight:700, color:title_color]{"{title}"}
   #N_body:FLEX[dir:col, justify:start, align:stretch, gap:gap, pad:10, w:100%]{#SLOT}
+}
+
+#CMP_UiBottomNav(bg:str = #FFFFFF, border:str = #E2E8F0, h:i32 = 64) {
+  #N_bnav:FLEX[dir:row, justify:space_around, align:center, gap:8, pad_x:12, bg:bg, border:border, shadow:sm, w:100%, h:h]{#SLOT}
+}
+
+#CMP_UiAccordion(title:str, open:any, bg:str = #FFFFFF, border:str = #E2E8F0, title_color:str = #0F172A, icon_color:str = #64748B, h:i32 = 120) {
+  #N_acc:FLEX[dir:col, justify:start, align:stretch, gap:8, pad:14, bg:bg, border:border, r:12, w:100%, h:h, scroll:true]{#N_hdr, #N_body}
+  #N_hdr:FLEX[dir:row, justify:space_between, align:center, gap:8, w:100%, h:28]{#N_title, #N_ico}
+  #N_title:TXT[size:15, weight:700, color:title_color]{"{title}"}
+  #N_ico:ICON[size:18, color:icon_color]{"chevron_right"}
+  #N_body:FLEX[dir:col, justify:start, align:stretch, gap:8, visible:open, anim:fade, w:100%, h:0, grow:1, scroll:true]{#SLOT}
+}
+
+#CMP_UiKpiGrid(cols_mobile:i32 = 2, cols_desktop:i32 = 4, gap:i32 = 12) {
+  #N_grid:FLEX[dir:row, justify:start, align:stretch, gap:gap, cols_mobile:cols_mobile, cols_desktop:cols_desktop, w:100%]{#SLOT}
 }

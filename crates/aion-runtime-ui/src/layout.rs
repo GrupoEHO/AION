@@ -530,8 +530,52 @@ fn ui_node_to_style(
             } else {
                 Size::auto()
             };
+            let cols_arg = ui
+                .get_named(if is_desktop { "cols_desktop" } else { "cols_mobile" })
+                .or_else(|| ui.get_named("cols"));
+            let grid_cols = arg_as_f32(cols_arg)
+                .map(|n| n.round() as u16)
+                .filter(|&n| n > 0);
+            let has_inset = ui.get_named("top").is_some()
+                || ui.get_named("right").is_some()
+                || ui.get_named("bottom").is_some()
+                || ui.get_named("left").is_some();
             let style = Style {
-                display: Display::Flex,
+                display: if grid_cols.is_some() {
+                    Display::Grid
+                } else {
+                    Display::Flex
+                },
+                grid_template_columns: match grid_cols {
+                    Some(c) => vec![taffy::prelude::repeat(
+                        taffy::GridTrackRepetition::Count(c),
+                        vec![taffy::prelude::fr(1.0_f32)],
+                    )],
+                    None => Vec::new(),
+                },
+                position: if has_inset {
+                    Position::Absolute
+                } else {
+                    Position::Relative
+                },
+                inset: if has_inset {
+                    Rect {
+                        left: arg_as_f32(ui.get_named("left"))
+                            .map(length)
+                            .unwrap_or_else(auto),
+                        right: arg_as_f32(ui.get_named("right"))
+                            .map(length)
+                            .unwrap_or_else(auto),
+                        top: arg_as_f32(ui.get_named("top"))
+                            .map(length)
+                            .unwrap_or_else(auto),
+                        bottom: arg_as_f32(ui.get_named("bottom"))
+                            .map(length)
+                            .unwrap_or_else(auto),
+                    }
+                } else {
+                    Rect::auto()
+                },
                 flex_direction,
                 flex_wrap,
                 justify_content,
@@ -677,8 +721,52 @@ fn ui_node_to_style(
             let is_scrollable = !ui.has_flag("noscroll");
             let width = arg_as_dim(ui.get_named("w")).unwrap_or_else(|| percent(1.0_f32));
             let height = arg_as_dim(ui.get_named("h")).unwrap_or_else(auto);
+            let cols_arg = ui
+                .get_named(if is_desktop { "cols_desktop" } else { "cols_mobile" })
+                .or_else(|| ui.get_named("cols"));
+            let grid_cols = arg_as_f32(cols_arg)
+                .map(|n| n.round() as u16)
+                .filter(|&n| n > 0);
+            let has_inset = ui.get_named("top").is_some()
+                || ui.get_named("right").is_some()
+                || ui.get_named("bottom").is_some()
+                || ui.get_named("left").is_some();
             let style = Style {
-                display: Display::Flex,
+                display: if grid_cols.is_some() {
+                    Display::Grid
+                } else {
+                    Display::Flex
+                },
+                grid_template_columns: match grid_cols {
+                    Some(c) => vec![taffy::prelude::repeat(
+                        taffy::GridTrackRepetition::Count(c),
+                        vec![taffy::prelude::fr(1.0_f32)],
+                    )],
+                    None => Vec::new(),
+                },
+                position: if has_inset {
+                    Position::Absolute
+                } else {
+                    Position::Relative
+                },
+                inset: if has_inset {
+                    Rect {
+                        left: arg_as_f32(ui.get_named("left"))
+                            .map(length)
+                            .unwrap_or_else(auto),
+                        right: arg_as_f32(ui.get_named("right"))
+                            .map(length)
+                            .unwrap_or_else(auto),
+                        top: arg_as_f32(ui.get_named("top"))
+                            .map(length)
+                            .unwrap_or_else(auto),
+                        bottom: arg_as_f32(ui.get_named("bottom"))
+                            .map(length)
+                            .unwrap_or_else(auto),
+                    }
+                } else {
+                    Rect::auto()
+                },
                 flex_direction,
                 gap: Size {
                     width: length(gap_px),
@@ -807,12 +895,33 @@ fn ui_node_to_style(
             (style, false)
         }
         "MODAL" => {
-            // MODAL[open:#S_open]{#N_content...}: full-screen overlay shown while `#S_open` is true.
+            // MODAL[open:#S_open, sheet:center|bottom|right]{#N_content...}: full-screen overlay.
+            let sheet = match ui.get_arg("sheet", usize::MAX) {
+                Some(UiArg::Ident(s)) | Some(UiArg::Str(s)) => s.as_str(),
+                _ => "center",
+            };
+            let (flex_dir, justify, align) = match sheet {
+                "bottom" => (
+                    FlexDirection::Column,
+                    JustifyContent::FlexEnd,
+                    AlignItems::Center,
+                ),
+                "right" => (
+                    FlexDirection::Row,
+                    JustifyContent::FlexEnd,
+                    AlignItems::Stretch,
+                ),
+                _ => (
+                    FlexDirection::Column,
+                    JustifyContent::Center,
+                    AlignItems::Center,
+                ),
+            };
             let style = Style {
                 display: Display::Flex,
-                flex_direction: FlexDirection::Column,
-                justify_content: Some(JustifyContent::Center),
-                align_items: Some(AlignItems::Center),
+                flex_direction: flex_dir,
+                justify_content: Some(justify),
+                align_items: Some(align),
                 position: Position::Absolute,
                 inset: Rect {
                     left: length(0.0_f32),

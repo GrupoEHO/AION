@@ -127,11 +127,11 @@ Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` rout
 - `#CMP_*` components support optional default parameter values (`bg:str = #2563EB`), `#SLOT` for forwarding instance children `{#N_a, #N_b}` or `SEL` options `{"val|Label", ...}`, and automatic `@change` forwarding to single inner `INP`/`SEL`/`SW` widgets. They are instantiated flat (`#N_b1:CMP_StatBadge[label:"Left", value:"{#S_left}s", accent:#22C55E]`) and expanded deterministically without ID collisions; color/style props accept both `color:accent` / `color:{accent}` inside `#CMP` and reactive signals (`bg:#S_badge_bg`, `color:#C_status_color`).
 - **Built-in Standard UI library (`#USE "aion/ui"`):** Opt-in, zero-download frontend component kit shipped inside the `aion` binary (100% pure AION `#CMP_*` over the 16 frozen base primitives, portable across Web/Android/iOS; omitted in backend-only/CLI projects):
   - Buttons: `UiBtn`, `UiBtnTonal`, `UiBtnOutlined`, `UiBtnGhost`, `UiBtnDanger`, `UiBtnGradient`, `UiIconBtn`, `UiFab` (all support `hover_bg`, `disabled`, custom `bg`/`color`/`r`/`w`/`h`)
-  - Inputs & Selectors: `UiTextField`, `UiOutlinedField` (Flutter/Material floating `label` + `focus_border`), `UiDropdown` (options via `{...}`), `UiSearchSelect` (searchable dynamic `options:#S_list`), `UiSwitchTile`
+  - Inputs & Selectors: `UiTextField`, `UiOutlinedField` (Flutter/Material floating `label` + `focus_border`), `UiDateField` (`INP[type:date]`), `UiSliderField` (`INP[type:range, min, max, step]`), `UiDropdown` (options via `{...}`), `UiSearchSelect` (searchable dynamic `options:#S_list`), `UiSwitchTile`
   - Chips, Badges & Feedback: `UiChip`, `UiIconChip`, `UiBadge`, `UiAlert`, `UiAvatar`
-  - Surfaces, Layout & Dialogs: `UiAppBar`, `UiPage` (fluid `w:100%, max_w:960, scroll:true`), `UiResponsiveRow` (`dir_mobile:col, dir_desktop:row, w:100%`), `UiCard` (`pad`, `gap`, `justify`, `align`, `title_color`, `shadow`), `UiStatCard`, `UiListTile`, `UiEmptyState`, `UiDialog` (`justify`, `align`, `title_color`), `UiDivider`, `UiSpacer`
+  - Surfaces, Layout & Dialogs: `UiAppBar`, `UiBottomNav`, `UiPage` (fluid `w:100%, max_w:960, scroll:true`), `UiResponsiveRow` (`dir_mobile:col, dir_desktop:row, w:100%`), `UiKpiGrid` (`cols_mobile:2, cols_desktop:4`), `UiCard` (`pad`, `gap`, `justify`, `align`, `title_color`, `shadow`), `UiStatCard`, `UiListTile`, `UiAccordion`, `UiEmptyState`, `UiDialog`, `UiBottomSheet` (`MODAL[sheet:bottom, anim:fade]`), `UiDrawer` (`MODAL[sheet:right, anim:fade]`), `UiDivider`, `UiSpacer`
   - Desktop Workspace: `UiSidebar` (`w_desktop:240, w_mobile:100%, scroll:true`), `UiToolbar` (`wrap:true`), `UiTabs` (`wrap:true`), `UiDataTable` (elevated scrollable table surface with header bar + `#SLOT` for columns and `LIST` rows)
-- `FLEX` supports named container styling (`dir`, `dir_mobile`, `dir_desktop`, `justify`, `align`, `gap`, `pad`, `pad_x`, `pad_y`, `bg`, `bg_end`, `grad_dir:row|col|diag`, `r`, `border`, `border_w`, `shadow:none|sm|md|lg`, `opacity`, `blur`, `w`, `h`, `w_mobile`, `w_desktop`, `wrap`, `max_w`, `grow`, `scroll`) — never use `ROOT` as a card/dialog container.
+- `FLEX` supports named container styling (`dir`, `dir_mobile`, `dir_desktop`, `cols`, `cols_mobile`, `cols_desktop`, `stack:true`, `top`/`right`/`bottom`/`left`/`z`, `justify`, `align`, `gap`, `pad`, `pad_x`, `pad_y`, `bg`, `bg_end`, `grad_dir:row|col|diag`, `r`, `border`, `border_w`, `shadow:none|sm|md|lg`, `opacity`, `blur`, `anim:none|fade|slide_up|slide_left|scale`, `anim_ms`, `skeleton:#S_bool`, `w`, `h`, `w_mobile`, `w_desktop`, `wrap`, `max_w`, `grow`, `scroll`) — never use `ROOT` as a card/dialog container.
 - `BTN` supports `border`, `border_w`, `shadow:none|sm|md|lg`, `hover_bg`, `active_bg`, `bg_end`, `grad_dir:row|col|diag`, `disabled:#S_bool`, `opacity`, `pad_x`, `pad_y`, and reactive colors (`bg:#C_tab_bg`, `bg:theme.primary`).
 - **Computed signals (`#C_*`) & UI `aion/std` helpers:** ternary `cond ? a : b`, `SUM(#S_list, "field"?)`, `SUM_WHERE(#S_list, "sum_field", "where_field", val)`, `COUNT(#S_list)`, `COUNT_WHERE(#S_list, "where_field", val)`, `FILTER(#S_list, "where_field", val)`, `FILTER_CONTAINS(#S_list, "field", query)`, `SORT_BY(#S_list, "field", "asc"|"desc")`, `MIN(a, b)`, `MAX(a, b)`, `CLAMP(val, lo, hi)`, `ABS(n)`, `FLOOR(n)`, `CEIL(n)`, `ROUND(n, dec?)`, `TO_INT(v)`, `TO_FLOAT(v)`, `TO_STR(v)`, `TRIM(s)`, `LOWER(s)`, `UPPER(s)`, `LEN(v)`, `CONTAINS(h, n)`, `MAP_GET(map, key, default?)`, `FMT_TIME(secs)`, `FMT_MONEY(amt, sym?)`, `FMT_DATE(iso_or_ts, fmt?)`, `CLIPBOARD(text)`.
 - `TXT` supports `wrap:true` (multiline), `ellipsis:true` (single-line truncation), `align:left|center|right`, `letter_spacing`, `line_height`, `italic:true`, `underline:true`, `strike:true`, `opacity`, `w`, `max_w`, `w_mobile`, `w_desktop`, and dotted signal interpolations (`{#S_dash.total_active_modules}`).
@@ -266,6 +266,23 @@ Use this pattern whenever a Web, Desktop, or Mobile app consumes an external RES
 #N_lbl_pts:TXT[size:24, weight:700, color:#0F172A]{"Puntos: {#S_pts}"}
 #N_btn_add:BTN[w:160, h:48, r:8, bg:#2563EB]{#N_lbl_add} @tap->CALL(#API_add_pts, {delta:10})=>#S_pts=res.pts @err->TOAST("Error")
 #N_lbl_add:TXT[size:16, weight:600, color:#FFFFFF]{"Sumar +10"}
+```
+
+### 5.3 Modern UI Patterns (Sheets, Native Inputs, Grid, Stack & Skeletons)
+See complete runnable examples in `examples/ui_kit_showcase.aion` and `examples/ui_advanced_v02.aion`:
+```aion
+#USE "aion/ui"
+#S_sheet:bool = false
+#S_loading:bool = false
+#S_date:str = "2026-12-14"
+#S_vol:str = "50"
+
+#N_kpis:UiKpiGrid[cols_mobile:2, cols_desktop:4, gap:12]{#N_k1, #N_k2}
+#N_card:FLEX[stack:true, pad:16, r:14, anim:fade, skeleton:#S_loading, w:100%, h:112]{#N_title, #N_badge}
+#N_badge:FLEX[top:12, right:12, z:5, bg:#DCFCE7, r:12, w:72, h:24]{#N_badge_txt}
+#N_date:UiDateField[label:"Fecha", bind:#S_date]
+#N_vol:UiSliderField[label:"Volumen ({#S_vol}%)", bind:#S_vol, min:0, max:100, step:5]
+#N_sheet:UiBottomSheet[open:#S_sheet, title:"Acciones", h:240]{#N_sheet_body}
 ```
 
 ## 6. Mandatory Agent Workflow
