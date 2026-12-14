@@ -656,6 +656,139 @@ impl<'a> Checker<'a> {
                                         .with_fix_hint("Use `shadow:none`, `shadow:sm`, `shadow:md`, or `shadow:lg`."),
                                     );
                                 }
+                            } else if key == "grad_dir" {
+                                let gval = match value.as_ref() {
+                                    UiArg::Ident(s) | UiArg::Str(s) => Some(s.as_str()),
+                                    _ => None,
+                                };
+                                if !matches!(gval, Some("row" | "col" | "diag")) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "invalid `grad_dir` value on `{}`: expected row, col, or diag",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("row | col | diag")
+                                        .with_found(format!("{value:?}"))
+                                        .with_fix_hint("Use `grad_dir:row`, `grad_dir:col`, or `grad_dir:diag`."),
+                                    );
+                                }
+                            } else if key == "align" && ui.widget == "TXT" {
+                                let aval = match value.as_ref() {
+                                    UiArg::Ident(s) | UiArg::Str(s) => Some(s.as_str()),
+                                    _ => None,
+                                };
+                                if !matches!(aval, Some("left" | "center" | "right")) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "invalid TXT `align` value on `{}`: expected left, center, or right",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("left | center | right")
+                                        .with_found(format!("{value:?}"))
+                                        .with_fix_hint("Use `align:left`, `align:center`, or `align:right`."),
+                                    );
+                                }
+                            } else if key == "disabled" {
+                                match value.as_ref() {
+                                    UiArg::Bool(_) => {}
+                                    UiArg::NodeRef(sig_id) => {
+                                        match self.signal_or_computed_ty(sig_id) {
+                                            Some(AionType::Bool) | Some(AionType::Any) => {}
+                                            Some(other) => {
+                                                self.diagnostics.push(
+                                                    Diagnostic::error(
+                                                        "E_TYPE_MISMATCH",
+                                                        Phase::Checker,
+                                                        format!(
+                                                            "`disabled` on `{}` requires `bool`, found `{sig_id}:{other}`",
+                                                            node.id
+                                                        ),
+                                                        node.span,
+                                                    )
+                                                    .with_node_id(node.id.as_str())
+                                                    .with_expected("bool")
+                                                    .with_found(other.to_string()),
+                                                );
+                                            }
+                                            None => {
+                                                self.diagnostics.push(
+                                                    Diagnostic::error(
+                                                        "E_UNKNOWN_NODE",
+                                                        Phase::Checker,
+                                                        format!(
+                                                            "`disabled` on `{}` references undefined signal `{sig_id}`",
+                                                            node.id
+                                                        ),
+                                                        node.span,
+                                                    )
+                                                    .with_node_id(node.id.as_str()),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    _ => {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_TYPE_MISMATCH",
+                                                Phase::Checker,
+                                                format!(
+                                                    "`disabled` on `{}` requires strict `bool` or `#S_bool`/`#C_bool`",
+                                                    node.id
+                                                ),
+                                                node.span,
+                                            )
+                                            .with_node_id(node.id.as_str())
+                                            .with_expected("bool | #S_bool | #C_bool"),
+                                        );
+                                    }
+                                }
+                            } else if matches!(key.as_str(), "italic" | "underline" | "strike") {
+                                if !matches!(value.as_ref(), UiArg::Bool(_)) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!("`{key}` on `{}` requires strict `bool`", node.id),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("bool"),
+                                    );
+                                }
+                            } else if key == "opacity" {
+                                let num = match value.as_ref() {
+                                    UiArg::Float(f) => Some(*f),
+                                    UiArg::Int(n) => Some(*n as f64),
+                                    _ => None,
+                                };
+                                if !matches!(num, Some(v) if (0.0..=1.0).contains(&v)) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_PROP",
+                                            Phase::Checker,
+                                            format!(
+                                                "`opacity` on `{}` must be a number between 0.0 and 1.0",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("0.0..=1.0")
+                                        .with_found(format!("{value:?}")),
+                                    );
+                                }
                             }
                         }
                     }

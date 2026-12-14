@@ -40,10 +40,11 @@ impl EmbeddedGpuApp {
         };
 
         let viewport = Viewport {
+            name: "embedded",
             width: scfg.width as f32,
             height: scfg.height as f32,
         };
-        let Ok(layout) = compute_layout(&self.program, viewport) else {
+        let Ok(layout) = compute_layout(&self.program, viewport, Some(&self.signals)) else {
             return;
         };
         let display_list = build_display_list(&self.program, &layout, &self.signals);

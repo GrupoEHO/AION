@@ -245,4 +245,43 @@ mod tests {
         assert_eq!(report["passed"], json!(2));
         assert_eq!(report["failed"], json!(0));
     }
+
+    #[test]
+    fn ui_modern_styling_props_and_disabled_btn_enforcement() {
+        let src = r##"
+#S_locked:bool = true
+#S_clicks:i32 = 0
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#0F172A]{#N_card}
+#N_card:FLEX[dir:col, justify:center, align:center, gap:12, pad:20, bg:#1E293B, bg_end:#312E81, grad_dir:diag, r:16, border:#475569, border_w:2, shadow:lg, opacity:0.96, blur:8]{#N_title, #N_btn}
+#N_title:TXT[size:18, weight:700, color:#F8FAFC, align:center, letter_spacing:0.5, line_height:1.4, italic:true, opacity:0.95]{"Clicks: {#S_clicks}"}
+#N_btn:BTN[w:180, h:46, r:12, bg:#2563EB, bg_end:#7C3AED, grad_dir:row, hover_bg:#1D4ED8, active_bg:#1E40AF, border:#60A5FA, border_w:2, shadow:md, disabled:#S_locked, pad_x:16]{#N_lbl} @tap->#S_clicks = #S_clicks + 1
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Guardar"}
+
+#TEST_disabled_blocks_tap:UI {
+  tap #N_btn
+  assert #S_clicks == 0
+  set #S_locked = false
+  tap #N_btn
+  assert #S_clicks == 1
+}
+"##;
+        let prog = parse_program(src).expect("should parse modern UI styling props");
+        let reg = Arc::new(ExtRegistry::new());
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "checker failed: {rep:?}");
+
+        let (test_rep, ok) = run_program_tests(&prog, reg.clone(), RuntimeConfig::default());
+        assert!(ok, "disabled button test failed: {test_rep}");
+
+        // Reject invalid grad_dir & out-of-range opacity
+        let bad = r##"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#FFFFFF]{#N_btn}
+#N_btn:BTN[w:140, h:44, r:8, bg:#2563EB, grad_dir:spiral, opacity:2.5]{#N_lbl}
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Bad"}
+"##;
+        let bad_rep = check_program(&parse_program(bad).expect("parse"), &reg);
+        assert!(!bad_rep.ok);
+        assert!(bad_rep.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"));
+        assert!(bad_rep.diagnostics.iter().any(|d| d.code == "E_INVALID_PROP"));
+    }
 }

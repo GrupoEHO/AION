@@ -826,7 +826,8 @@ mod tests {
         for path in files_to_check {
             let rel = path.strip_prefix(&base).unwrap_or(&path).display().to_string();
             let content = std::fs::read_to_string(&path).expect(&rel);
-            let p = parse_program(&content).unwrap_or_else(|e| panic!("{rel} parse failed: {e:?}"));
+            let p = aion_parser::parse_program_with_stdlib(&content)
+                .unwrap_or_else(|e| panic!("{rel} parse failed: {e:?}"));
             let r = check_program(&p, &reg);
             assert!(r.ok, "{rel} check failed: {}", r.to_json_pretty().unwrap());
             assert_eq!(

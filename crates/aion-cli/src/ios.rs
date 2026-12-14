@@ -1756,9 +1756,11 @@ final class AionStore: ObservableObject {
         var chain: [[String: Any]] = []
         for handler in events where (handler["event"] as? String) == eventName {
             guard let act = handler["action"] as? [String: Any] else { continue }
-            if let g = handler["guard"] as? [String: Any],
-               !truthy(evalExpr(g, res: nil, item: item, index: index)) { continue }
-            chain.append(contentsOf: expandActionList(act, depth: 0))
+            if let g = handler["guard"] as? [String: Any] {
+                chain.append(["action_kind": "__guarded_handler", "guard": g, "action": act])
+            } else {
+                chain.append(contentsOf: expandActionList(act, depth: 0))
+            }
         }
         if !chain.isEmpty {
             runActionChain(ui: ui, events: events, chain: chain, startIdx: 0, item: item, index: index, allowLoading: eventName != "err" && eventName != "loading")
@@ -1868,10 +1870,24 @@ final class AionStore: ObservableObject {
     }
 
     private func runActionChain(ui: [String: Any], events: [[String: Any]], chain: [[String: Any]], startIdx: Int, item: Any?, index: Int?, allowLoading: Bool) {
+        var mutChain = chain
         var idx = startIdx
-        while idx < chain.count {
-            let act = chain[idx]
+        while idx < mutChain.count {
+            let act = mutChain[idx]
             let actKind = act["action_kind"] as? String ?? ""
+            if actKind == "__guarded_handler" {
+                let g = act["guard"] as? [String: Any]
+                if g == nil || truthy(evalExpr(g!, res: nil, item: item, index: index)) {
+                    if let hAct = act["action"] as? [String: Any] {
+                        let expanded = expandActionList(hAct, depth: 0)
+                        if !expanded.isEmpty {
+                            mutChain.insert(contentsOf: expanded, at: idx + 1)
+                        }
+                    }
+                }
+                idx += 1
+                continue
+            }
             if actKind == "generic" {
                 let name = act["name"] as? String ?? ""
                 let actArgs = act["args"] as? [[String: Any]] ?? []
@@ -1885,7 +1901,7 @@ final class AionStore: ObservableObject {
                         continue
                     }
                     dispatchExtServiceCall(
-                        ui: ui, events: events, chain: chain, idx: idx,
+                        ui: ui, events: events, chain: mutChain, idx: idx,
                         targetSigId: nil, alias: alias, method: method, evArgs: evArgs,
                         item: item, index: index, allowLoading: allowLoading
                     )
@@ -2017,7 +2033,7 @@ final class AionStore: ObservableObject {
                 if let extCall = extractExtMemberCall(valExpr), !isSqliteAlias(extCall.alias) {
                     let evArgs = extCall.args.map { evalExpr($0, res: nil, item: item, index: index) }
                     dispatchExtServiceCall(
-                        ui: ui, events: events, chain: chain, idx: idx,
+                        ui: ui, events: events, chain: mutChain, idx: idx,
                         targetSigId: sigId, alias: extCall.alias, method: extCall.method, evArgs: evArgs,
                         item: item, index: index, allowLoading: allowLoading
                     )
@@ -2728,8 +2744,6 @@ struct AionStageView: View {
                     let scaleX = geo.size.width / max(1, store.viewportWidth)
                     let scaleY = geo.size.height / max(1, store.viewportHeight)
                     let scale = min(scaleX, scaleY)
-                    let offsetX = (geo.size.width - store.viewportWidth * scale) / 2
-                    let offsetY = (geo.size.height - store.viewportHeight * scale) / 2
 
                     ZStack(alignment: .topLeading) {
                         ForEach(store.paintOrder, id: \.self) { id in
@@ -2738,10 +2752,10 @@ struct AionStageView: View {
                                let ui = store.nodeMap[id],
                                (ui["node_type"] as? String) == "ui" {
                                 AionNodeView(store: store, ui: ui, scale: scale)
-                                    .frame(width: box.width * scale, height: box.height * scale)
+                                    .frame(width: box.width * scaleX, height: box.height * scaleY)
                                     .position(
-                                        x: offsetX + (box.x + box.width / 2) * scale,
-                                        y: offsetY + (box.y + box.height / 2) * scale
+                                        x: (box.x + box.width / 2) * scaleX,
+                                        y: (box.y + box.height / 2) * scaleY
                                     )
                             }
                         }
@@ -3319,21 +3333,39 @@ struct AionNodeView: View {
         case "BTN":
             let radius = store.uiFloat(args, "r", 2, 8) * scale
             let bg = store.resolveColor(store.uiString(args, "bg", 3, "#2563EB"), "#2563EB")
+            let bgEndRaw = store.uiStringOpt(args, "bg_end", -1)
+            let bgEnd = bgEndRaw.map { store.resolveColor($0, bg) }
+            let gradDir = store.uiString(args, "grad_dir", -1, "diag").lowercased()
             let borderRaw = store.uiStringOpt(args, "border", -1)
+            let borderW = store.uiFloat(args, "border_w", -1, 1.5)
             let shadow = store.uiStringOpt(args, "shadow", -1)
-            Button(action: { store.handleNodeClick(ui) }) {
-                RoundedRectangle(cornerRadius: radius)
-                    .fill(Color(aionHex: bg))
-                    .overlay(
+            let btnOpacity = Double(store.uiFloat(args, "opacity", -1, 1.0))
+            let disabledRaw = store.uiStringOpt(args, "disabled", -1)
+            let isDisabled = store.hasUiFlag(args, "disabled") || (disabledRaw.map { ($0.hasPrefix("#S") || $0.hasPrefix("#C")) && store.truthy(store.signals[$0]) } ?? false)
+            Button(action: { if !isDisabled { store.handleNodeClick(ui) } }) {
+                Group {
+                    if let c2 = bgEnd {
+                        let startPt: UnitPoint = gradDir == "row" ? .leading : (gradDir == "col" ? .top : .topLeading)
+                        let endPt: UnitPoint = gradDir == "row" ? .trailing : (gradDir == "col" ? .bottom : .bottomTrailing)
                         RoundedRectangle(cornerRadius: radius)
-                            .stroke(
-                                borderRaw != nil ? Color(aionHex: store.resolveColor(borderRaw, "#2563EB")) : Color.clear,
-                                lineWidth: borderRaw != nil ? max(1, 1.5 * scale) : 0
-                            )
-                    )
-                    .aionShadow(shadow, scale: scale)
+                            .fill(LinearGradient(colors: [Color(aionHex: bg), Color(aionHex: c2)], startPoint: startPt, endPoint: endPt))
+                    } else {
+                        RoundedRectangle(cornerRadius: radius)
+                            .fill(Color(aionHex: bg))
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius)
+                        .stroke(
+                            borderRaw != nil ? Color(aionHex: store.resolveColor(borderRaw, "#2563EB")) : Color.clear,
+                            lineWidth: borderRaw != nil ? max(1, borderW * scale) : 0
+                        )
+                )
+                .aionShadow(shadow, scale: scale)
             }
             .buttonStyle(.plain)
+            .disabled(isDisabled)
+            .opacity(isDisabled ? 0.48 : btnOpacity)
         case "INP":
             let radius = store.uiFloat(args, "r", 2, 8) * scale
             let bg = store.resolveColor(store.uiString(args, "bg", 3, "#FFFFFF"), "#FFFFFF")

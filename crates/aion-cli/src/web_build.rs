@@ -892,8 +892,13 @@ fn generate_wasm_index_html(
     html, body {{ margin: 0; padding: 0; width: 100vw; height: 100vh; background: #F8FAFC; overflow: hidden; }}
     #stage {{ position: relative; width: 100vw; height: 100vh; margin: 0; overflow: hidden; }}
     .aion-node {{ position: absolute; display: flex; align-items: center; }}
-    .aion-btn {{ border: 0; cursor: pointer; justify-content: center; transition: opacity .15s; }}
-    .aion-btn:hover {{ opacity: .9; }}
+    .aion-btn {{ border: 0; cursor: pointer; justify-content: center; transition: transform 120ms ease, filter 140ms ease, box-shadow 150ms ease, background 150ms ease, opacity 150ms ease; user-select: none; -webkit-tap-highlight-color: transparent; }}
+    .aion-btn:hover:not(:disabled) {{ filter: brightness(1.06); }}
+    .aion-btn:active:not(:disabled) {{ transform: scale(0.98); filter: brightness(0.96); }}
+    .aion-btn:focus-visible {{ outline: 2px solid #2563EB; outline-offset: 2px; }}
+    .aion-btn:disabled {{ opacity: 0.48; cursor: not-allowed; filter: grayscale(0.2); }}
+    .aion-btn[data-hover-bg]:hover:not(:disabled) {{ background: var(--aion-hover-bg) !important; filter: none; }}
+    .aion-btn[data-active-bg]:active:not(:disabled) {{ background: var(--aion-active-bg) !important; filter: none; }}
     .aion-inp {{ border: 1px solid #CBD5E1; padding: 0 12px; color: #0F172A; font-size: 14px; outline: none; }}
     .aion-inp::placeholder {{ color: var(--aion-ph, #94A3B8); }}
     .aion-inp {{ transition: border-color .18s ease, box-shadow .18s ease; }}
@@ -1032,13 +1037,67 @@ fn generate_wasm_index_html(
       return false;
     }}
 
-    function applyBorderStyle(el, borderVal) {{
+    function applyBorderStyle(el, borderVal, borderW) {{
       const resolved = resolveColor(borderVal, null);
       if (!resolved) return;
       const s = String(resolved).trim();
       if (!s) return;
-      el.style.border = s.startsWith('#') || s.startsWith('rgb') ? ('1px solid ' + s) : s;
+      const bw = (borderW !== undefined && borderW !== null) ? Number(borderW) : 1;
+      el.style.border = s.startsWith('#') || s.startsWith('rgb') ? ((bw > 0 ? bw : 1) + 'px solid ' + s) : s;
       el.style.boxSizing = 'border-box';
+    }}
+
+    function applySurfaceBg(el, bg, bgEnd, gradDir) {{
+      const c1 = resolveColor(bg, null);
+      const c2 = resolveColor(bgEnd, null);
+      if (c1 && c2) {{
+        const d = String(gradDir || 'diag').toLowerCase();
+        const angle = d === 'row' ? '90deg' : d === 'col' ? '180deg' : '135deg';
+        el.style.background = `linear-gradient(${{angle}}, ${{c1}}, ${{c2}})`;
+      }} else if (c1) {{
+        el.style.background = c1;
+      }}
+    }}
+
+    function resolveBoolProp(val) {{
+      if (val === true) return true;
+      if (typeof val === 'string' && (val.startsWith('#S') || val.startsWith('#C'))) {{
+        return !!sigVal(val);
+      }}
+      return false;
+    }}
+
+    function applyVisualExtras(el, ui) {{
+      const op = getUiArg(ui, 'opacity', null);
+      if (op !== undefined && op !== null) el.style.opacity = String(op);
+      const blur = getUiArg(ui, 'blur', null);
+      if (blur !== undefined && blur !== null && Number(blur) > 0) {{
+        el.style.backdropFilter = `blur(${{Number(blur)}}px)`;
+        el.style.webkitBackdropFilter = `blur(${{Number(blur)}}px)`;
+      }}
+    }}
+
+    function applyBtnStyle(el, ui) {{
+      const bg = resolveColor(getUiArg(ui, 'bg', 3), '#2563EB');
+      const bgEnd = resolveColor(getUiArg(ui, 'bg_end', null), null);
+      const gradDir = getUiArg(ui, 'grad_dir', null);
+      applySurfaceBg(el, bg, bgEnd, gradDir);
+      applyBorderStyle(el, getUiArg(ui, 'border', null), getUiArg(ui, 'border_w', null));
+      applyShadowStyle(el, getUiArg(ui, 'shadow', null));
+      const hoverBg = resolveColor(getUiArg(ui, 'hover_bg', null), null);
+      if (hoverBg) {{ el.setAttribute('data-hover-bg', '1'); el.style.setProperty('--aion-hover-bg', hoverBg); }}
+      const activeBg = resolveColor(getUiArg(ui, 'active_bg', null), null);
+      if (activeBg) {{ el.setAttribute('data-active-bg', '1'); el.style.setProperty('--aion-active-bg', activeBg); }}
+      const padX = getUiArg(ui, 'pad_x', null);
+      const padY = getUiArg(ui, 'pad_y', null);
+      if (padX !== undefined || padY !== undefined) {{
+        el.style.padding = `${{padY ?? 0}}px ${{padX ?? 0}}px`;
+        el.style.boxSizing = 'border-box';
+      }}
+      applyVisualExtras(el, ui);
+      const isDisabled = resolveBoolProp(getUiArg(ui, 'disabled', null));
+      if (isDisabled) el.disabled = true;
+      return isDisabled;
     }}
 
     function applyShadowStyle(el, shadowVal) {{
@@ -1072,6 +1131,22 @@ fn generate_wasm_index_html(
         el.style.overflow = 'hidden';
         el.style.textOverflow = 'ellipsis';
       }}
+      const align = getUiArg(ui, 'align', null);
+      if (align) {{
+        el.style.textAlign = String(align);
+        el.style.justifyContent = align === 'center' ? 'center' : align === 'right' ? 'flex-end' : 'flex-start';
+      }}
+      const ls = getUiArg(ui, 'letter_spacing', null);
+      if (ls !== undefined && ls !== null) el.style.letterSpacing = Number(ls) + 'px';
+      const lh = getUiArg(ui, 'line_height', null);
+      if (lh !== undefined && lh !== null) el.style.lineHeight = String(lh);
+      if (hasUiFlag(ui, 'italic')) el.style.fontStyle = 'italic';
+      const decs = [];
+      if (hasUiFlag(ui, 'underline')) decs.push('underline');
+      if (hasUiFlag(ui, 'strike')) decs.push('line-through');
+      if (decs.length) el.style.textDecoration = decs.join(' ');
+      const op = getUiArg(ui, 'opacity', null);
+      if (op !== undefined && op !== null) el.style.opacity = String(op);
     }}
 
     function getDynamicListSig(ui) {{
@@ -1882,10 +1957,8 @@ fn generate_wasm_index_html(
         btn.style.width = (getUiArg(ui, 'w', 0) ?? 90) + 'px';
         btn.style.height = (getUiArg(ui, 'h', 1) ?? 32) + 'px';
         btn.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
-        btn.style.background = getUiArg(ui, 'bg', 3) ?? '#2563EB';
-        applyBorderStyle(btn, getUiArg(ui, 'border', null));
-        applyShadowStyle(btn, getUiArg(ui, 'shadow', null));
-        btn.onclick = () => runNodeEvent(ui, 'tap', itemCtx);
+        const isDisabled = applyBtnStyle(btn, ui);
+        btn.onclick = () => {{ if (!isDisabled) runNodeEvent(ui, 'tap', itemCtx); }};
         for (const ch of (ui.body?.body_kind === 'children' ? ui.body.value : [])) {{
           const c = renderDynamicNode(ch, nodeMap, signals, itemCtx);
           if (c) btn.appendChild(c);
@@ -1999,10 +2072,8 @@ fn generate_wasm_index_html(
           el = document.createElement('button');
           el.className = 'aion-node aion-btn';
           el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
-          el.style.background = resolveColor(getUiArg(ui, 'bg', 3), '#2563EB');
-          applyBorderStyle(el, getUiArg(ui, 'border', null));
-          applyShadowStyle(el, getUiArg(ui, 'shadow', null));
-          el.onclick = () => handleNodeClick(ui);
+          const isDisabled = applyBtnStyle(el, ui);
+          el.onclick = () => {{ if (!isDisabled) handleNodeClick(ui); }};
         }} else if (ui.widget === 'INP') {{
           const isMultiline = hasUiFlag(ui, 'multiline');
           const inpEl = document.createElement(isMultiline ? 'textarea' : 'input');
@@ -3357,12 +3428,16 @@ fn generate_wasm_index_html(
           if (ui.widget === 'MODAL') el.style.background = 'rgba(15,23,42,.55)';
           if (ui.widget === 'FLEX') {{
             const fBg = resolveColor(getUiArg(ui, 'bg', null), null);
+            const fBgEnd = resolveColor(getUiArg(ui, 'bg_end', null), null);
+            const fGradDir = getUiArg(ui, 'grad_dir', null);
             const fR = getUiArg(ui, 'r', null);
             const fBorder = getUiArg(ui, 'border', null);
-            if (fBg) el.style.background = fBg;
+            const fBorderW = getUiArg(ui, 'border_w', null);
+            applySurfaceBg(el, fBg, fBgEnd, fGradDir);
             if (fR !== undefined) el.style.borderRadius = fR + 'px';
-            if (fBorder) applyBorderStyle(el, fBorder);
+            if (fBorder) applyBorderStyle(el, fBorder, fBorderW);
             applyShadowStyle(el, getUiArg(ui, 'shadow', null));
+            applyVisualExtras(el, ui);
             if (isScrollFlex) {{
               el.style.overflow = 'auto';
               scrollContainers.add(id);
@@ -3530,8 +3605,13 @@ fn generate_prod_index_html(
     html, body {{ margin: 0; padding: 0; width: 100vw; height: 100vh; background: #F8FAFC; overflow: hidden; }}
     #stage {{ position: relative; width: 100vw; height: 100vh; margin: 0; overflow: hidden; }}
     .aion-node {{ position: absolute; display: flex; align-items: center; }}
-    .aion-btn {{ border: 0; cursor: pointer; justify-content: center; transition: opacity .15s; }}
-    .aion-btn:hover {{ opacity: .9; }}
+    .aion-btn {{ border: 0; cursor: pointer; justify-content: center; transition: transform 120ms ease, filter 140ms ease, box-shadow 150ms ease, background 150ms ease, opacity 150ms ease; user-select: none; -webkit-tap-highlight-color: transparent; }}
+    .aion-btn:hover:not(:disabled) {{ filter: brightness(1.06); }}
+    .aion-btn:active:not(:disabled) {{ transform: scale(0.98); filter: brightness(0.96); }}
+    .aion-btn:focus-visible {{ outline: 2px solid #2563EB; outline-offset: 2px; }}
+    .aion-btn:disabled {{ opacity: 0.48; cursor: not-allowed; filter: grayscale(0.2); }}
+    .aion-btn[data-hover-bg]:hover:not(:disabled) {{ background: var(--aion-hover-bg) !important; filter: none; }}
+    .aion-btn[data-active-bg]:active:not(:disabled) {{ background: var(--aion-active-bg) !important; filter: none; }}
     .aion-inp {{ border: 1px solid #CBD5E1; padding: 0 12px; color: #0F172A; font-size: 14px; outline: none; }}
     .aion-inp::placeholder {{ color: var(--aion-ph, #94A3B8); }}
     .aion-inp {{ transition: border-color .18s ease, box-shadow .18s ease; }}
@@ -3662,13 +3742,67 @@ fn generate_prod_index_html(
       return false;
     }}
 
-    function applyBorderStyle(el, borderVal) {{
+    function applyBorderStyle(el, borderVal, borderW) {{
       const resolved = resolveColor(borderVal, null);
       if (!resolved) return;
       const s = String(resolved).trim();
       if (!s) return;
-      el.style.border = s.startsWith('#') || s.startsWith('rgb') ? ('1px solid ' + s) : s;
+      const bw = (borderW !== undefined && borderW !== null) ? Number(borderW) : 1;
+      el.style.border = s.startsWith('#') || s.startsWith('rgb') ? ((bw > 0 ? bw : 1) + 'px solid ' + s) : s;
       el.style.boxSizing = 'border-box';
+    }}
+
+    function applySurfaceBg(el, bg, bgEnd, gradDir) {{
+      const c1 = resolveColor(bg, null);
+      const c2 = resolveColor(bgEnd, null);
+      if (c1 && c2) {{
+        const d = String(gradDir || 'diag').toLowerCase();
+        const angle = d === 'row' ? '90deg' : d === 'col' ? '180deg' : '135deg';
+        el.style.background = `linear-gradient(${{angle}}, ${{c1}}, ${{c2}})`;
+      }} else if (c1) {{
+        el.style.background = c1;
+      }}
+    }}
+
+    function resolveBoolProp(val) {{
+      if (val === true) return true;
+      if (typeof val === 'string' && (val.startsWith('#S') || val.startsWith('#C'))) {{
+        return !!sigVal(val);
+      }}
+      return false;
+    }}
+
+    function applyVisualExtras(el, ui) {{
+      const op = getUiArg(ui, 'opacity', null);
+      if (op !== undefined && op !== null) el.style.opacity = String(op);
+      const blur = getUiArg(ui, 'blur', null);
+      if (blur !== undefined && blur !== null && Number(blur) > 0) {{
+        el.style.backdropFilter = `blur(${{Number(blur)}}px)`;
+        el.style.webkitBackdropFilter = `blur(${{Number(blur)}}px)`;
+      }}
+    }}
+
+    function applyBtnStyle(el, ui) {{
+      const bg = resolveColor(getUiArg(ui, 'bg', 3), '#2563EB');
+      const bgEnd = resolveColor(getUiArg(ui, 'bg_end', null), null);
+      const gradDir = getUiArg(ui, 'grad_dir', null);
+      applySurfaceBg(el, bg, bgEnd, gradDir);
+      applyBorderStyle(el, getUiArg(ui, 'border', null), getUiArg(ui, 'border_w', null));
+      applyShadowStyle(el, getUiArg(ui, 'shadow', null));
+      const hoverBg = resolveColor(getUiArg(ui, 'hover_bg', null), null);
+      if (hoverBg) {{ el.setAttribute('data-hover-bg', '1'); el.style.setProperty('--aion-hover-bg', hoverBg); }}
+      const activeBg = resolveColor(getUiArg(ui, 'active_bg', null), null);
+      if (activeBg) {{ el.setAttribute('data-active-bg', '1'); el.style.setProperty('--aion-active-bg', activeBg); }}
+      const padX = getUiArg(ui, 'pad_x', null);
+      const padY = getUiArg(ui, 'pad_y', null);
+      if (padX !== undefined || padY !== undefined) {{
+        el.style.padding = `${{padY ?? 0}}px ${{padX ?? 0}}px`;
+        el.style.boxSizing = 'border-box';
+      }}
+      applyVisualExtras(el, ui);
+      const isDisabled = resolveBoolProp(getUiArg(ui, 'disabled', null));
+      if (isDisabled) el.disabled = true;
+      return isDisabled;
     }}
 
     function applyShadowStyle(el, shadowVal) {{
@@ -3702,6 +3836,22 @@ fn generate_prod_index_html(
         el.style.overflow = 'hidden';
         el.style.textOverflow = 'ellipsis';
       }}
+      const align = getUiArg(ui, 'align', null);
+      if (align) {{
+        el.style.textAlign = String(align);
+        el.style.justifyContent = align === 'center' ? 'center' : align === 'right' ? 'flex-end' : 'flex-start';
+      }}
+      const ls = getUiArg(ui, 'letter_spacing', null);
+      if (ls !== undefined && ls !== null) el.style.letterSpacing = Number(ls) + 'px';
+      const lh = getUiArg(ui, 'line_height', null);
+      if (lh !== undefined && lh !== null) el.style.lineHeight = String(lh);
+      if (hasUiFlag(ui, 'italic')) el.style.fontStyle = 'italic';
+      const decs = [];
+      if (hasUiFlag(ui, 'underline')) decs.push('underline');
+      if (hasUiFlag(ui, 'strike')) decs.push('line-through');
+      if (decs.length) el.style.textDecoration = decs.join(' ');
+      const op = getUiArg(ui, 'opacity', null);
+      if (op !== undefined && op !== null) el.style.opacity = String(op);
     }}
 
     function getDynamicListSig(ui) {{
@@ -4540,10 +4690,8 @@ fn generate_prod_index_html(
         btn.style.width = (getUiArg(ui, 'w', 0) ?? 90) + 'px';
         btn.style.height = (getUiArg(ui, 'h', 1) ?? 32) + 'px';
         btn.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
-        btn.style.background = getUiArg(ui, 'bg', 3) ?? '#2563EB';
-        applyBorderStyle(btn, getUiArg(ui, 'border', null));
-        applyShadowStyle(btn, getUiArg(ui, 'shadow', null));
-        btn.onclick = () => runNodeEvent(ui, 'tap', itemCtx);
+        const isDisabled = applyBtnStyle(btn, ui);
+        btn.onclick = () => {{ if (!isDisabled) runNodeEvent(ui, 'tap', itemCtx); }};
         for (const ch of (ui.body?.body_kind === 'children' ? ui.body.value : [])) {{
           const c = renderDynamicNode(ch, nodeMap, itemCtx);
           if (c) btn.appendChild(c);
@@ -4659,10 +4807,8 @@ fn generate_prod_index_html(
           el = document.createElement('button');
           el.className = 'aion-node aion-btn';
           el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
-          el.style.background = resolveColor(getUiArg(ui, 'bg', 3), '#2563EB');
-          applyBorderStyle(el, getUiArg(ui, 'border', null));
-          applyShadowStyle(el, getUiArg(ui, 'shadow', null));
-          el.onclick = () => handleNodeClick(ui);
+          const isDisabled = applyBtnStyle(el, ui);
+          el.onclick = () => {{ if (!isDisabled) handleNodeClick(ui); }};
         }} else if (ui.widget === 'INP') {{
           const isMultiline = hasUiFlag(ui, 'multiline');
           const inpEl = document.createElement(isMultiline ? 'textarea' : 'input');
@@ -5359,12 +5505,16 @@ fn generate_prod_index_html(
           if (ui.widget === 'MODAL') el.style.background = 'rgba(15,23,42,.55)';
           if (ui.widget === 'FLEX') {{
             const fBg = resolveColor(getUiArg(ui, 'bg', null), null);
+            const fBgEnd = resolveColor(getUiArg(ui, 'bg_end', null), null);
+            const fGradDir = getUiArg(ui, 'grad_dir', null);
             const fR = getUiArg(ui, 'r', null);
             const fBorder = getUiArg(ui, 'border', null);
-            if (fBg) el.style.background = fBg;
+            const fBorderW = getUiArg(ui, 'border_w', null);
+            applySurfaceBg(el, fBg, fBgEnd, fGradDir);
             if (fR !== undefined) el.style.borderRadius = fR + 'px';
-            if (fBorder) applyBorderStyle(el, fBorder);
+            if (fBorder) applyBorderStyle(el, fBorder, fBorderW);
             applyShadowStyle(el, getUiArg(ui, 'shadow', null));
+            applyVisualExtras(el, ui);
             if (isScrollFlex) {{
               el.style.overflow = 'auto';
               scrollContainers.add(id);

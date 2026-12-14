@@ -1294,16 +1294,26 @@ public class MainActivity extends Activity {{
 
     private View renderStage() throws Exception {{
         FrameLayout stage = new FrameLayout(this);
-        JSONObject layout = bundle.getJSONObject("layout");
+        JSONObject layout = bundle.optJSONObject("layout");
+        if (layout == null) {{
+            JSONObject layouts = bundle.getJSONObject("layouts");
+            layout = layouts.optJSONObject("mobile");
+            if (layout == null && layouts.keys().hasNext()) {{
+                layout = layouts.getJSONObject(layouts.keys().next());
+            }}
+        }}
         JSONObject vp = layout.getJSONObject("viewport");
         JSONObject boxes = layout.getJSONObject("boxes");
         JSONArray paintOrder = layout.getJSONArray("paint_order");
 
+        final float vpW = (float) vp.getDouble("width");
+        final float vpH = (float) vp.getDouble("height");
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        float scaleX = dm.widthPixels / (float) vp.getDouble("width");
-        float scaleY = dm.heightPixels / (float) vp.getDouble("height");
+        float scaleX = dm.widthPixels / vpW;
+        float scaleY = dm.heightPixels / vpH;
         float scale = Math.min(scaleX, scaleY);
         currentScale = scale;
+        final Map<View, double[]> boxCoords = new HashMap<>();
 
         for (int i = 0; i < paintOrder.length(); i++) {{
             String id = paintOrder.getString(i);
@@ -1323,16 +1333,42 @@ public class MainActivity extends Activity {{
                 if (Build.VERSION.SDK_INT >= 21) btn.setStateListAnimator(null);
                 final float radius = getUiFloat(args, "r", 2, 8f) * scale;
                 final String bgRaw = getUiString(args, "bg", 3, "#2563EB");
+                final String bgEndRaw = getUiString(args, "bg_end", -1, null);
+                final String gradDirRaw = getUiString(args, "grad_dir", -1, "diag");
                 final String borderRaw = getUiString(args, "border", -1, null);
-                Runnable applyStyle = () -> btn.setBackground(makeBoxDrawable(
-                    resolveColor(bgRaw, "#2563EB"),
-                    radius,
-                    borderRaw != null ? resolveColor(borderRaw, null) : null,
-                    strokePx
-                ));
+                final float borderW = getUiFloat(args, "border_w", -1, 1.5f);
+                final int btnStrokePx = Math.max(1, Math.round(borderW * scale));
+                final float btnOpacity = getUiFloat(args, "opacity", -1, 1.0f);
+                final String disabledRaw = getUiString(args, "disabled", -1, null);
+                final boolean disabledLit = hasUiFlag(args, "disabled");
+                Runnable applyStyle = () -> {{
+                    boolean isDis = disabledLit || (disabledRaw != null && (disabledRaw.startsWith("#S") || disabledRaw.startsWith("#C")) && truthy(signals.get(disabledRaw)));
+                    btn.setEnabled(!isDis);
+                    btn.setAlpha(isDis ? 0.48f : btnOpacity);
+                    String c1 = resolveColor(bgRaw, "#2563EB");
+                    String c2 = bgEndRaw != null ? resolveColor(bgEndRaw, null) : null;
+                    if (c2 != null && !c2.isEmpty()) {{
+                        GradientDrawable.Orientation ori = "row".equals(gradDirRaw)
+                            ? GradientDrawable.Orientation.LEFT_RIGHT
+                            : "col".equals(gradDirRaw)
+                                ? GradientDrawable.Orientation.TOP_BOTTOM
+                                : GradientDrawable.Orientation.TL_BR;
+                        GradientDrawable gd = new GradientDrawable(ori, new int[] {{ parseColorSafe(c1, 0xFF2563EB), parseColorSafe(c2, 0xFF2563EB) }});
+                        gd.setCornerRadius(radius);
+                        if (borderRaw != null) gd.setStroke(btnStrokePx, parseColorSafe(resolveColor(borderRaw, "#2563EB"), 0xFF2563EB));
+                        btn.setBackground(gd);
+                    }} else {{
+                        btn.setBackground(makeBoxDrawable(
+                            c1,
+                            radius,
+                            borderRaw != null ? resolveColor(borderRaw, null) : null,
+                            btnStrokePx
+                        ));
+                    }}
+                }};
                 styleUpdaters.add(applyStyle);
                 applyStyle.run();
-                btn.setOnClickListener(v -> handleNodeClick(ui));
+                btn.setOnClickListener(v -> {{ if (btn.isEnabled()) handleNodeClick(ui); }});
                 view = btn;
             }} else if ("INP".equals(widget)) {{
                 EditText inp = new EditText(this);
@@ -1666,7 +1702,9 @@ public class MainActivity extends Activity {{
                     txt.setEllipsize(TextUtils.TruncateAt.END);
                     txt.setGravity(Gravity.CENTER_VERTICAL);
                 }} else {{
+                    txt.setSingleLine(true);
                     txt.setGravity(Gravity.CENTER_VERTICAL);
+                    txt.setTag("aion_auto_width");
                 }}
                 if (weight >= 600) txt.setTypeface(null, Typeface.BOLD);
                 String tpl = (body != null && "text".equals(body.optString("body_kind")))
@@ -2005,18 +2043,92 @@ public class MainActivity extends Activity {{
                 view = boxView;
             }}
 
-            int w = Math.max(1, Math.round((float) box.getDouble("width") * scale));
-            int h = Math.max(1, Math.round((float) box.getDouble("height") * scale));
-            int x = Math.round((float) box.getDouble("x") * scale);
-            int y = Math.round((float) box.getDouble("y") * scale);
+            double bx = box.getDouble("x");
+            double by = box.getDouble("y");
+            double bw = box.getDouble("width");
+            double bh = box.getDouble("height");
+            int w = Math.max(1, Math.round((float) bw * scaleX));
+            int h = Math.max(1, Math.round((float) bh * scaleY));
+            int x = Math.round((float) bx * scaleX);
+            int y = Math.round((float) by * scaleY);
             String pId = box.optString("parent", null);
             if (pId != null && !pId.isEmpty() && !"null".equals(pId)) parentMap.put(id, pId);
             viewMap.put(id, view);
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
+            boxCoords.put(view, new double[]{{bx, by, bw, bh}});
+            boolean autoW = "aion_auto_width".equals(view.getTag());
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                autoW ? FrameLayout.LayoutParams.WRAP_CONTENT : w,
+                h
+            );
+            if (autoW && view instanceof TextView) {{
+                ((TextView) view).setMinWidth(w);
+            }}
             lp.leftMargin = x;
             lp.topMargin = y;
             stage.addView(view, lp);
         }}
+
+        final int[] lastInsets = new int[]{{0, 0, 0, 0}};
+        final int[] lastAvail = new int[]{{0, 0}};
+        final Runnable applyResponsiveBoxes = () -> {{
+            int availW = stage.getWidth() > 0 ? stage.getWidth() - lastInsets[0] - lastInsets[2] : dm.widthPixels - lastInsets[0] - lastInsets[2];
+            int availH = stage.getHeight() > 0 ? stage.getHeight() - lastInsets[1] - lastInsets[3] : dm.heightPixels - lastInsets[1] - lastInsets[3];
+            if (availW <= 0 || availH <= 0) return;
+            if (availW == lastAvail[0] && availH == lastAvail[1]) return;
+            lastAvail[0] = availW;
+            lastAvail[1] = availH;
+            float sx = availW / vpW;
+            float sy = availH / vpH;
+            for (Map.Entry<View, double[]> entry : boxCoords.entrySet()) {{
+                View child = entry.getKey();
+                double[] c = entry.getValue();
+                FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) child.getLayoutParams();
+                int cw = Math.max(1, Math.round((float) c[2] * sx));
+                clp.leftMargin = Math.round((float) c[0] * sx);
+                clp.topMargin = Math.round((float) c[1] * sy);
+                if ("aion_auto_width".equals(child.getTag()) && child instanceof TextView) {{
+                    clp.width = FrameLayout.LayoutParams.WRAP_CONTENT;
+                    ((TextView) child).setMinWidth(cw);
+                    ((TextView) child).setMaxWidth(Math.max(cw, availW - clp.leftMargin));
+                }} else {{
+                    clp.width = cw;
+                }}
+                clp.height = Math.max(1, Math.round((float) c[3] * sy));
+                child.setLayoutParams(clp);
+            }}
+        }};
+        if (Build.VERSION.SDK_INT >= 20) {{
+            stage.setOnApplyWindowInsetsListener((v, insets) -> {{
+                int left, top, right, bottom;
+                if (Build.VERSION.SDK_INT >= 30) {{
+                    android.graphics.Insets sb = insets.getInsets(
+                        android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout()
+                    );
+                    left = sb.left;
+                    top = sb.top;
+                    right = sb.right;
+                    bottom = sb.bottom;
+                }} else {{
+                    left = insets.getSystemWindowInsetLeft();
+                    top = insets.getSystemWindowInsetTop();
+                    right = insets.getSystemWindowInsetRight();
+                    bottom = insets.getSystemWindowInsetBottom();
+                }}
+                lastInsets[0] = left;
+                lastInsets[1] = top;
+                lastInsets[2] = right;
+                lastInsets[3] = bottom;
+                v.setPadding(left, top, right, bottom);
+                lastAvail[0] = 0;
+                applyResponsiveBoxes.run();
+                return insets;
+            }});
+        }}
+        stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {{
+            if ((r - l) != (or2 - ol) || (b - t) != (ob - ot)) {{
+                applyResponsiveBoxes.run();
+            }}
+        }});
 
         if (Build.VERSION.SDK_INT >= 21) {{
             for (Map.Entry<String, View> e : viewMap.entrySet()) {{
@@ -2468,8 +2580,17 @@ public class MainActivity extends Activity {{
             JSONObject hAct = handler.optJSONObject("action");
             if (hAct == null) continue;
             JSONObject guardExpr = handler.optJSONObject("guard");
-            if (guardExpr != null && !truthy(evalExpr(guardExpr, null, itemCtx, indexCtx))) continue;
-            expandActionList(hAct, 0, chain);
+            if (guardExpr != null) {{
+                try {{
+                    JSONObject wrapped = new JSONObject();
+                    wrapped.put("action_kind", "__guarded_handler");
+                    wrapped.put("guard", guardExpr);
+                    wrapped.put("action", hAct);
+                    chain.add(wrapped);
+                }} catch (Exception ignored) {{}}
+            }} else {{
+                expandActionList(hAct, 0, chain);
+            }}
         }}
         if (!chain.isEmpty()) {{
             runActionChain(ui, events, chain, 0, itemCtx, indexCtx, !"err".equals(eventName) && !"loading".equals(eventName));
@@ -2481,6 +2602,17 @@ public class MainActivity extends Activity {{
             JSONObject act = chain.get(idx);
             if (act == null) continue;
             String actKind = act.optString("action_kind");
+            if ("__guarded_handler".equals(actKind)) {{
+                JSONObject guardExpr = act.optJSONObject("guard");
+                if (guardExpr == null || truthy(evalExpr(guardExpr, null, itemCtx, indexCtx))) {{
+                    List<JSONObject> expanded = new ArrayList<>();
+                    expandActionList(act.optJSONObject("action"), 0, expanded);
+                    if (!expanded.isEmpty()) {{
+                        chain.addAll(idx + 1, expanded);
+                    }}
+                }}
+                continue;
+            }}
             if ("generic".equals(actKind)) {{
                 String gName = act.optString("name");
                 JSONArray gArgs = act.optJSONArray("args");
@@ -2970,6 +3102,56 @@ public class MainActivity extends Activity {{
         return out;
     }}
 
+    private FrameLayout loadingOverlay = null;
+    private int loadingDepth = 0;
+
+    private void showLoadingOverlay() {{
+        loadingDepth++;
+        if (loadingOverlay == null) {{
+            FrameLayout overlay = new FrameLayout(this);
+            overlay.setBackgroundColor(Color.parseColor("#880F172A"));
+            overlay.setClickable(true);
+            overlay.setFocusable(true);
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setGravity(Gravity.CENTER);
+            card.setPadding(56, 40, 56, 40);
+            card.setBackground(makeBoxDrawable("#FFFFFF", 24f, null, 0));
+            android.widget.ProgressBar pb = new android.widget.ProgressBar(this);
+            card.addView(pb);
+            TextView lbl = new TextView(this);
+            lbl.setText("Cargando...");
+            lbl.setTextColor(Color.parseColor("#1B365D"));
+            lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            lbl.setTypeface(null, Typeface.BOLD);
+            lbl.setPadding(0, 20, 0, 0);
+            card.addView(lbl);
+            FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            );
+            overlay.addView(card, clp);
+            ViewGroup content = findViewById(android.R.id.content);
+            if (content != null) {{
+                content.addView(overlay, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                ));
+            }}
+            loadingOverlay = overlay;
+        }}
+        loadingOverlay.setVisibility(View.VISIBLE);
+        loadingOverlay.bringToFront();
+    }}
+
+    private void hideLoadingOverlay() {{
+        loadingDepth = Math.max(0, loadingDepth - 1);
+        if (loadingDepth == 0 && loadingOverlay != null) {{
+            loadingOverlay.setVisibility(View.GONE);
+        }}
+    }}
+
     private void dispatchExtServiceCall(
         final JSONObject ui,
         final JSONArray events,
@@ -2986,6 +3168,10 @@ public class MainActivity extends Activity {{
         if (allowLoading && findEvent(events, "loading") != null) {{
             runNodeEvent(ui, "loading", itemCtx, indexCtx);
         }}
+        final boolean showSpinner = allowLoading && !"bio".equals(alias);
+        if (showSpinner) {{
+            showLoadingOverlay();
+        }}
         final int nextIdx = idx + 1;
         final AionExtHost host = createExtHost(ui, evalArgs, currentScale);
         executor.execute(() -> {{
@@ -2999,23 +3185,32 @@ public class MainActivity extends Activity {{
                 Object res = cls.getMethod("invoke", AionExtHost.class, String.class, JSONArray.class)
                     .invoke(null, host, method, evalArgs);
                 mainHandler.post(() -> {{
-                    if (targetSigId != null && !targetSigId.isEmpty()) {{
-                        signals.put(targetSigId, coerceSignalObj(targetSigId, res));
-                        recomputeComputedSignals();
-                        savePersistedSignals();
-                        updateTexts();
-                    }}
-                    if (nextIdx < chain.size()) {{
-                        runActionChain(ui, events, chain, nextIdx, itemCtx, indexCtx, allowLoading);
+                    try {{
+                        if (targetSigId != null && !targetSigId.isEmpty()) {{
+                            signals.put(targetSigId, coerceSignalObj(targetSigId, res));
+                            recomputeComputedSignals();
+                            savePersistedSignals();
+                            updateTexts();
+                        }}
+                        if (nextIdx < chain.size()) {{
+                            runActionChain(ui, events, chain, nextIdx, itemCtx, indexCtx, allowLoading);
+                        }}
+                    }} finally {{
+                        if (showSpinner) hideLoadingOverlay();
                     }}
                 }});
             }} catch (Exception ex) {{
+                Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                android.util.Log.e("AION", "EXT error in " + alias + "." + method + ": " + cause.getMessage(), cause);
                 mainHandler.post(() -> {{
-                    if (findEvent(events, "err") != null) {{
-                        runNodeEvent(ui, "err", itemCtx, indexCtx);
-                    }} else {{
-                        Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
-                        Toast.makeText(MainActivity.this, "Error: " + cause.getMessage(), Toast.LENGTH_SHORT).show();
+                    try {{
+                        if (findEvent(events, "err") != null) {{
+                            runNodeEvent(ui, "err", itemCtx, indexCtx);
+                        }} else {{
+                            Toast.makeText(MainActivity.this, "Error: " + cause.getMessage(), Toast.LENGTH_SHORT).show();
+                        }}
+                    }} finally {{
+                        if (showSpinner) hideLoadingOverlay();
                     }}
                 }});
             }}

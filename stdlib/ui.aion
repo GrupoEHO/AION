@@ -3,74 +3,89 @@
 
 // --- Buttons ---
 
-#CMP_UiBtn(label:str, bg:str = #2563EB, color:str = #FFFFFF, w:i32 = 180, h:i32 = 44, r:i32 = 10) {
-  #N_btn:BTN[w:w, h:h, r:r, bg:bg]{#N_lbl}
-  #N_lbl:TXT[size:14, weight:600, color:color]{"{label}"}
+#CMP_UiBtn(label:str, bg:str = #2563EB, hover_bg:str = #1D4ED8, color:str = #FFFFFF, shadow:str = sm, disabled:bool = false, font_size:i32 = 14, weight:i32 = 600, w:i32 = 180, h:i32 = 44, r:i32 = 10) {
+  #N_btn:BTN[w:w, h:h, r:r, bg:bg, hover_bg:hover_bg, shadow:shadow, disabled:disabled]{#N_lbl}
+  #N_lbl:TXT[size:font_size, weight:weight, color:color]{"{label}"}
 }
 
-#CMP_UiBtnTonal(label:str, bg:str = #DBEAFE, color:str = #1D4ED8, w:i32 = 180, h:i32 = 44, r:i32 = 10) {
-  #N_btn:BTN[w:w, h:h, r:r, bg:bg]{#N_lbl}
-  #N_lbl:TXT[size:14, weight:600, color:color]{"{label}"}
+#CMP_UiBtnTonal(label:str, bg:str = #DBEAFE, hover_bg:str = #BFDBFE, color:str = #1D4ED8, disabled:bool = false, font_size:i32 = 14, w:i32 = 180, h:i32 = 44, r:i32 = 10) {
+  #N_btn:BTN[w:w, h:h, r:r, bg:bg, hover_bg:hover_bg, disabled:disabled]{#N_lbl}
+  #N_lbl:TXT[size:font_size, weight:600, color:color]{"{label}"}
 }
 
-#CMP_UiBtnOutlined(label:str, bg:str = #FFFFFF, color:str = #2563EB, border:str = #2563EB, w:i32 = 180, h:i32 = 44, r:i32 = 10) {
-  #N_btn:BTN[w:w, h:h, r:r, bg:bg, border:border]{#N_lbl}
-  #N_lbl:TXT[size:14, weight:600, color:color]{"{label}"}
+#CMP_UiBtnOutlined(label:str, bg:str = #FFFFFF, hover_bg:str = #EFF6FF, color:str = #2563EB, border:str = #2563EB, border_w:i32 = 1, disabled:bool = false, font_size:i32 = 14, w:i32 = 180, h:i32 = 44, r:i32 = 10) {
+  #N_btn:BTN[w:w, h:h, r:r, bg:bg, hover_bg:hover_bg, border:border, border_w:border_w, disabled:disabled]{#N_lbl}
+  #N_lbl:TXT[size:font_size, weight:600, color:color]{"{label}"}
 }
 
-#CMP_UiIconBtn(icon:str, label:str, bg:str = #2563EB, color:str = #FFFFFF, w:i32 = 180, h:i32 = 44, r:i32 = 10) {
-  #N_btn:BTN[w:w, h:h, r:r, bg:bg]{#N_row}
+#CMP_UiBtnGhost(label:str, bg:str = #00000000, hover_bg:str = #F1F5F9, color:str = #334155, disabled:bool = false, font_size:i32 = 14, w:i32 = 140, h:i32 = 40, r:i32 = 8) {
+  #N_btn:BTN[w:w, h:h, r:r, bg:bg, hover_bg:hover_bg, disabled:disabled]{#N_lbl}
+  #N_lbl:TXT[size:font_size, weight:600, color:color]{"{label}"}
+}
+
+#CMP_UiBtnDanger(label:str, bg:str = #DC2626, hover_bg:str = #B91C1C, color:str = #FFFFFF, shadow:str = sm, disabled:bool = false, font_size:i32 = 14, w:i32 = 180, h:i32 = 44, r:i32 = 10) {
+  #N_btn:BTN[w:w, h:h, r:r, bg:bg, hover_bg:hover_bg, shadow:shadow, disabled:disabled]{#N_lbl}
+  #N_lbl:TXT[size:font_size, weight:600, color:color]{"{label}"}
+}
+
+#CMP_UiBtnGradient(label:str, bg:str = #2563EB, bg_end:str = #7C3AED, grad_dir:str = row, color:str = #FFFFFF, shadow:str = md, disabled:bool = false, font_size:i32 = 14, w:i32 = 200, h:i32 = 46, r:i32 = 12) {
+  #N_btn:BTN[w:w, h:h, r:r, bg:bg, bg_end:bg_end, grad_dir:grad_dir, shadow:shadow, disabled:disabled]{#N_lbl}
+  #N_lbl:TXT[size:font_size, weight:700, color:color]{"{label}"}
+}
+
+#CMP_UiIconBtn(icon:str, label:str, bg:str = #2563EB, hover_bg:str = #1D4ED8, color:str = #FFFFFF, shadow:str = sm, disabled:bool = false, w:i32 = 180, h:i32 = 44, r:i32 = 10) {
+  #N_btn:BTN[w:w, h:h, r:r, bg:bg, hover_bg:hover_bg, shadow:shadow, disabled:disabled]{#N_row}
   #N_row:FLEX[dir:row, justify:center, align:center, gap:8, w:w, h:h]{#N_ico, #N_lbl}
   #N_ico:ICON[size:18, color:color]{"{icon}"}
   #N_lbl:TXT[size:14, weight:600, color:color]{"{label}"}
 }
 
-#CMP_UiFab(icon:str = "add", bg:str = #2563EB, color:str = #FFFFFF, size:i32 = 56) {
-  #N_fab:BTN[w:size, h:size, r:28, bg:bg, shadow:md]{#N_ico}
+#CMP_UiFab(icon:str = "add", bg:str = #2563EB, bg_end:str = #1D4ED8, grad_dir:str = diag, color:str = #FFFFFF, disabled:bool = false, size:i32 = 56) {
+  #N_fab:BTN[w:size, h:size, r:28, bg:bg, bg_end:bg_end, grad_dir:grad_dir, shadow:md, disabled:disabled]{#N_ico}
   #N_ico:ICON[size:24, color:color]{"{icon}"}
 }
 
 // --- Inputs & Selectors ---
 
-#CMP_UiTextField(label:str, placeholder:str = "", bind:any, w:str = 100%, h:i32 = 44, bg:str = #FFFFFF, border:str = #CBD5E1, focus_border:str = #2563EB) {
+#CMP_UiTextField(label:str, placeholder:str = "", bind:any, w:str = 100%, h:i32 = 44, bg:str = #FFFFFF, border:str = #CBD5E1, focus_border:str = #2563EB, label_color:str = #334155, text_color:str = #0F172A) {
   #N_wrap:FLEX[dir:col, justify:start, align:stretch, gap:6, w:w, h:72]{#N_lbl, #N_inp}
-  #N_lbl:TXT[size:13, weight:600, color:#334155]{"{label}"}
-  #N_inp:INP[w:100%, h:h, r:8, bg:bg, bind:bind, border:border, focus_border:focus_border]{"{placeholder}"}
+  #N_lbl:TXT[size:13, weight:600, color:label_color]{"{label}"}
+  #N_inp:INP[w:100%, h:h, r:8, bg:bg, color:text_color, bind:bind, border:border, focus_border:focus_border]{"{placeholder}"}
 }
 
-#CMP_UiOutlinedField(label:str, bind:any, w:str = 100%, h:i32 = 52, bg:str = #FFFFFF, border:str = #CBD5E1, focus_border:str = #2563EB) {
-  #N_inp:INP[w:w, h:h, r:8, bg:bg, bind:bind, border:border, focus_border:focus_border, label:label]{}
+#CMP_UiOutlinedField(label:str, bind:any, w:str = 100%, h:i32 = 52, bg:str = #FFFFFF, border:str = #CBD5E1, focus_border:str = #2563EB, text_color:str = #0F172A) {
+  #N_inp:INP[w:w, h:h, r:8, bg:bg, color:text_color, bind:bind, border:border, focus_border:focus_border, label:label]{}
 }
 
-#CMP_UiDropdown(label:str, bind:any, w:str = 100%, h:i32 = 44, bg:str = #FFFFFF, border:str = #CBD5E1) {
+#CMP_UiDropdown(label:str, bind:any, w:str = 100%, h:i32 = 44, bg:str = #FFFFFF, border:str = #CBD5E1, label_color:str = #334155, text_color:str = #0F172A) {
   #N_wrap:FLEX[dir:col, justify:start, align:stretch, gap:6, w:w, h:72]{#N_lbl, #N_sel}
-  #N_lbl:TXT[size:13, weight:600, color:#334155]{"{label}"}
-  #N_sel:SEL[w:100%, h:h, r:8, bg:bg, bind:bind, border:border]{#SLOT}
+  #N_lbl:TXT[size:13, weight:600, color:label_color]{"{label}"}
+  #N_sel:SEL[w:100%, h:h, r:8, bg:bg, color:text_color, bind:bind, border:border]{#SLOT}
 }
 
-#CMP_UiSearchSelect(label:str, bind:any, options:any, value_field:str = "id", label_field:str = "name", placeholder:str = "Buscar...", w:str = 100%, h:i32 = 44, bg:str = #FFFFFF, border:str = #CBD5E1) {
+#CMP_UiSearchSelect(label:str, bind:any, options:any, value_field:str = "id", label_field:str = "name", placeholder:str = "Buscar...", w:str = 100%, h:i32 = 44, bg:str = #FFFFFF, border:str = #CBD5E1, label_color:str = #334155, text_color:str = #0F172A) {
   #N_wrap:FLEX[dir:col, justify:start, align:stretch, gap:6, w:w, h:72]{#N_lbl, #N_sel}
-  #N_lbl:TXT[size:13, weight:600, color:#334155]{"{label}"}
-  #N_sel:SEL[w:100%, h:h, r:8, bg:bg, bind:bind, border:border, options:options, value_field:value_field, label_field:label_field, searchable:true, placeholder:placeholder]{}
+  #N_lbl:TXT[size:13, weight:600, color:label_color]{"{label}"}
+  #N_sel:SEL[w:100%, h:h, r:8, bg:bg, color:text_color, bind:bind, border:border, options:options, value_field:value_field, label_field:label_field, searchable:true, placeholder:placeholder]{}
 }
 
-#CMP_UiSwitchTile(title:str, subtitle:str = "", bind:any, off:str = #CBD5E1, on:str = #2563EB, bg:str = #FFFFFF) {
-  #N_row:FLEX[dir:row, justify:space_between, align:center, gap:12, pad:12, bg:bg, r:10, w:100%, h:64]{#N_texts, #N_sw}
+#CMP_UiSwitchTile(title:str, subtitle:str = "", bind:any, off:str = #CBD5E1, on:str = #2563EB, bg:str = #FFFFFF, border:str = #E2E8F0, title_color:str = #0F172A, sub_color:str = #64748B) {
+  #N_row:FLEX[dir:row, justify:space_between, align:center, gap:12, pad:12, bg:bg, border:border, r:10, w:100%, h:64]{#N_texts, #N_sw}
   #N_texts:FLEX[dir:col, justify:center, align:start, gap:2, w:0, grow:1, h:40]{#N_title, #N_sub}
-  #N_title:TXT[size:14, weight:600, color:#0F172A]{"{title}"}
-  #N_sub:TXT[size:12, weight:400, color:#64748B]{"{subtitle}"}
+  #N_title:TXT[size:14, weight:600, color:title_color, w:100%, ellipsis:true]{"{title}"}
+  #N_sub:TXT[size:12, weight:400, color:sub_color, w:100%, ellipsis:true]{"{subtitle}"}
   #N_sw:SW[w:52, h:30, off:off, on:on, bind:bind]{}
 }
 
-// --- Chips & Badges ---
+// --- Chips, Badges & Feedback ---
 
-#CMP_UiChip(label:str, bg:str = #E2E8F0, color:str = #0F172A, w:i32 = 112, h:i32 = 32, r:i32 = 16) {
-  #N_chip:BTN[w:w, h:h, r:r, bg:bg]{#N_lbl}
+#CMP_UiChip(label:str, bg:str = #E2E8F0, hover_bg:str = #CBD5E1, color:str = #0F172A, w:i32 = 112, h:i32 = 32, r:i32 = 16) {
+  #N_chip:BTN[w:w, h:h, r:r, bg:bg, hover_bg:hover_bg]{#N_lbl}
   #N_lbl:TXT[size:13, weight:600, color:color]{"{label}"}
 }
 
-#CMP_UiIconChip(icon:str, label:str, bg:str = #DBEAFE, color:str = #1D4ED8, w:i32 = 136, h:i32 = 32, r:i32 = 16) {
-  #N_chip:BTN[w:w, h:h, r:r, bg:bg]{#N_row}
+#CMP_UiIconChip(icon:str, label:str, bg:str = #DBEAFE, hover_bg:str = #BFDBFE, color:str = #1D4ED8, w:i32 = 136, h:i32 = 32, r:i32 = 16) {
+  #N_chip:BTN[w:w, h:h, r:r, bg:bg, hover_bg:hover_bg]{#N_row}
   #N_row:FLEX[dir:row, justify:center, align:center, gap:6, w:w, h:h]{#N_ico, #N_lbl}
   #N_ico:ICON[size:15, color:color]{"{icon}"}
   #N_lbl:TXT[size:13, weight:600, color:color]{"{label}"}
@@ -81,6 +96,19 @@
   #N_lbl:TXT[size:12, weight:700, color:color]{"{label}"}
 }
 
+#CMP_UiAlert(title:str, message:str = "", icon:str = "info", bg:str = #EFF6FF, border:str = #93C5FD, color:str = #1E40AF, w:str = 100%, h:i32 = 64, r:i32 = 10) {
+  #N_box:FLEX[dir:row, justify:start, align:center, gap:12, pad:12, bg:bg, border:border, border_w:1, r:r, w:w, h:h]{#N_ico, #N_texts}
+  #N_ico:ICON[size:20, color:color]{"{icon}"}
+  #N_texts:FLEX[dir:col, justify:center, align:start, gap:2, w:0, grow:1, h:40]{#N_title, #N_msg}
+  #N_title:TXT[size:14, weight:700, color:color, w:100%, ellipsis:true]{"{title}"}
+  #N_msg:TXT[size:12, weight:400, color:color, opacity:0.85, w:100%, ellipsis:true]{"{message}"}
+}
+
+#CMP_UiAvatar(initials:str, bg:str = #2563EB, bg_end:str = #7C3AED, color:str = #FFFFFF, border:str = #FFFFFF, size:i32 = 42) {
+  #N_av:FLEX[dir:row, justify:center, align:center, gap:0, bg:bg, bg_end:bg_end, grad_dir:diag, border:border, border_w:2, r:21, shadow:sm, w:size, h:size]{#N_txt}
+  #N_txt:TXT[size:14, weight:700, color:color, align:center]{"{initials}"}
+}
+
 // --- Surfaces, Navigation, Layout & Dialogs ---
 
 #CMP_UiAppBar(title:str, bg:str = #0F172A, color:str = #FFFFFF, h:i32 = 56) {
@@ -88,30 +116,41 @@
   #N_title:TXT[size:18, weight:700, color:color]{"{title}"}
 }
 
-#CMP_UiCard(title:str = "", bg:str = #FFFFFF, border:str = #E2E8F0, pad:i32 = 16, r:i32 = 12, gap:i32 = 12, justify:str = start, align:str = stretch, h:i32 = 280) {
-  #N_card:FLEX[dir:col, justify:justify, align:align, gap:gap, pad:pad, bg:bg, r:r, border:border, shadow:sm, w:100%, h:h, scroll:true]{#N_title, #SLOT}
-  #N_title:TXT[size:16, weight:700, color:#0F172A]{"{title}"}
+#CMP_UiCard(title:str = "", bg:str = #FFFFFF, border:str = #E2E8F0, title_color:str = #0F172A, shadow:str = sm, pad:i32 = 16, r:i32 = 12, gap:i32 = 12, justify:str = start, align:str = stretch, h:i32 = 280) {
+  #N_card:FLEX[dir:col, justify:justify, align:align, gap:gap, pad:pad, bg:bg, r:r, border:border, shadow:shadow, w:100%, h:h, scroll:true]{#N_title, #SLOT}
+  #N_title:TXT[size:16, weight:700, color:title_color]{"{title}"}
 }
 
-#CMP_UiStatCard(label:str, value:str, accent:str = #2563EB, bg:str = #FFFFFF, border:str = #E2E8F0, w:i32 = 160, h:i32 = 84) {
-  #N_card:FLEX[dir:col, justify:center, align:start, gap:4, pad:12, bg:bg, r:12, border:border, w:w, h:h]{#N_lbl, #N_val}
-  #N_lbl:TXT[size:12, weight:600, color:#64748B]{"{label}"}
+#CMP_UiStatCard(label:str, value:str, accent:str = #2563EB, bg:str = #FFFFFF, border:str = #E2E8F0, label_color:str = #64748B, shadow:str = sm, w:i32 = 160, h:i32 = 84) {
+  #N_card:FLEX[dir:col, justify:center, align:start, gap:4, pad:12, bg:bg, r:12, border:border, shadow:shadow, w:w, h:h]{#N_lbl, #N_val}
+  #N_lbl:TXT[size:12, weight:600, color:label_color]{"{label}"}
   #N_val:TXT[size:22, weight:700, color:accent]{"{value}"}
 }
 
-#CMP_UiListTile(icon:str = "chevron_right", title:str, subtitle:str = "", bg:str = #FFFFFF, border:str = #E2E8F0, icon_color:str = #2563EB, w:str = 100%, h:i32 = 64) {
-  #N_tile:BTN[w:w, h:h, r:10, bg:bg, border:border]{#N_row}
+#CMP_UiListTile(icon:str = "chevron_right", title:str, subtitle:str = "", bg:str = #FFFFFF, hover_bg:str = #F8FAFC, border:str = #E2E8F0, title_color:str = #0F172A, sub_color:str = #64748B, icon_color:str = #2563EB, w:str = 100%, h:i32 = 64) {
+  #N_tile:BTN[w:w, h:h, r:10, bg:bg, hover_bg:hover_bg, border:border]{#N_row}
   #N_row:FLEX[dir:row, justify:space_between, align:center, gap:12, pad_x:12, w:100%, h:h]{#N_texts, #N_ico}
   #N_texts:FLEX[dir:col, justify:center, align:start, gap:2, w:0, grow:1, h:40]{#N_title, #N_sub}
-  #N_title:TXT[size:14, weight:600, color:#0F172A]{"{title}"}
-  #N_sub:TXT[size:12, weight:400, color:#64748B]{"{subtitle}"}
+  #N_title:TXT[size:14, weight:600, color:title_color]{"{title}"}
+  #N_sub:TXT[size:12, weight:400, color:sub_color]{"{subtitle}"}
   #N_ico:ICON[size:18, color:icon_color]{"{icon}"}
 }
 
-#CMP_UiDialog(open:any, title:str, bg:str = #FFFFFF, justify:str = start, align:str = stretch, w:i32 = 340, h:i32 = 220) {
+#CMP_UiEmptyState(icon:str = "star", title:str, subtitle:str = "", bg:str = #FFFFFF, border:str = #E2E8F0, title_color:str = #0F172A, sub_color:str = #64748B, icon_color:str = #94A3B8, h:i32 = 220) {
+  #N_box:FLEX[dir:col, justify:center, align:center, gap:8, pad:24, bg:bg, border:border, r:14, w:100%, h:h]{#N_ico, #N_title, #N_sub, #SLOT}
+  #N_ico:ICON[size:32, color:icon_color]{"{icon}"}
+  #N_title:TXT[size:16, weight:700, color:title_color, align:center]{"{title}"}
+  #N_sub:TXT[size:13, weight:400, color:sub_color, align:center]{"{subtitle}"}
+}
+
+#CMP_UiDialog(open:any, title:str, bg:str = #FFFFFF, border:str = #E2E8F0, title_color:str = #0F172A, justify:str = start, align:str = stretch, w:i32 = 340, h:i32 = 220) {
   #N_modal:MODAL[open:open]{#N_card}
-  #N_card:FLEX[dir:col, justify:justify, align:align, gap:12, pad:20, bg:bg, r:14, shadow:lg, w:w, h:h, scroll:true]{#N_title, #SLOT}
-  #N_title:TXT[size:18, weight:700, color:#0F172A]{"{title}"}
+  #N_card:FLEX[dir:col, justify:justify, align:align, gap:12, pad:20, bg:bg, border:border, r:14, shadow:lg, w:w, h:h, scroll:true]{#N_title, #SLOT}
+  #N_title:TXT[size:18, weight:700, color:title_color]{"{title}"}
+}
+
+#CMP_UiDivider(color:str = #E2E8F0, h:i32 = 1) {
+  #N_div:FLEX[dir:row, justify:start, align:center, gap:0, bg:color, w:100%, h:h]{}
 }
 
 #CMP_UiSpacer(w:i32 = 8, h:i32 = 8) {
@@ -141,9 +180,9 @@
   #N_tabs:FLEX[dir:row, justify:start, align:center, gap:gap, pad:pad, bg:bg, border:border, r:r, w:100%, h:h, wrap:true]{#SLOT}
 }
 
-#CMP_UiDataTable(title:str = "", bg:str = #FFFFFF, header_bg:str = #F8FAFC, border:str = #E2E8F0, h:i32 = 340, r:i32 = 12, gap:i32 = 8) {
+#CMP_UiDataTable(title:str = "", bg:str = #FFFFFF, header_bg:str = #F8FAFC, border:str = #E2E8F0, title_color:str = #0F172A, h:i32 = 340, r:i32 = 12, gap:i32 = 8) {
   #N_tbl:FLEX[dir:col, justify:start, align:stretch, gap:0, bg:bg, border:border, r:r, shadow:sm, w:100%, h:h, scroll:true]{#N_hdr, #N_body}
   #N_hdr:FLEX[dir:row, justify:space_between, align:center, gap:8, pad_x:14, pad_y:10, bg:header_bg, border:border, w:100%, h:42]{#N_title}
-  #N_title:TXT[size:14, weight:700, color:#0F172A]{"{title}"}
+  #N_title:TXT[size:14, weight:700, color:title_color]{"{title}"}
   #N_body:FLEX[dir:col, justify:start, align:stretch, gap:gap, pad:10, w:100%]{#SLOT}
 }

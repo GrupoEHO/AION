@@ -1799,7 +1799,7 @@ public class JSONTokener {
         ),
         (
             "android/util/TypedValue.java",
-            "package android.util;\npublic class TypedValue { public static final int COMPLEX_UNIT_PX = 0; }\n",
+            "package android.util;\npublic class TypedValue { public static final int COMPLEX_UNIT_PX = 0; public static final int COMPLEX_UNIT_SP = 2; }\n",
         ),
         (
             "android/content/res/Resources.java",
@@ -1807,7 +1807,7 @@ public class JSONTokener {
         ),
         (
             "android/app/Activity.java",
-            "package android.app;\nimport android.content.Context;\nimport android.os.Bundle;\nimport android.view.View;\npublic class Activity extends Context {\n  protected void onCreate(Bundle b) {}\n  protected void onDestroy() {}\n  public void setContentView(View v) {}\n  public void onRequestPermissionsResult(int req, String[] perms, int[] results) {}\n}\n",
+            "package android.app;\nimport android.content.Context;\nimport android.os.Bundle;\nimport android.view.View;\npublic class Activity extends Context {\n  protected void onCreate(Bundle b) {}\n  protected void onDestroy() {}\n  public void setContentView(View v) {}\n  public <T extends View> T findViewById(int id) { return null; }\n  public void onRequestPermissionsResult(int req, String[] perms, int[] results) {}\n}\n",
         ),
         (
             "android/app/Notification.java",
@@ -1867,7 +1867,7 @@ public class JSONTokener {
         ),
         (
             "android/graphics/drawable/GradientDrawable.java",
-            "package android.graphics.drawable;\npublic class GradientDrawable extends Drawable {\n  public void setColor(int c) {}\n  public void setCornerRadius(float r) {}\n  public void setStroke(int w, int c) {}\n}\n",
+            "package android.graphics.drawable;\npublic class GradientDrawable extends Drawable {\n  public enum Orientation { LEFT_RIGHT, TOP_BOTTOM, TL_BR }\n  public GradientDrawable() {}\n  public GradientDrawable(Orientation o, int[] colors) {}\n  public void setColor(int c) {}\n  public void setCornerRadius(float r) {}\n  public void setStroke(int w, int c) {}\n}\n",
         ),
         (
             "android/text/Editable.java",
@@ -1895,7 +1895,7 @@ public class JSONTokener {
         ),
         (
             "android/view/View.java",
-            "package android.view;\nimport android.content.Context;\nimport android.graphics.Canvas;\nimport android.graphics.drawable.Drawable;\npublic class View {\n  public static final int VISIBLE = 0;\n  public static final int INVISIBLE = 4;\n  public static final int GONE = 8;\n  private int vis = VISIBLE;\n  private float tx = 0f;\n  public interface OnClickListener { void onClick(View v); }\n  public interface OnTouchListener { boolean onTouch(View v, MotionEvent e); }\n  public interface OnFocusChangeListener { void onFocusChange(View v, boolean hasFocus); }\n  public View(Context c) {}\n  public void setVisibility(int v) { vis = v; }\n  public int getVisibility() { return vis; }\n  public void setBackgroundColor(int c) {}\n  public void setBackground(Drawable d) {}\n  public void setPadding(int l, int t, int r, int b) {}\n  public void setClickable(boolean b) {}\n  public void setClipToOutline(boolean b) {}\n  public void setElevation(float e) {}\n  public void setStateListAnimator(Object o) {}\n  public void setOnClickListener(OnClickListener l) {}\n  public void setOnTouchListener(OnTouchListener l) {}\n  public void setOnFocusChangeListener(OnFocusChangeListener l) {}\n  public void setLayoutParams(ViewGroup.LayoutParams lp) {}\n  public void invalidate() {}\n  public Drawable getBackground() { return null; }\n  public ViewPropertyAnimator animate() { return new ViewPropertyAnimator(this); }\n  public void setTranslationX(float v) { tx = v; }\n  public float getTranslationX() { return tx; }\n  public void setTranslationY(float v) {}\n  public float getTranslationY() { return 0f; }\n  public ViewParent getParent() { return null; }\n  public int getWidth() { return 100; }\n  public int getHeight() { return 100; }\n  protected void onDraw(Canvas c) {}\n  public boolean onTouchEvent(MotionEvent e) { return false; }\n  public boolean onHoverEvent(MotionEvent e) { return false; }\n}\n",
+            "package android.view;\nimport android.content.Context;\nimport android.graphics.Canvas;\nimport android.graphics.drawable.Drawable;\npublic class View {\n  public static final int VISIBLE = 0;\n  public static final int INVISIBLE = 4;\n  public static final int GONE = 8;\n  private int vis = VISIBLE;\n  private float tx = 0f;\n  private Object tag = null;\n  private ViewGroup.LayoutParams lp = new ViewGroup.LayoutParams(0, 0);\n  public interface OnClickListener { void onClick(View v); }\n  public interface OnTouchListener { boolean onTouch(View v, MotionEvent e); }\n  public interface OnFocusChangeListener { void onFocusChange(View v, boolean hasFocus); }\n  public interface OnApplyWindowInsetsListener { WindowInsets onApplyWindowInsets(View v, WindowInsets insets); }\n  public interface OnLayoutChangeListener { void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or2, int ob); }\n  public View(Context c) {}\n  public void setVisibility(int v) { vis = v; }\n  public int getVisibility() { return vis; }\n  public void setTag(Object t) { tag = t; }\n  public Object getTag() { return tag; }\n  public void setBackgroundColor(int c) {}\n  public void setBackground(Drawable d) {}\n  public void setPadding(int l, int t, int r, int b) {}\n  public void setClickable(boolean b) {}\n  public void setFocusable(boolean b) {}\n  public void bringToFront() {}\n  private boolean enabled = true;\n  public void setEnabled(boolean b) { enabled = b; }\n  public boolean isEnabled() { return enabled; }\n  public void setAlpha(float a) {}\n  public void setClipToOutline(boolean b) {}\n  public void setElevation(float e) {}\n  public void setStateListAnimator(Object o) {}\n  public void setOnClickListener(OnClickListener l) {}\n  public void setOnTouchListener(OnTouchListener l) {}\n  public void setOnFocusChangeListener(OnFocusChangeListener l) {}\n  public void setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener l) {}\n  public void addOnLayoutChangeListener(OnLayoutChangeListener l) {}\n  public void setLayoutParams(ViewGroup.LayoutParams p) { lp = p; }\n  public ViewGroup.LayoutParams getLayoutParams() { return lp; }\n  public void invalidate() {}\n  public Drawable getBackground() { return null; }\n  public ViewPropertyAnimator animate() { return new ViewPropertyAnimator(this); }\n  public void setTranslationX(float v) { tx = v; }\n  public float getTranslationX() { return tx; }\n  public void setTranslationY(float v) {}\n  public float getTranslationY() { return 0f; }\n  public ViewParent getParent() { return null; }\n  public int getWidth() { return 100; }\n  public int getHeight() { return 100; }\n  protected void onDraw(Canvas c) {}\n  public boolean onTouchEvent(MotionEvent e) { return false; }\n  public boolean onHoverEvent(MotionEvent e) { return false; }\n}\n",
         ),
         (
             "android/view/ViewParent.java",
@@ -1907,7 +1907,7 @@ public class JSONTokener {
         ),
         (
             "android/view/ViewGroup.java",
-            "package android.view;\nimport android.content.Context;\npublic class ViewGroup extends View {\n  public static class LayoutParams { public static final int MATCH_PARENT = -1; public static final int WRAP_CONTENT = -2; public LayoutParams(int w, int h) {} }\n  public ViewGroup(Context c) { super(c); }\n  public boolean onInterceptTouchEvent(MotionEvent e) { return false; }\n  public void addView(View v) {}\n  public void addView(View v, LayoutParams lp) {}\n  public void removeAllViews() {}\n  public void setClipChildren(boolean b) {}\n  public void setClipToPadding(boolean b) {}\n}\n",
+            "package android.view;\nimport android.content.Context;\npublic class ViewGroup extends View {\n  public static class LayoutParams { public static final int MATCH_PARENT = -1; public static final int WRAP_CONTENT = -2; public int width; public int height; public LayoutParams(int w, int h) { width = w; height = h; } }\n  public ViewGroup(Context c) { super(c); }\n  public boolean onInterceptTouchEvent(MotionEvent e) { return false; }\n  public void addView(View v) {}\n  public void addView(View v, LayoutParams lp) {}\n  public void removeAllViews() {}\n  public void setClipChildren(boolean b) {}\n  public void setClipToPadding(boolean b) {}\n}\n",
         ),
         (
             "android/widget/FrameLayout.java",
@@ -1923,7 +1923,7 @@ public class JSONTokener {
         ),
         (
             "android/widget/TextView.java",
-            "package android.widget;\nimport android.content.Context;\nimport android.graphics.Typeface;\nimport android.text.TextUtils;\nimport android.text.TextWatcher;\nimport android.view.View;\npublic class TextView extends View {\n  private String text = \"\";\n  public TextView(Context c) { super(c); }\n  public void setText(CharSequence t) { text = t == null ? \"\" : t.toString(); }\n  public CharSequence getText() { return text; }\n  public void setHint(CharSequence h) {}\n  public void setTextSize(int unit, float sz) {}\n  public void setTextColor(int c) {}\n  public void setHintTextColor(int c) {}\n  public void setTypeface(Typeface tf, int style) {}\n  public void setGravity(int g) {}\n  public void setSingleLine(boolean b) {}\n  public void setMaxLines(int n) {}\n  public void setEllipsize(TextUtils.TruncateAt t) {}\n  public void setInputType(int t) {}\n  public void setAllCaps(boolean b) {}\n  public void addTextChangedListener(TextWatcher w) {}\n}\n",
+            "package android.widget;\nimport android.content.Context;\nimport android.graphics.Typeface;\nimport android.text.TextUtils;\nimport android.text.TextWatcher;\nimport android.view.View;\npublic class TextView extends View {\n  private String text = \"\";\n  public TextView(Context c) { super(c); }\n  public void setText(CharSequence t) { text = t == null ? \"\" : t.toString(); }\n  public CharSequence getText() { return text; }\n  public void setHint(CharSequence h) {}\n  public void setTextSize(int unit, float sz) {}\n  public void setTextColor(int c) {}\n  public void setHintTextColor(int c) {}\n  public void setTypeface(Typeface tf, int style) {}\n  public void setGravity(int g) {}\n  public void setSingleLine(boolean b) {}\n  public void setMaxLines(int n) {}\n  public void setMinWidth(int w) {}\n  public void setMaxWidth(int w) {}\n  public void setEllipsize(TextUtils.TruncateAt t) {}\n  public void setInputType(int t) {}\n  public void setAllCaps(boolean b) {}\n  public void addTextChangedListener(TextWatcher w) {}\n}\n",
         ),
         (
             "android/widget/Button.java",
@@ -1980,6 +1980,26 @@ public class JSONTokener {
         (
             "android/database/sqlite/SQLiteDatabase.java",
             "package android.database.sqlite;\nimport android.database.Cursor;\nimport java.io.File;\npublic class SQLiteDatabase {\n  public static SQLiteDatabase create(Object f) { return new SQLiteDatabase(); }\n  public static SQLiteDatabase openOrCreateDatabase(File f, Object fac) { return new SQLiteDatabase(); }\n  public boolean isOpen() { return true; } public void close() {}\n  public void beginTransaction() {} public void setTransactionSuccessful() {} public void endTransaction() {} public boolean inTransaction() { return false; }\n  public void execSQL(String s) {} public SQLiteStatement compileStatement(String s) { return new SQLiteStatement(); }\n  public Cursor rawQuery(String s, String[] a) { return null; }\n}\n",
+        ),
+        (
+            "android/graphics/Insets.java",
+            "package android.graphics;\npublic class Insets { public int left = 0, top = 0, right = 0, bottom = 0; }\n",
+        ),
+        (
+            "android/view/WindowInsets.java",
+            "package android.view;\nimport android.graphics.Insets;\npublic class WindowInsets {\n  public static final class Type { public static int systemBars() { return 1; } public static int displayCutout() { return 2; } }\n  public Insets getInsets(int mask) { return new Insets(); }\n  public int getSystemWindowInsetLeft() { return 0; }\n  public int getSystemWindowInsetTop() { return 0; }\n  public int getSystemWindowInsetRight() { return 0; }\n  public int getSystemWindowInsetBottom() { return 0; }\n}\n",
+        ),
+        (
+            "android/widget/ProgressBar.java",
+            "package android.widget;\nimport android.content.Context;\nimport android.view.View;\npublic class ProgressBar extends View { public ProgressBar(Context c) { super(c); } }\n",
+        ),
+        (
+            "android/util/Log.java",
+            "package android.util;\npublic class Log { public static int e(String tag, String msg, Throwable tr) { return 0; } public static int e(String tag, String msg) { return 0; } public static int d(String tag, String msg) { return 0; } }\n",
+        ),
+        (
+            "android/R.java",
+            "package android;\npublic final class R {\n  public static final class layout { public static final int simple_spinner_item = 1; public static final int simple_spinner_dropdown_item = 2; public static final int simple_list_item_1 = 3; }\n  public static final class id { public static final int content = 16908290; }\n  public static final class drawable { public static final int ic_dialog_info = 1; }\n}\n",
         ),
     ];
 

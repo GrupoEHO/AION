@@ -588,24 +588,45 @@ impl<'a> SimContext<'a> {
         event_name: &str,
         locals: &BTreeMap<String, SignalValue>,
     ) -> Result<(), String> {
-        let (handlers, err_handlers) = match self.program.get(node_id) {
+        let (handlers, err_handlers, is_disabled) = match self.program.get(node_id) {
             Some(node) => match &node.kind {
-                NodeKind::Ui(ui) => (
-                    ui.events
-                        .iter()
-                        .filter(|h| h.event == event_name)
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                    ui.events
-                        .iter()
-                        .filter(|h| h.event == "err")
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                ),
+                NodeKind::Ui(ui) => {
+                    let disabled = if event_name == "tap" && ui.widget == "BTN" {
+                        match ui.get_arg("disabled", usize::MAX) {
+                            Some(UiArg::Bool(b)) => *b,
+                            Some(UiArg::NodeRef(sig_id)) => self
+                                .signals
+                                .get(sig_id)
+                                .map(SignalValue::is_truthy)
+                                .unwrap_or(false),
+                            _ => false,
+                        }
+                    } else {
+                        false
+                    };
+                    (
+                        ui.events
+                            .iter()
+                            .filter(|h| h.event == event_name)
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                        ui.events
+                            .iter()
+                            .filter(|h| h.event == "err")
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                        disabled,
+                    )
+                }
                 _ => return Err(format!("`{node_id}` is not a UI node")),
             },
             None => return Err(format!("unknown UI node `{node_id}`")),
         };
+
+        if is_disabled {
+            self.trace.push(format!("@{event_name} {node_id} (ignored: disabled)"));
+            return Ok(());
+        }
 
         self.trace.push(format!("@{event_name} {node_id}"));
         for h in &handlers {

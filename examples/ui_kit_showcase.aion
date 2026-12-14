@@ -1,0 +1,69 @@
+// AION Modern UI Kit Showcase (`#USE "aion/ui"` + `#THEME` Light/Dark)
+// Preview in browser: aion web examples/ui_kit_showcase.aion
+// Run native tests:   aion test examples/ui_kit_showcase.aion
+
+#USE "aion/ui"
+
+#S_dark:bool = false
+#S_locked:bool = false
+#S_count:i32 = 0
+#S_status:str = "Listo"
+
+#THEME[mode:#S_dark]{
+  bg: #F8FAFC | #0F172A,
+  surface: #FFFFFF | #1E293B,
+  border: #E2E8F0 | #334155,
+  text: #0F172A | #F8FAFC,
+  muted: #64748B | #94A3B8,
+  primary: #2563EB | #60A5FA
+}
+
+#ACT_bump(msg:str) {
+  #S_count = #S_count + 1;
+  #S_status = msg
+}
+
+#N_root:ROOT[pad:0, w:100%, h:100%, bg:theme.bg]{#N_layout}
+#N_layout:FLEX[dir:col, justify:start, align:center, gap:0, w:100%, h:100%, scroll:true]{#N_bar, #N_page}
+
+#N_bar:UiAppBar[title:"AION UI Kit", bg:#0F172A, color:#FFFFFF]{#N_avatar}
+#N_avatar:UiAvatar[initials:"AE", bg:#2563EB, bg_end:#7C3AED, size:38]
+
+#N_page:UiPage[max_w:840, pad:16, gap:16, bg:theme.bg]{#N_alert, #N_switches, #N_card_btns, #N_divider, #N_empty}
+
+#N_alert:UiAlert[title:"Nuevo UI Kit v0.2", message:"Gradientes, hover, disabled, #THEME light/dark y micro-interacciones nativas.", icon:"info", bg:#EFF6FF, border:#93C5FD, color:#1E40AF]
+
+#N_switches:FLEX[dir:col, justify:start, align:stretch, gap:8]{#N_sw_dark, #N_sw_lock}
+#N_sw_dark:UiSwitchTile[title:"Modo Oscuro", subtitle:"Cambia todos los tokens de #THEME en vivo", bind:#S_dark, bg:theme.surface, border:theme.border, title_color:theme.text, sub_color:theme.muted]
+#N_sw_lock:UiSwitchTile[title:"Bloquear Botones", subtitle:"Activa disabled:#S_locked en toda la galería", bind:#S_locked, bg:theme.surface, border:theme.border, title_color:theme.text, sub_color:theme.muted]
+
+#N_card_btns:UiCard[title:"Botones Modernos ({#S_status} · {#S_count})", bg:theme.surface, border:theme.border, title_color:theme.text, shadow:md, h:280]{#N_btn_row1, #N_btn_row2}
+#N_btn_row1:FLEX[dir:row, dir_mobile:col, dir_desktop:row, justify:start, align:start, gap:10, w:100%]{#N_b_grad, #N_b_prim, #N_b_tonal, #N_b_out}
+#N_btn_row2:FLEX[dir:row, dir_mobile:col, dir_desktop:row, justify:start, align:start, gap:10, w:100%]{#N_b_ico, #N_b_ghost, #N_b_danger, #N_b_fab}
+
+#N_b_grad:UiBtnGradient[label:"Comenzar Ahora", disabled:#S_locked, w:170] @tap->RUN(#ACT_bump, "Gradiente")
+#N_b_prim:UiBtn[label:"Guardar", disabled:#S_locked, w:130] @tap->RUN(#ACT_bump, "Primario")
+#N_b_tonal:UiBtnTonal[label:"Secundario", disabled:#S_locked, w:130] @tap->RUN(#ACT_bump, "Tonal")
+#N_b_out:UiBtnOutlined[label:"Borde", border_w:2, disabled:#S_locked, w:110] @tap->RUN(#ACT_bump, "Outlined")
+#N_b_ico:UiIconBtn[icon:"star", label:"Favorito", disabled:#S_locked, w:140] @tap->RUN(#ACT_bump, "IconBtn")
+#N_b_ghost:UiBtnGhost[label:"Cancelar", color:theme.muted, disabled:#S_locked, w:110] @tap->RUN(#ACT_bump, "Ghost")
+#N_b_danger:UiBtnDanger[label:"Eliminar", disabled:#S_locked, w:120] @tap->RUN(#ACT_bump, "Danger")
+#N_b_fab:UiFab[icon:"add", disabled:#S_locked] @tap->RUN(#ACT_bump, "FAB")
+
+#N_divider:UiDivider[color:theme.border]
+
+#N_empty:UiEmptyState[icon:"star", title:"Sin elementos todavía", subtitle:"Crea tu primer registro con el botón de abajo.", bg:theme.surface, border:theme.border, title_color:theme.text, sub_color:theme.muted]{#N_empty_cta}
+#N_empty_cta:UiBtnGradient[label:"Crear primero", disabled:#S_locked, w:170, h:42] @tap->RUN(#ACT_bump, "EmptyCTA")
+
+#TEST_ui_kit:UI {
+  tap #N_b_grad
+  assert #S_count == 1
+  assert #S_status == "Gradiente"
+  set #S_locked = true
+  tap #N_b_danger
+  assert #S_count == 1
+  set #S_locked = false
+  tap #N_b_danger
+  assert #S_count == 2
+  assert #S_status == "Danger"
+}

@@ -462,6 +462,76 @@ impl WgpuRectPipeline {
             bind_group_layout,
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        viewport: crate::layout::Viewport,
+        rects: &[RectInstance],
+        clear_color: wgpu::Color,
+    ) {
+        let vp_data = ViewportUniform {
+            viewport: [viewport.width.max(1.0), viewport.height.max(1.0)],
+            _pad: [0.0, 0.0],
+        };
+        let vp_bytes = bytemuck::bytes_of(&vp_data);
+        let vp_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("aion_viewport_uniform"),
+            size: vp_bytes.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&vp_buf, 0, vp_bytes);
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("aion_viewport_bg"),
+            layout: &self.bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: vp_buf.as_entire_binding(),
+            }],
+        });
+
+        let inst_buf = if !rects.is_empty() {
+            let inst_bytes = bytemuck::cast_slice(rects);
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("aion_rect_instances"),
+                size: inst_bytes.len() as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buf, 0, inst_bytes);
+            Some(buf)
+        } else {
+            None
+        };
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("aion_rect_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear_color),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+        });
+
+        if let Some(ref buf) = inst_buf {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_vertex_buffer(0, buf.slice(..));
+            pass.draw(0..6, 0..rects.len() as u32);
+        }
+    }
 }
 
 /// Converts a display list into GPU [`RectInstance`]s ready for instanced `wgpu` rendering.
