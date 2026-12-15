@@ -3423,7 +3423,7 @@ struct AionNodeView: View {
                 let isHoriz = (dir == "h" || dir == "row")
                 ScrollView(isHoriz ? .horizontal : .vertical) {
                     if isHoriz {
-                        HStack(spacing: store.uiFloat(args, "gap", 1, 8) * scale) {
+                        LazyHStack(spacing: store.uiFloat(args, "gap", 1, 8) * scale) {
                             ForEach(Array(items.enumerated()), id: \.offset) { idx, elem in
                                 AionDynamicRowView(store: store, tplId: tplId, item: elem, index: idx, scale: scale)
                             }
@@ -3431,7 +3431,7 @@ struct AionNodeView: View {
                     } else {
                         let swipeStart = store.uiStringOpt(args, "swipe_start", -1)
                         let swipeEnd = store.uiStringOpt(args, "swipe_end", -1)
-                        VStack(spacing: store.uiFloat(args, "gap", 1, 8) * scale) {
+                        LazyVStack(spacing: store.uiFloat(args, "gap", 1, 8) * scale) {
                             ForEach(Array(items.enumerated()), id: \.offset) { idx, elem in
                                 if swipeStart != nil || swipeEnd != nil {
                                     AionSwipeRowView(store: store, tplId: tplId, startId: swipeStart, endId: swipeEnd, item: elem, index: idx, scale: scale)

@@ -1718,24 +1718,117 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
             el.style.overflow = hasUiFlag(ui, 'noscroll') ? 'hidden' : 'auto';
             const listSig = getDynamicListSig(ui);
             if (listSig) {
-              el.style.display = 'flex';
+              const isDesk = currentViewport === 'desktop';
               const lDir = getUiArg(ui, 'dir', 0);
-              el.style.flexDirection = (lDir === 'h' || lDir === 'row') ? 'row' : 'column';
-              el.style.alignItems = 'stretch';
-              el.style.gap = (getUiArg(ui, 'gap', 1) ?? 8) + 'px';
+              const lCols = getUiArg(ui, isDesk ? 'cols_desktop' : 'cols_mobile', null) ?? getUiArg(ui, 'cols', null);
+              const isGrid = Boolean(lCols && Number(lCols) > 0);
+              const cols = isGrid ? Math.max(1, Number(lCols)) : 1;
+              const isRow = !isGrid && (lDir === 'h' || lDir === 'row');
+              const gapPx = Number(getUiArg(ui, 'gap', 1) ?? 8);
               const items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
               const tplId = ui.body?.body_kind === 'children' ? ui.body.value[0] : null;
               if (tplId) {
                 const swipeStart = getUiArg(ui, 'swipe_start', null);
                 const swipeEnd = getUiArg(ui, 'swipe_end', null);
-                const swipeable = (lDir !== 'h' && lDir !== 'row') && (swipeStart || swipeEnd);
-                items.forEach((item, index) => {
-                  const rowEl = renderDynamicNode(tplId, nodeMap, { item, index });
-                  if (!rowEl) return;
-                  el.appendChild(swipeable
-                    ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, { item, index })
-                    : rowEl);
-                });
+                const swipeable = !isRow && (swipeStart || swipeEnd);
+                const tplNode = nodeMap[tplId];
+                const tplUi = tplNode?.kind?.ui;
+                const tplBox = bundle.layout.boxes[tplId];
+                const rawItemSize = isRow
+                  ? Number(getUiArg(tplUi, 'w', null) ?? tplBox?.width ?? 0)
+                  : Number(getUiArg(tplUi, 'h', null) ?? tplBox?.height ?? 0);
+                const listVp = isRow ? box.width : box.height;
+                const stride = rawItemSize > 0 ? (rawItemSize + gapPx) : 0;
+                const totalRows = Math.ceil(items.length / cols);
+                const overscan = 3;
+                const visibleRows = stride > 0 ? Math.max(1, Math.ceil(listVp / stride)) : totalRows;
+                const shouldVirtualize = !hasUiFlag(ui, 'noscroll') && stride > 0 && listVp > 0 && totalRows > (visibleRows + overscan * 2);
+
+                const applyItemsLayout = (target) => {
+                  if (isGrid) {
+                    target.style.display = 'grid';
+                    target.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+                    target.style.alignContent = 'start';
+                  } else {
+                    target.style.display = 'flex';
+                    target.style.flexDirection = isRow ? 'row' : 'column';
+                    target.style.alignItems = 'stretch';
+                  }
+                  target.style.gap = gapPx + 'px';
+                };
+
+                if (shouldVirtualize) {
+                  el.style.display = 'block';
+                  el.dataset.virtual = 'true';
+                  const totalExtent = Math.max(0, totalRows * stride - gapPx);
+                  const spacer = document.createElement('div');
+                  spacer.style.position = 'relative';
+                  spacer.style.width = isRow ? (totalExtent + 'px') : '100%';
+                  spacer.style.height = isRow ? '100%' : (totalExtent + 'px');
+                  const winEl = document.createElement('div');
+                  winEl.style.position = 'absolute';
+                  if (isRow) {
+                    winEl.style.top = '0';
+                    winEl.style.bottom = '0';
+                  } else {
+                    winEl.style.left = '0';
+                    winEl.style.right = '0';
+                  }
+                  applyItemsLayout(winEl);
+                  spacer.appendChild(winEl);
+                  el.appendChild(spacer);
+
+                  window.__aionListScroll = window.__aionListScroll || {};
+                  const savedScroll = Math.min(window.__aionListScroll[id] || 0, Math.max(0, totalExtent - listVp));
+                  let lastFirst = -1, lastLast = -1, rafId = 0;
+                  const renderWindow = (scrollPos) => {
+                    const firstRow = Math.max(0, Math.floor(scrollPos / stride) - overscan);
+                    const lastRow = Math.min(totalRows - 1, Math.ceil((scrollPos + listVp) / stride) + overscan);
+                    if (firstRow === lastFirst && lastRow === lastLast) return;
+                    lastFirst = firstRow;
+                    lastLast = lastRow;
+                    if (isRow) winEl.style.left = (firstRow * stride) + 'px';
+                    else winEl.style.top = (firstRow * stride) + 'px';
+                    winEl.innerHTML = '';
+                    const startIdx = firstRow * cols;
+                    const endIdx = Math.min(items.length - 1, (lastRow + 1) * cols - 1);
+                    for (let index = startIdx; index <= endIdx; index++) {
+                      const item = items[index];
+                      const rowEl = renderDynamicNode(tplId, nodeMap, { item, index });
+                      if (!rowEl) continue;
+                      winEl.appendChild(swipeable
+                        ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, { item, index })
+                        : rowEl);
+                    }
+                  };
+                  renderWindow(savedScroll);
+                  el.addEventListener('scroll', () => {
+                    const pos = isRow ? el.scrollLeft : el.scrollTop;
+                    window.__aionListScroll[id] = pos;
+                    if (!rafId) {
+                      rafId = requestAnimationFrame(() => {
+                        rafId = 0;
+                        renderWindow(isRow ? el.scrollLeft : el.scrollTop);
+                      });
+                    }
+                  }, { passive: true });
+                  if (savedScroll > 0) {
+                    queueMicrotask(() => {
+                      if (isRow) el.scrollLeft = savedScroll;
+                      else el.scrollTop = savedScroll;
+                    });
+                  }
+                } else {
+                  applyItemsLayout(el);
+                  items.forEach((item, index) => {
+                    const rowEl = renderDynamicNode(tplId, nodeMap, { item, index });
+                    if (!rowEl) return;
+                    rowEl.style.contentVisibility = 'auto';
+                    el.appendChild(swipeable
+                      ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, { item, index })
+                      : rowEl);
+                  });
+                }
               }
             } else if (isStaticScrollList) {
               scrollContainers.add(id);
