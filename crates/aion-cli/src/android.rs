@@ -1726,7 +1726,18 @@ public class MainActivity extends Activity {{
                 view = txt;
             }} else if ("LIST".equals(widget) && getDynamicListSig(ui) != null) {{
                 String listSig = getDynamicListSig(ui);
-                ScrollView sv = new ScrollView(this);
+                ScrollView sv = new ScrollView(this) {{
+                    @Override
+                    public boolean onInterceptTouchEvent(MotionEvent ev) {{
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                        return super.onInterceptTouchEvent(ev);
+                    }}
+                    @Override
+                    public boolean onTouchEvent(MotionEvent ev) {{
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                        return super.onTouchEvent(ev);
+                    }}
+                }};
                 LinearLayout ll = new LinearLayout(this);
                 boolean isHoriz = "h".equals(getUiString(args, "dir", 0, "col"))
                     || "row".equals(getUiString(args, "dir", 0, "col"));
@@ -2043,7 +2054,18 @@ public class MainActivity extends Activity {{
                     }}
                     final View flexTarget;
                     if (isScrollFlex) {{
-                        ScrollView sv = new ScrollView(this);
+                        ScrollView sv = new ScrollView(this) {{
+                    @Override
+                    public boolean onInterceptTouchEvent(MotionEvent ev) {{
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                        return super.onInterceptTouchEvent(ev);
+                    }}
+                    @Override
+                    public boolean onTouchEvent(MotionEvent ev) {{
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                        return super.onTouchEvent(ev);
+                    }}
+                }};
                         sv.setFillViewport(true);
                         FrameLayout inner = new FrameLayout(this);
                         sv.addView(inner, new FrameLayout.LayoutParams(
@@ -2081,6 +2103,9 @@ public class MainActivity extends Activity {{
             double by = box.getDouble("y");
             double bw = box.getDouble("width");
             double bh = box.getDouble("height");
+            float uiRad = getUiFloat(args, "r", "BTN".equals(widget) ? 2 : -1, 0f);
+            boolean isCircle = Math.abs(bw - bh) < 1.0 && bw > 0 && uiRad >= (float)(bw * 0.45);
+            if (isCircle) view.setTag("aion_circle");
             int w = Math.max(1, Math.round((float) bw * scaleX));
             int h = Math.max(1, Math.round((float) bh * scaleY));
             int x = Math.round((float) bx * scaleX);
@@ -2146,14 +2171,21 @@ public class MainActivity extends Activity {{
                     clp.leftMargin = Math.round((float) c[0] * sx);
                     clp.topMargin = Math.round((float) c[1] * sy);
                 }}
-                if ("aion_auto_width".equals(child.getTag()) && child instanceof TextView) {{
+                if ("aion_circle".equals(child.getTag())) {{
+                    int sz = Math.max(1, Math.round((float) c[2] * Math.min(sx, sy)));
+                    clp.leftMargin += (cw - sz) / 2;
+                    clp.topMargin += (ch - sz) / 2;
+                    clp.width = sz;
+                    clp.height = sz;
+                }} else if ("aion_auto_width".equals(child.getTag()) && child instanceof TextView) {{
                     clp.width = FrameLayout.LayoutParams.WRAP_CONTENT;
                     ((TextView) child).setMinWidth(cw);
                     ((TextView) child).setMaxWidth(Math.max(cw, availW - clp.leftMargin));
+                    clp.height = ch;
                 }} else {{
                     clp.width = cw;
+                    clp.height = ch;
                 }}
-                clp.height = ch;
                 child.setLayoutParams(clp);
             }}
             for (Map.Entry<String, Integer> me : maxBottoms.entrySet()) {{
@@ -2350,7 +2382,7 @@ public class MainActivity extends Activity {{
         int strokePx = Math.max(1, Math.round(1.5f * currentScale));
         if ("TXT".equals(w)) {{
             TextView tv = new TextView(this);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, getUiFloat(args, "size", 0, 14f) * currentScale);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, getUiFloat(args, "size", 0, 14f) * currentScale * 1.18f);
             int weight = Math.round(getUiFloat(args, "weight", 1, 400f));
             if (weight >= 600) tv.setTypeface(null, Typeface.BOLD);
             String colorHex = resolveColor(getUiString(args, "color", 2, "#0F172A"), "#0F172A");
