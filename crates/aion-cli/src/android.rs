@@ -1323,6 +1323,9 @@ public class MainActivity extends Activity {{
         float scale = Math.min(scaleX, scaleY);
         currentScale = scale;
         final Map<View, double[]> boxCoords = new HashMap<>();
+        final Map<String, FrameLayout> scrollContents = new HashMap<>();
+        final Map<String, double[]> scrollOrigins = new HashMap<>();
+        final Map<View, String> viewScrollHost = new HashMap<>();
 
         for (int i = 0; i < paintOrder.length(); i++) {{
             String id = paintOrder.getString(i);
@@ -2017,6 +2020,7 @@ public class MainActivity extends Activity {{
                 }}
             }} else {{
                 final FrameLayout boxView = new FrameLayout(this);
+                view = boxView;
                 if ("ROOT".equals(widget)) {{
                     final String bgRaw = getUiString(args, "bg", 4, "#F8FAFC");
                     Runnable applyRoot = () -> boxView.setBackgroundColor(parseColorSafe(resolveColor(bgRaw, "#F8FAFC"), Color.WHITE));
@@ -2031,11 +2035,32 @@ public class MainActivity extends Activity {{
                     boxView.setBackgroundColor(Color.argb(140, 15, 23, 42));
                     boxView.setClickable(true);
                 }} else if ("FLEX".equals(widget)) {{
+                    boolean isScrollFlex = box.optBoolean("scrollable", false) || "true".equalsIgnoreCase(getUiString(args, "scroll", -1, "false"));
+                    String checkAnc = box.optString("parent", null);
+                    while (isScrollFlex && checkAnc != null && !checkAnc.isEmpty() && !"null".equals(checkAnc)) {{
+                        if (scrollContents.containsKey(checkAnc)) {{ isScrollFlex = false; break; }}
+                        checkAnc = parentMap.get(checkAnc);
+                    }}
+                    final View flexTarget;
+                    if (isScrollFlex) {{
+                        ScrollView sv = new ScrollView(this);
+                        sv.setFillViewport(true);
+                        FrameLayout inner = new FrameLayout(this);
+                        sv.addView(inner, new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.WRAP_CONTENT
+                        ));
+                        scrollContents.put(id, inner);
+                        scrollOrigins.put(id, new double[]{{box.getDouble("x"), box.getDouble("y")}});
+                        flexTarget = sv;
+                    }} else {{
+                        flexTarget = boxView;
+                    }}
                     final String bgRaw = getUiString(args, "bg", -1, null);
                     final String borderRaw = getUiString(args, "border", -1, null);
                     final float radius = getUiFloat(args, "r", -1, 0f) * scale;
                     if (bgRaw != null || borderRaw != null || radius > 0f) {{
-                        Runnable applyFlex = () -> boxView.setBackground(makeBoxDrawable(
+                        Runnable applyFlex = () -> flexTarget.setBackground(makeBoxDrawable(
                             bgRaw != null ? resolveColor(bgRaw, "#00000000") : null,
                             radius,
                             borderRaw != null ? resolveColor(borderRaw, null) : null,
@@ -2043,13 +2068,13 @@ public class MainActivity extends Activity {{
                         ));
                         styleUpdaters.add(applyFlex);
                         applyFlex.run();
-                        if (radius > 0f && Build.VERSION.SDK_INT >= 21) boxView.setClipToOutline(true);
+                        if (radius > 0f && Build.VERSION.SDK_INT >= 21) flexTarget.setClipToOutline(true);
                     }}
                     if (findEvent(ui.optJSONArray("events"), "tap") != null) {{
-                        boxView.setOnClickListener(v -> handleNodeClick(ui));
+                        flexTarget.setOnClickListener(v -> handleNodeClick(ui));
                     }}
+                    view = flexTarget;
                 }}
-                view = boxView;
             }}
 
             double bx = box.getDouble("x");
@@ -2074,7 +2099,21 @@ public class MainActivity extends Activity {{
             }}
             lp.leftMargin = x;
             lp.topMargin = y;
-            stage.addView(view, lp);
+            String scrollAnc = null;
+            String curP = pId;
+            while (curP != null && !curP.isEmpty()) {{
+                if (scrollContents.containsKey(curP)) {{ scrollAnc = curP; break; }}
+                curP = parentMap.get(curP);
+            }}
+            if (scrollAnc != null) {{
+                viewScrollHost.put(view, scrollAnc);
+                double[] orig = scrollOrigins.get(scrollAnc);
+                lp.leftMargin = Math.round((float) (bx - orig[0]) * scaleX);
+                lp.topMargin = Math.round((float) (by - orig[1]) * scaleY);
+                scrollContents.get(scrollAnc).addView(view, lp);
+            }} else {{
+                stage.addView(view, lp);
+            }}
         }}
 
         final int[] lastInsets = new int[]{{0, 0, 0, 0}};
@@ -2088,13 +2127,25 @@ public class MainActivity extends Activity {{
             lastAvail[1] = availH;
             float sx = availW / vpW;
             float sy = availH / vpH;
+            Map<String, Integer> maxBottoms = new HashMap<>();
             for (Map.Entry<View, double[]> entry : boxCoords.entrySet()) {{
                 View child = entry.getKey();
                 double[] c = entry.getValue();
                 FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) child.getLayoutParams();
                 int cw = Math.max(1, Math.round((float) c[2] * sx));
-                clp.leftMargin = Math.round((float) c[0] * sx);
-                clp.topMargin = Math.round((float) c[1] * sy);
+                int ch = Math.max(1, Math.round((float) c[3] * sy));
+                String sAnc = viewScrollHost.get(child);
+                if (sAnc != null) {{
+                    double[] orig = scrollOrigins.get(sAnc);
+                    clp.leftMargin = Math.round((float) (c[0] - orig[0]) * sx);
+                    clp.topMargin = Math.round((float) (c[1] - orig[1]) * sy);
+                    int bot = clp.topMargin + ch;
+                    Integer prev = maxBottoms.get(sAnc);
+                    if (prev == null || bot > prev) maxBottoms.put(sAnc, bot);
+                }} else {{
+                    clp.leftMargin = Math.round((float) c[0] * sx);
+                    clp.topMargin = Math.round((float) c[1] * sy);
+                }}
                 if ("aion_auto_width".equals(child.getTag()) && child instanceof TextView) {{
                     clp.width = FrameLayout.LayoutParams.WRAP_CONTENT;
                     ((TextView) child).setMinWidth(cw);
@@ -2102,8 +2153,20 @@ public class MainActivity extends Activity {{
                 }} else {{
                     clp.width = cw;
                 }}
-                clp.height = Math.max(1, Math.round((float) c[3] * sy));
+                clp.height = ch;
                 child.setLayoutParams(clp);
+            }}
+            for (Map.Entry<String, Integer> me : maxBottoms.entrySet()) {{
+                FrameLayout sc = scrollContents.get(me.getKey());
+                if (sc != null) {{
+                    int totalH = me.getValue() + Math.round(32f * sy);
+                    sc.setMinimumHeight(totalH);
+                    ViewGroup.LayoutParams sclp = sc.getLayoutParams();
+                    if (sclp != null) {{
+                        sclp.height = totalH;
+                        sc.setLayoutParams(sclp);
+                    }}
+                }}
             }}
         }};
         if (Build.VERSION.SDK_INT >= 20) {{
