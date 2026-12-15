@@ -88,10 +88,10 @@ pub const BASE_UI_WIDGETS: &[BaseWidgetSpec] = &[
         name: "LIST",
         category: "structure",
         positional_keys: &["dir", "gap", "bind", "noscroll"],
-        extra_keys: &["w", "h", "grow", "scroll", "swipe_start", "swipe_end", "cols", "cols_mobile", "cols_desktop"],
-        canonical_syntax: "LIST[dir:col, gap:8, bind:#S_items, swipe_end:#N_row_actions]{#N_row}",
+        extra_keys: &["w", "h", "grow", "scroll", "swipe_start", "swipe_end", "cols", "cols_mobile", "cols_desktop", "snap", "wrap"],
+        canonical_syntax: "LIST[dir:col, gap:8, bind:#S_items, cols_mobile:1, cols_desktop:3, snap:false, wrap:false, swipe_end:#N_row_actions]{#N_row}",
         legacy_syntax: "LIST[v|h, gap, #S_list?, noscroll?]{#N_row}",
-        description: "Scrollable list container; repeats #N_row per element when bound to list<T> exposing item and index. Optional swipe_start:#N_x (swipe right reveals actions on the leading edge) and swipe_end:#N_x (swipe left reveals actions on the trailing edge): #N_x is a FLEX of BTN/ICON/TXT whose @tap handlers receive the row's item and index.",
+        description: "Virtualized scrollable list/grid container; repeats #N_row per element when bound to list<T> exposing item and index. Supports responsive grids (cols/cols_mobile/cols_desktop), wrap:true (Flutter Wrap flow), snap:true (PageView/carousel scroll-snap), @end_reached (infinite scroll), and swipe_start/swipe_end actions.",
     },
     BaseWidgetSpec {
         name: "ROUTER",
@@ -1021,6 +1021,13 @@ pub const STD_UI_COMPONENTS: &[StdUiComponentSpec] = &[
         signature: "UiKpiGrid[cols_mobile:2, cols_desktop:4, gap:12]{#N_stat1, #N_stat2, ...}",
         accepts_slot: true,
         description: "Responsive CSS/Taffy grid container for KPI cards, galleries, or product tiles.",
+    },
+    StdUiComponentSpec {
+        name: "UiCardGrid",
+        category: "layout",
+        signature: "UiCardGrid[bind:#S_items, cols_mobile:2, cols_desktop:4, gap:12, h:420]{#N_card_tpl}",
+        accepts_slot: true,
+        description: "Virtualized responsive GridView.builder-style container bound to a list<#M_...> signal with automatic windowing.",
     },
 ];
 

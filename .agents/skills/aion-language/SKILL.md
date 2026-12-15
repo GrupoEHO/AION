@@ -129,7 +129,7 @@ Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` rout
   - Buttons: `UiBtn`, `UiBtnTonal`, `UiBtnOutlined`, `UiBtnGhost`, `UiBtnDanger`, `UiBtnGradient`, `UiIconBtn`, `UiFab` (all support `hover_bg`, `disabled`, custom `bg`/`color`/`r`/`w`/`h`)
   - Inputs & Selectors: `UiTextField`, `UiOutlinedField` (Flutter/Material floating `label` + `focus_border`), `UiDateField` (`INP[type:date]`), `UiSliderField` (`INP[type:range, min, max, step]`), `UiDropdown` (options via `{...}`), `UiSearchSelect` (searchable dynamic `options:#S_list`), `UiSwitchTile`
   - Chips, Badges & Feedback: `UiChip`, `UiIconChip`, `UiBadge`, `UiAlert`, `UiAvatar`
-  - Surfaces, Layout & Dialogs: `UiAppBar`, `UiBottomNav`, `UiPage` (fluid `w:100%, max_w:960, scroll:true`), `UiResponsiveRow` (`dir_mobile:col, dir_desktop:row, w:100%`), `UiKpiGrid` (`cols_mobile:2, cols_desktop:4`), `UiCard` (`pad`, `gap`, `justify`, `align`, `title_color`, `shadow`), `UiStatCard`, `UiListTile`, `UiAccordion`, `UiEmptyState`, `UiDialog`, `UiBottomSheet` (`MODAL[sheet:bottom, anim:fade]`), `UiDrawer` (`MODAL[sheet:right, anim:fade]`), `UiDivider`, `UiSpacer`
+  - Surfaces, Layout & Dialogs: `UiAppBar`, `UiBottomNav`, `UiPage` (fluid `w:100%, max_w:960, scroll:true`), `UiResponsiveRow` (`dir_mobile:col, dir_desktop:row, w:100%`), `UiKpiGrid` (`cols_mobile:2, cols_desktop:4`), `UiCardGrid` (virtualized `LIST` grid bound to `#S_list`), `UiCard` (`pad`, `gap`, `justify`, `align`, `title_color`, `shadow`), `UiStatCard`, `UiListTile`, `UiAccordion`, `UiEmptyState`, `UiDialog`, `UiBottomSheet` (`MODAL[sheet:bottom, anim:fade]`), `UiDrawer` (`MODAL[sheet:right, anim:fade]`), `UiDivider`, `UiSpacer`
   - Desktop Workspace: `UiSidebar` (`w_desktop:240, w_mobile:100%, scroll:true`), `UiToolbar` (`wrap:true`), `UiTabs` (`wrap:true`), `UiDataTable` (elevated scrollable table surface with header bar + `#SLOT` for columns and `LIST` rows)
 - `FLEX` supports named container styling (`dir`, `dir_mobile`, `dir_desktop`, `cols`, `cols_mobile`, `cols_desktop`, `stack:true`, `top`/`right`/`bottom`/`left`/`z`, `justify`, `align`, `gap`, `pad`, `pad_x`, `pad_y`, `bg`, `bg_end`, `grad_dir:row|col|diag`, `r`, `border`, `border_w`, `shadow:none|sm|md|lg`, `opacity`, `blur`, `anim:none|fade|slide_up|slide_left|scale`, `anim_ms`, `skeleton:#S_bool`, `w`, `h`, `w_mobile`, `w_desktop`, `wrap`, `max_w`, `grow`, `scroll`) — never use `ROOT` as a card/dialog container.
 - `BTN` supports `border`, `border_w`, `shadow:none|sm|md|lg`, `hover_bg`, `active_bg`, `bg_end`, `grad_dir:row|col|diag`, `disabled:#S_bool`, `opacity`, `pad_x`, `pad_y`, and reactive colors (`bg:#C_tab_bg`, `bg:theme.primary`).
@@ -278,6 +278,8 @@ See complete runnable examples in `examples/ui_kit_showcase.aion` and `examples/
 #S_vol:str = "50"
 
 #N_kpis:UiKpiGrid[cols_mobile:2, cols_desktop:4, gap:12]{#N_k1, #N_k2}
+#N_grid:UiCardGrid[bind:#S_items, cols_mobile:2, cols_desktop:4, gap:12, h:420]{#N_card_tpl}
+#N_feed:LIST[dir:col, gap:8, bind:#S_items, snap:false, wrap:false, w:100%, h:420]{#N_row} @end_reached->RUN(#ACT_load_more)
 #N_card:FLEX[stack:true, pad:16, r:14, anim:fade, skeleton:#S_loading, w:100%, h:112]{#N_title, #N_badge}
 #N_badge:FLEX[top:12, right:12, z:5, bg:#DCFCE7, r:12, w:72, h:24]{#N_badge_txt}
 #N_date:UiDateField[label:"Fecha", bind:#S_date]

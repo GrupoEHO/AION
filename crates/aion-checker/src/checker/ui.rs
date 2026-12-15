@@ -897,13 +897,13 @@ impl<'a> Checker<'a> {
                                         .with_expected("i32 >= 1"),
                                     );
                                 }
-                            } else if key == "stack" {
+                            } else if matches!(key.as_str(), "stack" | "snap" | "wrap") {
                                 if !matches!(value.as_ref(), UiArg::Bool(_)) {
                                     self.diagnostics.push(
                                         Diagnostic::error(
                                             "E_TYPE_MISMATCH",
                                             Phase::Checker,
-                                            format!("`stack` on `{}` requires strict `bool`", node.id),
+                                            format!("`{key}` on `{}` requires strict `bool`", node.id),
                                             node.span,
                                         )
                                         .with_node_id(node.id.as_str())

@@ -227,3 +227,7 @@
 #CMP_UiKpiGrid(cols_mobile:i32 = 2, cols_desktop:i32 = 4, gap:i32 = 12) {
   #N_grid:FLEX[dir:row, justify:start, align:stretch, gap:gap, cols_mobile:cols_mobile, cols_desktop:cols_desktop, w:100%]{#SLOT}
 }
+
+#CMP_UiCardGrid(bind:any, cols_mobile:i32 = 2, cols_desktop:i32 = 4, gap:i32 = 12, h:i32 = 420) {
+  #N_grid:LIST[dir:col, gap:gap, bind:bind, cols_mobile:cols_mobile, cols_desktop:cols_desktop, w:100%, h:h]{#SLOT}
+}

@@ -3494,14 +3494,18 @@ fn generate_wasm_index_html(
               const lCols = getUiArg(ui, isDesk ? 'cols_desktop' : 'cols_mobile', null) ?? getUiArg(ui, 'cols', null);
               const isGrid = Boolean(lCols && Number(lCols) > 0);
               const cols = isGrid ? Math.max(1, Number(lCols)) : 1;
+              const isWrap = !isGrid && Boolean(getUiArg(ui, 'wrap', null));
+              const isSnap = Boolean(getUiArg(ui, 'snap', null));
+              const hasEndReached = (ui.events || []).some(ev => ev.event === 'end_reached');
               const isRow = !isGrid && (lDir === 'h' || lDir === 'row');
               const gapPx = Number(getUiArg(ui, 'gap', 1) ?? 8);
               const items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
               const tplId = ui.body?.body_kind === 'children' ? ui.body.value[0] : null;
+              if (isSnap) el.style.scrollSnapType = isRow ? 'x mandatory' : 'y mandatory';
               if (tplId) {{
                 const swipeStart = getUiArg(ui, 'swipe_start', null);
                 const swipeEnd = getUiArg(ui, 'swipe_end', null);
-                const swipeable = !isRow && (swipeStart || swipeEnd);
+                const swipeable = !isRow && !isWrap && (swipeStart || swipeEnd);
                 const tplNode = nodeMap[tplId];
                 const tplUi = tplNode?.kind?.ui;
                 const tplBox = layout.boxes[tplId];
@@ -3513,7 +3517,7 @@ fn generate_wasm_index_html(
                 const totalRows = Math.ceil(items.length / cols);
                 const overscan = 3;
                 const visibleRows = stride > 0 ? Math.max(1, Math.ceil(listVp / stride)) : totalRows;
-                const shouldVirtualize = !hasUiFlag(ui, 'noscroll') && stride > 0 && listVp > 0 && totalRows > (visibleRows + overscan * 2);
+                const shouldVirtualize = !hasUiFlag(ui, 'noscroll') && !isWrap && stride > 0 && listVp > 0 && totalRows > (visibleRows + overscan * 2);
 
                 const applyItemsLayout = (target) => {{
                   if (isGrid) {{
@@ -3523,9 +3527,30 @@ fn generate_wasm_index_html(
                   }} else {{
                     target.style.display = 'flex';
                     target.style.flexDirection = isRow ? 'row' : 'column';
-                    target.style.alignItems = 'stretch';
+                    target.style.alignItems = isWrap ? 'flex-start' : 'stretch';
+                    if (isWrap) {{
+                      target.style.flexWrap = 'wrap';
+                      target.style.alignContent = 'flex-start';
+                    }}
                   }}
                   target.style.gap = gapPx + 'px';
+                }};
+
+                let endReachedFiredForLen = -1;
+                const checkEndReached = () => {{
+                  if (!hasEndReached) return;
+                  const pos = isRow ? el.scrollLeft : el.scrollTop;
+                  const client = isRow ? el.clientWidth : el.clientHeight;
+                  const total = isRow ? el.scrollWidth : el.scrollHeight;
+                  const threshold = Math.max(80, stride || 120);
+                  if (total > client && pos + client >= total - threshold) {{
+                    if (endReachedFiredForLen !== items.length) {{
+                      endReachedFiredForLen = items.length;
+                      runNodeEvent(ui, 'end_reached', null);
+                    }}
+                  }} else if (pos + client < total - threshold * 1.5) {{
+                    endReachedFiredForLen = -1;
+                  }}
                 }};
 
                 if (shouldVirtualize) {{
@@ -3567,6 +3592,7 @@ fn generate_wasm_index_html(
                       const item = items[index];
                       const rowEl = renderDynamicNode(tplId, nodeMap, signals, {{ item, index }});
                       if (!rowEl) continue;
+                      if (isSnap) rowEl.style.scrollSnapAlign = 'start';
                       winEl.appendChild(swipeable
                         ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, signals, {{ item, index }})
                         : rowEl);
@@ -3576,6 +3602,7 @@ fn generate_wasm_index_html(
                   el.addEventListener('scroll', () => {{
                     const pos = isRow ? el.scrollLeft : el.scrollTop;
                     window.__aionListScroll[id] = pos;
+                    checkEndReached();
                     if (!rafId) {{
                       rafId = requestAnimationFrame(() => {{
                         rafId = 0;
@@ -3595,10 +3622,14 @@ fn generate_wasm_index_html(
                     const rowEl = renderDynamicNode(tplId, nodeMap, signals, {{ item, index }});
                     if (!rowEl) return;
                     rowEl.style.contentVisibility = 'auto';
+                    if (isSnap) rowEl.style.scrollSnapAlign = 'start';
                     el.appendChild(swipeable
                       ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, signals, {{ item, index }})
                       : rowEl);
                   }});
+                  if (hasEndReached) {{
+                    el.addEventListener('scroll', checkEndReached, {{ passive: true }});
+                  }}
                 }}
               }}
             }} else if (isStaticScrollList) {{
@@ -5702,14 +5733,18 @@ fn generate_prod_index_html(
               const lCols = getUiArg(ui, isDesk ? 'cols_desktop' : 'cols_mobile', null) ?? getUiArg(ui, 'cols', null);
               const isGrid = Boolean(lCols && Number(lCols) > 0);
               const cols = isGrid ? Math.max(1, Number(lCols)) : 1;
+              const isWrap = !isGrid && Boolean(getUiArg(ui, 'wrap', null));
+              const isSnap = Boolean(getUiArg(ui, 'snap', null));
+              const hasEndReached = (ui.events || []).some(ev => ev.event === 'end_reached');
               const isRow = !isGrid && (lDir === 'h' || lDir === 'row');
               const gapPx = Number(getUiArg(ui, 'gap', 1) ?? 8);
               const items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
               const tplId = ui.body?.body_kind === 'children' ? ui.body.value[0] : null;
+              if (isSnap) el.style.scrollSnapType = isRow ? 'x mandatory' : 'y mandatory';
               if (tplId) {{
                 const swipeStart = getUiArg(ui, 'swipe_start', null);
                 const swipeEnd = getUiArg(ui, 'swipe_end', null);
-                const swipeable = !isRow && (swipeStart || swipeEnd);
+                const swipeable = !isRow && !isWrap && (swipeStart || swipeEnd);
                 const tplNode = nodeMap[tplId];
                 const tplUi = tplNode?.kind?.ui;
                 const tplBox = layout.boxes[tplId];
@@ -5721,7 +5756,7 @@ fn generate_prod_index_html(
                 const totalRows = Math.ceil(items.length / cols);
                 const overscan = 3;
                 const visibleRows = stride > 0 ? Math.max(1, Math.ceil(listVp / stride)) : totalRows;
-                const shouldVirtualize = !hasUiFlag(ui, 'noscroll') && stride > 0 && listVp > 0 && totalRows > (visibleRows + overscan * 2);
+                const shouldVirtualize = !hasUiFlag(ui, 'noscroll') && !isWrap && stride > 0 && listVp > 0 && totalRows > (visibleRows + overscan * 2);
 
                 const applyItemsLayout = (target) => {{
                   if (isGrid) {{
@@ -5731,9 +5766,30 @@ fn generate_prod_index_html(
                   }} else {{
                     target.style.display = 'flex';
                     target.style.flexDirection = isRow ? 'row' : 'column';
-                    target.style.alignItems = 'stretch';
+                    target.style.alignItems = isWrap ? 'flex-start' : 'stretch';
+                    if (isWrap) {{
+                      target.style.flexWrap = 'wrap';
+                      target.style.alignContent = 'flex-start';
+                    }}
                   }}
                   target.style.gap = gapPx + 'px';
+                }};
+
+                let endReachedFiredForLen = -1;
+                const checkEndReached = () => {{
+                  if (!hasEndReached) return;
+                  const pos = isRow ? el.scrollLeft : el.scrollTop;
+                  const client = isRow ? el.clientWidth : el.clientHeight;
+                  const total = isRow ? el.scrollWidth : el.scrollHeight;
+                  const threshold = Math.max(80, stride || 120);
+                  if (total > client && pos + client >= total - threshold) {{
+                    if (endReachedFiredForLen !== items.length) {{
+                      endReachedFiredForLen = items.length;
+                      runNodeEvent(ui, 'end_reached', null);
+                    }}
+                  }} else if (pos + client < total - threshold * 1.5) {{
+                    endReachedFiredForLen = -1;
+                  }}
                 }};
 
                 if (shouldVirtualize) {{
@@ -5775,6 +5831,7 @@ fn generate_prod_index_html(
                       const item = items[index];
                       const rowEl = renderDynamicNode(tplId, nodeMap, {{ item, index }});
                       if (!rowEl) continue;
+                      if (isSnap) rowEl.style.scrollSnapAlign = 'start';
                       winEl.appendChild(swipeable
                         ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, {{ item, index }})
                         : rowEl);
@@ -5784,6 +5841,7 @@ fn generate_prod_index_html(
                   el.addEventListener('scroll', () => {{
                     const pos = isRow ? el.scrollLeft : el.scrollTop;
                     window.__aionListScroll[id] = pos;
+                    checkEndReached();
                     if (!rafId) {{
                       rafId = requestAnimationFrame(() => {{
                         rafId = 0;
@@ -5803,10 +5861,14 @@ fn generate_prod_index_html(
                     const rowEl = renderDynamicNode(tplId, nodeMap, {{ item, index }});
                     if (!rowEl) return;
                     rowEl.style.contentVisibility = 'auto';
+                    if (isSnap) rowEl.style.scrollSnapAlign = 'start';
                     el.appendChild(swipeable
                       ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, {{ item, index }})
                       : rowEl);
                   }});
+                  if (hasEndReached) {{
+                    el.addEventListener('scroll', checkEndReached, {{ passive: true }});
+                  }}
                 }}
               }}
             }} else if (isStaticScrollList) {{
