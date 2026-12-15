@@ -20,6 +20,7 @@ struct AndroidPluginBundle {
     config_files: Vec<PathBuf>,
     widget_classes: BTreeMap<String, String>,
     service_classes: BTreeMap<String, String>,
+    receivers: Vec<String>,
     sqlite_aliases: Vec<String>,
     source_files: Vec<PathBuf>,
 }
@@ -43,6 +44,7 @@ fn collect_android_ext_plugins(
     let mut seen_deps: BTreeSet<String> = BTreeSet::new();
     let mut seen_gradle_plugins: BTreeSet<String> = BTreeSet::new();
     let mut seen_config_files: BTreeSet<String> = BTreeSet::new();
+    let mut seen_receivers: BTreeSet<String> = BTreeSet::new();
 
     for node in &program.nodes {
         if let NodeKind::Ext(ext) = &node.kind {
@@ -98,6 +100,11 @@ fn collect_android_ext_plugins(
                         } else {
                             out.service_classes
                                 .insert(format!("{}.{key}", ext.alias), class_name.clone());
+                        }
+                    }
+                    for rcv in &android.receivers {
+                        if seen_receivers.insert(rcv.clone()) {
+                            out.receivers.push(rcv.clone());
                         }
                     }
                     if let Some(root_dir) = entry.backend.plugin_root_dir() {
@@ -428,7 +435,7 @@ pub fn build_android_aab(
 
     fs::write(
         app_dir.join("src/main/AndroidManifest.xml"),
-        generate_manifest(&opts.app_name, &plugin_bundle),
+        generate_manifest(&opts.app_name, &plugin_bundle, is_dark_root_bg(program)),
     )
     .map_err(|e| format!("write AndroidManifest.xml: {e}"))?;
 
@@ -781,12 +788,12 @@ fn generate_app_build_gradle(
 
 android {{
     namespace = "{app_id}"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {{
         applicationId = "{app_id}"
         minSdk = {min_sdk}
-        targetSdk = 35
+        targetSdk = 36
         versionCode = {version_code}
         versionName = "{version_name}"
     }}
@@ -866,10 +873,50 @@ fn generate_proguard_rules(plugins: &AndroidPluginBundle) -> String {
         }
     }
 
+    if !plugins.receivers.is_empty() {
+        out.push_str("\n# Preserve native #EXT BroadcastReceiver classes\n");
+        for cls in &plugins.receivers {
+            out.push_str(&format!("-keep class {cls} {{ *; }}\n"));
+        }
+    }
+
     out
 }
 
-fn generate_manifest(app_name: &str, plugins: &AndroidPluginBundle) -> String {
+fn is_dark_root_bg(program: &Program) -> bool {
+    for node in &program.nodes {
+        if let NodeKind::Ui(ui) = &node.kind {
+            if ui.widget == "ROOT" {
+                for arg in &ui.args {
+                    if let aion_ast::UiArg::Named { key, value } = arg {
+                        if key == "bg" {
+                            if let aion_ast::UiArg::HexColor(hex) | aion_ast::UiArg::Str(hex) =
+                                value.as_ref()
+                            {
+                                let h = hex.trim().trim_start_matches('#');
+                                if h.len() == 6 {
+                                    if let (Ok(r), Ok(g), Ok(b)) = (
+                                        u8::from_str_radix(&h[0..2], 16),
+                                        u8::from_str_radix(&h[2..4], 16),
+                                        u8::from_str_radix(&h[4..6], 16),
+                                    ) {
+                                        let lum = 0.299 * (r as f64)
+                                            + 0.587 * (g as f64)
+                                            + 0.114 * (b as f64);
+                                        return lum < 128.0;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn generate_manifest(app_name: &str, plugins: &AndroidPluginBundle, is_dark: bool) -> String {
     let safe_name = app_name
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -886,6 +933,17 @@ fn generate_manifest(app_name: &str, plugins: &AndroidPluginBundle) -> String {
             "    <uses-feature android:name=\"{feat}\" android:required=\"{req_str}\" />\n"
         ));
     }
+    let mut extra_receivers = String::new();
+    for rcv in &plugins.receivers {
+        extra_receivers.push_str(&format!(
+            "        <receiver\n            android:name=\"{rcv}\"\n            android:exported=\"false\" />\n"
+        ));
+    }
+    let theme = if is_dark {
+        "@android:style/Theme.Material.NoActionBar"
+    } else {
+        "@android:style/Theme.Material.Light.NoActionBar"
+    };
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -897,7 +955,7 @@ fn generate_manifest(app_name: &str, plugins: &AndroidPluginBundle) -> String {
         android:icon="@mipmap/ic_launcher"
         android:label="{safe_name}"
         android:usesCleartextTraffic="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="{theme}">
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -906,7 +964,7 @@ fn generate_manifest(app_name: &str, plugins: &AndroidPluginBundle) -> String {
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-    </application>
+{extra_receivers}    </application>
 </manifest>
 "#
     )
@@ -2112,6 +2170,19 @@ public class MainActivity extends Activity {{
             int y = Math.round((float) by * scaleY);
             String pId = box.optString("parent", null);
             if (pId != null && !pId.isEmpty() && !"null".equals(pId)) parentMap.put(id, pId);
+            if (view instanceof TextView && !(view instanceof Button) && !(view instanceof EditText)) {{
+                JSONObject pNode = pId != null ? nodeMap.get(pId) : null;
+                if (pNode != null && "FLEX".equals(pNode.optString("widget"))) {{
+                    JSONArray pArgs = pNode.optJSONArray("args");
+                    String pAlign = getUiString(pArgs, "align", 2, "");
+                    String pJust = getUiString(pArgs, "justify", 1, "");
+                    if (("center".equals(pAlign) || "c".equals(pAlign) || "center".equals(pJust) || "c".equals(pJust))
+                        && getUiArgObj(ui.optJSONArray("args"), "w", -1) != null) {{
+                        ((TextView) view).setGravity(Gravity.CENTER);
+                        view.setTag(null);
+                    }}
+                }}
+            }}
             viewMap.put(id, view);
             boxCoords.put(view, new double[]{{bx, by, bw, bh}});
             boolean autoW = "aion_auto_width".equals(view.getTag());
@@ -2402,28 +2473,70 @@ public class MainActivity extends Activity {{
             return ic;
         }}
         if ("BTN".equals(w)) {{
-            Button b = new Button(this);
-            b.setAllCaps(false);
-            if (Build.VERSION.SDK_INT >= 21) b.setStateListAnimator(null);
             String bgHex = resolveColor(getUiString(args, "bg", 3, "#2563EB"), "#2563EB");
             String bdRaw = getUiString(args, "border", -1, null);
             String bdHex = bdRaw != null ? resolveColor(bdRaw, null) : null;
-            b.setBackground(makeBoxDrawable(bgHex, getUiFloat(args, "r", 2, 6f) * currentScale, bdHex, strokePx));
-            b.setTextColor(Color.WHITE);
+            float rPx = getUiFloat(args, "r", 2, 6f) * currentScale;
+            int btnW = Math.round(getUiFloat(args, "w", 0, 0f) * currentScale);
+            int btnH = Math.round(getUiFloat(args, "h", 1, 0f) * currentScale);
+            String firstChildId = null;
             if (body != null && "children".equals(body.optString("body_kind"))) {{
                 JSONArray ch = body.optJSONArray("value");
-                if (ch != null && ch.length() > 0) {{
-                    JSONObject lbl = nodeMap.get(ch.optString(0));
-                    if (lbl != null) {{
-                        String lblCol = resolveColor(getUiString(lbl.optJSONArray("args"), "color", 2, "#FFFFFF"), "#FFFFFF");
-                        b.setTextColor(parseColorSafe(lblCol, Color.WHITE));
-                        JSONObject lblBody = lbl.optJSONObject("body");
-                        JSONObject lblVal = lblBody != null ? lblBody.optJSONObject("value") : null;
-                        if (lblVal != null) {{
-                            b.setText(resolveText(lblVal.optString("template", ""), item));
-                        }}
+                if (ch != null && ch.length() > 0) firstChildId = ch.optString(0, null);
+            }}
+            JSONObject firstChild = firstChildId != null ? nodeMap.get(firstChildId) : null;
+            String childWidget = firstChild != null ? firstChild.optString("widget") : "";
+            if ("ICON".equals(childWidget) || "FLEX".equals(childWidget)) {{
+                FrameLayout box = new FrameLayout(this);
+                box.setBackground(makeBoxDrawable(bgHex, rPx, bdHex, strokePx));
+                box.setClickable(true);
+                box.setFocusable(true);
+                View inner = buildDynamicRow(firstChildId, item, index);
+                if (inner != null) {{
+                    if ("ICON".equals(childWidget)) {{
+                        int sz = Math.max(14, Math.round(getUiFloat(firstChild.optJSONArray("args"), "size", 0, 18f) * currentScale));
+                        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(sz, sz, Gravity.CENTER);
+                        box.addView(inner, ilp);
+                    }} else {{
+                        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.WRAP_CONTENT,
+                            Gravity.CENTER_VERTICAL
+                        );
+                        box.addView(inner, flp);
                     }}
                 }}
+                if (btnW > 0 || btnH > 0) {{
+                    box.setLayoutParams(new LinearLayout.LayoutParams(
+                        btnW > 0 ? btnW : LinearLayout.LayoutParams.WRAP_CONTENT,
+                        btnH > 0 ? btnH : LinearLayout.LayoutParams.WRAP_CONTENT
+                    ));
+                }}
+                box.setOnClickListener(v -> runNodeEvent(ui, "tap", item, index));
+                return box;
+            }}
+            Button b = new Button(this);
+            b.setAllCaps(false);
+            b.setMinimumWidth(0);
+            b.setMinimumHeight(0);
+            b.setPadding(Math.round(8f * currentScale), 0, Math.round(8f * currentScale), 0);
+            if (Build.VERSION.SDK_INT >= 21) b.setStateListAnimator(null);
+            b.setBackground(makeBoxDrawable(bgHex, rPx, bdHex, strokePx));
+            b.setTextColor(Color.WHITE);
+            if (firstChild != null) {{
+                String lblCol = resolveColor(getUiString(firstChild.optJSONArray("args"), "color", 2, "#FFFFFF"), "#FFFFFF");
+                b.setTextColor(parseColorSafe(lblCol, Color.WHITE));
+                JSONObject lblBody = firstChild.optJSONObject("body");
+                JSONObject lblVal = lblBody != null ? lblBody.optJSONObject("value") : null;
+                if (lblVal != null) {{
+                    b.setText(resolveText(lblVal.optString("template", ""), item));
+                }}
+            }}
+            if (btnW > 0 || btnH > 0) {{
+                b.setLayoutParams(new LinearLayout.LayoutParams(
+                    btnW > 0 ? btnW : LinearLayout.LayoutParams.WRAP_CONTENT,
+                    btnH > 0 ? btnH : LinearLayout.LayoutParams.WRAP_CONTENT
+                ));
             }}
             b.setOnClickListener(v -> runNodeEvent(ui, "tap", item, index));
             return b;
@@ -2452,13 +2565,19 @@ public class MainActivity extends Activity {{
                 for (int i = 0; i < ch.length(); i++) {{
                     View childView = buildDynamicRow(ch.optString(i), item, index);
                     if (childView != null) {{
+                        ViewGroup.LayoutParams existing = childView.getLayoutParams();
+                        int cw = existing != null && existing.width > 0 ? existing.width : LinearLayout.LayoutParams.WRAP_CONTENT;
+                        int chH = existing != null && existing.height > 0 ? existing.height : LinearLayout.LayoutParams.WRAP_CONTENT;
                         LinearLayout.LayoutParams lp = isCol
                             ? new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                             : new LinearLayout.LayoutParams(
-                                i == 0 ? 0 : LinearLayout.LayoutParams.WRAP_CONTENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                i == 0 ? 0 : cw,
+                                chH,
                                 i == 0 ? 1f : 0f
                             );
+                        if (!isCol && i > 0) {{
+                            lp.leftMargin = Math.round(getUiFloat(args, "gap", 3, 8f) * currentScale);
+                        }}
                         row.addView(childView, lp);
                     }}
                 }}
@@ -3894,7 +4013,11 @@ public class MainActivity extends Activity {{
                 float t = Math.max(1f, thick);
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(t);
-                RectF r = new RectF(t / 2f, t / 2f, w - t / 2f, h - t / 2f);
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                float side = Math.min(w, h);
+                float left = (w - side) / 2f + t / 2f;
+                float top = (h - side) / 2f + t / 2f;
+                RectF r = new RectF(left, top, left + side - t, top + side - t);
                 paint.setColor(track);
                 c.drawArc(r, 0f, 360f, false, paint);
                 paint.setColor(fill);

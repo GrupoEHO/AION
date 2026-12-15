@@ -150,6 +150,9 @@ pub struct AndroidExtSpec {
     /// Maps service group/entry (e.g. `"default"` or function name) to Java/Kotlin service class.
     #[serde(default)]
     pub service_classes: BTreeMap<String, String>,
+    /// Optional fully-qualified Android BroadcastReceiver classes to register in AndroidManifest.xml.
+    #[serde(default)]
+    pub receivers: Vec<String>,
 }
 
 /// Web client platform integration metadata for `#EXT` plugins (Firebase JS SDK, Web Worker WASM, etc.).
