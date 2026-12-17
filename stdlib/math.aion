@@ -1,0 +1,104 @@
+// AION Standard Math & Geometry Library (`#USE "aion/math"`)
+// Pure AION models & functions (zero external dependencies).
+
+#M_Vec2:Vec2{x:f64, y:f64}
+#M_Vec3:Vec3{x:f64, y:f64, z:f64}
+
+// --- Scalar Utilities ---
+
+#FN_remap(v:f64, in_min:f64, in_max:f64, out_min:f64, out_max:f64) -> f64 {
+  let span = in_max - in_min
+  if span == 0.0 {
+    out_min -> RET
+  }
+  let t = (v - in_min) / span
+  LERP(out_min, out_max, t) -> RET
+}
+
+#FN_smoothstep(edge0:f64, edge1:f64, x:f64) -> f64 {
+  let span = edge1 - edge0
+  if span == 0.0 {
+    0.0 -> RET
+  }
+  let t = CLAMP((x - edge0) / span, 0.0, 1.0)
+  (t * t * (3.0 - 2.0 * t)) -> RET
+}
+
+// --- 2D Vector Geometry ---
+
+#FN_vec2_add(a:#M_Vec2, b:#M_Vec2) -> #M_Vec2 {
+  {x: a.x + b.x, y: a.y + b.y} -> RET
+}
+
+#FN_vec2_sub(a:#M_Vec2, b:#M_Vec2) -> #M_Vec2 {
+  {x: a.x - b.x, y: a.y - b.y} -> RET
+}
+
+#FN_vec2_scale(v:#M_Vec2, s:f64) -> #M_Vec2 {
+  {x: v.x * s, y: v.y * s} -> RET
+}
+
+#FN_vec2_dot(a:#M_Vec2, b:#M_Vec2) -> f64 {
+  (a.x * b.x + a.y * b.y) -> RET
+}
+
+#FN_vec2_len(v:#M_Vec2) -> f64 {
+  HYPOT(v.x, v.y) -> RET
+}
+
+#FN_vec2_dist(a:#M_Vec2, b:#M_Vec2) -> f64 {
+  HYPOT(b.x - a.x, b.y - a.y) -> RET
+}
+
+#FN_vec2_norm(v:#M_Vec2) -> #M_Vec2 {
+  let l = HYPOT(v.x, v.y)
+  if l == 0.0 {
+    {x: 0.0, y: 0.0} -> RET
+  }
+  {x: v.x / l, y: v.y / l} -> RET
+}
+
+// --- 3D Vector Geometry ---
+
+#FN_vec3_add(a:#M_Vec3, b:#M_Vec3) -> #M_Vec3 {
+  {x: a.x + b.x, y: a.y + b.y, z: a.z + b.z} -> RET
+}
+
+#FN_vec3_sub(a:#M_Vec3, b:#M_Vec3) -> #M_Vec3 {
+  {x: a.x - b.x, y: a.y - b.y, z: a.z - b.z} -> RET
+}
+
+#FN_vec3_scale(v:#M_Vec3, s:f64) -> #M_Vec3 {
+  {x: v.x * s, y: v.y * s, z: v.z * s} -> RET
+}
+
+#FN_vec3_dot(a:#M_Vec3, b:#M_Vec3) -> f64 {
+  (a.x * b.x + a.y * b.y + a.z * b.z) -> RET
+}
+
+#FN_vec3_cross(a:#M_Vec3, b:#M_Vec3) -> #M_Vec3 {
+  {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x
+  } -> RET
+}
+
+#FN_vec3_len(v:#M_Vec3) -> f64 {
+  SQRT(v.x * v.x + v.y * v.y + v.z * v.z) -> RET
+}
+
+#FN_vec3_dist(a:#M_Vec3, b:#M_Vec3) -> f64 {
+  let dx = b.x - a.x
+  let dy = b.y - a.y
+  let dz = b.z - a.z
+  SQRT(dx * dx + dy * dy + dz * dz) -> RET
+}
+
+#FN_vec3_norm(v:#M_Vec3) -> #M_Vec3 {
+  let l = SQRT(v.x * v.x + v.y * v.y + v.z * v.z)
+  if l == 0.0 {
+    {x: 0.0, y: 0.0, z: 0.0} -> RET
+  }
+  {x: v.x / l, y: v.y / l, z: v.z / l} -> RET
+}

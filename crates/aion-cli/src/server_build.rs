@@ -691,6 +691,9 @@ impl<'a> CodegenCtx<'a> {
                         | "REGEX_REPLACE" | "UID" | "JSON_STRINGIFY" | "FMT_DATE" => RType::Str,
                         "LEN" | "COUNT" | "TO_INT" => RType::I32,
                         "ROUND" | "ABS" | "FLOOR" | "CEIL" | "MIN" | "MAX" | "CLAMP"
+                        | "SQRT" | "POW" | "HYPOT" | "SIN" | "COS" | "TAN" | "ASIN" | "ACOS"
+                        | "ATAN" | "ATAN2" | "LN" | "LOG10" | "EXP" | "LERP" | "SIGN"
+                        | "RAD" | "DEG" | "PI" | "AVG"
                         | "TO_FLOAT" | "NOW" => RType::F64,
                         "CONTAINS" | "REGEX_MATCH" => RType::Bool,
                         "SPLIT" | "REGEX_FIND" => RType::List(Box::new(RType::Str)),
@@ -1708,6 +1711,89 @@ impl<'a> CodegenCtx<'a> {
                 let lo = self.emit_expr(&args[1], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
                 let hi = self.emit_expr(&args[2], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
                 Ok(format!("{v}.clamp({lo}, {hi})"))
+            }
+            "SQRT" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.sqrt()"))
+            }
+            "POW" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                let b = self.emit_expr(&args[1], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.powf({b})"))
+            }
+            "HYPOT" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                let b = self.emit_expr(&args[1], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.hypot({b})"))
+            }
+            "SIN" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.sin()"))
+            }
+            "COS" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.cos()"))
+            }
+            "TAN" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.tan()"))
+            }
+            "ASIN" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.asin()"))
+            }
+            "ACOS" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.acos()"))
+            }
+            "ATAN" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.atan()"))
+            }
+            "ATAN2" => {
+                let y = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                let x = self.emit_expr(&args[1], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{y}.atan2({x})"))
+            }
+            "LN" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.ln()"))
+            }
+            "LOG10" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.log10()"))
+            }
+            "EXP" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.exp()"))
+            }
+            "LERP" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                let b = self.emit_expr(&args[1], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                let t = self.emit_expr(&args[2], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("({a} + ({b} - {a}) * {t})"))
+            }
+            "SIGN" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("({{ let __x = {a}; if __x > 0.0 {{ 1.0_f64 }} else if __x < 0.0 {{ -1.0_f64 }} else {{ 0.0_f64 }} }})"))
+            }
+            "RAD" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.to_radians()"))
+            }
+            "DEG" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, Some(&RType::F64), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{a}.to_degrees()"))
+            }
+            "PI" => Ok("std::f64::consts::PI".to_string()),
+            "AVG" => {
+                let list_code = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn, borrowed_locals)?;
+                if let Some(fld_arg) = args.get(1) {
+                    let fld_code = self.emit_expr(fld_arg, locals, in_fields, Some(&RType::Str), ctx_ident, in_fn, borrowed_locals)?;
+                    Ok(format!("({{ let __arr = serde_json::json!({list_code}); let __f = {fld_code}; if let Some(__xs) = __arr.as_array() {{ if __xs.is_empty() {{ 0.0_f64 }} else {{ __xs.iter().map(|it| it.get(&__f).map(aion_val_as_f64).unwrap_or(0.0)).sum::<f64>() / (__xs.len() as f64) }} }} else {{ 0.0_f64 }} }})"))
+                } else {
+                    Ok(format!("({{ let __arr = serde_json::json!({list_code}); if let Some(__xs) = __arr.as_array() {{ if __xs.is_empty() {{ 0.0_f64 }} else {{ __xs.iter().map(aion_val_as_f64).sum::<f64>() / (__xs.len() as f64) }} }} else {{ 0.0_f64 }} }})"))
+                }
             }
             "LOG" => {
                 let msg = if let Some(m) = args.first() {

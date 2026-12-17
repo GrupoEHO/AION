@@ -284,4 +284,56 @@ mod tests {
         assert!(bad_rep.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"));
         assert!(bad_rep.diagnostics.iter().any(|d| d.code == "E_INVALID_PROP"));
     }
+
+    #[test]
+    fn math_stdlib_and_std_math_primitives_work_in_ui_and_api() {
+        let src = r##"
+#USE "aion/math"
+
+#SRV_m:HTTP[port:8080]
+#S_nums:list<f64> = [10.0, 20.0, 30.0]
+#S_res:f64 = 0.0
+#C_avg:f64 = AVG(#S_nums)
+#C_hyp:f64 = HYPOT(3.0, 4.0)
+#C_lerp:f64 = LERP(10.0, 20.0, 0.25)
+
+#API_geom:#SRV_m.POST["/v1/geom"] IN{x:f64, y:f64} OUT{dist:f64, remapped:f64, cross_z:f64} {
+  let a = {x: 0.0, y: 0.0}
+  let b = {x: in.x, y: in.y}
+  let d = #FN_vec2_dist(a, b)
+  let r = #FN_remap(5.0, 0.0, 10.0, 100.0, 200.0)
+  let c = #FN_vec3_cross({x: 1.0, y: 0.0, z: 0.0}, {x: 0.0, y: 1.0, z: 0.0})
+  {dist: d, remapped: r, cross_z: c.z} -> RET
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#FFFFFF]{#N_btn}
+#N_btn:BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->#S_res = ROUND(SQRT(POW(3.0, 2.0) + POW(4.0, 2.0)) + SIN(RAD(90.0)) + COS(0.0) + LOG10(100.0) + SIGN(-5.0), 2)
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Calc {#C_avg}"}
+
+#TEST_math_ui:UI {
+  assert #C_avg == 20.0
+  assert #C_hyp == 5.0
+  assert #C_lerp == 12.5
+  tap #N_btn
+  assert #S_res == 8.0
+}
+
+#TEST_math_api:API {
+  call #API_geom {x: 3.0, y: 4.0}
+  expect status 200
+  expect body.dist == 5.0
+  expect body.remapped == 150.0
+  expect body.cross_z == 1.0
+}
+"##;
+        let prog = aion_parser::parse_program_with_stdlib(src).expect("should parse aion/math");
+        let reg = Arc::new(ExtRegistry::new());
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "checker failed: {rep:?}");
+
+        let (test_rep, ok) = run_program_tests(&prog, reg, RuntimeConfig::default());
+        assert!(ok, "math test failed: {test_rep}");
+        assert_eq!(test_rep["passed"], json!(2));
+        assert_eq!(test_rep["failed"], json!(0));
+    }
 }

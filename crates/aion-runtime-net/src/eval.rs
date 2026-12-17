@@ -1005,6 +1005,63 @@ fn eval_std_fn(
             let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
             ExtValue::F64(v.clamp(lo, hi))
         }
+        "SQRT" => ExtValue::F64(args.first().map(ext_as_f64).unwrap_or(0.0).sqrt()),
+        "POW" => {
+            let a = args.first().map(ext_as_f64).unwrap_or(0.0);
+            let b = args.get(1).map(ext_as_f64).unwrap_or(0.0);
+            ExtValue::F64(a.powf(b))
+        }
+        "HYPOT" => {
+            let a = args.first().map(ext_as_f64).unwrap_or(0.0);
+            let b = args.get(1).map(ext_as_f64).unwrap_or(0.0);
+            ExtValue::F64(a.hypot(b))
+        }
+        "SIN" => ExtValue::F64(args.first().map(ext_as_f64).unwrap_or(0.0).sin()),
+        "COS" => ExtValue::F64(args.first().map(ext_as_f64).unwrap_or(0.0).cos()),
+        "TAN" => ExtValue::F64(args.first().map(ext_as_f64).unwrap_or(0.0).tan()),
+        "ASIN" => ExtValue::F64(args.first().map(ext_as_f64).unwrap_or(0.0).asin()),
+        "ACOS" => ExtValue::F64(args.first().map(ext_as_f64).unwrap_or(0.0).acos()),
+        "ATAN" => ExtValue::F64(args.first().map(ext_as_f64).unwrap_or(0.0).atan()),
+        "ATAN2" => {
+            let y = args.first().map(ext_as_f64).unwrap_or(0.0);
+            let x = args.get(1).map(ext_as_f64).unwrap_or(0.0);
+            ExtValue::F64(y.atan2(x))
+        }
+        "LN" => ExtValue::F64(args.first().map(ext_as_f64).unwrap_or(0.0).ln()),
+        "LOG10" => ExtValue::F64(args.first().map(ext_as_f64).unwrap_or(0.0).log10()),
+        "EXP" => ExtValue::F64(args.first().map(ext_as_f64).unwrap_or(0.0).exp()),
+        "LERP" => {
+            let a = args.first().map(ext_as_f64).unwrap_or(0.0);
+            let b = args.get(1).map(ext_as_f64).unwrap_or(0.0);
+            let t = args.get(2).map(ext_as_f64).unwrap_or(0.0);
+            ExtValue::F64(a + (b - a) * t)
+        }
+        "SIGN" => {
+            let x = args.first().map(ext_as_f64).unwrap_or(0.0);
+            ExtValue::F64(if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 })
+        }
+        "RAD" => ExtValue::F64(args.first().map(ext_as_f64).unwrap_or(0.0).to_radians()),
+        "DEG" => ExtValue::F64(args.first().map(ext_as_f64).unwrap_or(0.0).to_degrees()),
+        "PI" => ExtValue::F64(std::f64::consts::PI),
+        "AVG" => {
+            let field = args.get(1).map(ext_value_to_string);
+            if let Some(ExtValue::List(items)) = args.first() {
+                if items.is_empty() {
+                    ExtValue::F64(0.0)
+                } else {
+                    let total: f64 = items
+                        .iter()
+                        .map(|it| match (&field, it) {
+                            (Some(f), ExtValue::Map(m)) => m.get(f).map(ext_as_f64).unwrap_or(0.0),
+                            _ => ext_as_f64(it),
+                        })
+                        .sum();
+                    ExtValue::F64(total / (items.len() as f64))
+                }
+            } else {
+                ExtValue::F64(0.0)
+            }
+        }
         "TO_INT" => {
             let n = args.first().map(ext_as_f64).unwrap_or(0.0);
             ExtValue::I32(n.trunc() as i32)

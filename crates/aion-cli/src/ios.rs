@@ -2521,6 +2521,55 @@ final class AionStore: ObservableObject {
                 if cn == "ABS" { return abs((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
                 if cn == "FLOOR" { return floor((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
                 if cn == "CEIL" { return ceil((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "SQRT" { return sqrt((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "POW" {
+                    let a = (evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0
+                    let b = evArgs.count > 1 ? ((evArgs[1] as? NSNumber)?.doubleValue ?? Double("\(evArgs[1])") ?? 0) : 0
+                    return pow(a, b)
+                }
+                if cn == "HYPOT" {
+                    let a = (evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0
+                    let b = evArgs.count > 1 ? ((evArgs[1] as? NSNumber)?.doubleValue ?? Double("\(evArgs[1])") ?? 0) : 0
+                    return hypot(a, b)
+                }
+                if cn == "SIN" { return sin((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "COS" { return cos((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "TAN" { return tan((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "ASIN" { return asin((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "ACOS" { return acos((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "ATAN" { return atan((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "ATAN2" {
+                    let y = (evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0
+                    let x = evArgs.count > 1 ? ((evArgs[1] as? NSNumber)?.doubleValue ?? Double("\(evArgs[1])") ?? 0) : 0
+                    return atan2(y, x)
+                }
+                if cn == "LN" { return log((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "LOG10" { return log10((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "EXP" { return exp((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
+                if cn == "LERP" {
+                    let a = (evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0
+                    let b = evArgs.count > 1 ? ((evArgs[1] as? NSNumber)?.doubleValue ?? Double("\(evArgs[1])") ?? 0) : 0
+                    let t = evArgs.count > 2 ? ((evArgs[2] as? NSNumber)?.doubleValue ?? Double("\(evArgs[2])") ?? 0) : 0
+                    return a + (b - a) * t
+                }
+                if cn == "SIGN" {
+                    let x = (evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0
+                    return x > 0 ? 1.0 : (x < 0 ? -1.0 : 0.0)
+                }
+                if cn == "RAD" { return ((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) * Double.pi / 180.0 }
+                if cn == "DEG" { return ((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) * 180.0 / Double.pi }
+                if cn == "PI" { return Double.pi }
+                if cn == "AVG" {
+                    let arr = evArgs.first as? [Any] ?? []
+                    if arr.isEmpty { return 0.0 }
+                    let fld = evArgs.count > 1 ? stringifyValue(evArgs[1]) : nil
+                    var tot = 0.0
+                    for it in arr {
+                        let raw = (fld != nil && it is [String: Any]) ? (it as! [String: Any])[fld!] : it
+                        tot += (raw as? NSNumber)?.doubleValue ?? Double("\(raw ?? 0)") ?? 0
+                    }
+                    return tot / Double(arr.count)
+                }
                 if cn == "TO_INT" { return Int((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0) }
                 if cn == "TO_FLOAT" { return (evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0 }
                 if cn == "TO_STR" { return evArgs.first.map { stringifyValue($0) } ?? "" }

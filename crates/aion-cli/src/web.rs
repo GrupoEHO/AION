@@ -492,6 +492,32 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
         if (cn === 'ABS') return Math.abs(Number(evArgs[0]) || 0);
         if (cn === 'FLOOR') return Math.floor(Number(evArgs[0]) || 0);
         if (cn === 'CEIL') return Math.ceil(Number(evArgs[0]) || 0);
+        if (cn === 'SQRT') return Math.sqrt(Number(evArgs[0]) || 0);
+        if (cn === 'POW') return Math.pow(Number(evArgs[0]) || 0, Number(evArgs[1]) || 0);
+        if (cn === 'HYPOT') return Math.hypot(Number(evArgs[0]) || 0, Number(evArgs[1]) || 0);
+        if (cn === 'SIN') return Math.sin(Number(evArgs[0]) || 0);
+        if (cn === 'COS') return Math.cos(Number(evArgs[0]) || 0);
+        if (cn === 'TAN') return Math.tan(Number(evArgs[0]) || 0);
+        if (cn === 'ASIN') return Math.asin(Number(evArgs[0]) || 0);
+        if (cn === 'ACOS') return Math.acos(Number(evArgs[0]) || 0);
+        if (cn === 'ATAN') return Math.atan(Number(evArgs[0]) || 0);
+        if (cn === 'ATAN2') return Math.atan2(Number(evArgs[0]) || 0, Number(evArgs[1]) || 0);
+        if (cn === 'LN') return Math.log(Number(evArgs[0]) || 0);
+        if (cn === 'LOG10') return Math.log10(Number(evArgs[0]) || 0);
+        if (cn === 'EXP') return Math.exp(Number(evArgs[0]) || 0);
+        if (cn === 'LERP') { const a = Number(evArgs[0]) || 0, b = Number(evArgs[1]) || 0, t = Number(evArgs[2]) || 0; return a + (b - a) * t; }
+        if (cn === 'SIGN') return Math.sign(Number(evArgs[0]) || 0);
+        if (cn === 'RAD') return (Number(evArgs[0]) || 0) * Math.PI / 180;
+        if (cn === 'DEG') return (Number(evArgs[0]) || 0) * 180 / Math.PI;
+        if (cn === 'PI') return Math.PI;
+        if (cn === 'AVG') {
+          const list = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          if (!list.length) return 0;
+          const fld = evArgs[1];
+          let tot = 0;
+          for (const it of list) tot += Number((fld && it && typeof it === 'object') ? it[fld] : it) || 0;
+          return tot / list.length;
+        }
         if (cn === 'TO_INT') return Math.trunc(Number(evArgs[0]) || 0);
         if (cn === 'TO_FLOAT') return Number(evArgs[0]) || 0;
         if (cn === 'TO_STR') return String(evArgs[0] ?? '');

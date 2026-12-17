@@ -995,7 +995,7 @@ impl<'a> Checker<'a> {
                             }
                             return AionType::Any;
                         }
-                        "SUM" | "SUM_WHERE" => {
+                        "SUM" | "AVG" | "SUM_WHERE" => {
                             if let Some(spec) = aion_ast::spec::std_fn_spec(fname) {
                                 if args.len() < spec.min_args || args.len() > spec.max_args {
                                     self.diagnostics.push(
@@ -1019,7 +1019,7 @@ impl<'a> Checker<'a> {
                             let elem_ty = args.first().and_then(|first| {
                                 self.validate_collection_list_arg(node_id, fname, first, locals, api_ctx)
                             });
-                            if fname == "SUM" {
+                            if fname == "SUM" || fname == "AVG" {
                                 if let Some(field_arg) = args.get(1) {
                                     let _ = self.validate_collection_field_arg(
                                         node_id,
@@ -1099,7 +1099,31 @@ impl<'a> Checker<'a> {
                             }
                             return AionType::F64;
                         }
-                        "ROUND" | "MIN" | "MAX" | "CLAMP" | "ABS" | "FLOOR" | "CEIL" => {
+                        "ROUND"
+                        | "MIN"
+                        | "MAX"
+                        | "CLAMP"
+                        | "ABS"
+                        | "FLOOR"
+                        | "CEIL"
+                        | "SQRT"
+                        | "POW"
+                        | "HYPOT"
+                        | "SIN"
+                        | "COS"
+                        | "TAN"
+                        | "ASIN"
+                        | "ACOS"
+                        | "ATAN"
+                        | "ATAN2"
+                        | "LN"
+                        | "LOG10"
+                        | "EXP"
+                        | "LERP"
+                        | "SIGN"
+                        | "RAD"
+                        | "DEG"
+                        | "PI" => {
                             self.check_std_arity(node_id, fname, args, expr.span);
                             for (idx, arg) in args.iter().enumerate() {
                                 let expected = if fname == "ROUND" && idx == 1 {

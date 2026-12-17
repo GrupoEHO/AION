@@ -1218,7 +1218,8 @@ public class MainActivity extends Activity {{
             if ("signal".equals(kind.optString("node_type"))) {{
                 signalTypes.put(nid, kind.optString("ty", ""));
                 boolean isSensitive = kind.optBoolean("sensitive", false);
-                boolean isPersisted = kind.optBoolean("persist", false) && !isSensitive;
+                boolean isPersisted = (kind.optBoolean("persist", false) && !isSensitive)
+                    || (isSensitive && nid.endsWith("_refresh_token"));
                 if (isPersisted) {{
                     persistedSignals.add(nid);
                     if (!preserveSignals && !clearPersisted) {{
@@ -3806,6 +3807,44 @@ public class MainActivity extends Activity {{
             if ("ABS".equals(cn)) return Math.abs(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
             if ("FLOOR".equals(cn)) return Math.floor(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
             if ("CEIL".equals(cn)) return Math.ceil(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("SQRT".equals(cn)) return Math.sqrt(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("POW".equals(cn)) return Math.pow(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0), toNum(cargs != null ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : 0));
+            if ("HYPOT".equals(cn)) return Math.hypot(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0), toNum(cargs != null ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : 0));
+            if ("SIN".equals(cn)) return Math.sin(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("COS".equals(cn)) return Math.cos(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("TAN".equals(cn)) return Math.tan(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("ASIN".equals(cn)) return Math.asin(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("ACOS".equals(cn)) return Math.acos(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("ATAN".equals(cn)) return Math.atan(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("ATAN2".equals(cn)) return Math.atan2(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0), toNum(cargs != null ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : 0));
+            if ("LN".equals(cn)) return Math.log(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("LOG10".equals(cn)) return Math.log10(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("EXP".equals(cn)) return Math.exp(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("LERP".equals(cn)) {{
+                double a = toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0);
+                double b = toNum(cargs != null ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : 0);
+                double t = toNum(cargs != null ? evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx) : 0);
+                return a + (b - a) * t;
+            }}
+            if ("SIGN".equals(cn)) return Math.signum(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("RAD".equals(cn)) return Math.toRadians(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("DEG".equals(cn)) return Math.toDegrees(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0));
+            if ("PI".equals(cn)) return Math.PI;
+            if ("AVG".equals(cn)) {{
+                Object rawList = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                if (!(rawList instanceof JSONArray)) return 0.0;
+                JSONArray arr = (JSONArray) rawList;
+                if (arr.length() == 0) return 0.0;
+                Object fldObj = (cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : null;
+                String fld = fldObj != null ? String.valueOf(fldObj) : null;
+                double tot = 0.0;
+                for (int i = 0; i < arr.length(); i++) {{
+                    Object it = arr.opt(i);
+                    if (fld != null && it instanceof JSONObject) tot += toNum(((JSONObject) it).opt(fld));
+                    else tot += toNum(it);
+                }}
+                return tot / arr.length();
+            }}
             if ("TO_INT".equals(cn)) return (int) toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0);
             if ("TO_FLOAT".equals(cn)) return toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0);
             if ("TO_STR".equals(cn)) {{ Object v = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : ""; return v == null ? "" : String.valueOf(v); }}

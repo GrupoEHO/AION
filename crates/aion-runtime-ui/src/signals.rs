@@ -624,6 +624,101 @@ pub fn eval_signal_expr(
                         let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
                         return SignalValue::F64(n.ceil());
                     }
+                    "SQRT" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.sqrt());
+                    }
+                    "POW" => {
+                        let a = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        let b = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(a.powf(b));
+                    }
+                    "HYPOT" => {
+                        let a = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        let b = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(a.hypot(b));
+                    }
+                    "SIN" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.sin());
+                    }
+                    "COS" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.cos());
+                    }
+                    "TAN" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.tan());
+                    }
+                    "ASIN" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.asin());
+                    }
+                    "ACOS" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.acos());
+                    }
+                    "ATAN" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.atan());
+                    }
+                    "ATAN2" => {
+                        let y = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        let x = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(y.atan2(x));
+                    }
+                    "LN" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.ln());
+                    }
+                    "LOG10" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.log10());
+                    }
+                    "EXP" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.exp());
+                    }
+                    "LERP" => {
+                        let a = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        let b = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        let t = eval_args.get(2).and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(a + (b - a) * t);
+                    }
+                    "SIGN" => {
+                        let x = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 });
+                    }
+                    "RAD" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.to_radians());
+                    }
+                    "DEG" => {
+                        let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
+                        return SignalValue::F64(n.to_degrees());
+                    }
+                    "PI" => {
+                        return SignalValue::F64(std::f64::consts::PI);
+                    }
+                    "AVG" => {
+                        let field = eval_args.get(1).map(|v| v.to_string());
+                        if let Some(SignalValue::List(items)) = eval_args.first() {
+                            if items.is_empty() {
+                                return SignalValue::F64(0.0);
+                            }
+                            let total: f64 = items
+                                .iter()
+                                .map(|it| match (&field, it) {
+                                    (Some(f), SignalValue::Map(m)) => {
+                                        m.get(f).and_then(SignalValue::as_f64).unwrap_or(0.0)
+                                    }
+                                    _ => it.as_f64().unwrap_or(0.0),
+                                })
+                                .sum();
+                            return SignalValue::F64(total / (items.len() as f64));
+                        }
+                        return SignalValue::F64(0.0);
+                    }
                     "TO_INT" => {
                         let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
                         return SignalValue::I32(n.trunc() as i32);
