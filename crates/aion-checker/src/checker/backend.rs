@@ -683,6 +683,10 @@ impl<'a> Checker<'a> {
                 let kind_upper = job.kind.to_ascii_uppercase();
                 let mut has_schedule = false;
                 let mut has_interval = false;
+                let mut rt_hz: Option<i64> = None;
+                let mut rt_deadline_us: Option<(i64, Span)> = None;
+                let mut rt_watchdog_ms: Option<i64> = None;
+                let mut rt_on_fault: Option<(String, Span)> = None;
                 for prop in &job.props {
                     match prop.key.as_str() {
                         "schedule" => {
@@ -830,6 +834,199 @@ impl<'a> Checker<'a> {
                                 }
                             }
                         }
+                        "hz" => {
+                            if let PropValue::Int(v) = &prop.value {
+                                if *v <= 0 || *v > 10_000 {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_RT_INVALID_CONFIG",
+                                            Phase::Checker,
+                                            format!(
+                                                "RT job `{}` `hz` must be between 1 and 10000 (got {v})",
+                                                node.id
+                                            ),
+                                            prop.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("integer in 1..=10000")
+                                        .with_found(v.to_string())
+                                        .with_fix_hint("Set hz to a valid loop frequency in Hz, e.g. hz:1000"),
+                                    );
+                                } else {
+                                    rt_hz = Some(*v);
+                                }
+                            } else {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_RT_INVALID_CONFIG",
+                                        Phase::Checker,
+                                        format!("RT job `{}` `hz` must be a positive integer", node.id),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("positive integer")
+                                    .with_fix_hint("Set hz to an integer, e.g. hz:1000"),
+                                );
+                            }
+                        }
+                        "deadline_us" => {
+                            if let PropValue::Int(v) = &prop.value {
+                                if *v <= 0 {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_RT_INVALID_CONFIG",
+                                            Phase::Checker,
+                                            format!(
+                                                "RT job `{}` `deadline_us` must be positive (got {v})",
+                                                node.id
+                                            ),
+                                            prop.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("positive integer microseconds")
+                                        .with_found(v.to_string())
+                                        .with_fix_hint("Set deadline_us <= 1_000_000 / hz, e.g. deadline_us:500"),
+                                    );
+                                } else {
+                                    rt_deadline_us = Some((*v, prop.span));
+                                }
+                            } else {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_RT_INVALID_CONFIG",
+                                        Phase::Checker,
+                                        format!(
+                                            "RT job `{}` `deadline_us` must be a positive integer",
+                                            node.id
+                                        ),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("positive integer microseconds"),
+                                );
+                            }
+                        }
+                        "watchdog_ms" => {
+                            if let PropValue::Int(v) = &prop.value {
+                                if *v <= 0 || *v > 60_000 {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_RT_INVALID_CONFIG",
+                                            Phase::Checker,
+                                            format!(
+                                                "RT job `{}` `watchdog_ms` must be between 1 and 60000 (got {v})",
+                                                node.id
+                                            ),
+                                            prop.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("integer in 1..=60000")
+                                        .with_found(v.to_string())
+                                        .with_fix_hint("Set watchdog_ms to a positive millisecond timeout, e.g. watchdog_ms:5"),
+                                    );
+                                } else {
+                                    rt_watchdog_ms = Some(*v);
+                                }
+                            } else {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_RT_INVALID_CONFIG",
+                                        Phase::Checker,
+                                        format!(
+                                            "RT job `{}` `watchdog_ms` must be a positive integer",
+                                            node.id
+                                        ),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("positive integer milliseconds"),
+                                );
+                            }
+                        }
+                        "core" => {
+                            if let PropValue::Int(v) = &prop.value {
+                                if *v < 0 || *v > 63 {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_RT_INVALID_CONFIG",
+                                            Phase::Checker,
+                                            format!("RT job `{}` `core` must be in 0..=63 (got {v})", node.id),
+                                            prop.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("integer in 0..=63")
+                                        .with_found(v.to_string()),
+                                    );
+                                }
+                            } else {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_RT_INVALID_CONFIG",
+                                        Phase::Checker,
+                                        format!("RT job `{}` `core` must be a non-negative integer", node.id),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("non-negative integer"),
+                                );
+                            }
+                        }
+                        "priority" => {
+                            if let PropValue::Int(v) = &prop.value {
+                                if *v <= 0 || *v > 99 {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_RT_INVALID_CONFIG",
+                                            Phase::Checker,
+                                            format!(
+                                                "RT job `{}` `priority` must be in 1..=99 (got {v})",
+                                                node.id
+                                            ),
+                                            prop.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("integer in 1..=99")
+                                        .with_found(v.to_string()),
+                                    );
+                                }
+                            } else {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_RT_INVALID_CONFIG",
+                                        Phase::Checker,
+                                        format!("RT job `{}` `priority` must be a positive integer", node.id),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("integer in 1..=99"),
+                                );
+                            }
+                        }
+                        "on_fault" => {
+                            let target = match &prop.value {
+                                PropValue::Ident(s) | PropValue::Str(s) => s.as_str(),
+                                _ => "",
+                            };
+                            if target.is_empty() || !target.starts_with("#FN") {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_RT_MISSING_FAULT_HANDLER",
+                                        Phase::Checker,
+                                        format!(
+                                            "RT job `{}` `on_fault` must reference a `#FN_<id>` handler",
+                                            node.id
+                                        ),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("#FN_<id>")
+                                    .with_found(target.to_string())
+                                    .with_fix_hint("Point on_fault to a defined RT-safe #FN handler, e.g. on_fault:#FN_estop"),
+                                );
+                            } else {
+                                rt_on_fault = Some((target.to_string(), prop.span));
+                            }
+                        }
                         other => {
                             self.diagnostics.push(
                                 Diagnostic::error(
@@ -839,7 +1036,7 @@ impl<'a> Checker<'a> {
                                     prop.span,
                                 )
                                 .with_node_id(node.id.as_str())
-                                .with_expected("schedule, interval, overlap, cancels")
+                                .with_expected("schedule, interval, overlap, cancels, hz, deadline_us, watchdog_ms, core, priority, on_fault")
                                 .with_found(other.to_string()),
                             );
                         }
@@ -869,16 +1066,117 @@ impl<'a> Checker<'a> {
                         );
                     }
                     "CRON" | "EVERY" => {}
+                    "RT" => {
+                        if rt_hz.is_none() {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_RT_INVALID_CONFIG",
+                                    Phase::Checker,
+                                    format!("RT job `{}` requires `hz:<int>` property", node.id),
+                                    node.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_expected("hz:<1..=10000>")
+                                .with_fix_hint("Add `hz:1000` (or target frequency in Hz) to the #JOB:RT header"),
+                            );
+                        }
+                        if rt_deadline_us.is_none() {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_RT_INVALID_CONFIG",
+                                    Phase::Checker,
+                                    format!("RT job `{}` requires `deadline_us:<int>` property", node.id),
+                                    node.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_expected("deadline_us:<positive_int>")
+                                .with_fix_hint("Add `deadline_us:<us>` <= 1_000_000 / hz"),
+                            );
+                        }
+                        if let (Some(hz), Some((deadline_us, d_span))) = (rt_hz, rt_deadline_us) {
+                            let period_us = 1_000_000 / hz;
+                            if deadline_us > period_us {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_RT_INVALID_CONFIG",
+                                        Phase::Checker,
+                                        format!(
+                                            "RT job `{}` `deadline_us` ({deadline_us}us) exceeds loop period ({period_us}us at {hz}Hz)",
+                                            node.id
+                                        ),
+                                        d_span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected(format!("deadline_us <= {period_us}"))
+                                    .with_found(deadline_us.to_string())
+                                    .with_fix_hint(format!(
+                                        "Reduce deadline_us to at most {period_us}us or lower hz"
+                                    )),
+                                );
+                            }
+                        }
+                        if rt_watchdog_ms.is_none() {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_RT_INVALID_CONFIG",
+                                    Phase::Checker,
+                                    format!("RT job `{}` requires `watchdog_ms:<int>` property", node.id),
+                                    node.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_expected("watchdog_ms:<1..=60000>")
+                                .with_fix_hint("Add `watchdog_ms:5` to enable hardware/RTOS watchdog supervision"),
+                            );
+                        }
+                        match &rt_on_fault {
+                            None => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_RT_MISSING_FAULT_HANDLER",
+                                        Phase::Checker,
+                                        format!(
+                                            "RT job `{}` requires `on_fault:#FN_<id>` safety/E-STOP handler",
+                                            node.id
+                                        ),
+                                        node.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("on_fault:#FN_<id>")
+                                    .with_fix_hint("Define an RT-safe #FN_estop handler and set `on_fault:#FN_estop`"),
+                                );
+                            }
+                            Some((fn_id, f_span)) => {
+                                let target_id = NodeId::new(fn_id.clone());
+                                if !self.fns.contains_key(&target_id) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_RT_MISSING_FAULT_HANDLER",
+                                            Phase::Checker,
+                                            format!(
+                                                "RT job `{}` `on_fault` references undefined function `{fn_id}`",
+                                                node.id
+                                            ),
+                                            *f_span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("defined #FN_<id>")
+                                        .with_found(fn_id.clone())
+                                        .with_fix_hint(format!("Define `{fn_id}(code:i32) -> void {{ ... }}`")),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     other => {
                         self.diagnostics.push(
                             Diagnostic::error(
                                 "E_INVALID_PROP",
                                 Phase::Checker,
-                                format!("job `{}` has unknown kind `{other}` (expected CRON or EVERY)", node.id),
+                                format!("job `{}` has unknown kind `{other}` (expected CRON, EVERY, or RT)", node.id),
                                 node.span,
                             )
                             .with_node_id(node.id.as_str())
-                            .with_expected("CRON | EVERY")
+                            .with_expected("CRON | EVERY | RT")
                             .with_found(other.to_string()),
                         );
                     }
@@ -889,7 +1187,325 @@ impl<'a> Checker<'a> {
                 for stmt in &job.body {
                     self.check_stmt(node.id.as_str(), stmt, &mut locals, &mut mut_locals, None, false, None);
                 }
+                if kind_upper == "RT" {
+                    let mut visited_fns: HashSet<String> = HashSet::new();
+                    self.check_rt_stmts(node.id.as_str(), &job.body, &mut visited_fns);
+                    if let Some((fault_fn_id, _)) = &rt_on_fault {
+                        self.check_rt_fn(node.id.as_str(), fault_fn_id, &mut visited_fns);
+                    }
+                }
             }
+        }
+    }
+
+    fn type_needs_heap(&self, ty: &AionType, seen_models: &mut HashSet<String>) -> bool {
+        match ty {
+            AionType::Str | AionType::Bytes | AionType::List(_) | AionType::Map(_, _) => true,
+            AionType::Opt(inner) => self.type_needs_heap(inner, seen_models),
+            AionType::ModelRef(id) => {
+                if !seen_models.insert(id.as_str().to_string()) {
+                    return false;
+                }
+                if let Some((model, _)) = self.models.get(id) {
+                    model
+                        .fields
+                        .iter()
+                        .any(|f| self.type_needs_heap(&f.ty, seen_models))
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn check_rt_fn(&mut self, rt_job_id: &str, fn_id: &str, visited_fns: &mut HashSet<String>) {
+        if !visited_fns.insert(fn_id.to_string()) {
+            return;
+        }
+        let target_id = NodeId::new(fn_id);
+        let Some((fn_node, fn_span)) = self.fns.get(&target_id).copied() else {
+            return;
+        };
+        for p in &fn_node.params {
+            let mut seen = HashSet::new();
+            if self.type_needs_heap(&p.ty, &mut seen) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E_RT_HEAP_ALLOC",
+                        Phase::Checker,
+                        format!(
+                            "RT-reachable function `{fn_id}` (from `{rt_job_id}`) parameter `{}` has heap type `{}`",
+                            p.name, p.ty
+                        ),
+                        p.span,
+                    )
+                    .with_node_id(fn_id)
+                    .with_expected("fixed-size RT type (i32, f64, bool, #E_*, or fixed-size #M_*)")
+                    .with_found(p.ty.to_string())
+                    .with_fix_hint("Replace heap types (`str`, `list<T>`, `map<K,V>`) with fixed-size numeric/model types in RT paths"),
+                );
+            }
+        }
+        let mut seen = HashSet::new();
+        if self.type_needs_heap(&fn_node.ret_ty, &mut seen) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "E_RT_HEAP_ALLOC",
+                    Phase::Checker,
+                    format!(
+                        "RT-reachable function `{fn_id}` (from `{rt_job_id}`) returns heap type `{}`",
+                        fn_node.ret_ty
+                    ),
+                    fn_span,
+                )
+                .with_node_id(fn_id)
+                .with_expected("fixed-size RT return type (void, i32, f64, bool, #E_*, or fixed-size #M_*)")
+                .with_found(fn_node.ret_ty.to_string())
+                .with_fix_hint("Return a fixed-size scalar or fixed-field #M_* struct from RT functions"),
+            );
+        }
+        self.check_rt_stmts(rt_job_id, &fn_node.body, visited_fns);
+    }
+
+    fn check_rt_stmts(&mut self, rt_job_id: &str, stmts: &[Stmt], visited_fns: &mut HashSet<String>) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Let { ty, value, span, .. } => {
+                    if let Some(t) = ty {
+                        let mut seen = HashSet::new();
+                        if self.type_needs_heap(t, &mut seen) {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_RT_HEAP_ALLOC",
+                                    Phase::Checker,
+                                    format!(
+                                        "RT job `{rt_job_id}` declares heap-allocated variable of type `{t}`"
+                                    ),
+                                    *span,
+                                )
+                                .with_node_id(rt_job_id)
+                                .with_expected("fixed-size RT type (i32, f64, bool, #E_*, fixed-size #M_*)")
+                                .with_found(t.to_string())
+                                .with_fix_hint("Avoid `str`, `list<T>`, and `map<K,V>` inside `#JOB:RT`"),
+                            );
+                        }
+                    }
+                    self.check_rt_expr(rt_job_id, value, visited_fns);
+                }
+                Stmt::Assign { value, .. } => {
+                    self.check_rt_expr(rt_job_id, value, visited_fns);
+                }
+                Stmt::If { cond, then_body, else_body, .. } => {
+                    self.check_rt_expr(rt_job_id, cond, visited_fns);
+                    self.check_rt_stmts(rt_job_id, then_body, visited_fns);
+                    if let Some(eb) = else_body {
+                        self.check_rt_stmts(rt_job_id, eb, visited_fns);
+                    }
+                }
+                Stmt::For { span, .. } => {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_RT_UNBOUNDED_LOOP",
+                            Phase::Checker,
+                            format!(
+                                "RT job `{rt_job_id}` cannot use unbounded `for ... in` loops over dynamic lists"
+                            ),
+                            *span,
+                        )
+                        .with_node_id(rt_job_id)
+                        .with_expected("bounded straight-line RT control step")
+                        .with_found("for loop")
+                        .with_fix_hint("Unroll fixed-axis calculations (e.g. J1..J6 / M1..M4) or move collection iteration to a non-RT #JOB:EVERY"),
+                    );
+                }
+                Stmt::Expr { expr, .. } => {
+                    self.check_rt_expr(rt_job_id, expr, visited_fns);
+                }
+                Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            }
+        }
+    }
+
+    fn check_rt_expr(&mut self, rt_job_id: &str, expr: &Expr, visited_fns: &mut HashSet<String>) {
+        match &expr.kind {
+            ExprKind::Str(s) => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E_RT_HEAP_ALLOC",
+                        Phase::Checker,
+                        format!(
+                            "RT job `{rt_job_id}` uses dynamic string literal `\"{s}\"` (strings are heap-allocated)"
+                        ),
+                        expr.span,
+                    )
+                    .with_node_id(rt_job_id)
+                    .with_expected("numeric, bool, enum, or fixed-size struct expression")
+                    .with_found("str")
+                    .with_fix_hint("Use numeric codes or #E_* enum variants instead of strings in `#JOB:RT`"),
+                );
+            }
+            ExprKind::List(_) => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E_RT_HEAP_ALLOC",
+                        Phase::Checker,
+                        format!("RT job `{rt_job_id}` constructs a dynamic `list` literal (heap allocation)"),
+                        expr.span,
+                    )
+                    .with_node_id(rt_job_id)
+                    .with_expected("fixed-size #M_* struct or scalar")
+                    .with_found("list")
+                    .with_fix_hint("Use a fixed-field `#M_*` model (e.g. `#M_MotorCmd{m1, m2, m3, m4}`) instead of a dynamic list"),
+                );
+            }
+            ExprKind::Object(fields) => {
+                for (_, v) in fields {
+                    self.check_rt_expr(rt_job_id, v, visited_fns);
+                }
+            }
+            ExprKind::Member { object, .. } => {
+                self.check_rt_expr(rt_job_id, object, visited_fns);
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.check_rt_expr(rt_job_id, left, visited_fns);
+                self.check_rt_expr(rt_job_id, right, visited_fns);
+            }
+            ExprKind::Ternary { cond, then_expr, else_expr } => {
+                self.check_rt_expr(rt_job_id, cond, visited_fns);
+                self.check_rt_expr(rt_job_id, then_expr, visited_fns);
+                self.check_rt_expr(rt_job_id, else_expr, visited_fns);
+            }
+            ExprKind::Not(inner) => {
+                self.check_rt_expr(rt_job_id, inner, visited_fns);
+            }
+            ExprKind::Call { callee, args } => {
+                for a in args {
+                    self.check_rt_expr(rt_job_id, a, visited_fns);
+                }
+                match &callee.kind {
+                    ExprKind::Ident(fn_name) => {
+                        let upper = fn_name.to_ascii_uppercase();
+                        if upper == "SLEEP" {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_RT_BLOCKING_CALL",
+                                    Phase::Checker,
+                                    format!("RT job `{rt_job_id}` cannot call blocking `SLEEP(...)`"),
+                                    expr.span,
+                                )
+                                .with_node_id(rt_job_id)
+                                .with_expected("non-blocking RT computation (loop pacing is controlled by `hz`)")
+                                .with_found("SLEEP")
+                                .with_fix_hint("Remove `SLEEP(...)`; the RT scheduler paces the loop automatically using `hz`"),
+                            );
+                        } else if matches!(
+                            upper.as_str(),
+                            "JSON_PARSE"
+                                | "JSON_STRINGIFY"
+                                | "REGEX_MATCH"
+                                | "REGEX_REPLACE"
+                                | "REGEX_FIND"
+                                | "SPLIT"
+                                | "JOIN"
+                                | "TRIM"
+                                | "LOWER"
+                                | "UPPER"
+                                | "REPLACE"
+                                | "SUBSTR"
+                                | "PAD_LEFT"
+                                | "PAD_RIGHT"
+                                | "URL_ENCODE"
+                                | "URL_DECODE"
+                                | "BASE64_ENCODE"
+                                | "BASE64_DECODE"
+                                | "CSV_PARSE"
+                                | "CSV_STRINGIFY"
+                                | "LIST_PUSH"
+                                | "SLICE"
+                                | "REVERSE"
+                                | "UNIQUE"
+                                | "PLUCK"
+                                | "GROUP_BY"
+                                | "KEYS"
+                                | "MERGE"
+                                | "UID"
+                                | "FMT_TIME"
+                                | "FMT_MONEY"
+                                | "FMT_DATE"
+                                | "TO_STR"
+                                | "LOG"
+                        ) {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_RT_HEAP_ALLOC",
+                                    Phase::Checker,
+                                    format!(
+                                        "RT job `{rt_job_id}` cannot call allocating/I/O stdlib function `{fn_name}`"
+                                    ),
+                                    expr.span,
+                                )
+                                .with_node_id(rt_job_id)
+                                .with_expected("pure numeric RT stdlib function (ABS, CLAMP, SIN, COS, SQRT, LERP, etc.)")
+                                .with_found(fn_name.clone())
+                                .with_fix_hint("Move logging/formatting/JSON parsing to a non-RT `#JOB:EVERY`"),
+                            );
+                        }
+                    }
+                    ExprKind::NodeRef(target) if target.as_str().starts_with("#API") => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_RT_BLOCKING_CALL",
+                                Phase::Checker,
+                                format!(
+                                    "RT job `{rt_job_id}` cannot invoke network endpoint `{}`",
+                                    target
+                                ),
+                                expr.span,
+                            )
+                            .with_node_id(rt_job_id)
+                            .with_expected("RT-safe #FN or rt_safe #EXT hardware call")
+                            .with_found(target.as_str().to_string())
+                            .with_fix_hint("Move HTTP/network calls to a non-RT `#JOB:EVERY` telemetry job"),
+                        );
+                    }
+                    ExprKind::NodeRef(target) if target.as_str().starts_with("#FN") => {
+                        self.check_rt_fn(rt_job_id, target.as_str(), visited_fns);
+                    }
+                    ExprKind::Member { object, field } => {
+                        if let ExprKind::Ident(alias) = &object.kind {
+                            if let Some((ext_node, Some(manifest), _)) = self.ext_nodes.get(alias) {
+                                if let Some(sig) = manifest.fns.get(field) {
+                                    if !sig.is_rt_safe() {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_RT_BLOCKING_CALL",
+                                                Phase::Checker,
+                                                format!(
+                                                    "RT job `{rt_job_id}` calls `{alias}.{field}` (`{}`), which is not marked `rt_safe: true` (or is `async`)",
+                                                    ext_node.module_id
+                                                ),
+                                                expr.span,
+                                            )
+                                            .with_node_id(rt_job_id)
+                                            .with_expected("synchronous #EXT function with `rt_safe: true`")
+                                            .with_found(format!("{alias}.{field}"))
+                                            .with_fix_hint("Use an `rt_safe: true` hardware #EXT driver or move this call to a non-RT `#JOB:EVERY`"),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Null
+            | ExprKind::Ident(_)
+            | ExprKind::NodeRef(_) => {}
         }
     }
 

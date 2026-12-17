@@ -1,0 +1,1175 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use aion_ast::{
+    AionType, BinaryOp, EnumNode, Expr, ExprKind, FlowControl, FnNode, JobNode, ModelNode,
+    NodeKind, Program, PropValue, Stmt,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RtTarget {
+    LinuxRt,
+    Zephyr,
+}
+
+impl Default for RtTarget {
+    fn default() -> Self {
+        Self::LinuxRt
+    }
+}
+
+impl RtTarget {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "linux-rt" | "linux" | "preempt-rt" | "posix" => Ok(Self::LinuxRt),
+            "zephyr" | "stm32" | "rtos" => Ok(Self::Zephyr),
+            other => Err(format!(
+                "unsupported RT target `{other}` (expected `linux-rt` or `zephyr`; for ESP32 use `aion build esp32`)"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LinuxRt => "linux-rt",
+            Self::Zephyr => "zephyr",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RtBuildOptions {
+    pub app_name: String,
+    pub target: RtTarget,
+    pub out_dir: PathBuf,
+    pub generate_only: bool,
+}
+
+impl Default for RtBuildOptions {
+    fn default() -> Self {
+        Self {
+            app_name: "aion_rt_controller".to_string(),
+            target: RtTarget::LinuxRt,
+            out_dir: PathBuf::from("build/rt"),
+            generate_only: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RtBuildResult {
+    pub ok: bool,
+    pub target: String,
+    pub project_dir: String,
+    pub main_c: String,
+    pub ext_header: String,
+    pub rt_jobs: usize,
+    pub functions: usize,
+    pub models: usize,
+    pub built: bool,
+}
+
+struct RtJobCfg {
+    hz: u64,
+    deadline_us: u64,
+    watchdog_ms: u64,
+    core: u32,
+    priority: u32,
+    on_fault: Option<String>,
+}
+
+fn parse_rt_cfg(job: &JobNode) -> RtJobCfg {
+    let mut cfg = RtJobCfg {
+        hz: 500,
+        deadline_us: 1000,
+        watchdog_ms: 10,
+        core: 0,
+        priority: 80,
+        on_fault: None,
+    };
+    for prop in &job.props {
+        match prop.key.as_str() {
+            "hz" => {
+                if let PropValue::Int(v) = prop.value {
+                    cfg.hz = v.clamp(1, 10_000) as u64;
+                }
+            }
+            "deadline_us" => {
+                if let PropValue::Int(v) = prop.value {
+                    if v > 0 {
+                        cfg.deadline_us = v as u64;
+                    }
+                }
+            }
+            "watchdog_ms" => {
+                if let PropValue::Int(v) = prop.value {
+                    if v > 0 {
+                        cfg.watchdog_ms = v as u64;
+                    }
+                }
+            }
+            "core" => {
+                if let PropValue::Int(v) = prop.value {
+                    if v >= 0 {
+                        cfg.core = v as u32;
+                    }
+                }
+            }
+            "priority" => {
+                if let PropValue::Int(v) = prop.value {
+                    if v > 0 {
+                        cfg.priority = v.clamp(1, 99) as u32;
+                    }
+                }
+            }
+            "on_fault" => {
+                if let PropValue::Ident(ref s) | PropValue::Str(ref s) = prop.value {
+                    cfg.on_fault = Some(s.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    cfg
+}
+
+fn sanitize_c_ident(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() || out.chars().next().unwrap().is_ascii_digit() {
+        format!("aion_{out}")
+    } else {
+        out
+    }
+}
+
+fn c_type(ty: &AionType, models: &BTreeMap<String, &ModelNode>, enums: &BTreeMap<String, &EnumNode>) -> String {
+    match ty {
+        AionType::I32 | AionType::Ts => "int32_t".to_string(),
+        AionType::F64 => "double".to_string(),
+        AionType::Bool => "bool".to_string(),
+        AionType::Void => "void".to_string(),
+        AionType::ModelRef(id) => {
+            if let Some(m) = models.get(id.as_str()) {
+                format!("Aion_{}", sanitize_c_ident(&m.name))
+            } else {
+                "int32_t".to_string()
+            }
+        }
+        AionType::EnumRef(id) => {
+            if enums.contains_key(id.as_str()) {
+                format!("AionEnum_{}", sanitize_c_ident(id.as_str().trim_start_matches('#')))
+            } else {
+                "int32_t".to_string()
+            }
+        }
+        _ => "double".to_string(),
+    }
+}
+
+fn collect_ext_calls_in_stmts(
+    stmts: &[Stmt],
+    ext_aliases: &HashMap<String, String>,
+    calls: &mut BTreeSet<(String, String, usize)>,
+) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+                collect_ext_calls_in_expr(value, ext_aliases, calls);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_ext_calls_in_expr(cond, ext_aliases, calls);
+                collect_ext_calls_in_stmts(then_body, ext_aliases, calls);
+                if let Some(eb) = else_body {
+                    collect_ext_calls_in_stmts(eb, ext_aliases, calls);
+                }
+            }
+            Stmt::Expr { expr, .. } => collect_ext_calls_in_expr(expr, ext_aliases, calls),
+            _ => {}
+        }
+    }
+}
+
+fn collect_ext_calls_in_expr(
+    expr: &Expr,
+    ext_aliases: &HashMap<String, String>,
+    calls: &mut BTreeSet<(String, String, usize)>,
+) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            for a in args {
+                collect_ext_calls_in_expr(a, ext_aliases, calls);
+            }
+            if let ExprKind::Member { object, field } = &callee.kind {
+                if let ExprKind::Ident(alias) = &object.kind {
+                    if ext_aliases.contains_key(alias) {
+                        calls.insert((alias.clone(), field.clone(), args.len()));
+                    }
+                }
+            }
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_ext_calls_in_expr(left, ext_aliases, calls);
+            collect_ext_calls_in_expr(right, ext_aliases, calls);
+        }
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_ext_calls_in_expr(cond, ext_aliases, calls);
+            collect_ext_calls_in_expr(then_expr, ext_aliases, calls);
+            collect_ext_calls_in_expr(else_expr, ext_aliases, calls);
+        }
+        ExprKind::Not(inner) | ExprKind::Member { object: inner, .. } => {
+            collect_ext_calls_in_expr(inner, ext_aliases, calls);
+        }
+        ExprKind::Object(fields) => {
+            for (_, v) in fields {
+                collect_ext_calls_in_expr(v, ext_aliases, calls);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn emit_rt_expr(
+    expr: &Expr,
+    ext_aliases: &HashMap<String, String>,
+    enums: &BTreeMap<String, &EnumNode>,
+    ret_c_ty: Option<&str>,
+) -> String {
+    match &expr.kind {
+        ExprKind::Object(fields) => {
+            let inits: Vec<String> = fields
+                .iter()
+                .map(|(k, v)| {
+                    format!(
+                        ".{} = {}",
+                        sanitize_c_ident(k),
+                        emit_rt_expr(v, ext_aliases, enums, None)
+                    )
+                })
+                .collect();
+            if let Some(ty_name) = ret_c_ty {
+                format!("({ty_name}){{ {} }}", inits.join(", "))
+            } else {
+                format!("{{ {} }}", inits.join(", "))
+            }
+        }
+        ExprKind::Int(n) => format!("{n}"),
+        ExprKind::Float(f) => {
+            if f.fract() == 0.0 {
+                format!("{f:.1}")
+            } else {
+                format!("{f}")
+            }
+        }
+        ExprKind::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+        ExprKind::Ident(id) => sanitize_c_ident(id),
+        ExprKind::NodeRef(id) => sanitize_c_ident(id.as_str().trim_start_matches('#')),
+        ExprKind::Member { object, field } => {
+            if let ExprKind::NodeRef(id) = &object.kind {
+                if enums.contains_key(id.as_str()) {
+                    return format!(
+                        "AION_ENUM_{}_{}",
+                        sanitize_c_ident(id.as_str().trim_start_matches('#')).to_ascii_uppercase(),
+                        sanitize_c_ident(field).to_ascii_uppercase()
+                    );
+                }
+            }
+            format!(
+                "{}.{}",
+                emit_rt_expr(object, ext_aliases, enums, None),
+                sanitize_c_ident(field)
+            )
+        }
+        ExprKind::Not(inner) => format!("(!({}))", emit_rt_expr(inner, ext_aliases, enums, None)),
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => format!(
+            "(({}) ? ({}) : ({}))",
+            emit_rt_expr(cond, ext_aliases, enums, None),
+            emit_rt_expr(then_expr, ext_aliases, enums, ret_c_ty),
+            emit_rt_expr(else_expr, ext_aliases, enums, ret_c_ty),
+        ),
+        ExprKind::Binary { op, left, right } => {
+            let l = emit_rt_expr(left, ext_aliases, enums, None);
+            let r = emit_rt_expr(right, ext_aliases, enums, None);
+            if matches!(op, BinaryOp::Coalesce) {
+                return format!("(({l}) ? ({l}) : ({r}))");
+            }
+            let sym = match op {
+                BinaryOp::Add => "+",
+                BinaryOp::Sub => "-",
+                BinaryOp::Mul => "*",
+                BinaryOp::Div => "/",
+                BinaryOp::Eq => "==",
+                BinaryOp::Ne => "!=",
+                BinaryOp::Lt => "<",
+                BinaryOp::Gt => ">",
+                BinaryOp::Le => "<=",
+                BinaryOp::Ge => ">=",
+                BinaryOp::And => "&&",
+                BinaryOp::Or => "||",
+                BinaryOp::Coalesce => unreachable!(),
+            };
+            format!("({l} {sym} {r})")
+        }
+        ExprKind::Call { callee, args } => {
+            let cargs: Vec<String> = args
+                .iter()
+                .map(|a| emit_rt_expr(a, ext_aliases, enums, None))
+                .collect();
+            if let ExprKind::NodeRef(target_id) = &callee.kind {
+                if target_id.as_str().starts_with("#FN") {
+                    let fn_name = format!(
+                        "aion_fn_{}",
+                        sanitize_c_ident(target_id.as_str().trim_start_matches('#'))
+                    );
+                    return format!("{fn_name}({})", cargs.join(", "));
+                }
+            }
+            if let ExprKind::Member { object, field } = &callee.kind {
+                if let ExprKind::Ident(alias) = &object.kind {
+                    if ext_aliases.contains_key(alias) {
+                        let hook = format!(
+                            "aion_ext_{}_{}",
+                            sanitize_c_ident(alias),
+                            sanitize_c_ident(field)
+                        );
+                        return format!("{hook}({})", cargs.join(", "));
+                    }
+                }
+            }
+            if let ExprKind::Ident(name) = &callee.kind {
+                let a0 = cargs.first().map(String::as_str).unwrap_or("0.0");
+                let a1 = cargs.get(1).map(String::as_str).unwrap_or("0.0");
+                let a2 = cargs.get(2).map(String::as_str).unwrap_or("0.0");
+                match name.to_ascii_uppercase().as_str() {
+                    "CLAMP" => return format!("aion_clamp({a0}, {a1}, {a2})"),
+                    "ABS" => return format!("fabs({a0})"),
+                    "FLOOR" => return format!("floor({a0})"),
+                    "CEIL" => return format!("ceil({a0})"),
+                    "ROUND" => return format!("round({a0})"),
+                    "MIN" => return format!("fmin({a0}, {a1})"),
+                    "MAX" => return format!("fmax({a0}, {a1})"),
+                    "SQRT" => return format!("sqrt({a0})"),
+                    "POW" => return format!("pow({a0}, {a1})"),
+                    "HYPOT" => return format!("hypot({a0}, {a1})"),
+                    "SIN" => return format!("sin({a0})"),
+                    "COS" => return format!("cos({a0})"),
+                    "TAN" => return format!("tan({a0})"),
+                    "ASIN" => return format!("asin({a0})"),
+                    "ACOS" => return format!("acos({a0})"),
+                    "ATAN" => return format!("atan({a0})"),
+                    "ATAN2" => return format!("atan2({a0}, {a1})"),
+                    "LN" => return format!("log({a0})"),
+                    "LOG10" => return format!("log10({a0})"),
+                    "EXP" => return format!("exp({a0})"),
+                    "LERP" => return format!("aion_lerp({a0}, {a1}, {a2})"),
+                    "SIGN" => return format!("aion_sign({a0})"),
+                    "RAD" => return format!("aion_rad({a0})"),
+                    "DEG" => return format!("aion_deg({a0})"),
+                    "PI" => return "3.14159265358979323846".to_string(),
+                    "TO_INT" => return format!("((int32_t)({a0}))"),
+                    "TO_FLOAT" => return format!("((double)({a0}))"),
+                    _ => {}
+                }
+            }
+            format!(
+                "{}({})",
+                emit_rt_expr(callee, ext_aliases, enums, None),
+                cargs.join(", ")
+            )
+        }
+        _ => "0".to_string(),
+    }
+}
+
+fn infer_c_let_type(
+    explicit_ty: Option<&AionType>,
+    value: &Expr,
+    models: &BTreeMap<String, &ModelNode>,
+    enums: &BTreeMap<String, &EnumNode>,
+    fn_ret_types: &HashMap<String, String>,
+) -> String {
+    if let Some(t) = explicit_ty {
+        return c_type(t, models, enums);
+    }
+    match &value.kind {
+        ExprKind::Bool(_) | ExprKind::Not(_) => "bool".to_string(),
+        ExprKind::Int(_) => "int32_t".to_string(),
+        ExprKind::Call { callee, .. } => {
+            if let ExprKind::NodeRef(id) = &callee.kind {
+                if let Some(rt) = fn_ret_types.get(id.as_str()) {
+                    return rt.clone();
+                }
+            }
+            "double".to_string()
+        }
+        ExprKind::Binary {
+            op:
+                BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Gt
+                | BinaryOp::Le
+                | BinaryOp::Ge
+                | BinaryOp::And
+                | BinaryOp::Or,
+            ..
+        } => "bool".to_string(),
+        _ => "double".to_string(),
+    }
+}
+
+fn emit_rt_stmts(
+    stmts: &[Stmt],
+    indent: &str,
+    ext_aliases: &HashMap<String, String>,
+    models: &BTreeMap<String, &ModelNode>,
+    enums: &BTreeMap<String, &EnumNode>,
+    fn_ret_types: &HashMap<String, String>,
+    ret_c_ty: Option<&str>,
+    out: &mut String,
+) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                let c_name = sanitize_c_ident(name);
+                let c_ty = infer_c_let_type(ty.as_ref(), value, models, enums, fn_ret_types);
+                let rhs = emit_rt_expr(value, ext_aliases, enums, Some(c_ty.as_str()));
+                out.push_str(&format!("{indent}{c_ty} {c_name} = {rhs};\n"));
+            }
+            Stmt::Assign { name, value, .. } => {
+                let c_name = sanitize_c_ident(name);
+                let rhs = emit_rt_expr(value, ext_aliases, enums, None);
+                out.push_str(&format!("{indent}{c_name} = {rhs};\n"));
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                let c_cond = emit_rt_expr(cond, ext_aliases, enums, None);
+                out.push_str(&format!("{indent}if ({c_cond}) {{\n"));
+                emit_rt_stmts(
+                    then_body,
+                    &format!("{indent}    "),
+                    ext_aliases,
+                    models,
+                    enums,
+                    fn_ret_types,
+                    ret_c_ty,
+                    out,
+                );
+                if let Some(eb) = else_body {
+                    out.push_str(&format!("{indent}}} else {{\n"));
+                    emit_rt_stmts(
+                        eb,
+                        &format!("{indent}    "),
+                        ext_aliases,
+                        models,
+                        enums,
+                        fn_ret_types,
+                        ret_c_ty,
+                        out,
+                    );
+                }
+                out.push_str(&format!("{indent}}}\n"));
+            }
+            Stmt::Expr { expr, flow, .. } => {
+                let c_expr = emit_rt_expr(
+                    expr,
+                    ext_aliases,
+                    enums,
+                    if matches!(flow, Some(FlowControl::Ret)) {
+                        ret_c_ty
+                    } else {
+                        None
+                    },
+                );
+                match flow {
+                    Some(FlowControl::Ret) => out.push_str(&format!("{indent}return {c_expr};\n")),
+                    _ => out.push_str(&format!("{indent}{c_expr};\n")),
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Generates a hardware-agnostic Hard Real-Time C99 project targeting either:
+/// - `linux-rt` (`PREEMPT_RT` / POSIX: `mlockall`, `SCHED_FIFO`, `clock_nanosleep(TIMER_ABSTIME)`, CPU affinity)
+/// - `zephyr` (Zephyr RTOS for STM32H7, Pixhawk-class flight controllers, RP2040, NXP, etc.)
+pub fn generate_rt_project(
+    program: &Program,
+    opts: &RtBuildOptions,
+) -> Result<RtBuildResult, String> {
+    let proj_name = sanitize_c_ident(&opts.app_name).to_ascii_lowercase();
+    fs::create_dir_all(&opts.out_dir)
+        .map_err(|e| format!("failed to create {}: {e}", opts.out_dir.display()))?;
+
+    let mut ext_aliases: HashMap<String, String> = HashMap::new();
+    let mut enums: BTreeMap<String, &EnumNode> = BTreeMap::new();
+    let mut models: BTreeMap<String, &ModelNode> = BTreeMap::new();
+    let mut fns: Vec<(String, &FnNode)> = Vec::new();
+    let mut rt_jobs: Vec<(String, &JobNode)> = Vec::new();
+
+    for node in &program.nodes {
+        match &node.kind {
+            NodeKind::Ext(ext) => {
+                ext_aliases.insert(ext.alias.clone(), ext.module_id.clone());
+            }
+            NodeKind::Enum(e) => {
+                enums.insert(node.id.as_str().to_string(), e);
+            }
+            NodeKind::Model(m) => {
+                models.insert(node.id.as_str().to_string(), m);
+            }
+            NodeKind::Fn(f) => {
+                fns.push((node.id.as_str().to_string(), f));
+            }
+            NodeKind::Job(j) if j.kind.eq_ignore_ascii_case("RT") => {
+                rt_jobs.push((node.id.as_str().to_string(), j));
+            }
+            _ => {}
+        }
+    }
+
+    if rt_jobs.is_empty() {
+        return Err(
+            "no `#JOB_*:RT[...]` nodes found in program (define at least one hard real-time job)"
+                .to_string(),
+        );
+    }
+
+    // Collect all `#EXT` hardware hooks called from `#FN` or `#JOB:RT`
+    let mut ext_hooks: BTreeSet<(String, String, usize)> = BTreeSet::new();
+    for (_, f) in &fns {
+        collect_ext_calls_in_stmts(&f.body, &ext_aliases, &mut ext_hooks);
+    }
+    for (_, j) in &rt_jobs {
+        collect_ext_calls_in_stmts(&j.body, &ext_aliases, &mut ext_hooks);
+    }
+
+    // 1. Generate `aion_rt_ext.h` (hardware driver boundary for CANopen/EtherCAT/IMU/MAVLink/PWM)
+    let mut ext_h = String::new();
+    ext_h.push_str("/* Generated by AION (`aion build rt`) — Hardware-Agnostic #EXT Driver Hooks */\n");
+    ext_h.push_str("#ifndef AION_RT_EXT_H\n#define AION_RT_EXT_H\n\n");
+    ext_h.push_str("#include <stdbool.h>\n#include <stdint.h>\n\n");
+    for (alias, method, arity) in &ext_hooks {
+        let mod_id = ext_aliases.get(alias).map(String::as_str).unwrap_or(alias);
+        let hook_name = format!(
+            "aion_ext_{}_{}",
+            sanitize_c_ident(alias),
+            sanitize_c_ident(method)
+        );
+        let params = if *arity == 0 {
+            "void".to_string()
+        } else {
+            (0..*arity)
+                .map(|i| format!("double a{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        ext_h.push_str(&format!("/* #EXT `{alias}` ({mod_id}.{method}) */\n"));
+        ext_h.push_str("#ifdef AION_RT_EXT_STUBS\n");
+        ext_h.push_str(&format!("static inline double {hook_name}({params}) {{\n"));
+        for i in 0..*arity {
+            ext_h.push_str(&format!("    (void)a{i};\n"));
+        }
+        ext_h.push_str("    return 0.0;\n}\n#else\n");
+        ext_h.push_str(&format!("extern double {hook_name}({params});\n"));
+        ext_h.push_str("#endif\n\n");
+    }
+    ext_h.push_str("#endif /* AION_RT_EXT_H */\n");
+
+    // 2. Generate platform-agnostic C99 core + selected RT HAL (`linux-rt` or `zephyr`)
+    let mut c_src = String::new();
+    c_src.push_str(&format!(
+        "/* Generated by AION (`aion build rt --target {}`) — Zero-Heap C99 Hard Real-Time Controller */\n",
+        opts.target.as_str()
+    ));
+
+    match opts.target {
+        RtTarget::LinuxRt => {
+            c_src.push_str("#define _GNU_SOURCE\n");
+            c_src.push_str("#include <math.h>\n");
+            c_src.push_str("#include <pthread.h>\n");
+            c_src.push_str("#include <sched.h>\n");
+            c_src.push_str("#include <signal.h>\n");
+            c_src.push_str("#include <stdatomic.h>\n");
+            c_src.push_str("#include <stdbool.h>\n");
+            c_src.push_str("#include <stdint.h>\n");
+            c_src.push_str("#include <stdio.h>\n");
+            c_src.push_str("#include <time.h>\n");
+            c_src.push_str("#ifdef __linux__\n");
+            c_src.push_str("#include <sys/mman.h>\n");
+            c_src.push_str("#endif\n");
+            c_src.push_str("#include \"aion_rt_ext.h\"\n\n");
+            c_src.push_str("static volatile sig_atomic_t aion_rt_stop = 0;\n");
+            c_src.push_str("static void aion_rt_handle_sig(int sig) { (void)sig; aion_rt_stop = 1; }\n\n");
+            c_src.push_str("static inline int64_t aion_rt_now_us(void) {\n");
+            c_src.push_str("    struct timespec ts;\n");
+            c_src.push_str("    clock_gettime(CLOCK_MONOTONIC, &ts);\n");
+            c_src.push_str("    return ((int64_t)ts.tv_sec * 1000000LL) + ((int64_t)ts.tv_nsec / 1000LL);\n");
+            c_src.push_str("}\n\n");
+            c_src.push_str("static inline void aion_rt_add_us(struct timespec *ts, int64_t us) {\n");
+            c_src.push_str("    ts->tv_nsec += (long)(us * 1000LL);\n");
+            c_src.push_str("    while (ts->tv_nsec >= 1000000000L) { ts->tv_nsec -= 1000000000L; ts->tv_sec += 1; }\n");
+            c_src.push_str("}\n\n");
+        }
+        RtTarget::Zephyr => {
+            c_src.push_str("#include <math.h>\n");
+            c_src.push_str("#include <stdbool.h>\n");
+            c_src.push_str("#include <stdint.h>\n");
+            c_src.push_str("#include <zephyr/kernel.h>\n");
+            c_src.push_str("#include <zephyr/sys/printk.h>\n");
+            c_src.push_str("#include \"aion_rt_ext.h\"\n\n");
+            c_src.push_str("static inline int64_t aion_rt_now_us(void) {\n");
+            c_src.push_str("    return (int64_t)k_cyc_to_us_floor64(k_cycle_get_64());\n");
+            c_src.push_str("}\n\n");
+        }
+    }
+
+    // Pure C99 RT math helpers
+    c_src.push_str("static inline double aion_clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }\n");
+    c_src.push_str("static inline double aion_lerp(double a, double b, double t) { return a + (b - a) * t; }\n");
+    c_src.push_str("static inline double aion_sign(double v) { return v > 0.0 ? 1.0 : (v < 0.0 ? -1.0 : 0.0); }\n");
+    c_src.push_str("static inline double aion_rad(double deg) { return deg * (3.14159265358979323846 / 180.0); }\n");
+    c_src.push_str("static inline double aion_deg(double rad) { return rad * (180.0 / 3.14159265358979323846); }\n\n");
+
+    // `#E_*` enums
+    for (enum_id, e) in &enums {
+        let ename = sanitize_c_ident(enum_id.trim_start_matches('#'));
+        let prefix = ename.to_ascii_uppercase();
+        c_src.push_str("typedef enum {\n");
+        for (idx, v) in e.variants.iter().enumerate() {
+            c_src.push_str(&format!(
+                "    AION_ENUM_{prefix}_{} = {idx},\n",
+                sanitize_c_ident(v).to_ascii_uppercase()
+            ));
+        }
+        c_src.push_str(&format!("}} AionEnum_{ename};\n\n"));
+    }
+
+    // `#M_*` fixed-size structs
+    for (_, m) in &models {
+        let sname = sanitize_c_ident(&m.name);
+        c_src.push_str("typedef struct {\n");
+        for f in &m.fields {
+            c_src.push_str(&format!(
+                "    {} {};\n",
+                c_type(&f.ty, &models, &enums),
+                sanitize_c_ident(&f.name)
+            ));
+        }
+        c_src.push_str(&format!("}} Aion_{sname};\n\n"));
+    }
+
+    let mut fn_ret_types: HashMap<String, String> = HashMap::new();
+    for (fn_id, fnode) in &fns {
+        fn_ret_types.insert(fn_id.clone(), c_type(&fnode.ret_ty, &models, &enums));
+    }
+
+    // `#FN_*` static C functions (including `on_fault` E-STOP handlers)
+    for (fn_id, fnode) in &fns {
+        let c_fn_name = format!(
+            "aion_fn_{}",
+            sanitize_c_ident(fn_id.trim_start_matches('#'))
+        );
+        let ret_c = c_type(&fnode.ret_ty, &models, &enums);
+        let params: Vec<String> = fnode
+            .params
+            .iter()
+            .map(|p| {
+                format!(
+                    "{} {}",
+                    c_type(&p.ty, &models, &enums),
+                    sanitize_c_ident(&p.name)
+                )
+            })
+            .collect();
+        let sig_params = if params.is_empty() {
+            "void".to_string()
+        } else {
+            params.join(", ")
+        };
+        c_src.push_str(&format!("static {ret_c} {c_fn_name}({sig_params}) {{\n"));
+        emit_rt_stmts(
+            &fnode.body,
+            "    ",
+            &ext_aliases,
+            &models,
+            &enums,
+            &fn_ret_types,
+            Some(ret_c.as_str()),
+            &mut c_src,
+        );
+        c_src.push_str("}\n\n");
+    }
+
+    // `#JOB:RT` deterministic tasks
+    for (job_id, job) in &rt_jobs {
+        let task_fn = format!(
+            "aion_rt_task_{}",
+            sanitize_c_ident(job_id.trim_start_matches('#'))
+        );
+        let cfg = parse_rt_cfg(job);
+        let period_us = (1_000_000 / cfg.hz).max(1);
+        let fault_call = cfg
+            .on_fault
+            .as_deref()
+            .map(|fid| {
+                format!(
+                    "aion_fn_{}(1);",
+                    sanitize_c_ident(fid.trim_start_matches('#'))
+                )
+            })
+            .unwrap_or_else(|| "/* no on_fault */".to_string());
+
+        c_src.push_str(&format!(
+            "/* Hard RT loop: {}Hz (period={}us), deadline={}us, watchdog={}ms, core={}, prio={} */\n",
+            cfg.hz, period_us, cfg.deadline_us, cfg.watchdog_ms, cfg.core, cfg.priority
+        ));
+
+        match opts.target {
+            RtTarget::LinuxRt => {
+                c_src.push_str(&format!("static void *{task_fn}(void *arg) {{\n"));
+                c_src.push_str("    (void)arg;\n");
+                c_src.push_str("#ifdef __linux__\n");
+                c_src.push_str("    cpu_set_t cpuset;\n");
+                c_src.push_str("    CPU_ZERO(&cpuset);\n");
+                c_src.push_str(&format!("    CPU_SET({}, &cpuset);\n", cfg.core));
+                c_src.push_str("    pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset);\n");
+                c_src.push_str(&format!(
+                    "    struct sched_param sp = {{ .sched_priority = {} }};\n",
+                    cfg.priority
+                ));
+                c_src.push_str("    pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);\n");
+                c_src.push_str("#endif\n");
+                c_src.push_str("    struct timespec aion_next;\n");
+                c_src.push_str("    clock_gettime(CLOCK_MONOTONIC, &aion_next);\n");
+                c_src.push_str("    while (!aion_rt_stop) {\n");
+                c_src.push_str("        int64_t aion_t0 = aion_rt_now_us();\n");
+                emit_rt_stmts(
+                    &job.body,
+                    "        ",
+                    &ext_aliases,
+                    &models,
+                    &enums,
+                    &fn_ret_types,
+                    None,
+                    &mut c_src,
+                );
+                c_src.push_str("        int64_t aion_elapsed_us = aion_rt_now_us() - aion_t0;\n");
+                c_src.push_str(&format!(
+                    "        if (aion_elapsed_us > (int64_t){}) {{\n",
+                    cfg.deadline_us
+                ));
+                c_src.push_str(&format!("            {fault_call}\n"));
+                c_src.push_str("            break;\n");
+                c_src.push_str("        }\n");
+                c_src.push_str(&format!("        aion_rt_add_us(&aion_next, {period_us});\n"));
+                c_src.push_str("#ifdef __linux__\n");
+                c_src.push_str("        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &aion_next, NULL);\n");
+                c_src.push_str("#else\n");
+                c_src.push_str(&format!(
+                    "        if (aion_elapsed_us < (int64_t){period_us}) {{ struct timespec rem = {{ 0, (long)(({period_us} - aion_elapsed_us) * 1000LL) }}; nanosleep(&rem, NULL); }}\n"
+                ));
+                c_src.push_str("#endif\n");
+                c_src.push_str("    }\n");
+                c_src.push_str("    return NULL;\n}\n\n");
+            }
+            RtTarget::Zephyr => {
+                let stack_name = format!("{task_fn}_stack");
+                let thread_name = format!("{task_fn}_thread");
+                c_src.push_str(&format!("K_THREAD_STACK_DEFINE({stack_name}, 4096);\n"));
+                c_src.push_str(&format!("static struct k_thread {thread_name};\n"));
+                c_src.push_str(&format!(
+                    "static void {task_fn}(void *p1, void *p2, void *p3) {{\n"
+                ));
+                c_src.push_str("    (void)p1; (void)p2; (void)p3;\n");
+                c_src.push_str("    while (1) {\n");
+                c_src.push_str("        int64_t aion_t0 = aion_rt_now_us();\n");
+                emit_rt_stmts(
+                    &job.body,
+                    "        ",
+                    &ext_aliases,
+                    &models,
+                    &enums,
+                    &fn_ret_types,
+                    None,
+                    &mut c_src,
+                );
+                c_src.push_str("        int64_t aion_elapsed_us = aion_rt_now_us() - aion_t0;\n");
+                c_src.push_str(&format!(
+                    "        if (aion_elapsed_us > (int64_t){}) {{\n",
+                    cfg.deadline_us
+                ));
+                c_src.push_str(&format!("            {fault_call}\n"));
+                c_src.push_str("            break;\n");
+                c_src.push_str("        }\n");
+                c_src.push_str(&format!(
+                    "        if (aion_elapsed_us < (int64_t){period_us}) {{ k_sleep(K_USEC((int64_t){period_us} - aion_elapsed_us)); }}\n"
+                ));
+                c_src.push_str("    }\n}\n\n");
+            }
+        }
+    }
+
+    // Entry point (`main`)
+    match opts.target {
+        RtTarget::LinuxRt => {
+            c_src.push_str("int main(void) {\n");
+            c_src.push_str("    signal(SIGINT, aion_rt_handle_sig);\n");
+            c_src.push_str("    signal(SIGTERM, aion_rt_handle_sig);\n");
+            c_src.push_str("#ifdef __linux__\n");
+            c_src.push_str("    mlockall(MCL_CURRENT | MCL_FUTURE);\n");
+            c_src.push_str("#endif\n");
+            c_src.push_str(&format!("    pthread_t threads[{}];\n", rt_jobs.len()));
+            for (idx, (job_id, _)) in rt_jobs.iter().enumerate() {
+                let task_fn = format!(
+                    "aion_rt_task_{}",
+                    sanitize_c_ident(job_id.trim_start_matches('#'))
+                );
+                c_src.push_str(&format!(
+                    "    pthread_create(&threads[{idx}], NULL, {task_fn}, NULL);\n"
+                ));
+            }
+            for idx in 0..rt_jobs.len() {
+                c_src.push_str(&format!("    pthread_join(threads[{idx}], NULL);\n"));
+            }
+            c_src.push_str("    return 0;\n}\n");
+        }
+        RtTarget::Zephyr => {
+            c_src.push_str("int main(void) {\n");
+            for (job_id, job) in &rt_jobs {
+                let task_fn = format!(
+                    "aion_rt_task_{}",
+                    sanitize_c_ident(job_id.trim_start_matches('#'))
+                );
+                let stack_name = format!("{task_fn}_stack");
+                let thread_name = format!("{task_fn}_thread");
+                let cfg = parse_rt_cfg(job);
+                let z_prio = (15i32 - ((cfg.priority as i32) / 7)).clamp(1, 14);
+                c_src.push_str(&format!(
+                    "    k_thread_create(&{thread_name}, {stack_name}, K_THREAD_STACK_SIZEOF({stack_name}), {task_fn}, NULL, NULL, NULL, K_PRIO_PREEMPT({z_prio}), 0, K_NO_WAIT);\n"
+                ));
+            }
+            c_src.push_str("    printk(\"AION Zephyr RT controller started\\n\");\n");
+            c_src.push_str("    return 0;\n}\n");
+        }
+    }
+
+    // Write project files
+    let (main_c_path, ext_h_path) = match opts.target {
+        RtTarget::LinuxRt => {
+            let main_c_path = opts.out_dir.join("aion_rt_main.c");
+            let ext_h_path = opts.out_dir.join("aion_rt_ext.h");
+            let cmake = format!(
+                "cmake_minimum_required(VERSION 3.16)\nproject({proj_name} C)\nset(CMAKE_C_STANDARD 99)\nadd_executable({proj_name} aion_rt_main.c)\ntarget_compile_options({proj_name} PRIVATE -O2 -Wall -Wextra)\ntarget_link_libraries({proj_name} PRIVATE m pthread)\n"
+            );
+            fs::write(opts.out_dir.join("CMakeLists.txt"), cmake)
+                .map_err(|e| format!("failed to write CMakeLists.txt: {e}"))?;
+            fs::write(&ext_h_path, &ext_h)
+                .map_err(|e| format!("failed to write aion_rt_ext.h: {e}"))?;
+            fs::write(&main_c_path, &c_src)
+                .map_err(|e| format!("failed to write aion_rt_main.c: {e}"))?;
+            (main_c_path, ext_h_path)
+        }
+        RtTarget::Zephyr => {
+            let src_dir = opts.out_dir.join("src");
+            fs::create_dir_all(&src_dir)
+                .map_err(|e| format!("failed to create {}: {e}", src_dir.display()))?;
+            let main_c_path = src_dir.join("aion_rt_main.c");
+            let ext_h_path = src_dir.join("aion_rt_ext.h");
+            let cmake = format!(
+                "cmake_minimum_required(VERSION 3.20.0)\nfind_package(Zephyr REQUIRED HINTS $ENV{{ZEPHYR_BASE}})\nproject({proj_name})\ntarget_sources(app PRIVATE src/aion_rt_main.c)\n"
+            );
+            let prj_conf = "CONFIG_FPU=y\nCONFIG_WATCHDOG=y\nCONFIG_NEWLIB_LIBC=y\nCONFIG_PRINTK=y\n";
+            fs::write(opts.out_dir.join("CMakeLists.txt"), cmake)
+                .map_err(|e| format!("failed to write CMakeLists.txt: {e}"))?;
+            fs::write(opts.out_dir.join("prj.conf"), prj_conf)
+                .map_err(|e| format!("failed to write prj.conf: {e}"))?;
+            fs::write(&ext_h_path, &ext_h)
+                .map_err(|e| format!("failed to write src/aion_rt_ext.h: {e}"))?;
+            fs::write(&main_c_path, &c_src)
+                .map_err(|e| format!("failed to write src/aion_rt_main.c: {e}"))?;
+            (main_c_path, ext_h_path)
+        }
+    };
+
+    let mut built = false;
+    if !opts.generate_only {
+        match opts.target {
+            RtTarget::LinuxRt => {
+                let bin_path = opts.out_dir.join(&proj_name);
+                let out = Command::new("cc")
+                    .current_dir(&opts.out_dir)
+                    .args([
+                        "-O2",
+                        "-std=c99",
+                        "-Wall",
+                        "-Wextra",
+                        "-DAION_RT_EXT_STUBS",
+                        "aion_rt_main.c",
+                        "-lm",
+                        "-lpthread",
+                        "-o",
+                        bin_path.to_string_lossy().as_ref(),
+                    ])
+                    .output()
+                    .map_err(|e| format!("failed to invoke `cc` (pass --generate-only if no C compiler is installed): {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "C compiler failed:\n{}",
+                        String::from_utf8_lossy(&out.stderr)
+                    ));
+                }
+                built = true;
+            }
+            RtTarget::Zephyr => {
+                let out = Command::new("west")
+                    .current_dir(&opts.out_dir)
+                    .arg("build")
+                    .output()
+                    .map_err(|e| format!("failed to invoke `west build` (install Zephyr SDK or pass --generate-only): {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "west build failed:\n{}",
+                        String::from_utf8_lossy(&out.stderr)
+                    ));
+                }
+                built = true;
+            }
+        }
+    }
+
+    Ok(RtBuildResult {
+        ok: true,
+        target: opts.target.as_str().to_string(),
+        project_dir: opts.out_dir.display().to_string(),
+        main_c: main_c_path.display().to_string(),
+        ext_header: ext_h_path.display().to_string(),
+        rt_jobs: rt_jobs.len(),
+        functions: fns.len(),
+        models: models.len(),
+        built,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aion_parser::parse_program;
+
+    const ROBOT_RT_SRC: &str = r#"
+#EXT:bus = "aion/can@1.0"
+#E_Mode:ENUM{Idle, Active, Fault}
+#M_JointCmd:JointCmd{j1:f64, j2:f64, torque:f64}
+#FN_pid_step(target:f64, actual:f64, kp:f64) -> f64 {
+  let err = target - actual
+  let out = CLAMP(err * kp, -20.0, 20.0)
+  out -> RET
+}
+#FN_estop(code:i32) -> void {
+  bus.set_torque(0, 0.0)
+}
+#JOB_arm_ctrl:RT[hz:1000, deadline_us:500, watchdog_ms:5, core:1, priority:85, on_fault:#FN_estop] {
+  let pos = bus.read_encoder(0)
+  let tau = #FN_pid_step(1.57, pos, 12.0)
+  bus.set_torque(0, tau)
+}
+"#;
+
+    #[test]
+    fn generates_linux_preempt_rt_c99_project_and_syntax_checks() {
+        let prog = parse_program(ROBOT_RT_SRC).expect("parse rt program");
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let out_dir = std::env::temp_dir().join(format!("aion_rt_linux_test_{uniq}"));
+        let opts = RtBuildOptions {
+            app_name: "scara_ctrl".to_string(),
+            target: RtTarget::LinuxRt,
+            out_dir: out_dir.clone(),
+            generate_only: true,
+        };
+        let res = generate_rt_project(&prog, &opts).expect("generate linux-rt");
+        assert!(res.ok);
+        assert_eq!(res.target, "linux-rt");
+        assert_eq!(res.rt_jobs, 1);
+        assert_eq!(res.functions, 2);
+        assert_eq!(res.models, 1);
+
+        let c_code = fs::read_to_string(&res.main_c).unwrap();
+        let h_code = fs::read_to_string(&res.ext_header).unwrap();
+        assert!(c_code.contains("mlockall(MCL_CURRENT | MCL_FUTURE)"));
+        assert!(c_code.contains("SCHED_FIFO"));
+        assert!(c_code.contains("pthread_setaffinity_np"));
+        assert!(c_code.contains("clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME"));
+        assert!(c_code.contains("if (aion_elapsed_us > (int64_t)500)"));
+        assert!(c_code.contains("aion_fn_FN_estop(1);"));
+        assert!(h_code.contains("aion_ext_bus_read_encoder"));
+        assert!(h_code.contains("aion_ext_bus_set_torque"));
+
+        // If a C compiler is installed on the host, syntax-check the generated C99 output.
+        if let Ok(status) = Command::new("cc")
+            .current_dir(&out_dir)
+            .args(["-std=c99", "-Wall", "-Wextra", "-DAION_RT_EXT_STUBS", "-fsyntax-only", "aion_rt_main.c"])
+            .status()
+        {
+            assert!(status.success(), "generated linux-rt C99 failed syntax check");
+        }
+
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn generates_zephyr_rtos_project_for_stm32_and_microcontrollers() {
+        let prog = parse_program(ROBOT_RT_SRC).expect("parse rt program");
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let out_dir = std::env::temp_dir().join(format!("aion_rt_zephyr_test_{uniq}"));
+        let opts = RtBuildOptions {
+            app_name: "drone_fc".to_string(),
+            target: RtTarget::Zephyr,
+            out_dir: out_dir.clone(),
+            generate_only: true,
+        };
+        let res = generate_rt_project(&prog, &opts).expect("generate zephyr");
+        assert!(res.ok);
+        assert_eq!(res.target, "zephyr");
+        assert_eq!(res.rt_jobs, 1);
+
+        let c_code = fs::read_to_string(&res.main_c).unwrap();
+        let prj_conf = fs::read_to_string(out_dir.join("prj.conf")).unwrap();
+        assert!(c_code.contains("#include <zephyr/kernel.h>"));
+        assert!(c_code.contains("K_THREAD_STACK_DEFINE(aion_rt_task_JOB_arm_ctrl_stack, 4096)"));
+        assert!(c_code.contains("k_thread_create("));
+        assert!(c_code.contains("k_cyc_to_us_floor64(k_cycle_get_64())"));
+        assert!(c_code.contains("aion_fn_FN_estop(1);"));
+        assert!(prj_conf.contains("CONFIG_FPU=y"));
+        assert!(prj_conf.contains("CONFIG_WATCHDOG=y"));
+
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn robotics_stdlib_checks_simulates_scara_puma_pid_and_compiles_to_c99() {
+        let src = r#"
+#USE "aion/robotics"
+#EXT:arm = "aion/can@1.0"
+
+#FN_estop(code:i32) -> void {
+  arm.set_torque(0, 0.0)
+}
+
+#JOB_scara_ctrl:RT[hz:1000, deadline_us:500, watchdog_ms:5, core:1, priority:85, on_fault:#FN_estop] {
+  let target_j = #FN_scara_ik(0.3, 0.2, 0.1, 0.5, 0.25, 0.25, false)
+  let fk = #FN_scara_fk(target_j.q1, target_j.q2, target_j.d3, target_j.q4, 0.25, 0.25)
+  let puma = #FN_puma_ik(0.25, 0.15, 0.4, 0.2, 0.3, 0.3, true)
+  let puma_pose = #FN_puma_fk(puma.q1, puma.q2, puma.q3, 0.2, 0.3, 0.3)
+  let q_ref = #FN_traj_quintic(0.0, target_j.q1, 0.5, 1.0)
+  let meas = arm.read_joint(0)
+  let pid = #FN_pid_step(q_ref, meas, 10.0, 1.0, 0.1, 0.001, 0.0, 0.0, -20.0, 20.0)
+  let mix = #FN_quad_mix_x(0.5, 0.05, -0.02, 0.01)
+  arm.set_torque(0, pid.output)
+  arm.report_check(fk.x, fk.y, puma_pose.z, mix.m1)
+}
+"#;
+        let prog = aion_parser::parse_program_with_stdlib(src).expect("parse aion/robotics");
+
+        // 1. Static RT verification with rt_safe #EXT manifest
+        let mut reg = aion_ext::ExtRegistry::new();
+        let can_manifest = aion_ext::ExtManifest::from_json_str(
+            r#"{
+              "abi": 1,
+              "id": "aion/can",
+              "ver": "1.0.0",
+              "caps": [],
+              "fns": {
+                "read_joint": { "args": [{"n":"axis","t":"i32"}], "ret": "f64", "async": false, "rt_safe": true },
+                "set_torque": { "args": [{"n":"axis","t":"i32"},{"n":"nm","t":"f64"}], "ret": "void", "async": false, "rt_safe": true },
+                "report_check": { "args": [{"n":"x","t":"f64"},{"n":"y","t":"f64"},{"n":"z","t":"f64"},{"n":"m1","t":"f64"}], "ret": "void", "async": false, "rt_safe": true }
+              }
+            }"#,
+        )
+        .expect("parse can manifest");
+        reg.register_manifest(can_manifest).expect("register can");
+        let rep = aion_checker::check_program(&prog, &reg);
+        assert!(rep.ok, "aion/robotics under #JOB:RT failed checker: {rep:?}");
+
+        // 2. Deterministic simulation in aion_sim: verify SCARA IK->FK (0.3, 0.2) and PUMA IK->FK (z=0.4) roundtrip
+        let (sim_res, is_err) = crate::sim::run_sim(
+            &prog,
+            &serde_json::json!({
+                "ext_mocks": { "arm.read_joint": 0.1 },
+                "steps": [{ "rt_step": "#JOB_scara_ctrl", "ticks": 1 }],
+                "assert": { "rt_ticks": 1, "rt_faults": 0, "rt_time_us": 1000 }
+            }),
+        )
+        .expect("run robotics sim");
+        assert!(!is_err, "robotics sim assertions failed: {sim_res}");
+        let report_call = sim_res["ext_calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["method"] == "report_check")
+            .expect("report_check called");
+        let args = report_call["args"].as_array().unwrap();
+        assert!((args[0].as_f64().unwrap() - 0.3).abs() < 1e-6, "SCARA FK x mismatch: {args:?}");
+        assert!((args[1].as_f64().unwrap() - 0.2).abs() < 1e-6, "SCARA FK y mismatch: {args:?}");
+        assert!((args[2].as_f64().unwrap() - 0.4).abs() < 1e-6, "PUMA FK z mismatch: {args:?}");
+        assert!((args[3].as_f64().unwrap() - 0.42).abs() < 1e-6, "QuadMixer m1 mismatch: {args:?}");
+
+        // 3. Compile full aion/robotics program to C99 (linux-rt) and syntax-check with `cc`
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let out_dir = std::env::temp_dir().join(format!("aion_robotics_c99_test_{uniq}"));
+        let opts = RtBuildOptions {
+            app_name: "scara_puma_rt".to_string(),
+            target: RtTarget::LinuxRt,
+            out_dir: out_dir.clone(),
+            generate_only: true,
+        };
+        let build_res = generate_rt_project(&prog, &opts).expect("generate linux-rt for robotics");
+        assert!(build_res.ok);
+        if let Ok(status) = Command::new("cc")
+            .current_dir(&out_dir)
+            .args(["-std=c99", "-DAION_RT_EXT_STUBS", "-fsyntax-only", "aion_rt_main.c"])
+            .status()
+        {
+            assert!(status.success(), "generated C99 with aion/robotics failed syntax check");
+        }
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+}

@@ -13,6 +13,7 @@ use aion_cli::conformance::run_conformance_suite;
 use aion_cli::desktop::{build_desktop_app, DesktopBuildOptions, DesktopPlatform};
 use aion_cli::embedded::{build_embedded_standalone, EmbeddedBuildOptions};
 use aion_cli::esp32::{generate_esp32_project, Esp32BuildOptions, Esp32Chip};
+use aion_cli::rt_build::{generate_rt_project, RtBuildOptions, RtTarget};
 use aion_cli::ios::{build_ios_app, IosBuildOptions};
 use aion_cli::lsp::serve_lsp_stdio;
 use aion_cli::mcp::{auto_fix_source, serve_mcp_stdio};
@@ -891,6 +892,47 @@ fn main() {
                     opts.flash = args.iter().any(|a| a == "--flash");
 
                     match generate_esp32_project(&prog, &opts) {
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Err(err) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "ok": false,
+                                    "error": err
+                                }))
+                                .unwrap()
+                            );
+                            process::exit(1);
+                        }
+                    }
+                }
+                "rt" => {
+                    let mut opts = RtBuildOptions::default();
+                    if let Some(ref name) = meta.name {
+                        opts.app_name = name.clone();
+                    }
+                    if let Some(v) = find_flag(&args, "--name") {
+                        opts.app_name = v;
+                    }
+                    if let Some(v) = find_flag(&args, "--target") {
+                        opts.target = RtTarget::parse(&v).unwrap_or_else(|err| {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "ok": false,
+                                    "error": err
+                                }))
+                                .unwrap()
+                            );
+                            process::exit(1);
+                        });
+                    }
+                    if let Some(v) = find_flag(&args, "--out") {
+                        opts.out_dir = PathBuf::from(v);
+                    }
+                    opts.generate_only = args.iter().any(|a| a == "--generate-only");
+
+                    match generate_rt_project(&prog, &opts) {
                         Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
                         Err(err) => {
                             println!(

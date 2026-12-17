@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use aion_ast::{AionType, EventAction, Expr, ExprKind, NodeId, NodeKind, Program, UiArg};
+use aion_ast::{
+    AionType, BinaryOp, EventAction, Expr, ExprKind, FlowControl, NodeId, NodeKind, Program,
+    PropValue, Stmt, UiArg,
+};
 use aion_ext::{ExtPlugin, ExtValue};
 use aion_ext_sqlite::SqlitePlugin;
 use aion_runtime_ui::{SignalStore, SignalValue};
@@ -88,6 +91,9 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
         toasts: Vec::new(),
         beeps: 0,
         notifications: Vec::new(),
+        rt_ticks: 0,
+        rt_faults: 0,
+        rt_time_us: 0,
         trace: Vec::new(),
     };
 
@@ -120,6 +126,9 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
                 "desktop_fullscreen" => json!(ctx.desktop.fullscreen),
                 "desktop_always_on_top" => json!(ctx.desktop.always_on_top),
                 "desktop_quit" => json!(ctx.desktop.quit_requested),
+                "rt_ticks" => json!(ctx.rt_ticks),
+                "rt_faults" => json!(ctx.rt_faults),
+                "rt_time_us" => json!(ctx.rt_time_us),
                 sig_name => {
                     if let Some(fs_path) = sig_name.strip_prefix("fs:") {
                         ctx.vfs
@@ -170,6 +179,9 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
         "desktop": ctx.desktop.to_json(),
         "fs_files": ctx.vfs,
         "ext_calls": ctx.ext_calls,
+        "rt_ticks": ctx.rt_ticks,
+        "rt_faults": ctx.rt_faults,
+        "rt_time_us": ctx.rt_time_us,
         "passed_assertions": passed_assertions,
         "failed_assertions": failed_assertions,
         "trace": ctx.trace
@@ -321,6 +333,11 @@ impl SimExtMocks {
     }
 }
 
+enum RtSignal {
+    Return(Value),
+    Fault(i32, String),
+}
+
 struct SimContext<'a> {
     program: &'a Program,
     signals: &'a mut SignalStore,
@@ -337,6 +354,9 @@ struct SimContext<'a> {
     toasts: Vec<String>,
     beeps: usize,
     notifications: Vec<Value>,
+    rt_ticks: u64,
+    rt_faults: u64,
+    rt_time_us: u64,
     trace: Vec<String>,
 }
 
@@ -429,9 +449,356 @@ impl<'a> SimContext<'a> {
             return Ok(());
         }
 
+        if let Some(job_id) = step.get("rt_step").and_then(Value::as_str) {
+            let ticks = step.get("ticks").and_then(Value::as_u64).unwrap_or(1);
+            self.exec_rt_job(job_id, ticks)?;
+            return Ok(());
+        }
+
         Err(format!(
-            "step #{step_idx} has no recognized action (expected tap, change, tick, run, set, nav, or event)"
+            "step #{step_idx} has no recognized action (expected tap, change, tick, run, set, nav, rt_step, or event)"
         ))
+    }
+
+    fn exec_rt_job(&mut self, job_id: &str, ticks: u64) -> Result<(), String> {
+        let target = NodeId::new(job_id);
+        let Some(node) = self.program.get(&target) else {
+            return Err(format!("unknown `#JOB` `{job_id}` in rt_step"));
+        };
+        let NodeKind::Job(job) = &node.kind else {
+            return Err(format!("node `{job_id}` is not a `#JOB`"));
+        };
+        if !job.kind.eq_ignore_ascii_case("RT") {
+            return Err(format!(
+                "job `{job_id}` has kind `{}` (expected `RT` for rt_step)",
+                job.kind
+            ));
+        }
+
+        let mut hz: u64 = 100;
+        let mut on_fault: Option<String> = None;
+        for prop in &job.props {
+            if prop.key == "hz" {
+                if let PropValue::Int(v) = prop.value {
+                    if v > 0 {
+                        hz = v as u64;
+                    }
+                }
+            } else if prop.key == "on_fault" {
+                if let PropValue::Ident(ref s) | PropValue::Str(ref s) = prop.value {
+                    on_fault = Some(s.clone());
+                }
+            }
+        }
+        let period_us = (1_000_000 / hz).max(1);
+
+        for _ in 0..ticks {
+            let mut locals: BTreeMap<String, Value> = BTreeMap::new();
+            match self.exec_rt_stmts(&job.body, &mut locals, 0) {
+                Ok(_) => {
+                    self.rt_ticks += 1;
+                    self.rt_time_us += period_us;
+                }
+                Err(RtSignal::Fault(code, msg)) => {
+                    self.rt_faults += 1;
+                    self.trace
+                        .push(format!("RT_FAULT {job_id} code={code} msg={msg}"));
+                    if let Some(ref fault_fn) = on_fault {
+                        let _ = self.call_rt_fn(fault_fn, &[json!(code)], 1);
+                    }
+                    break;
+                }
+                Err(RtSignal::Return(_)) => {
+                    self.rt_ticks += 1;
+                    self.rt_time_us += period_us;
+                }
+            }
+        }
+        self.trace.push(format!(
+            "RT_STEP {job_id} ticks={} total_ticks={} time_us={}",
+            ticks, self.rt_ticks, self.rt_time_us
+        ));
+        Ok(())
+    }
+
+    fn call_rt_fn(
+        &mut self,
+        fn_id: &str,
+        args: &[Value],
+        depth: usize,
+    ) -> Result<Value, RtSignal> {
+        if depth > 32 {
+            return Err(RtSignal::Fault(500, "rt_recursion_limit".to_string()));
+        }
+        let target = NodeId::new(fn_id);
+        let Some(node) = self.program.get(&target) else {
+            return Err(RtSignal::Fault(404, format!("unknown #FN `{fn_id}`")));
+        };
+        let NodeKind::Fn(fnode) = &node.kind else {
+            return Err(RtSignal::Fault(400, format!("`{fn_id}` is not a #FN")));
+        };
+        let mut locals: BTreeMap<String, Value> = BTreeMap::new();
+        for (idx, param) in fnode.params.iter().enumerate() {
+            locals.insert(
+                param.name.clone(),
+                args.get(idx).cloned().unwrap_or(Value::Null),
+            );
+        }
+        match self.exec_rt_stmts(&fnode.body, &mut locals, depth + 1) {
+            Ok(v) => Ok(v),
+            Err(RtSignal::Return(v)) => Ok(v),
+            Err(fault) => Err(fault),
+        }
+    }
+
+    fn exec_rt_stmts(
+        &mut self,
+        stmts: &[Stmt],
+        locals: &mut BTreeMap<String, Value>,
+        depth: usize,
+    ) -> Result<Value, RtSignal> {
+        let mut last = Value::Null;
+        for stmt in stmts {
+            match stmt {
+                Stmt::Let {
+                    name,
+                    value,
+                    fallback_err,
+                    ..
+                } => {
+                    let val = match self.eval_rt_expr(value, locals, depth) {
+                        Ok(v) => v,
+                        Err(RtSignal::Fault(code, msg)) => {
+                            if let Some(fe) = fallback_err {
+                                let m = self
+                                    .eval_rt_expr(&fe.message, locals, depth)
+                                    .ok()
+                                    .and_then(|v| v.as_str().map(|s| s.to_string()))
+                                    .unwrap_or(msg);
+                                return Err(RtSignal::Fault(fe.status, m));
+                            }
+                            return Err(RtSignal::Fault(code, msg));
+                        }
+                        Err(other) => return Err(other),
+                    };
+                    locals.insert(name.clone(), val);
+                }
+                Stmt::Assign { name, value, .. } => {
+                    let val = self.eval_rt_expr(value, locals, depth)?;
+                    locals.insert(name.clone(), val);
+                }
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    let c = self
+                        .eval_rt_expr(cond, locals, depth)?
+                        .as_bool()
+                        .unwrap_or(false);
+                    if c {
+                        last = self.exec_rt_stmts(then_body, locals, depth)?;
+                    } else if let Some(eb) = else_body {
+                        last = self.exec_rt_stmts(eb, locals, depth)?;
+                    }
+                }
+                Stmt::Expr {
+                    expr,
+                    fallback_err,
+                    flow,
+                    ..
+                } => {
+                    let val = match self.eval_rt_expr(expr, locals, depth) {
+                        Ok(v) => v,
+                        Err(RtSignal::Fault(code, msg)) => {
+                            if let Some(fe) = fallback_err {
+                                let m = self
+                                    .eval_rt_expr(&fe.message, locals, depth)
+                                    .ok()
+                                    .and_then(|v| v.as_str().map(|s| s.to_string()))
+                                    .unwrap_or(msg);
+                                return Err(RtSignal::Fault(fe.status, m));
+                            }
+                            return Err(RtSignal::Fault(code, msg));
+                        }
+                        Err(other) => return Err(other),
+                    };
+                    match flow {
+                        Some(FlowControl::Ret) => return Err(RtSignal::Return(val)),
+                        Some(FlowControl::Err(ea)) => {
+                            let m = self
+                                .eval_rt_expr(&ea.message, locals, depth)
+                                .ok()
+                                .and_then(|v| v.as_str().map(|s| s.to_string()))
+                                .unwrap_or_else(|| "rt_err".to_string());
+                            return Err(RtSignal::Fault(ea.status, m));
+                        }
+                        _ => last = val,
+                    }
+                }
+                Stmt::For { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            }
+        }
+        Ok(last)
+    }
+
+    fn eval_rt_expr(
+        &mut self,
+        expr: &Expr,
+        locals: &BTreeMap<String, Value>,
+        depth: usize,
+    ) -> Result<Value, RtSignal> {
+        match &expr.kind {
+            ExprKind::Int(n) => Ok(json!(n)),
+            ExprKind::Float(f) => Ok(json!(f)),
+            ExprKind::Bool(b) => Ok(json!(b)),
+            ExprKind::Str(s) => Ok(json!(s)),
+            ExprKind::Null => Ok(Value::Null),
+            ExprKind::Ident(name) => Ok(locals.get(name).cloned().unwrap_or(Value::Null)),
+            ExprKind::NodeRef(id) => Ok(self
+                .signals
+                .get(id)
+                .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                .unwrap_or(Value::Null)),
+            ExprKind::Object(fields) => {
+                let mut m = serde_json::Map::new();
+                for (k, v) in fields {
+                    m.insert(k.clone(), self.eval_rt_expr(v, locals, depth)?);
+                }
+                Ok(Value::Object(m))
+            }
+            ExprKind::Member { object, field } => {
+                if let ExprKind::NodeRef(id) = &object.kind {
+                    if id.as_str().starts_with("#E") {
+                        return Ok(json!(field));
+                    }
+                }
+                let obj = self.eval_rt_expr(object, locals, depth)?;
+                Ok(obj.get(field).cloned().unwrap_or(Value::Null))
+            }
+            ExprKind::Not(inner) => {
+                let b = self
+                    .eval_rt_expr(inner, locals, depth)?
+                    .as_bool()
+                    .unwrap_or(false);
+                Ok(json!(!b))
+            }
+            ExprKind::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let b = self
+                    .eval_rt_expr(cond, locals, depth)?
+                    .as_bool()
+                    .unwrap_or(false);
+                if b {
+                    self.eval_rt_expr(then_expr, locals, depth)
+                } else {
+                    self.eval_rt_expr(else_expr, locals, depth)
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                let l = self.eval_rt_expr(left, locals, depth)?;
+                let r = self.eval_rt_expr(right, locals, depth)?;
+                let lf = l.as_f64().unwrap_or(0.0);
+                let rf = r.as_f64().unwrap_or(0.0);
+                Ok(match op {
+                    BinaryOp::Add => json!(lf + rf),
+                    BinaryOp::Sub => json!(lf - rf),
+                    BinaryOp::Mul => json!(lf * rf),
+                    BinaryOp::Div => json!(if rf != 0.0 { lf / rf } else { 0.0 }),
+                    BinaryOp::Eq => json!(l == r || (l.is_number() && r.is_number() && (lf - rf).abs() < 1e-12)),
+                    BinaryOp::Ne => json!(l != r && !(l.is_number() && r.is_number() && (lf - rf).abs() < 1e-12)),
+                    BinaryOp::Lt => json!(lf < rf),
+                    BinaryOp::Le => json!(lf <= rf),
+                    BinaryOp::Gt => json!(lf > rf),
+                    BinaryOp::Ge => json!(lf >= rf),
+                    BinaryOp::And => json!(l.as_bool().unwrap_or(false) && r.as_bool().unwrap_or(false)),
+                    BinaryOp::Or => json!(l.as_bool().unwrap_or(false) || r.as_bool().unwrap_or(false)),
+                    BinaryOp::Coalesce => if l.is_null() { r } else { l },
+                })
+            }
+            ExprKind::Call { callee, args } => {
+                let mut eval_args = Vec::with_capacity(args.len());
+                for a in args {
+                    eval_args.push(self.eval_rt_expr(a, locals, depth)?);
+                }
+                match &callee.kind {
+                    ExprKind::NodeRef(id) if id.as_str().starts_with("#FN") => {
+                        self.call_rt_fn(id.as_str(), &eval_args, depth + 1)
+                    }
+                    ExprKind::Member { object, field } => {
+                        if let ExprKind::Ident(alias) = &object.kind {
+                            let mod_id = self
+                                .ext_aliases
+                                .get(alias)
+                                .cloned()
+                                .unwrap_or_else(|| alias.clone());
+                            self.ext_calls.push(json!({
+                                "alias": alias,
+                                "module": mod_id,
+                                "method": field,
+                                "args": eval_args
+                            }));
+                            let alias_key = format!("{alias}.{field}");
+                            let module_key = format!("{mod_id}.{field}");
+                            if let Some(mock_val) = self
+                                .ext_mocks
+                                .take_reply(&alias_key, Some(module_key.as_str()))
+                            {
+                                if let Some(err_msg) =
+                                    mock_val.get("$err").and_then(Value::as_str)
+                                {
+                                    return Err(RtSignal::Fault(1, err_msg.to_string()));
+                                }
+                                return Ok(mock_val);
+                            }
+                            return Ok(Value::Null);
+                        }
+                        Ok(Value::Null)
+                    }
+                    ExprKind::Ident(name) => {
+                        let f0 = eval_args.first().and_then(Value::as_f64).unwrap_or(0.0);
+                        let f1 = eval_args.get(1).and_then(Value::as_f64).unwrap_or(0.0);
+                        let f2 = eval_args.get(2).and_then(Value::as_f64).unwrap_or(0.0);
+                        Ok(match name.to_ascii_uppercase().as_str() {
+                            "ABS" => json!(f0.abs()),
+                            "FLOOR" => json!(f0.floor()),
+                            "CEIL" => json!(f0.ceil()),
+                            "ROUND" => json!(f0.round()),
+                            "MIN" => json!(f0.min(f1)),
+                            "MAX" => json!(f0.max(f1)),
+                            "CLAMP" => json!(f0.clamp(f1, f2)),
+                            "SQRT" => json!(f0.sqrt()),
+                            "POW" => json!(f0.powf(f1)),
+                            "HYPOT" => json!(f0.hypot(f1)),
+                            "SIN" => json!(f0.sin()),
+                            "COS" => json!(f0.cos()),
+                            "TAN" => json!(f0.tan()),
+                            "ASIN" => json!(f0.asin()),
+                            "ACOS" => json!(f0.acos()),
+                            "ATAN" => json!(f0.atan()),
+                            "ATAN2" => json!(f0.atan2(f1)),
+                            "LN" => json!(f0.ln()),
+                            "LOG10" => json!(f0.log10()),
+                            "EXP" => json!(f0.exp()),
+                            "LERP" => json!(f0 + (f1 - f0) * f2),
+                            "SIGN" => json!(if f0 > 0.0 { 1.0 } else if f0 < 0.0 { -1.0 } else { 0.0 }),
+                            "RAD" => json!(f0.to_radians()),
+                            "DEG" => json!(f0.to_degrees()),
+                            "PI" => json!(std::f64::consts::PI),
+                            "TO_INT" => json!(f0.trunc() as i64),
+                            "TO_FLOAT" => json!(f0),
+                            _ => Value::Null,
+                        })
+                    }
+                    _ => Ok(Value::Null),
+                }
+            }
+            ExprKind::List(_) => Ok(Value::Null),
+        }
     }
 
     fn apply_widget_change(&mut self, node_id: &NodeId, raw_val: &Value) -> Result<(), String> {
@@ -1412,6 +1779,9 @@ pub fn run_ui_test_steps(
         toasts: Vec::new(),
         beeps: 0,
         notifications: Vec::new(),
+        rt_ticks: 0,
+        rt_faults: 0,
+        rt_time_us: 0,
         trace: Vec::new(),
     };
 
@@ -1528,6 +1898,54 @@ mod hito_9_1_sim_tests {
         )
         .expect("sim should succeed");
         assert!(!is_err, "sim returned error: {res}");
-        assert_eq!(res["ok"], json!(true), "sim result: {res}");
+    assert_eq!(res["ok"], json!(true), "sim result: {res}");
+    }
+
+    #[test]
+    fn simulates_rt_job_ticks_and_on_fault_estop() {
+        let src = r#"
+#EXT:imu = "aion/imu@1.0"
+#FN_pid_step(err:f64, kp:f64) -> f64 {
+  let u = CLAMP(err * kp, -1.0, 1.0)
+  u -> RET
+}
+#FN_estop(code:i32) -> void {
+  imu.write_pwm(0, 0.0)
+}
+#JOB_ctrl:RT[hz:500, deadline_us:800, watchdog_ms:5, core:1, priority:20, on_fault:#FN_estop] {
+  let gyro = imu.read_gyro() ? ERR(1, "imu_timeout")
+  let cmd = #FN_pid_step(0.0 - gyro, 0.5)
+  imu.write_pwm(0, cmd)
+}
+"#;
+        let prog = aion_parser::parse_program(src).expect("parse rt sim");
+        let (res, is_err) = run_sim(
+            &prog,
+            &json!({
+                "ext_mocks": {
+                    "imu.read_gyro": [0.4, 0.2, { "$err": "sensor_disconnect" }]
+                },
+                "steps": [
+                    { "rt_step": "#JOB_ctrl", "ticks": 3 }
+                ],
+                "assert": {
+                    "rt_ticks": 2,
+                    "rt_faults": 1,
+                    "rt_time_us": 4000
+                }
+            }),
+        )
+        .expect("rt sim should succeed");
+        assert!(!is_err, "rt sim failed assertions: {res}");
+        assert_eq!(res["ok"], json!(true));
+        // 2 normal ticks wrote -0.2 and -0.1, then tick 3 faulted and on_fault:#FN_estop wrote 0.0
+        let pwm_calls: Vec<&Value> = res["ext_calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["method"] == "write_pwm")
+            .collect();
+        assert_eq!(pwm_calls.len(), 3, "expected 2 control + 1 estop pwm writes: {pwm_calls:?}");
+        assert_eq!(pwm_calls[2]["args"], json!([0, 0.0]));
     }
 }

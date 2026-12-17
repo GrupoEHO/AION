@@ -60,9 +60,18 @@ pub struct ExtFnSig {
     /// When omitted, the function is treated as permissive for backward compatibility.
     #[serde(default)]
     pub scope: Vec<ExtFnScope>,
+    /// Whether this function is safe to invoke inside a `#JOB:RT` hard real-time loop
+    /// (zero dynamic heap allocations, non-blocking, bounded execution time).
+    #[serde(default)]
+    pub rt_safe: bool,
 }
 
 impl ExtFnSig {
+    /// Returns `true` when this function is safe to call from a `#JOB:RT` hard real-time loop.
+    pub fn is_rt_safe(&self) -> bool {
+        self.rt_safe && !self.is_async
+    }
+
     /// Returns `true` when this function is allowed inside client UI nodes/actions.
     pub fn allows_client(&self) -> bool {
         self.scope.is_empty()

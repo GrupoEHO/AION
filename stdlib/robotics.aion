@@ -1,0 +1,154 @@
+// AION Standard Robotics & Control Library (`#USE "aion/robotics"`)
+// 100% pure AION, zero-heap, RT-safe models & functions for drones, humanoids, and manipulators (SCARA, PUMA).
+
+#M_Pose3D:Pose3D{x:f64, y:f64, z:f64, roll:f64, pitch:f64, yaw:f64}
+#M_Quat:Quat{w:f64, x:f64, y:f64, z:f64}
+#M_PidState:PidState{integral:f64, prev_err:f64, output:f64}
+#M_ScaraJoints:ScaraJoints{q1:f64, q2:f64, d3:f64, q4:f64, reachable:bool}
+#M_PumaJoints:PumaJoints{q1:f64, q2:f64, q3:f64, reachable:bool}
+#M_QuadMixer:QuadMixer{m1:f64, m2:f64, m3:f64, m4:f64}
+
+// --- Control, Filtering & Safety ---
+
+#FN_wrap_angle(rad:f64) -> f64 {
+  ATAN2(SIN(rad), COS(rad)) -> RET
+}
+
+#FN_slew_limit(current:f64, target:f64, max_rate:f64, dt:f64) -> f64 {
+  let max_delta = ABS(max_rate * dt)
+  let delta = CLAMP(target - current, 0.0 - max_delta, max_delta)
+  let out = current + delta
+  out -> RET
+}
+
+#FN_comp_filter(angle:f64, gyro_rate:f64, accel_angle:f64, alpha:f64, dt:f64) -> f64 {
+  let a = CLAMP(alpha, 0.0, 1.0)
+  let out = a * (angle + gyro_rate * dt) + (1.0 - a) * accel_angle
+  out -> RET
+}
+
+#FN_pid_step(setpoint:f64, measured:f64, kp:f64, ki:f64, kd:f64, dt:f64, prev_integral:f64, prev_err:f64, out_min:f64, out_max:f64) -> #M_PidState {
+  let err = setpoint - measured
+  let safe_dt = dt > 0.0 ? dt : 0.001
+  let raw_int = prev_integral + err * safe_dt
+  let int_clamped = ki != 0.0 ? CLAMP(raw_int, out_min / ABS(ki), out_max / ABS(ki)) : 0.0
+  let deriv = (err - prev_err) / safe_dt
+  let raw_out = kp * err + ki * int_clamped + kd * deriv
+  let out = CLAMP(raw_out, out_min, out_max)
+  {integral: int_clamped, prev_err: err, output: out} -> RET
+}
+
+// --- Smooth Trajectory Planning (MoveJ / MoveL) ---
+
+#FN_traj_cubic(q0:f64, q1:f64, t:f64, duration:f64) -> f64 {
+  if duration <= 0.0 {
+    q1 -> RET
+  }
+  let s = CLAMP(t / duration, 0.0, 1.0)
+  let blend = s * s * (3.0 - 2.0 * s)
+  let out = q0 + (q1 - q0) * blend
+  out -> RET
+}
+
+#FN_traj_quintic(q0:f64, q1:f64, t:f64, duration:f64) -> f64 {
+  if duration <= 0.0 {
+    q1 -> RET
+  }
+  let s = CLAMP(t / duration, 0.0, 1.0)
+  let s3 = s * s * s
+  let blend = s3 * (10.0 + s * (0.0 - 15.0 + 6.0 * s))
+  let out = q0 + (q1 - q0) * blend
+  out -> RET
+}
+
+// --- Orientation (Euler XYZ -> Quaternion) ---
+
+#FN_euler_to_quat(roll:f64, pitch:f64, yaw:f64) -> #M_Quat {
+  let cr = COS(roll * 0.5)
+  let sr = SIN(roll * 0.5)
+  let cp = COS(pitch * 0.5)
+  let sp = SIN(pitch * 0.5)
+  let cy = COS(yaw * 0.5)
+  let sy = SIN(yaw * 0.5)
+  {
+    w: cr * cp * cy + sr * sp * sy,
+    x: sr * cp * cy - cr * sp * sy,
+    y: cr * sp * cy + sr * cp * sy,
+    z: cr * cp * sy - sr * sp * cy
+  } -> RET
+}
+
+// --- SCARA 4-DOF Manipulator Kinematics (RRPR) ---
+
+#FN_scara_fk(q1:f64, q2:f64, d3:f64, q4:f64, l1:f64, l2:f64) -> #M_Pose3D {
+  let x = l1 * COS(q1) + l2 * COS(q1 + q2)
+  let y = l1 * SIN(q1) + l2 * SIN(q1 + q2)
+  let yaw = ATAN2(SIN(q1 + q2 + q4), COS(q1 + q2 + q4))
+  {x: x, y: y, z: d3, roll: 0.0, pitch: 0.0, yaw: yaw} -> RET
+}
+
+#FN_scara_ik(x:f64, y:f64, z:f64, yaw:f64, l1:f64, l2:f64, elbow_up:bool) -> #M_ScaraJoints {
+  let r2 = x * x + y * y
+  let denom = 2.0 * l1 * l2
+  if denom <= 0.0 {
+    {q1: 0.0, q2: 0.0, d3: z, q4: 0.0, reachable: false} -> RET
+  }
+  let c2 = (r2 - l1 * l1 - l2 * l2) / denom
+  if c2 < -1.0 || c2 > 1.0 {
+    {q1: 0.0, q2: 0.0, d3: z, q4: 0.0, reachable: false} -> RET
+  }
+  let s2_mag = SQRT(MAX(0.0, 1.0 - c2 * c2))
+  let s2 = elbow_up ? (0.0 - s2_mag) : s2_mag
+  let q2 = ATAN2(s2, c2)
+  let k1 = l1 + l2 * c2
+  let k2 = l2 * s2
+  let q1 = ATAN2(y, x) - ATAN2(k2, k1)
+  let q4 = ATAN2(SIN(yaw - q1 - q2), COS(yaw - q1 - q2))
+  {q1: q1, q2: q2, d3: z, q4: q4, reachable: true} -> RET
+}
+
+// --- PUMA / Articulated 3-DOF Arm Kinematics (RRR) ---
+
+#FN_puma_fk(q1:f64, q2:f64, q3:f64, d1:f64, l2:f64, l3:f64) -> #M_Pose3D {
+  let r = l2 * COS(q2) + l3 * COS(q2 + q3)
+  let x = r * COS(q1)
+  let y = r * SIN(q1)
+  let z = d1 + l2 * SIN(q2) + l3 * SIN(q2 + q3)
+  {x: x, y: y, z: z, roll: 0.0, pitch: q2 + q3, yaw: q1} -> RET
+}
+
+#FN_puma_ik(x:f64, y:f64, z:f64, d1:f64, l2:f64, l3:f64, elbow_up:bool) -> #M_PumaJoints {
+  let q1 = ATAN2(y, x)
+  let r = HYPOT(x, y)
+  let s = z - d1
+  let denom = 2.0 * l2 * l3
+  if denom <= 0.0 {
+    {q1: 0.0, q2: 0.0, q3: 0.0, reachable: false} -> RET
+  }
+  let c3 = (r * r + s * s - l2 * l2 - l3 * l3) / denom
+  if c3 < -1.0 || c3 > 1.0 {
+    {q1: 0.0, q2: 0.0, q3: 0.0, reachable: false} -> RET
+  }
+  let s3_mag = SQRT(MAX(0.0, 1.0 - c3 * c3))
+  let s3 = elbow_up ? (0.0 - s3_mag) : s3_mag
+  let q3 = ATAN2(s3, c3)
+  let q2 = ATAN2(s, r) - ATAN2(l3 * s3, l2 + l3 * c3)
+  {q1: q1, q2: q2, q3: q3, reachable: true} -> RET
+}
+
+// --- Quadrotor X-Configuration Motor Mixer & Geofencing ---
+
+#FN_quad_mix_x(throttle:f64, roll:f64, pitch:f64, yaw:f64) -> #M_QuadMixer {
+  {
+    m1: CLAMP(throttle - roll + pitch - yaw, 0.0, 1.0),
+    m2: CLAMP(throttle + roll + pitch + yaw, 0.0, 1.0),
+    m3: CLAMP(throttle + roll - pitch - yaw, 0.0, 1.0),
+    m4: CLAMP(throttle - roll - pitch + yaw, 0.0, 1.0)
+  } -> RET
+}
+
+#FN_in_geofence(x:f64, y:f64, z:f64, max_radius:f64, max_alt:f64) -> bool {
+  let dist = HYPOT(x, y)
+  let ok = dist <= max_radius && z >= 0.0 && z <= max_alt
+  ok -> RET
+}

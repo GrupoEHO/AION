@@ -1754,4 +1754,96 @@ mod tests {
             "expected E_UNKNOWN_FIELD_CONSTRAINT, got: {rep_m:?}"
         );
     }
+
+    #[test]
+    fn validates_rt_job_static_safety_rules() {
+        let mut reg = ExtRegistry::new();
+        let imu_manifest = aion_ext::ExtManifest::from_json_str(
+            r#"{
+              "abi": 1,
+              "id": "aion/imu",
+              "ver": "1.0.0",
+              "caps": [],
+              "fns": {
+                "read_gyro": { "args": [], "ret": "f64", "async": false, "rt_safe": true },
+                "write_pwm": { "args": [{"n":"ch","t":"i32"},{"n":"duty","t":"f64"}], "ret": "void", "async": false, "rt_safe": true },
+                "calibrate_net": { "args": [], "ret": "bool", "async": true, "rt_safe": false }
+              }
+            }"#,
+        )
+        .expect("parse imu manifest");
+        reg.register_manifest(imu_manifest).expect("register imu manifest");
+
+        // 1. Valid hard real-time PID loop passes with 0 errors
+        let good_rt = r#"
+#EXT:imu = "aion/imu@1.0"
+#FN_pid_step(err:f64, kp:f64) -> f64 {
+  let out = CLAMP(err * kp, -1.0, 1.0)
+  out -> RET
+}
+#FN_estop(code:i32) -> void {
+  imu.write_pwm(0, 0.0)
+}
+#JOB_ctrl:RT[hz:1000, deadline_us:500, watchdog_ms:5, core:1, priority:20, on_fault:#FN_estop] {
+  let gyro = imu.read_gyro()
+  let cmd = #FN_pid_step(0.0 - gyro, 0.5)
+  imu.write_pwm(0, cmd)
+}
+"#;
+        let rep_good = check_program(&parse_program(good_rt).expect("parse good_rt"), &reg);
+        assert!(rep_good.ok, "expected valid RT job to pass, got: {rep_good:?}");
+
+        // 2. Missing on_fault + deadline > period -> E_RT_MISSING_FAULT_HANDLER + E_RT_INVALID_CONFIG
+        let bad_cfg = r#"
+#JOB_bad:RT[hz:1000, deadline_us:2000, watchdog_ms:5] {
+  let x = 1.0 + 2.0
+}
+"#;
+        let rep_cfg = check_program(&parse_program(bad_cfg).expect("parse bad_cfg"), &reg);
+        assert!(
+            rep_cfg.diagnostics.iter().any(|d| d.code == "E_RT_MISSING_FAULT_HANDLER"),
+            "expected E_RT_MISSING_FAULT_HANDLER, got: {rep_cfg:?}"
+        );
+        assert!(
+            rep_cfg.diagnostics.iter().any(|d| d.code == "E_RT_INVALID_CONFIG"),
+            "expected E_RT_INVALID_CONFIG for deadline > period, got: {rep_cfg:?}"
+        );
+
+        // 3. Heap alloc (str, list, LOG), blocking call (SLEEP, non-rt_safe ext, #API), and unbounded for-loop
+        let bad_body = r#"
+#EXT:imu = "aion/imu@1.0"
+#SRV_cloud:REMOTE[url:"https://api.example.com"]
+#API_ping:#SRV_cloud.GET["/ping"] OUT{ok:bool}
+#FN_estop(code:i32) -> void {
+  imu.write_pwm(0, 0.0)
+}
+#FN_bad_helper(msg:str) -> void {
+  LOG(msg)
+}
+#JOB_unsafe:RT[hz:500, deadline_us:1000, watchdog_ms:10, on_fault:#FN_estop] {
+  let s = "heap"
+  let items = [1, 2, 3]
+  for x in items {
+    let y = x
+  }
+  SLEEP(10)
+  imu.calibrate_net()
+  #API_ping()
+  #FN_bad_helper(s)
+}
+"#;
+        let rep_body = check_program(&parse_program(bad_body).expect("parse bad_body"), &reg);
+        assert!(
+            rep_body.diagnostics.iter().any(|d| d.code == "E_RT_HEAP_ALLOC"),
+            "expected E_RT_HEAP_ALLOC, got: {rep_body:?}"
+        );
+        assert!(
+            rep_body.diagnostics.iter().any(|d| d.code == "E_RT_BLOCKING_CALL"),
+            "expected E_RT_BLOCKING_CALL, got: {rep_body:?}"
+        );
+        assert!(
+            rep_body.diagnostics.iter().any(|d| d.code == "E_RT_UNBOUNDED_LOOP"),
+            "expected E_RT_UNBOUNDED_LOOP, got: {rep_body:?}"
+        );
+    }
 }

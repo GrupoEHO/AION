@@ -463,6 +463,21 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "aion_build_rt",
+            "description": "Validate and generate a hardware-agnostic zero-heap C99 Hard Real-Time project from `#JOB_*:RT[...]` nodes targeting `linux-rt` (PREEMPT_RT/POSIX: mlockall, SCHED_FIFO, clock_nanosleep, CPU affinity for Jetson/RPi/industrial PCs) or `zephyr` (Zephyr RTOS for STM32H7/RP2040/NXP/Pixhawk-class controllers). Accepts `file_path` or `source`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk." },
+                    "source": { "type": "string", "description": "Inline AION source code." },
+                    "app_name": { "type": "string", "default": "aion_rt_controller" },
+                    "target": { "type": "string", "enum": ["linux-rt", "zephyr"], "default": "linux-rt" },
+                    "out_dir": { "type": "string", "default": "build/rt" },
+                    "generate_only": { "type": "boolean", "default": true }
+                }
+            }
+        },
+        {
             "name": "aion_build_embedded",
             "description": "Validate and package an AION UI app directly into a bare-GPU standalone executable (wgpu + taffy + Signals, zero WebView, zero Rust/Cargo on build host) via AIONBIN1. Accepts `file_path` or `source`.",
             "inputSchema": {
@@ -1145,6 +1160,37 @@ fn call_tool(
                 .unwrap_or(true);
             opts.flash = args.get("flash").and_then(Value::as_bool).unwrap_or(false);
             match crate::esp32::generate_esp32_project(&prog, &opts) {
+                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
+            }
+        }
+        "aion_build_rt" => {
+            let prog = match load_program_from_args(args)? {
+                Ok(p) => p,
+                Err(diags) => {
+                    let report = DiagnosticReport::from_diagnostics(diags);
+                    return Ok((serde_json::to_value(report).unwrap(), true));
+                }
+            };
+            let report = check_program(&prog, registry);
+            if !report.ok {
+                return Ok((serde_json::to_value(report).unwrap(), true));
+            }
+            let mut opts = crate::rt_build::RtBuildOptions::default();
+            if let Some(v) = args.get("app_name").and_then(Value::as_str) {
+                opts.app_name = v.to_string();
+            }
+            if let Some(v) = args.get("target").and_then(Value::as_str) {
+                opts.target = crate::rt_build::RtTarget::parse(v)?;
+            }
+            if let Some(v) = args.get("out_dir").and_then(Value::as_str) {
+                opts.out_dir = std::path::PathBuf::from(v);
+            }
+            opts.generate_only = args
+                .get("generate_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            match crate::rt_build::generate_rt_project(&prog, &opts) {
                 Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }

@@ -1393,7 +1393,7 @@ pub fn build_spec_json(version: &str) -> Value {
             "#M": "#M_Item:Item{id:str, title:str[min_len:1, max_len:120], amount:f64[min:0, default:0.0], status:#E_Status[default:#E_Status.Idle], note:opt<str>[default:null]}",
             "#API": "#API_list:#SRV_api.GET[\"/v1/items\"] OUT{list<#M_Item>} (REMOTE, no body) | #API_list:#SRV_main.GET[\"/v1/items\", #MW_auth] OUT{list<#M_Item>} { ... -> RET } (HTTP backend)",
             "#FN": "#FN_transform(raw:map<str,any>, rate:f64) -> #M_Item { ... -> RET }",
-            "#JOB": "#JOB_sync:CRON[schedule:\"30 12 */2 * *\", overlap:skip, cancels:#JOB_inv] { ... } | #JOB_inv:EVERY[interval:\"12h\", overlap:cancel_prev] { ... }",
+            "#JOB": "#JOB_sync:CRON[schedule:\"30 12 */2 * *\", overlap:skip, cancels:#JOB_inv] { ... } | #JOB_inv:EVERY[interval:\"12h\", overlap:cancel_prev] { ... } | #JOB_ctrl:RT[hz:1000, deadline_us:500, watchdog_ms:5, core:1, priority:20, on_fault:#FN_estop] { ... }",
             "#TASK": "#TASK_manual:CLI[flag:\"--manual-sync\", desc:\"Run sync\"] { ... }",
             "#S": "#S_items:list<#M_Item> = [] @persist | #S_token:str = \"\" @sensitive (persistence is opt-in via @persist; @sensitive blocks @persist and masks values in debug inspectors)",
             "#C": "#C_pct:f64 = #S_left * 100 / #S_total (read-only reactive computed signal)",
@@ -1447,6 +1447,17 @@ pub fn build_spec_json(version: &str) -> Value {
                 "functions": [
                     "#FN_is_email", "#FN_is_url", "#FN_is_uuid", "#FN_is_phone", "#FN_is_not_empty", "#FN_is_positive", "#FN_in_range"
                 ]
+            },
+            "aion/robotics": {
+                "use": "#USE \"aion/robotics\"",
+                "rt_safe": true,
+                "models": ["#M_Pose3D", "#M_Quat", "#M_PidState", "#M_ScaraJoints", "#M_PumaJoints", "#M_QuadMixer"],
+                "functions": [
+                    "#FN_wrap_angle", "#FN_slew_limit", "#FN_comp_filter", "#FN_pid_step",
+                    "#FN_traj_cubic", "#FN_traj_quintic", "#FN_euler_to_quat",
+                    "#FN_scara_fk", "#FN_scara_ik", "#FN_puma_fk", "#FN_puma_ik",
+                    "#FN_quad_mix_x", "#FN_in_geofence"
+                ]
             }
         },
         "canvas_ops": canvas_ops_map,
@@ -1498,6 +1509,7 @@ pub fn build_spec_json(version: &str) -> Value {
             "aion_build_desktop",
             "aion_build_server",
             "aion_build_esp32",
+            "aion_build_rt",
             "aion_build_embedded"
         ],
         "diagnostics": {
@@ -1515,7 +1527,12 @@ pub fn build_spec_json(version: &str) -> Value {
             "E_UNKNOWN_THEME_TOKEN": "Referenced theme.<token> does not exist in #THEME.",
             "E_INVALID_TEST": "Test block must be :UI or :API and contain valid statements.",
             "E_TYPE_MISMATCH": "Static type mismatch (including strict bool enforcement on if, MODAL, SW, visible, strict #E enum types, and opt<T> unwrapping via ??).",
-            "E_CIRCULAR_REF": "Cycle detected in UI tree or #C/#ACT graph."
+            "E_CIRCULAR_REF": "Cycle detected in UI tree or #C/#ACT graph.",
+            "E_RT_INVALID_CONFIG": "Invalid or missing required property on #JOB:RT (hz, deadline_us <= period_us, watchdog_ms, optional core/priority).",
+            "E_RT_MISSING_FAULT_HANDLER": "#JOB:RT is missing a valid on_fault:#FN_<id> safety/E-STOP handler.",
+            "E_RT_HEAP_ALLOC": "Dynamic heap type or allocating stdlib call used inside a #JOB:RT hard real-time control path.",
+            "E_RT_BLOCKING_CALL": "Blocking call (SLEEP, #API network call, or non-rt_safe/async #EXT function) used inside a #JOB:RT path.",
+            "E_RT_UNBOUNDED_LOOP": "Unbounded `for` loop used inside a #JOB:RT hard real-time path."
         },
         "rules": [
             "Flat graph only (zero nesting). Always use semantic IDs (#N_home, #S_budget, #C_pct, #ACT_reset, #M_Expense, #API_save) — never opaque indices (#N0, #S0).",

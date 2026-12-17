@@ -10,6 +10,7 @@ pub mod lsp;
 pub mod mcp;
 pub mod native_args;
 pub mod query;
+pub mod rt_build;
 pub mod server_build;
 pub mod sim;
 pub mod test_runner;
@@ -748,6 +749,7 @@ mod tests {
                 "aion_build_desktop",
                 "aion_build_server",
                 "aion_build_esp32",
+                "aion_build_rt",
                 "aion_build_embedded"
             ]
         );

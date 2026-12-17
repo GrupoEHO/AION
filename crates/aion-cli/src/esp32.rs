@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use aion_ast::{
-    AionType, ApiNode, BinaryOp, Expr, ExprKind, FlowControl, HttpMethod, JobNode, ModelNode,
-    NodeKind, Program, PropValue, Stmt,
+    AionType, ApiNode, BinaryOp, Expr, ExprKind, FlowControl, FnNode, HttpMethod, JobNode,
+    ModelNode, NodeKind, Program, PropValue, Stmt,
 };
 use serde::{Deserialize, Serialize};
 
@@ -77,6 +77,7 @@ pub struct Esp32BuildResult {
     pub project_dir: String,
     pub main_c: String,
     pub jobs: usize,
+    pub rt_jobs: usize,
     pub remote_apis: usize,
     pub local_routes: usize,
     pub built: bool,
@@ -119,9 +120,74 @@ fn c_type(ty: &AionType) -> &'static str {
         AionType::I32 | AionType::Ts => "int32_t",
         AionType::F64 => "double",
         AionType::Bool => "bool",
+        AionType::Void => "void",
         AionType::Str => "const char*",
         _ => "const char*",
     }
+}
+
+struct RtJobConfig {
+    hz: u64,
+    deadline_us: u64,
+    watchdog_ms: u64,
+    core: u32,
+    priority: u32,
+    on_fault: Option<String>,
+}
+
+fn parse_rt_job_config(job: &JobNode) -> RtJobConfig {
+    let mut cfg = RtJobConfig {
+        hz: 100,
+        deadline_us: 5000,
+        watchdog_ms: 50,
+        core: 1,
+        priority: 20,
+        on_fault: None,
+    };
+    for prop in &job.props {
+        match prop.key.as_str() {
+            "hz" => {
+                if let PropValue::Int(v) = prop.value {
+                    cfg.hz = v.clamp(1, 10_000) as u64;
+                }
+            }
+            "deadline_us" => {
+                if let PropValue::Int(v) = prop.value {
+                    if v > 0 {
+                        cfg.deadline_us = v as u64;
+                    }
+                }
+            }
+            "watchdog_ms" => {
+                if let PropValue::Int(v) = prop.value {
+                    if v > 0 {
+                        cfg.watchdog_ms = v as u64;
+                    }
+                }
+            }
+            "core" => {
+                if let PropValue::Int(v) = prop.value {
+                    if v >= 0 {
+                        cfg.core = v as u32;
+                    }
+                }
+            }
+            "priority" => {
+                if let PropValue::Int(v) = prop.value {
+                    if v > 0 {
+                        cfg.priority = v.min(24) as u32;
+                    }
+                }
+            }
+            "on_fault" => {
+                if let PropValue::Ident(ref s) | PropValue::Str(ref s) = prop.value {
+                    cfg.on_fault = Some(s.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    cfg
 }
 
 fn parse_interval_ms(job: &JobNode) -> u64 {
@@ -260,11 +326,18 @@ fn emit_c_expr(
                     }
                 }
             }
-            if let ExprKind::NodeRef(api_id) = &callee.kind {
-                if remote_apis.contains_key(api_id.as_str()) {
+            if let ExprKind::NodeRef(target_id) = &callee.kind {
+                if target_id.as_str().starts_with("#FN") {
+                    let fn_name = format!(
+                        "aion_fn_{}",
+                        sanitize_c_ident(target_id.as_str().trim_start_matches('#'))
+                    );
+                    return format!("{fn_name}({})", cargs.join(", "));
+                }
+                if remote_apis.contains_key(target_id.as_str()) {
                     let fn_name = format!(
                         "aion_remote_{}",
-                        sanitize_c_ident(api_id.as_str().trim_start_matches('#'))
+                        sanitize_c_ident(target_id.as_str().trim_start_matches('#'))
                     );
                     if let Some(Expr {
                         kind: ExprKind::Object(fields),
@@ -295,6 +368,47 @@ fn emit_c_expr(
                         return format!(
                             "vTaskDelay(pdMS_TO_TICKS({}))",
                             cargs.first().map(String::as_str).unwrap_or("1000")
+                        );
+                    }
+                    "CLAMP" => {
+                        return format!(
+                            "aion_clamp({}, {}, {})",
+                            cargs.first().map(String::as_str).unwrap_or("0.0"),
+                            cargs.get(1).map(String::as_str).unwrap_or("0.0"),
+                            cargs.get(2).map(String::as_str).unwrap_or("1.0")
+                        );
+                    }
+                    "ABS" => {
+                        return format!("fabs({})", cargs.first().map(String::as_str).unwrap_or("0.0"));
+                    }
+                    "SQRT" => {
+                        return format!("sqrt({})", cargs.first().map(String::as_str).unwrap_or("0.0"));
+                    }
+                    "SIN" => {
+                        return format!("sin({})", cargs.first().map(String::as_str).unwrap_or("0.0"));
+                    }
+                    "COS" => {
+                        return format!("cos({})", cargs.first().map(String::as_str).unwrap_or("0.0"));
+                    }
+                    "ATAN2" => {
+                        return format!(
+                            "atan2({}, {})",
+                            cargs.first().map(String::as_str).unwrap_or("0.0"),
+                            cargs.get(1).map(String::as_str).unwrap_or("1.0")
+                        );
+                    }
+                    "MIN" => {
+                        return format!(
+                            "fmin({}, {})",
+                            cargs.first().map(String::as_str).unwrap_or("0.0"),
+                            cargs.get(1).map(String::as_str).unwrap_or("0.0")
+                        );
+                    }
+                    "MAX" => {
+                        return format!(
+                            "fmax({}, {})",
+                            cargs.first().map(String::as_str).unwrap_or("0.0"),
+                            cargs.get(1).map(String::as_str).unwrap_or("0.0")
                         );
                     }
                     _ => {}
@@ -408,6 +522,7 @@ pub fn generate_esp32_project(
     let mut models: BTreeMap<String, &ModelNode> = BTreeMap::new();
     let mut remote_apis: HashMap<String, (&ApiNode, String)> = HashMap::new();
     let mut local_apis: Vec<(String, &ApiNode)> = Vec::new();
+    let mut fns: Vec<(String, &FnNode)> = Vec::new();
     let mut jobs: Vec<(String, &JobNode)> = Vec::new();
 
     for node in &program.nodes {
@@ -439,6 +554,9 @@ pub fn generate_esp32_project(
             NodeKind::Model(m) => {
                 models.insert(node.id.as_str().to_string(), m);
             }
+            NodeKind::Fn(f) => {
+                fns.push((node.id.as_str().to_string(), f));
+            }
             NodeKind::Job(j) => {
                 jobs.push((node.id.as_str().to_string(), j));
             }
@@ -457,8 +575,14 @@ pub fn generate_esp32_project(
         }
     }
 
+    let rt_jobs_count = jobs
+        .iter()
+        .filter(|(_, j)| j.kind.eq_ignore_ascii_case("RT"))
+        .count();
+
     let mut c_src = String::new();
-    c_src.push_str("/* Generated by AION (`aion build esp32`) — ESP-IDF C IoT Firmware */\n");
+    c_src.push_str("/* Generated by AION (`aion build esp32`) — ESP-IDF C IoT & RT Firmware */\n");
+    c_src.push_str("#include <math.h>\n");
     c_src.push_str("#include <stdbool.h>\n");
     c_src.push_str("#include <stdint.h>\n");
     c_src.push_str("#include <stdio.h>\n");
@@ -467,6 +591,10 @@ pub fn generate_esp32_project(
     c_src.push_str("#include \"freertos/task.h\"\n");
     c_src.push_str("#include \"esp_log.h\"\n");
     c_src.push_str("#include \"esp_event.h\"\n");
+    c_src.push_str("#include \"esp_timer.h\"\n");
+    if rt_jobs_count > 0 {
+        c_src.push_str("#include \"esp_task_wdt.h\"\n");
+    }
     c_src.push_str("#include \"nvs_flash.h\"\n");
     c_src.push_str("#include \"esp_wifi.h\"\n");
     c_src.push_str("#include \"esp_http_client.h\"\n");
@@ -475,6 +603,7 @@ pub fn generate_esp32_project(
     c_src.push_str("#include \"esp_adc/adc_oneshot.h\"\n");
     c_src.push_str("#include \"cJSON.h\"\n\n");
     c_src.push_str(&format!("static const char *TAG = \"{proj_name}\";\n\n"));
+    c_src.push_str("static inline double aion_clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }\n\n");
 
     // `#CFG:ENV` macros overridable via CMake/sdkconfig
     for key in &cfg_keys {
@@ -615,21 +744,91 @@ static bool aion_esp32_mqtt_publish(const char *topic, const char *payload) {
         c_src.push_str("    return err == ESP_OK;\n}\n\n");
     }
 
-    // `#JOB` FreeRTOS tasks
+    // `#FN_*` C helper & fault-handler functions
+    for (fn_id, fnode) in &fns {
+        let c_fn_name = format!(
+            "aion_fn_{}",
+            sanitize_c_ident(fn_id.trim_start_matches('#'))
+        );
+        let ret_c = c_type(&fnode.ret_ty);
+        let params: Vec<String> = fnode
+            .params
+            .iter()
+            .map(|p| format!("{} {}", c_type(&p.ty), sanitize_c_ident(&p.name)))
+            .collect();
+        let sig_params = if params.is_empty() {
+            "void".to_string()
+        } else {
+            params.join(", ")
+        };
+        c_src.push_str(&format!("static {ret_c} {c_fn_name}({sig_params}) {{\n"));
+        emit_c_stmts(&fnode.body, "    ", &ext_aliases, &remote_apis, &mut c_src);
+        c_src.push_str("}\n\n");
+    }
+
+    // `#JOB` FreeRTOS tasks (`EVERY`/`CRON` and hard real-time `RT`)
     for (job_id, job) in &jobs {
         let task_fn = format!(
             "aion_job_{}",
             sanitize_c_ident(job_id.trim_start_matches('#'))
         );
-        let interval_ms = parse_interval_ms(job);
-        c_src.push_str(&format!("static void {task_fn}(void *arg) {{\n"));
-        c_src.push_str("    (void)arg;\n");
-        c_src.push_str("    while (1) {\n");
-        emit_c_stmts(&job.body, "        ", &ext_aliases, &remote_apis, &mut c_src);
-        c_src.push_str(&format!(
-            "        vTaskDelay(pdMS_TO_TICKS({interval_ms}));\n"
-        ));
-        c_src.push_str("    }\n}\n\n");
+        if job.kind.eq_ignore_ascii_case("RT") {
+            let rt = parse_rt_job_config(job);
+            let period_us = 1_000_000 / rt.hz;
+            let period_ms = (period_us / 1000).max(1);
+            let fault_call = rt
+                .on_fault
+                .as_deref()
+                .map(|fid| {
+                    format!(
+                        "aion_fn_{}(1);",
+                        sanitize_c_ident(fid.trim_start_matches('#'))
+                    )
+                })
+                .unwrap_or_else(|| "/* no fault handler */".to_string());
+            c_src.push_str(&format!(
+                "/* Hard RT task: {}Hz, deadline={}us, watchdog={}ms, core={}, prio={} */\n",
+                rt.hz, rt.deadline_us, rt.watchdog_ms, rt.core, rt.priority
+            ));
+            c_src.push_str(&format!("static void {task_fn}(void *arg) {{\n"));
+            c_src.push_str("    (void)arg;\n");
+            c_src.push_str("    esp_task_wdt_add(NULL);\n");
+            c_src.push_str("    TickType_t aion_last_wake = xTaskGetTickCount();\n");
+            c_src.push_str("    while (1) {\n");
+            c_src.push_str("        int64_t aion_t0 = esp_timer_get_time();\n");
+            emit_c_stmts(&job.body, "        ", &ext_aliases, &remote_apis, &mut c_src);
+            c_src.push_str("        int64_t aion_elapsed_us = esp_timer_get_time() - aion_t0;\n");
+            c_src.push_str(&format!(
+                "        if (aion_elapsed_us > (int64_t){}) {{\n",
+                rt.deadline_us
+            ));
+            c_src.push_str(&format!("            {fault_call}\n"));
+            c_src.push_str("            break;\n");
+            c_src.push_str("        }\n");
+            c_src.push_str("        esp_task_wdt_reset();\n");
+            if rt.hz <= 1000 {
+                c_src.push_str(&format!(
+                    "        vTaskDelayUntil(&aion_last_wake, pdMS_TO_TICKS({period_ms}));\n"
+                ));
+            } else {
+                c_src.push_str(&format!(
+                    "        if (aion_elapsed_us < (int64_t){period_us}) {{ esp_rom_delay_us((uint32_t)({period_us} - aion_elapsed_us)); }}\n"
+                ));
+            }
+            c_src.push_str("    }\n");
+            c_src.push_str("    esp_task_wdt_delete(NULL);\n");
+            c_src.push_str("    vTaskDelete(NULL);\n}\n\n");
+        } else {
+            let interval_ms = parse_interval_ms(job);
+            c_src.push_str(&format!("static void {task_fn}(void *arg) {{\n"));
+            c_src.push_str("    (void)arg;\n");
+            c_src.push_str("    while (1) {\n");
+            emit_c_stmts(&job.body, "        ", &ext_aliases, &remote_apis, &mut c_src);
+            c_src.push_str(&format!(
+                "        vTaskDelay(pdMS_TO_TICKS({interval_ms}));\n"
+            ));
+            c_src.push_str("    }\n}\n\n");
+        }
     }
 
     // `app_main`
@@ -637,14 +836,22 @@ static bool aion_esp32_mqtt_publish(const char *topic, const char *payload) {
     c_src.push_str("    ESP_ERROR_CHECK(nvs_flash_init());\n");
     c_src.push_str("    adc_oneshot_unit_init_cfg_t adc_cfg = { .unit_id = ADC_UNIT_1 };\n");
     c_src.push_str("    adc_oneshot_new_unit(&adc_cfg, &s_adc1_handle);\n");
-    for (job_id, _) in &jobs {
+    for (job_id, job) in &jobs {
         let task_fn = format!(
             "aion_job_{}",
             sanitize_c_ident(job_id.trim_start_matches('#'))
         );
-        c_src.push_str(&format!(
-            "    xTaskCreate({task_fn}, \"{task_fn}\", 4096, NULL, 5, NULL);\n"
-        ));
+        if job.kind.eq_ignore_ascii_case("RT") {
+            let rt = parse_rt_job_config(job);
+            c_src.push_str(&format!(
+                "    xTaskCreatePinnedToCore({task_fn}, \"{task_fn}\", 4096, NULL, {}, NULL, {});\n",
+                rt.priority, rt.core
+            ));
+        } else {
+            c_src.push_str(&format!(
+                "    xTaskCreate({task_fn}, \"{task_fn}\", 4096, NULL, 5, NULL);\n"
+            ));
+        }
     }
     c_src.push_str("    ESP_LOGI(TAG, \"AION ESP32 firmware started\");\n}\n");
 
@@ -693,6 +900,7 @@ static bool aion_esp32_mqtt_publish(const char *topic, const char *payload) {
         project_dir: opts.out_dir.display().to_string(),
         main_c: main_c_path.display().to_string(),
         jobs: jobs.len(),
+        rt_jobs: rt_jobs_count,
         remote_apis: remote_apis.len(),
         local_routes: local_apis.len(),
         built,
@@ -748,6 +956,59 @@ mod tests {
         assert!(c_code.contains("aion_esp32_gpio_write(2, is_hot)"));
         assert!(c_code.contains("xTaskCreate(aion_job_JOB_sample"));
         assert!(c_code.contains("pdMS_TO_TICKS(5000)"));
+
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn generates_esp32_freertos_hard_rt_job_with_watchdog_and_pinned_core() {
+        let src = r#"
+#EXT:gpio = "aion/esp32-gpio@1.0"
+#EXT:adc  = "aion/esp32-adc@1.0"
+#FN_pid_step(err:f64, kp:f64) -> f64 {
+  let u = CLAMP(err * kp, -1.0, 1.0)
+  u -> RET
+}
+#FN_estop(code:i32) -> void {
+  gpio.write(2, false)
+}
+#JOB_ctrl:RT[hz:500, deadline_us:800, watchdog_ms:5, core:1, priority:20, on_fault:#FN_estop] {
+  let mv = adc.read_mv(34)
+  let err = 1650.0 - mv
+  let cmd = #FN_pid_step(err, 0.001)
+  let active = cmd > 0.0
+  gpio.write(2, active)
+}
+"#;
+        let prog = parse_program(src).expect("parse rt esp32 program");
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let out_dir = std::env::temp_dir().join(format!("aion_esp32_rt_test_{uniq}"));
+        let opts = Esp32BuildOptions {
+            app_name: "robot_ctrl".to_string(),
+            chip: Esp32Chip::Esp32s3,
+            out_dir: out_dir.clone(),
+            generate_only: true,
+            flash: false,
+            port: None,
+        };
+        let res = generate_esp32_project(&prog, &opts).expect("generate esp32 rt");
+        assert!(res.ok);
+        assert_eq!(res.jobs, 1);
+        assert_eq!(res.rt_jobs, 1);
+
+        let c_code = fs::read_to_string(&res.main_c).unwrap();
+        assert!(c_code.contains("#include \"esp_task_wdt.h\""));
+        assert!(c_code.contains("static double aion_fn_FN_pid_step(double err, double kp)"));
+        assert!(c_code.contains("static void aion_fn_FN_estop(int32_t code)"));
+        assert!(c_code.contains("esp_task_wdt_add(NULL);"));
+        assert!(c_code.contains("esp_task_wdt_reset();"));
+        assert!(c_code.contains("if (aion_elapsed_us > (int64_t)800)"));
+        assert!(c_code.contains("aion_fn_FN_estop(1);"));
+        assert!(c_code.contains("vTaskDelayUntil(&aion_last_wake, pdMS_TO_TICKS(2));"));
+        assert!(c_code.contains("xTaskCreatePinnedToCore(aion_job_JOB_ctrl, \"aion_job_JOB_ctrl\", 4096, NULL, 20, NULL, 1);"));
 
         let _ = fs::remove_dir_all(&out_dir);
     }
