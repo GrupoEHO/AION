@@ -1915,7 +1915,7 @@ public class JSONTokener {
         ),
         (
             "android/widget/LinearLayout.java",
-            "package android.widget;\nimport android.content.Context;\nimport android.view.ViewGroup;\npublic class LinearLayout extends ViewGroup {\n  public static final int HORIZONTAL = 0; public static final int VERTICAL = 1;\n  public static class LayoutParams extends ViewGroup.LayoutParams { public LayoutParams(int w, int h) { super(w, h); } public LayoutParams(int w, int h, float wt) { super(w, h); } }\n  public LinearLayout(Context c) { super(c); }\n  public void setOrientation(int o) {}\n  public void setGravity(int g) {}\n}\n",
+            "package android.widget;\nimport android.content.Context;\nimport android.view.ViewGroup;\npublic class LinearLayout extends ViewGroup {\n  public static final int HORIZONTAL = 0; public static final int VERTICAL = 1;\n  public static class LayoutParams extends ViewGroup.LayoutParams { public int leftMargin, rightMargin, topMargin, bottomMargin; public LayoutParams(int w, int h) { super(w, h); } public LayoutParams(int w, int h, float wt) { super(w, h); } }\n  public LinearLayout(Context c) { super(c); }\n  public void setOrientation(int o) {}\n  public void setGravity(int g) {}\n}\n",
         ),
         (
             "android/widget/ScrollView.java",

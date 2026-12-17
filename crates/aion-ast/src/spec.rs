@@ -1270,8 +1270,8 @@ pub fn build_spec_json(version: &str) -> Value {
                 "models": ["#M_Vec2", "#M_Vec3"],
                 "functions": [
                     "#FN_remap", "#FN_smoothstep",
-                    "#FN_vec2_add", "#FN_vec2_sub", "#FN_vec2_scale", "#FN_vec2_dot", "#FN_vec2_len", "#FN_vec2_dist", "#FN_vec2_norm",
-                    "#FN_vec3_add", "#FN_vec3_sub", "#FN_vec3_scale", "#FN_vec3_dot", "#FN_vec3_cross", "#FN_vec3_len", "#FN_vec3_dist", "#FN_vec3_norm"
+                    "#FN_vec2", "#FN_vec2_add", "#FN_vec2_sub", "#FN_vec2_scale", "#FN_vec2_dot", "#FN_vec2_len", "#FN_vec2_dist", "#FN_vec2_norm",
+                    "#FN_vec3", "#FN_vec3_add", "#FN_vec3_sub", "#FN_vec3_scale", "#FN_vec3_dot", "#FN_vec3_cross", "#FN_vec3_len", "#FN_vec3_dist", "#FN_vec3_norm"
                 ]
             }
         },

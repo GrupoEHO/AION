@@ -21,10 +21,15 @@
     0.0 -> RET
   }
   let t = CLAMP((x - edge0) / span, 0.0, 1.0)
-  (t * t * (3.0 - 2.0 * t)) -> RET
+  let r = t * t * (3.0 - 2.0 * t)
+  r -> RET
 }
 
 // --- 2D Vector Geometry ---
+
+#FN_vec2(x:f64, y:f64) -> #M_Vec2 {
+  {x: x, y: y} -> RET
+}
 
 #FN_vec2_add(a:#M_Vec2, b:#M_Vec2) -> #M_Vec2 {
   {x: a.x + b.x, y: a.y + b.y} -> RET
@@ -59,6 +64,10 @@
 }
 
 // --- 3D Vector Geometry ---
+
+#FN_vec3(x:f64, y:f64, z:f64) -> #M_Vec3 {
+  {x: x, y: y, z: z} -> RET
+}
 
 #FN_vec3_add(a:#M_Vec3, b:#M_Vec3) -> #M_Vec3 {
   {x: a.x + b.x, y: a.y + b.y, z: a.z + b.z} -> RET

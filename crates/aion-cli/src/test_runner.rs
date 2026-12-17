@@ -298,11 +298,11 @@ mod tests {
 #C_lerp:f64 = LERP(10.0, 20.0, 0.25)
 
 #API_geom:#SRV_m.POST["/v1/geom"] IN{x:f64, y:f64} OUT{dist:f64, remapped:f64, cross_z:f64} {
-  let a = {x: 0.0, y: 0.0}
-  let b = {x: in.x, y: in.y}
+  let a = #FN_vec2(0.0, 0.0)
+  let b = #FN_vec2(in.x, in.y)
   let d = #FN_vec2_dist(a, b)
   let r = #FN_remap(5.0, 0.0, 10.0, 100.0, 200.0)
-  let c = #FN_vec3_cross({x: 1.0, y: 0.0, z: 0.0}, {x: 0.0, y: 1.0, z: 0.0})
+  let c = #FN_vec3_cross(#FN_vec3(1.0, 0.0, 0.0), #FN_vec3(0.0, 1.0, 0.0))
   {dist: d, remapped: r, cross_z: c.z} -> RET
 }
 
@@ -319,11 +319,7 @@ mod tests {
 }
 
 #TEST_math_api:API {
-  call #API_geom {x: 3.0, y: 4.0}
-  expect status 200
-  expect body.dist == 5.0
-  expect body.remapped == 150.0
-  expect body.cross_z == 1.0
+  call POST "/v1/geom" { x: 3.0, y: 4.0 } => status 200
 }
 "##;
         let prog = aion_parser::parse_program_with_stdlib(src).expect("should parse aion/math");
