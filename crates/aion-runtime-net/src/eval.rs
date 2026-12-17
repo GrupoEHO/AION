@@ -1062,6 +1062,205 @@ fn eval_std_fn(
                 ExtValue::F64(0.0)
             }
         }
+        "DATE_PARSE" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            ExtValue::Ts(aion_ast::stdlib_helpers::date_parse_ms(&s))
+        }
+        "DATE_ADD" => {
+            let ts = args.first().map(ext_as_f64).unwrap_or(0.0) as i64;
+            let amt = args.get(1).map(ext_as_f64).unwrap_or(0.0) as i64;
+            let unit = args.get(2).map(ext_value_to_string).unwrap_or_else(|| "days".to_string());
+            ExtValue::Ts(aion_ast::stdlib_helpers::date_add_ms(ts, amt, &unit))
+        }
+        "DATE_DIFF" => {
+            let t1 = args.first().map(ext_as_f64).unwrap_or(0.0) as i64;
+            let t2 = args.get(1).map(ext_as_f64).unwrap_or(0.0) as i64;
+            let unit = args.get(2).map(ext_value_to_string).unwrap_or_else(|| "days".to_string());
+            ExtValue::F64(aion_ast::stdlib_helpers::date_diff(t1, t2, &unit))
+        }
+        "DATE_PARTS" => {
+            let ts = args.first().map(ext_as_f64).unwrap_or(0.0) as i64;
+            let (y, m, d, h, min, s, wd) = aion_ast::stdlib_helpers::date_parts_utc(ts);
+            let mut map = BTreeMap::new();
+            map.insert("year".to_string(), ExtValue::I32(y));
+            map.insert("month".to_string(), ExtValue::I32(m));
+            map.insert("day".to_string(), ExtValue::I32(d));
+            map.insert("hour".to_string(), ExtValue::I32(h));
+            map.insert("minute".to_string(), ExtValue::I32(min));
+            map.insert("second".to_string(), ExtValue::I32(s));
+            map.insert("weekday".to_string(), ExtValue::I32(wd));
+            ExtValue::Map(map)
+        }
+        "SLICE" => {
+            if let Some(ExtValue::List(items)) = args.first() {
+                let len = items.len() as i64;
+                let mut start = args.get(1).map(ext_as_f64).unwrap_or(0.0) as i64;
+                let mut end = args.get(2).map(|v| ext_as_f64(v) as i64).unwrap_or(len);
+                if start < 0 { start = (len + start).max(0); }
+                if end < 0 { end = (len + end).max(0); }
+                let s = (start.min(len)) as usize;
+                let e = (end.min(len).max(s as i64)) as usize;
+                ExtValue::List(items[s..e].to_vec())
+            } else {
+                ExtValue::List(Vec::new())
+            }
+        }
+        "REVERSE" => {
+            if let Some(ExtValue::List(items)) = args.first() {
+                let mut out = items.clone();
+                out.reverse();
+                ExtValue::List(out)
+            } else {
+                ExtValue::List(Vec::new())
+            }
+        }
+        "UNIQUE" => {
+            let field = args.get(1).map(ext_value_to_string);
+            if let Some(ExtValue::List(items)) = args.first() {
+                let mut seen = std::collections::HashSet::new();
+                let mut out = Vec::new();
+                for it in items {
+                    let key = match (&field, it) {
+                        (Some(f), ExtValue::Map(m)) => m.get(f).map(ext_value_to_string).unwrap_or_default(),
+                        _ => ext_value_to_string(it),
+                    };
+                    if seen.insert(key) {
+                        out.push(it.clone());
+                    }
+                }
+                ExtValue::List(out)
+            } else {
+                ExtValue::List(Vec::new())
+            }
+        }
+        "PLUCK" => {
+            let field = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            if let Some(ExtValue::List(items)) = args.first() {
+                let out = items
+                    .iter()
+                    .map(|it| match it {
+                        ExtValue::Map(m) => m.get(&field).cloned().unwrap_or(ExtValue::Void),
+                        _ => ExtValue::Void,
+                    })
+                    .collect();
+                ExtValue::List(out)
+            } else {
+                ExtValue::List(Vec::new())
+            }
+        }
+        "GROUP_BY" => {
+            let field = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            let mut groups: BTreeMap<String, Vec<ExtValue>> = BTreeMap::new();
+            if let Some(ExtValue::List(items)) = args.first() {
+                for it in items {
+                    let k = match it {
+                        ExtValue::Map(m) => m.get(&field).map(ext_value_to_string).unwrap_or_default(),
+                        _ => ext_value_to_string(it),
+                    };
+                    groups.entry(k).or_default().push(it.clone());
+                }
+            }
+            ExtValue::Map(groups.into_iter().map(|(k, v)| (k, ExtValue::List(v))).collect())
+        }
+        "KEYS" => {
+            if let Some(ExtValue::Map(m)) = args.first() {
+                ExtValue::List(m.keys().cloned().map(ExtValue::Str).collect())
+            } else {
+                ExtValue::List(Vec::new())
+            }
+        }
+        "MERGE" => {
+            let mut out = match args.first() {
+                Some(ExtValue::Map(m)) => m.clone(),
+                _ => BTreeMap::new(),
+            };
+            if let Some(ExtValue::Map(m2)) = args.get(1) {
+                for (k, v) in m2 {
+                    out.insert(k.clone(), v.clone());
+                }
+            }
+            ExtValue::Map(out)
+        }
+        "STARTS_WITH" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            let p = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            ExtValue::Bool(s.starts_with(&p))
+        }
+        "ENDS_WITH" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            let p = args.get(1).map(ext_value_to_string).unwrap_or_default();
+            ExtValue::Bool(s.ends_with(&p))
+        }
+        "SUBSTR" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            let chars: Vec<char> = s.chars().collect();
+            let total = chars.len() as i64;
+            let mut start = args.get(1).map(ext_as_f64).unwrap_or(0.0) as i64;
+            if start < 0 { start = (total + start).max(0); }
+            let s_idx = (start.min(total)) as usize;
+            let len = args.get(2).map(|v| (ext_as_f64(v) as i64).max(0) as usize).unwrap_or(chars.len().saturating_sub(s_idx));
+            let e_idx = (s_idx + len).min(chars.len());
+            ExtValue::Str(chars[s_idx..e_idx].iter().collect())
+        }
+        "PAD_LEFT" | "PAD_RIGHT" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            let width = args.get(1).map(ext_as_f64).unwrap_or(0.0).max(0.0) as usize;
+            let pad_ch = args.get(2).map(ext_value_to_string).and_then(|p| p.chars().next()).unwrap_or(' ');
+            let cur_len = s.chars().count();
+            if cur_len >= width {
+                ExtValue::Str(s)
+            } else {
+                let pad: String = std::iter::repeat_n(pad_ch, width - cur_len).collect();
+                if name == "PAD_LEFT" {
+                    ExtValue::Str(format!("{pad}{s}"))
+                } else {
+                    ExtValue::Str(format!("{s}{pad}"))
+                }
+            }
+        }
+        "URL_ENCODE" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            ExtValue::Str(aion_ast::stdlib_helpers::url_encode(&s))
+        }
+        "URL_DECODE" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            ExtValue::Str(aion_ast::stdlib_helpers::url_decode(&s))
+        }
+        "BASE64_ENCODE" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            ExtValue::Str(aion_ast::stdlib_helpers::base64_encode(&s))
+        }
+        "BASE64_DECODE" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            ExtValue::Str(aion_ast::stdlib_helpers::base64_decode(&s))
+        }
+        "CSV_PARSE" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            let rows = aion_ast::stdlib_helpers::csv_parse(&s)
+                .into_iter()
+                .map(|m| ExtValue::Map(m.into_iter().map(|(k, v)| (k, ExtValue::Str(v))).collect()))
+                .collect();
+            ExtValue::List(rows)
+        }
+        "CSV_STRINGIFY" => {
+            let rows: Vec<BTreeMap<String, String>> = match args.first() {
+                Some(ExtValue::List(items)) => items
+                    .iter()
+                    .filter_map(|it| match it {
+                        ExtValue::Map(m) => Some(m.iter().map(|(k, v)| (k.clone(), ext_value_to_string(v))).collect()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            ExtValue::Str(aion_ast::stdlib_helpers::csv_stringify(&rows))
+        }
+        "RAND" => ExtValue::F64(aion_ast::stdlib_helpers::rand_f64()),
+        "RAND_INT" => {
+            let lo = args.first().map(ext_as_f64).unwrap_or(0.0) as i32;
+            let hi = args.get(1).map(ext_as_f64).unwrap_or(100.0) as i32;
+            ExtValue::I32(aion_ast::stdlib_helpers::rand_int(lo, hi))
+        }
         "TO_INT" => {
             let n = args.first().map(ext_as_f64).unwrap_or(0.0);
             ExtValue::I32(n.trunc() as i32)

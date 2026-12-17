@@ -34,9 +34,18 @@ pub fn run_query(program: &Program, args: &Value) -> Result<Value, String> {
                 .ok_or_else(|| "mode `subtree` requires string argument `root` (e.g. \"#N_main\")".to_string())?;
             Ok(query_subtree(program, &NodeId::new(root)))
         }
+        "slice" => {
+            let root = args
+                .get("root")
+                .or_else(|| args.get("target"))
+                .or_else(|| args.get("id"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "mode `slice` requires string argument `root` (e.g. \"#N_screen_home\")".to_string())?;
+            Ok(query_slice(program, &NodeId::new(root)))
+        }
         "orphans" => Ok(query_orphans(program, prefix_filter, file_filter)),
         other => Err(format!(
-            "unknown aion_query mode `{other}` (expected: summary, refs, subtree, orphans)"
+            "unknown aion_query mode `{other}` (expected: summary, refs, subtree, slice, orphans)"
         )),
     }
 }
@@ -296,6 +305,132 @@ fn query_refs(program: &Program, target: &NodeId) -> Value {
         "writers": writers.into_iter().collect::<Vec<_>>(),
         "parents": parents.into_iter().collect::<Vec<_>>(),
         "callers": callers.into_iter().collect::<Vec<_>>()
+    })
+}
+
+fn query_slice(program: &Program, root: &NodeId) -> Value {
+    let node_map: HashMap<&NodeId, &FlatNode> = program
+        .nodes
+        .iter()
+        .map(|n| (&n.id, n))
+        .collect();
+    if !matches!(node_map.get(root).map(|n| &n.kind), Some(NodeKind::Ui(_))) {
+        return json!({
+            "ok": false,
+            "mode": "slice",
+            "root": root.as_str(),
+            "error": format!("UI node `{root}` not found")
+        });
+    }
+
+    let mut ui_visited: BTreeSet<NodeId> = BTreeSet::new();
+    let mut ui_order: Vec<NodeId> = Vec::new();
+    let mut queue: VecDeque<NodeId> = VecDeque::new();
+    queue.push_back(root.clone());
+
+    let mut dep_ids: BTreeSet<NodeId> = BTreeSet::new();
+    let collect_text_refs = |text: &str, out: &mut BTreeSet<NodeId>| {
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'#' {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                if i > start + 1 {
+                    let cand = NodeId::new(&text[start..i]);
+                    if node_map.contains_key(&cand) {
+                        out.insert(cand);
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+    };
+
+    while let Some(curr) = queue.pop_front() {
+        if !ui_visited.insert(curr.clone()) {
+            continue;
+        }
+        ui_order.push(curr.clone());
+        if let Some(node) = node_map.get(&curr) {
+            let formatted = aion_ast::format_node(node);
+            let mut found = BTreeSet::new();
+            collect_text_refs(&formatted, &mut found);
+            for ref_id in found {
+                if ref_id == curr {
+                    continue;
+                }
+                if matches!(node_map.get(&ref_id).map(|n| &n.kind), Some(NodeKind::Ui(_))) {
+                    if !ui_visited.contains(&ref_id) {
+                        queue.push_back(ref_id);
+                    }
+                } else {
+                    dep_ids.insert(ref_id);
+                }
+            }
+        }
+    }
+
+    // Include #THEME if any UI node references `theme.`
+    let mut uses_theme = false;
+    for id in &ui_order {
+        if let Some(node) = node_map.get(id) {
+            if aion_ast::format_node(node).contains("theme.") {
+                uses_theme = true;
+                break;
+            }
+        }
+    }
+    if uses_theme {
+        for n in &program.nodes {
+            if matches!(n.kind, NodeKind::Theme(_)) {
+                dep_ids.insert(n.id.clone());
+            }
+        }
+    }
+
+    // One transitive hop for non-UI dependencies (e.g. #ACT -> #S/#API/#E, #C -> #S, #S -> #M/#E)
+    let initial_deps: Vec<NodeId> = dep_ids.iter().cloned().collect();
+    for dep in initial_deps {
+        if let Some(node) = node_map.get(&dep) {
+            let formatted = aion_ast::format_node(node);
+            let mut found = BTreeSet::new();
+            collect_text_refs(&formatted, &mut found);
+            for ref_id in found {
+                if !matches!(node_map.get(&ref_id).map(|n| &n.kind), Some(NodeKind::Ui(_))) {
+                    dep_ids.insert(ref_id);
+                }
+            }
+        }
+    }
+
+    let mut code_lines: Vec<String> = Vec::new();
+    let mut dep_list: Vec<&str> = Vec::new();
+    for n in &program.nodes {
+        if dep_ids.contains(&n.id) {
+            dep_list.push(n.id.as_str());
+            code_lines.push(aion_ast::format_node(n));
+        }
+    }
+    for id in &ui_order {
+        if let Some(n) = node_map.get(id) {
+            code_lines.push(aion_ast::format_node(n));
+        }
+    }
+
+    json!({
+        "ok": true,
+        "mode": "slice",
+        "root": root.as_str(),
+        "ui_count": ui_order.len(),
+        "dep_count": dep_list.len(),
+        "ui_nodes": ui_order.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+        "dependencies": dep_list,
+        "code": code_lines.join("\n")
     })
 }
 
@@ -699,5 +834,35 @@ mod tests {
         assert_eq!(by_file["total_nodes"], json!(2));
         assert_eq!(by_file["signals"][0]["id"], json!("#S_inv_count"));
         assert_eq!(by_file["files"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn query_slice_extracts_single_screen_and_dependencies() {
+        let prog = aion_parser::parse_program(
+            r##"
+#THEME{bg: #FFFFFF, primary: #2563EB}
+#S_quotes_count:i32 = 10
+#S_unrelated:str = "ignore me"
+#ACT_bump_quotes() { #S_quotes_count = #S_quotes_count + 1 }
+#N_root:ROOT[pad:0, w:100%, h:100%, bg:theme.bg]{#N_router}
+#N_router:ROUTER[initial:#N_scr_quotes]{#N_scr_quotes, #N_scr_other}
+#N_scr_quotes:FLEX[dir:col, justify:start, align:start, gap:8, w:100%, h:100%]{#N_q_btn}
+#N_q_btn:BTN[w:140, h:44, r:8, bg:theme.primary]{#N_q_lbl} @tap->RUN(#ACT_bump_quotes)
+#N_q_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Cotizaciones: {#S_quotes_count}"}
+#N_scr_other:FLEX[dir:col, justify:start, align:start, gap:8, w:100%, h:100%]{#N_other_lbl}
+#N_other_lbl:TXT[size:14, weight:400, color:#0F172A]{"{#S_unrelated}"}
+"##,
+        )
+        .expect("parse");
+
+        let slice = run_query(&prog, &json!({ "mode": "slice", "root": "#N_scr_quotes" })).unwrap();
+        assert_eq!(slice["ok"], json!(true));
+        let code = slice["code"].as_str().unwrap();
+        assert!(code.contains("#N_scr_quotes"));
+        assert!(code.contains("#S_quotes_count"));
+        assert!(code.contains("#ACT_bump_quotes"));
+        assert!(code.contains("#THEME"));
+        assert!(!code.contains("#S_unrelated"));
+        assert!(!code.contains("#N_scr_other"));
     }
 }

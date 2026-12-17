@@ -4,6 +4,7 @@ pub mod diagnostic;
 pub mod lower;
 pub mod patch;
 pub mod spec;
+pub mod stdlib_helpers;
 pub mod types;
 pub mod unparse;
 

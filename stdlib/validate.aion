@@ -1,0 +1,38 @@
+// AION Standard Validation Library (`#USE "aion/validate"`)
+// Pure AION validation helpers (zero external dependencies).
+
+#FN_is_not_empty(s:str) -> bool {
+  let clean = TRIM(s)
+  let ok = LEN(clean) > 0
+  ok -> RET
+}
+
+#FN_is_email(s:str) -> bool {
+  let clean = TRIM(s)
+  REGEX_MATCH(clean, "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$") -> RET
+}
+
+#FN_is_url(s:str) -> bool {
+  let clean = TRIM(s)
+  REGEX_MATCH(clean, "^https?://[^\\s/$.?#].[^\\s]*$") -> RET
+}
+
+#FN_is_uuid(s:str) -> bool {
+  let clean = TRIM(s)
+  REGEX_MATCH(clean, "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$") -> RET
+}
+
+#FN_is_phone(s:str) -> bool {
+  let clean = TRIM(s)
+  REGEX_MATCH(clean, "^\\+?[0-9][0-9\\s()-]{6,18}[0-9]$") -> RET
+}
+
+#FN_is_positive(n:f64) -> bool {
+  let ok = n > 0.0
+  ok -> RET
+}
+
+#FN_in_range(n:f64, lo:f64, hi:f64) -> bool {
+  let ok = n >= lo && n <= hi
+  ok -> RET
+}

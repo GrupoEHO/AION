@@ -21,6 +21,12 @@ pub fn format_program(program: &Program) -> String {
 }
 
 /// Formats a single [`FlatNode`] into canonical `.aion` syntax.
+pub fn format_node(node: &FlatNode) -> String {
+    let mut out = String::new();
+    format_flat_node(node, &mut out);
+    out
+}
+
 pub fn format_flat_node(node: &FlatNode, out: &mut String) {
     match &node.kind {
         NodeKind::Cfg(cfg) => {

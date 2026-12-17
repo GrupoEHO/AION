@@ -73,8 +73,8 @@ Built-in SDK `#EXT` modules (4 core local primitives): `aion/http@1.0`, `aion/fs
 ### Reusable Backend Functions (`#FN`), Control Flow, Scheduled Jobs (`#JOB`), and CLI Tasks (`#TASK`)
 - **Flat functions:** `#FN_transform(raw:map<str,any>, rate:f64) -> #M_Prod { ... -> RET }` (invoked directly as `#FN_transform(item, 1.16)`).
 - **Control flow in `#FN`/`#API`/`#MW`/`#JOB`/`#TASK`:** `let` / `let mut`, variable reassignment (`x = expr`), `if <bool> { ... } else { ... }`, `for item in list { ... }` (or `for item, idx in list`), `break`, `continue`, unary `!expr`.
-- **Backend `aion/std` helpers:** `TRIM`, `LOWER`, `UPPER`, `REPLACE`, `SPLIT`, `JOIN`, `CONTAINS`, `LEN`, `LIST_PUSH`, `ROUND`, `ABS`, `FLOOR`, `CEIL`, `MIN`, `MAX`, `CLAMP`, `SQRT`, `POW`, `HYPOT`, `SIN`, `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `ATAN2`, `LN`, `LOG10`, `EXP`, `LERP`, `SIGN`, `RAD`, `DEG`, `PI`, `AVG`, `JSON_PARSE`, `JSON_STRINGIFY`, `REGEX_MATCH(text, pattern) -> bool`, `REGEX_REPLACE(text, pattern, repl) -> str`, `REGEX_FIND(text, pattern) -> list<str>`, `SLEEP(ms) -> void` (cancellation-aware: aborts early if `ctx.is_cancelled()` becomes `true`), `LOG(msg, level?) -> void` (writes `[AION][INFO|WARN|ERROR|DEBUG] <msg>` to `stderr` so `stdout` JSON stays clean), `UID`, `NOW`.
-- **Standard Math & Geometry Library (`#USE "aion/math"`):** Built-in pure-AION library (zero `#EXT`) providing `#M_Vec2{x:f64, y:f64}`, `#M_Vec3{x:f64, y:f64, z:f64}`, `#FN_remap`, `#FN_smoothstep`, `#FN_vec2_add/sub/scale/dot/len/dist/norm`, and `#FN_vec3_add/sub/scale/dot/cross/len/dist/norm`.
+- **Backend `aion/std` helpers:** `TRIM`, `LOWER`, `UPPER`, `REPLACE`, `SPLIT`, `JOIN`, `CONTAINS`, `STARTS_WITH`, `ENDS_WITH`, `SUBSTR`, `PAD_LEFT`, `PAD_RIGHT`, `URL_ENCODE`, `URL_DECODE`, `BASE64_ENCODE`, `BASE64_DECODE`, `CSV_PARSE`, `CSV_STRINGIFY`, `LEN`, `LIST_PUSH`, `SLICE`, `REVERSE`, `UNIQUE`, `PLUCK`, `GROUP_BY`, `KEYS`, `MERGE`, `DATE_PARSE`, `DATE_ADD`, `DATE_DIFF`, `DATE_PARTS`, `ROUND`, `ABS`, `FLOOR`, `CEIL`, `MIN`, `MAX`, `CLAMP`, `SQRT`, `POW`, `HYPOT`, `SIN`, `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `ATAN2`, `LN`, `LOG10`, `EXP`, `LERP`, `SIGN`, `RAD`, `DEG`, `PI`, `AVG`, `RAND`, `RAND_INT`, `JSON_PARSE`, `JSON_STRINGIFY`, `REGEX_MATCH(text, pattern) -> bool`, `REGEX_REPLACE(text, pattern, repl) -> str`, `REGEX_FIND(text, pattern) -> list<str>`, `SLEEP(ms) -> void` (cancellation-aware: aborts early if `ctx.is_cancelled()` becomes `true`), `LOG(msg, level?) -> void` (writes `[AION][INFO|WARN|ERROR|DEBUG] <msg>` to `stderr` so `stdout` JSON stays clean), `UID`, `NOW`.
+- **Standard Libraries (`#USE "aion/math"` & `#USE "aion/validate"`):** Built-in pure-AION libraries (zero `#EXT`). `aion/math` provides `#M_Vec2`, `#M_Vec3`, `#FN_remap`, `#FN_smoothstep`, `#FN_vec2*`, and `#FN_vec3*`. `aion/validate` provides `#FN_is_email`, `#FN_is_url`, `#FN_is_uuid`, `#FN_is_phone`, `#FN_is_not_empty`, `#FN_is_positive`, and `#FN_in_range`.
 - **Scheduled jobs:** `#JOB_sync:CRON[schedule:"30 12 */2 * *", overlap:skip, cancels:#JOB_inv] { ... }` or `#JOB_inv:EVERY[interval:"12h", overlap:cancel_prev] { ... }` (check `ctx.is_cancelled()` inside loops for cooperative cancellation; optional `cancels:#JOB_other` or `cancels:"#JOB_a,#JOB_b"` cancels other running `#JOB`s when this job starts).
 - **CLI tasks:** `#TASK_manual:CLI[flag:"--manual-sync", desc:"..."] { ... }` invoked via `aion run app.aion --manual-sync`.
 
@@ -289,8 +289,10 @@ See complete runnable examples in `examples/ui_kit_showcase.aion` and `examples/
 ```
 
 ## 6. Mandatory Agent Workflow
-1. If starting a new project, call `aion_create` (or `aion create <name>`).
-2. Call `aion_inspect_ext` before writing any `#EXT` calls.
-3. Write or patch `.aion` files in canonical `key:value` syntax and **always** run `aion_check` until `ok: true` with `0` errors and `0` `W_POSITIONAL_UI_ARGS` warnings (or run `aion fmt --write` to auto-canonicalize).
-4. Run `aion_layout_tree` for both `mobile` and `desktop` viewports to confirm zero overflows.
-5. To preview live in a browser, run `aion web <file.aion>`.
+1. **NEVER edit generated artifacts under `build/`** (`MainActivity.java`, `ContentView.swift`, `index.html`, generated `main.rs`, etc.). Any change in `build/` is overwritten on the next `aion build`. Always fix the `.aion` source file — or, if you hit a genuine runtime/generator bug, report or fix the AION compiler/generator (`crates/aion-cli/src/{android,ios,web_build,server_build}.rs`).
+2. If starting a new project, call `aion_create` (or `aion create <name>`).
+3. On large apps, use `aion_query(mode: "slice", root: "#N_screen_...")` + `aion_patch` to inspect and edit only one screen and its dependencies instead of reading full files.
+4. Call `aion_inspect_ext` before writing any `#EXT` calls.
+5. Write or patch `.aion` files in canonical `key:value` syntax and run `aion_autofix` (or `aion_check`) until `ok: true` with `0` errors and `0` `W_POSITIONAL_UI_ARGS` warnings.
+6. Run `aion_test` (for `#TEST:UI`/`#TEST:API`) and `aion_layout_tree` for both `mobile` and `desktop` viewports to confirm zero overflows.
+7. To preview live in a browser, run `aion web <file.aion>`.

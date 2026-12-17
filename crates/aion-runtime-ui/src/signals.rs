@@ -719,6 +719,199 @@ pub fn eval_signal_expr(
                         }
                         return SignalValue::F64(0.0);
                     }
+                    "DATE_PARSE" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        return SignalValue::F64(aion_ast::stdlib_helpers::date_parse_ms(&s) as f64);
+                    }
+                    "DATE_ADD" => {
+                        let ts = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0) as i64;
+                        let amt = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(0.0) as i64;
+                        let unit = eval_args.get(2).map(|v| v.to_string()).unwrap_or_else(|| "days".to_string());
+                        return SignalValue::F64(aion_ast::stdlib_helpers::date_add_ms(ts, amt, &unit) as f64);
+                    }
+                    "DATE_DIFF" => {
+                        let t1 = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0) as i64;
+                        let t2 = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(0.0) as i64;
+                        let unit = eval_args.get(2).map(|v| v.to_string()).unwrap_or_else(|| "days".to_string());
+                        return SignalValue::F64(aion_ast::stdlib_helpers::date_diff(t1, t2, &unit));
+                    }
+                    "DATE_PARTS" => {
+                        let ts = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0) as i64;
+                        let (y, m, d, h, min, s, wd) = aion_ast::stdlib_helpers::date_parts_utc(ts);
+                        let mut map = BTreeMap::new();
+                        map.insert("year".to_string(), SignalValue::I32(y));
+                        map.insert("month".to_string(), SignalValue::I32(m));
+                        map.insert("day".to_string(), SignalValue::I32(d));
+                        map.insert("hour".to_string(), SignalValue::I32(h));
+                        map.insert("minute".to_string(), SignalValue::I32(min));
+                        map.insert("second".to_string(), SignalValue::I32(s));
+                        map.insert("weekday".to_string(), SignalValue::I32(wd));
+                        return SignalValue::Map(map);
+                    }
+                    "SLICE" => {
+                        if let Some(SignalValue::List(items)) = eval_args.first() {
+                            let len = items.len() as i64;
+                            let mut start = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(0.0) as i64;
+                            let mut end = eval_args.get(2).and_then(SignalValue::as_f64).map(|v| v as i64).unwrap_or(len);
+                            if start < 0 { start = (len + start).max(0); }
+                            if end < 0 { end = (len + end).max(0); }
+                            let s = (start.min(len)) as usize;
+                            let e = (end.min(len).max(s as i64)) as usize;
+                            return SignalValue::List(items[s..e].to_vec());
+                        }
+                        return SignalValue::List(Vec::new());
+                    }
+                    "REVERSE" => {
+                        if let Some(SignalValue::List(items)) = eval_args.first() {
+                            let mut out = items.clone();
+                            out.reverse();
+                            return SignalValue::List(out);
+                        }
+                        return SignalValue::List(Vec::new());
+                    }
+                    "UNIQUE" => {
+                        let field = eval_args.get(1).map(|v| v.to_string());
+                        if let Some(SignalValue::List(items)) = eval_args.first() {
+                            let mut seen = std::collections::HashSet::new();
+                            let mut out = Vec::new();
+                            for it in items {
+                                let key = match (&field, it) {
+                                    (Some(f), SignalValue::Map(m)) => m.get(f).map(|v| v.to_string()).unwrap_or_default(),
+                                    _ => it.to_string(),
+                                };
+                                if seen.insert(key) {
+                                    out.push(it.clone());
+                                }
+                            }
+                            return SignalValue::List(out);
+                        }
+                        return SignalValue::List(Vec::new());
+                    }
+                    "PLUCK" => {
+                        let field = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        if let Some(SignalValue::List(items)) = eval_args.first() {
+                            let out = items
+                                .iter()
+                                .map(|it| match it {
+                                    SignalValue::Map(m) => m.get(&field).cloned().unwrap_or(SignalValue::Null),
+                                    _ => SignalValue::Null,
+                                })
+                                .collect();
+                            return SignalValue::List(out);
+                        }
+                        return SignalValue::List(Vec::new());
+                    }
+                    "GROUP_BY" => {
+                        let field = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        let mut groups: BTreeMap<String, Vec<SignalValue>> = BTreeMap::new();
+                        if let Some(SignalValue::List(items)) = eval_args.first() {
+                            for it in items {
+                                let k = match it {
+                                    SignalValue::Map(m) => m.get(&field).map(|v| v.to_string()).unwrap_or_default(),
+                                    _ => it.to_string(),
+                                };
+                                groups.entry(k).or_default().push(it.clone());
+                            }
+                        }
+                        return SignalValue::Map(groups.into_iter().map(|(k, v)| (k, SignalValue::List(v))).collect());
+                    }
+                    "KEYS" => {
+                        if let Some(SignalValue::Map(m)) = eval_args.first() {
+                            return SignalValue::List(m.keys().cloned().map(SignalValue::Str).collect());
+                        }
+                        return SignalValue::List(Vec::new());
+                    }
+                    "MERGE" => {
+                        let mut out = match eval_args.first() {
+                            Some(SignalValue::Map(m)) => m.clone(),
+                            _ => BTreeMap::new(),
+                        };
+                        if let Some(SignalValue::Map(m2)) = eval_args.get(1) {
+                            for (k, v) in m2 {
+                                out.insert(k.clone(), v.clone());
+                            }
+                        }
+                        return SignalValue::Map(out);
+                    }
+                    "STARTS_WITH" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let p = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        return SignalValue::Bool(s.starts_with(&p));
+                    }
+                    "ENDS_WITH" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let p = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        return SignalValue::Bool(s.ends_with(&p));
+                    }
+                    "SUBSTR" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let chars: Vec<char> = s.chars().collect();
+                        let total = chars.len() as i64;
+                        let mut start = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(0.0) as i64;
+                        if start < 0 { start = (total + start).max(0); }
+                        let s_idx = (start.min(total)) as usize;
+                        let len = eval_args.get(2).and_then(SignalValue::as_f64).map(|v| (v as i64).max(0) as usize).unwrap_or(chars.len().saturating_sub(s_idx));
+                        let e_idx = (s_idx + len).min(chars.len());
+                        return SignalValue::Str(chars[s_idx..e_idx].iter().collect());
+                    }
+                    "PAD_LEFT" | "PAD_RIGHT" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let width = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(0.0).max(0.0) as usize;
+                        let pad_ch = eval_args.get(2).map(|v| v.to_string()).and_then(|p| p.chars().next()).unwrap_or(' ');
+                        let cur_len = s.chars().count();
+                        if cur_len >= width {
+                            return SignalValue::Str(s);
+                        }
+                        let pad: String = std::iter::repeat_n(pad_ch, width - cur_len).collect();
+                        if fname == "PAD_LEFT" {
+                            return SignalValue::Str(format!("{pad}{s}"));
+                        } else {
+                            return SignalValue::Str(format!("{s}{pad}"));
+                        }
+                    }
+                    "URL_ENCODE" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        return SignalValue::Str(aion_ast::stdlib_helpers::url_encode(&s));
+                    }
+                    "URL_DECODE" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        return SignalValue::Str(aion_ast::stdlib_helpers::url_decode(&s));
+                    }
+                    "BASE64_ENCODE" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        return SignalValue::Str(aion_ast::stdlib_helpers::base64_encode(&s));
+                    }
+                    "BASE64_DECODE" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        return SignalValue::Str(aion_ast::stdlib_helpers::base64_decode(&s));
+                    }
+                    "CSV_PARSE" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let rows = aion_ast::stdlib_helpers::csv_parse(&s)
+                            .into_iter()
+                            .map(|m| SignalValue::Map(m.into_iter().map(|(k, v)| (k, SignalValue::Str(v))).collect()))
+                            .collect();
+                        return SignalValue::List(rows);
+                    }
+                    "CSV_STRINGIFY" => {
+                        let rows: Vec<BTreeMap<String, String>> = match eval_args.first() {
+                            Some(SignalValue::List(items)) => items
+                                .iter()
+                                .filter_map(|it| match it {
+                                    SignalValue::Map(m) => Some(m.iter().map(|(k, v)| (k.clone(), v.to_string())).collect()),
+                                    _ => None,
+                                })
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        return SignalValue::Str(aion_ast::stdlib_helpers::csv_stringify(&rows));
+                    }
+                    "RAND" => return SignalValue::F64(aion_ast::stdlib_helpers::rand_f64()),
+                    "RAND_INT" => {
+                        let lo = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0) as i32;
+                        let hi = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(100.0) as i32;
+                        return SignalValue::I32(aion_ast::stdlib_helpers::rand_int(lo, hi));
+                    }
                     "TO_INT" => {
                         let n = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0);
                         return SignalValue::I32(n.trunc() as i32);

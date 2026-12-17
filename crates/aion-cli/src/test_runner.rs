@@ -332,4 +332,142 @@ mod tests {
         assert_eq!(test_rep["passed"], json!(2));
         assert_eq!(test_rep["failed"], json!(0));
     }
+
+    #[test]
+    fn go_style_stdlib_time_collections_strings_encoding_and_validate() {
+        let src = r##"
+#USE "aion/validate"
+
+#SRV_std:HTTP[port:8080]
+#S_folio:str = PAD_LEFT("45", 5, "0")
+#S_url:str = URL_DECODE(URL_ENCODE("cotizacion #1 & mas"))
+#S_b64:str = BASE64_DECODE(BASE64_ENCODE("AION-v0.2"))
+#S_sub:str = SUBSTR("COT-00045", 4, 5)
+#S_sw:bool = STARTS_WITH("COT-00045", "COT-")
+#S_ew:bool = ENDS_WITH("COT-00045", "45")
+#S_diff:f64 = DATE_DIFF(DATE_ADD(DATE_PARSE("2026-01-10"), 15, "days"), DATE_PARSE("2026-01-10"), "days")
+#S_nums:list<i32> = [1, 2, 2, 3, 4]
+#C_uniq_len:i32 = LEN(UNIQUE(#S_nums))
+#C_slice_len:i32 = LEN(SLICE(REVERSE(#S_nums), 0, 2))
+#S_rand:i32 = RAND_INT(10, 20)
+
+#API_check_std:#SRV_std.POST["/v1/check"] IN{email:str, csv:str} OUT{ok_email:bool, rows:i32, yr:i32, b64:str} {
+  let ok = #FN_is_email(in.email)
+  let parsed = CSV_PARSE(in.csv)
+  let parts = DATE_PARTS(DATE_PARSE("2026-12-16"))
+  let enc = BASE64_ENCODE("hola")
+  {ok_email: ok, rows: LEN(parsed), yr: MAP_GET(parts, "year", 0), b64: enc} -> RET
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#FFFFFF]{#N_txt}
+#N_txt:TXT[size:14, weight:600, color:#0F172A]{"{#S_folio}"}
+
+#TEST_std_ui:UI {
+  assert #S_folio == "00045"
+  assert #S_url == "cotizacion #1 & mas"
+  assert #S_b64 == "AION-v0.2"
+  assert #S_sub == "00045"
+  assert #S_sw == true
+  assert #S_ew == true
+  assert #S_diff == 15.0
+  assert #C_uniq_len == 4
+  assert #C_slice_len == 2
+}
+
+#TEST_std_api:API {
+  call POST "/v1/check" { email: "ana@empresa.com", csv: "id,name\n1,Uno\n2,Dos" } => status 200
+}
+"##;
+        let prog = aion_parser::parse_program_with_stdlib(src).expect("should parse stdlib + aion/validate");
+        let reg = Arc::new(ExtRegistry::new());
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "checker failed: {rep:?}");
+
+        let (test_rep, ok) = run_program_tests(&prog, reg, RuntimeConfig::default());
+        assert!(ok, "go-style stdlib test failed: {test_rep}");
+        assert_eq!(test_rep["passed"], json!(2));
+        assert_eq!(test_rep["failed"], json!(0));
+    }
+
+    #[test]
+    fn autofix_repairs_enum_theme_and_txt_overflow_in_one_call() {
+        let broken = r##"
+#E_Status:ENUM{Open, Done}
+#THEME{surface: #FFFFFF, primary: #2563EB}
+#S_st:#E_Status = #E_Status.Open
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:theme.surfac]{#N_col}
+#N_col:FLEX[dir:col, justify:start, align:start, gap:10, w:100%]{#N_long, #N_btn}
+#N_long:TXT[size:14, weight:400, color:#0F172A]{"Este es un texto deliberadamente largo que se desborda en pantalla movil si no tiene w:100% configurado"}
+#N_btn:BTN[w:140, h:44, r:8, bg:theme.primry]{#N_lbl} @tap->#S_st = #E_Status.Don
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"OK"}
+"##;
+        let reg = ExtRegistry::new();
+        let res = crate::mcp::auto_fix_source(broken, None, &reg);
+        assert!(
+            res.applied_fixes >= 3,
+            "expected >= 3 deterministic fixes, got {}: {:?}",
+            res.applied_fixes,
+            res.report
+        );
+        assert!(
+            res.report.ok && res.report.error_count == 0,
+            "expected autofix to converge to 0 errors, got: {:?}",
+            res.report
+        );
+    }
+
+    #[test]
+    fn strict_null_explicit_any_warning_and_go_style_structural_models() {
+        let reg = ExtRegistry::new();
+
+        // 1. Go-style structural subtyping + direct object literal + valid opt<T> = null
+        let good = r##"
+#M_Named:Named{id:str, name:str}
+#M_Product:Product{id:str, name:str, price:f64}
+#S_bio:opt<str> = null
+#FN_label(x:#M_Named) -> str {
+  x.name -> RET
+}
+#SRV_t:HTTP[port:8080]
+#API_test:#SRV_t.POST["/v1/t"] IN{prod:#M_Product} OUT{a:str, b:str} {
+  let a = #FN_label(in.prod)
+  let b = #FN_label({id: "1", name: "Tornillo"})
+  {a: a, b: b} -> RET
+}
+"##;
+        let good_prog = parse_program(good).expect("parse good");
+        let good_rep = check_program(&good_prog, &reg);
+        assert!(good_rep.ok, "expected structural subtyping to pass: {good_rep:?}");
+        assert_eq!(good_rep.warning_count, 0);
+
+        // 2. Strict null rejected on non-optional str + W_EXPLICIT_ANY emitted on :any
+        let bad = r##"
+#S_bad_null:str = null
+#S_lazy:any = 123
+#M_OnlyId:OnlyId{id:str}
+#M_Named:Named{id:str, name:str}
+#FN_label(x:#M_Named) -> str { x.name -> RET }
+#SRV_t:HTTP[port:8080]
+#API_bad:#SRV_t.POST["/v1/bad"] IN{x:#M_OnlyId} OUT{s:str} {
+  let s = #FN_label(in.x)
+  {s: s} -> RET
+}
+"##;
+        let bad_prog = parse_program(bad).expect("parse bad");
+        let bad_rep = check_program(&bad_prog, &reg);
+        assert!(!bad_rep.ok);
+        assert!(
+            bad_rep.diagnostics.iter().any(|d| d.code == "W_EXPLICIT_ANY"),
+            "expected W_EXPLICIT_ANY: {bad_rep:?}"
+        );
+        assert!(
+            bad_rep
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "E_TYPE_MISMATCH")
+                .count()
+                >= 2,
+            "expected E_TYPE_MISMATCH for non-opt null and missing structural field: {bad_rep:?}"
+        );
+    }
 }

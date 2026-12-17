@@ -296,7 +296,7 @@ impl<'a> Checker<'a> {
             ExprKind::Float(_) => AionType::F64,
             ExprKind::Str(_) => AionType::Str,
             ExprKind::Bool(_) => AionType::Bool,
-            ExprKind::Null => AionType::Any,
+            ExprKind::Null => AionType::Opt(Box::new(AionType::Any)),
             ExprKind::NodeRef(id) => {
                 if let Some(ty) = self.signal_or_computed_ty(id) {
                     ty.clone()
@@ -343,27 +343,44 @@ impl<'a> Checker<'a> {
                             if e.variants.iter().any(|v| v == field) {
                                 AionType::EnumRef(enum_id)
                             } else {
-                                self.diagnostics.push(
-                                    Diagnostic::error(
-                                        "E_UNKNOWN_ENUM_VARIANT",
-                                        Phase::Checker,
-                                        format!(
-                                            "enum `{enum_id}` has no variant `{field}`"
-                                        ),
-                                        expr.span,
-                                    )
-                                    .with_node_id(node_id)
-                                    .with_expected(e.variants.join(", "))
-                                    .with_found(field.clone())
-                                    .with_fix_hint(format!(
-                                        "Use one of: {}.",
-                                        e.variants
-                                            .iter()
-                                            .map(|v| format!("{enum_id}.{v}"))
-                                            .collect::<Vec<_>>()
-                                            .join(", ")
-                                    )),
-                                );
+                                let variant_refs: Vec<&str> =
+                                    e.variants.iter().map(String::as_str).collect();
+                                let mut diag = Diagnostic::error(
+                                    "E_UNKNOWN_ENUM_VARIANT",
+                                    Phase::Checker,
+                                    format!("enum `{enum_id}` has no variant `{field}`"),
+                                    expr.span,
+                                )
+                                .with_node_id(node_id)
+                                .with_expected(e.variants.join(", "))
+                                .with_found(field.clone())
+                                .with_fix_hint(format!(
+                                    "Use one of: {}.",
+                                    e.variants
+                                        .iter()
+                                        .map(|v| format!("{enum_id}.{v}"))
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                ));
+                                if let Some(best) = closest_match(field, &variant_refs, 3) {
+                                    if let Some(orig) = self
+                                        .program
+                                        .nodes
+                                        .iter()
+                                        .find(|n| n.id.as_str() == node_id)
+                                    {
+                                        let from = format!("{enum_id}.{field}");
+                                        let to = format!("{enum_id}.{best}");
+                                        let rendered = aion_ast::format_node(orig);
+                                        if rendered.contains(&from) {
+                                            diag = diag.with_suggested_patch(serde_json::json!({
+                                                "op": "UPSERT",
+                                                "code": rendered.replacen(&from, &to, 1)
+                                            }));
+                                        }
+                                    }
+                                }
+                                self.diagnostics.push(diag);
                                 AionType::Unknown
                             }
                         } else {
@@ -377,22 +394,39 @@ impl<'a> Checker<'a> {
                             let mut known: Vec<&str> =
                                 self.theme_tokens.keys().map(String::as_str).collect();
                             known.sort();
-                            self.diagnostics.push(
-                                Diagnostic::error(
-                                    "E_UNKNOWN_THEME_TOKEN",
-                                    Phase::Checker,
-                                    format!("unknown theme token `theme.{field}` in `{node_id}`"),
-                                    expr.span,
-                                )
-                                .with_node_id(node_id)
-                                .with_expected(known.join(", "))
-                                .with_found(field.clone())
-                                .with_fix_hint(if known.is_empty() {
-                                    format!("Declare `#THEME{{{field}: #2563EB}}` before using `theme.{field}`.")
-                                } else {
-                                    format!("Use one of: {} or add `{field}` to `#THEME`.", known.join(", "))
-                                }),
-                            );
+                            let mut diag = Diagnostic::error(
+                                "E_UNKNOWN_THEME_TOKEN",
+                                Phase::Checker,
+                                format!("unknown theme token `theme.{field}` in `{node_id}`"),
+                                expr.span,
+                            )
+                            .with_node_id(node_id)
+                            .with_expected(known.join(", "))
+                            .with_found(field.clone())
+                            .with_fix_hint(if known.is_empty() {
+                                format!("Declare `#THEME{{{field}: #2563EB}}` before using `theme.{field}`.")
+                            } else {
+                                format!("Use one of: {} or add `{field}` to `#THEME`.", known.join(", "))
+                            });
+                            if let Some(best) = closest_match(field, &known, 3) {
+                                if let Some(orig) = self
+                                    .program
+                                    .nodes
+                                    .iter()
+                                    .find(|n| n.id.as_str() == node_id)
+                                {
+                                    let from = format!("theme.{field}");
+                                    let to = format!("theme.{best}");
+                                    let rendered = aion_ast::format_node(orig);
+                                    if rendered.contains(&from) {
+                                        diag = diag.with_suggested_patch(serde_json::json!({
+                                            "op": "UPSERT",
+                                            "code": rendered.replacen(&from, &to, 1)
+                                        }));
+                                    }
+                                }
+                            }
+                            self.diagnostics.push(diag);
                             AionType::Unknown
                         }
                     }
@@ -617,10 +651,13 @@ impl<'a> Checker<'a> {
                                 );
                             }
                             for (idx, arg) in args.iter().enumerate() {
-                                let actual = self.eval_expr(node_id, arg, locals, api_ctx);
                                 if let Some(param) = fn_node.params.get(idx) {
+                                    if self.check_expr_compatible(node_id, arg, &param.ty, locals) {
+                                        continue;
+                                    }
+                                    let actual = self.eval_expr(node_id, arg, locals, api_ctx);
                                     if actual != AionType::Unknown
-                                        && !actual.is_assignable_to(&param.ty)
+                                        && !self.is_type_compatible(&actual, &param.ty)
                                     {
                                         self.diagnostics.push(
                                             Diagnostic::error(
@@ -637,6 +674,8 @@ impl<'a> Checker<'a> {
                                             .with_found(actual.to_string()),
                                         );
                                     }
+                                } else {
+                                    let _ = self.eval_expr(node_id, arg, locals, api_ctx);
                                 }
                             }
                             return fn_node.ret_ty.clone();
@@ -1291,6 +1330,122 @@ impl<'a> Checker<'a> {
                                 "REGEX_FIND" => AionType::List(Box::new(AionType::Str)),
                                 _ => AionType::Str,
                             };
+                        }
+                        "DATE_PARSE" | "DATE_ADD" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            for arg in args {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::Ts;
+                        }
+                        "DATE_DIFF" | "RAND" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            for arg in args {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::F64;
+                        }
+                        "RAND_INT" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            for arg in args {
+                                self.check_std_arg_type(node_id, fname, arg, &AionType::I32, locals, api_ctx);
+                            }
+                            return AionType::I32;
+                        }
+                        "DATE_PARTS" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            for arg in args {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::Map(Box::new(AionType::Str), Box::new(AionType::I32));
+                        }
+                        "SLICE" | "REVERSE" | "UNIQUE" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            let elem_ty = args.first().and_then(|first| {
+                                self.validate_collection_list_arg(node_id, fname, first, locals, api_ctx)
+                            });
+                            for arg in args.iter().skip(1) {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::List(Box::new(elem_ty.unwrap_or(AionType::Any)));
+                        }
+                        "PLUCK" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            let elem_ty = args.first().and_then(|first| {
+                                self.validate_collection_list_arg(node_id, fname, first, locals, api_ctx)
+                            });
+                            let fld_ty = args.get(1).and_then(|fa| {
+                                self.validate_collection_field_arg(
+                                    node_id,
+                                    fname,
+                                    elem_ty.as_ref(),
+                                    fa,
+                                    false,
+                                    locals,
+                                    api_ctx,
+                                )
+                            });
+                            return AionType::List(Box::new(fld_ty.unwrap_or(AionType::Any)));
+                        }
+                        "GROUP_BY" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            let elem_ty = args.first().and_then(|first| {
+                                self.validate_collection_list_arg(node_id, fname, first, locals, api_ctx)
+                            });
+                            if let Some(fa) = args.get(1) {
+                                let _ = self.validate_collection_field_arg(
+                                    node_id,
+                                    fname,
+                                    elem_ty.as_ref(),
+                                    fa,
+                                    false,
+                                    locals,
+                                    api_ctx,
+                                );
+                            }
+                            return AionType::Map(
+                                Box::new(AionType::Str),
+                                Box::new(AionType::List(Box::new(elem_ty.unwrap_or(AionType::Any)))),
+                            );
+                        }
+                        "KEYS" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            for arg in args {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::List(Box::new(AionType::Str));
+                        }
+                        "MERGE" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            for arg in args {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::Map(Box::new(AionType::Str), Box::new(AionType::Any));
+                        }
+                        "STARTS_WITH" | "ENDS_WITH" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            for arg in args {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::Bool;
+                        }
+                        "SUBSTR" | "PAD_LEFT" | "PAD_RIGHT" | "URL_ENCODE" | "URL_DECODE"
+                        | "BASE64_ENCODE" | "BASE64_DECODE" | "CSV_STRINGIFY" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            for arg in args {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::Str;
+                        }
+                        "CSV_PARSE" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            for arg in args {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::List(Box::new(AionType::Map(
+                                Box::new(AionType::Str),
+                                Box::new(AionType::Str),
+                            )));
                         }
                         "SLEEP" => {
                             if args.len() != 1 {

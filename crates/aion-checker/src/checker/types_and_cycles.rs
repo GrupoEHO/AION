@@ -1710,6 +1710,39 @@ impl<'a> Checker<'a> {
 
     /// Validates `expr` against `expected` including structural object-literal matching against `#M` models.
     /// Returns `true` if `expr` was structurally validated (either valid or already emitted specific field errors).
+    /// Go-style structural compatibility check: `actual` satisfies `expected` if directly
+    /// assignable, OR if both are `#M_*` models and `actual` provides every field of `expected`
+    /// with a compatible type.
+    pub(super) fn is_type_compatible(&self, actual: &AionType, expected: &AionType) -> bool {
+        if actual.is_assignable_to(expected) {
+            return true;
+        }
+        match (actual, expected) {
+            (AionType::List(a), AionType::List(b)) => self.is_type_compatible(a, b),
+            (AionType::Opt(a), AionType::Opt(b)) => self.is_type_compatible(a, b),
+            (a, AionType::Opt(b)) => self.is_type_compatible(a, b),
+            (AionType::ModelRef(act_id), AionType::ModelRef(exp_id)) => {
+                if act_id == exp_id {
+                    return true;
+                }
+                let (Some((act_m, _)), Some((exp_m, _))) =
+                    (self.models.get(act_id), self.models.get(exp_id))
+                else {
+                    return false;
+                };
+                exp_m.fields.iter().all(|ef| {
+                    let is_opt = matches!(ef.ty, AionType::Opt(_))
+                        || ef.constraints.iter().any(|c| c.key == "default");
+                    match act_m.fields.iter().find(|af| af.name == ef.name) {
+                        Some(af) => self.is_type_compatible(&af.ty, &ef.ty),
+                        None => is_opt,
+                    }
+                })
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn check_expr_compatible(
         &mut self,
         node_id: &str,

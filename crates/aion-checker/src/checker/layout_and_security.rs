@@ -72,12 +72,28 @@ impl<'a> Checker<'a> {
                             })
                         })
                     } else {
-                        Some(serde_json::json!({
-                            "op": "SET_PROP",
-                            "id": issue.child_id.as_str(),
-                            "prop": "w",
-                            "value": (issue.container_width.floor() as i64).max(1)
-                        }))
+                        let is_txt = self
+                            .program
+                            .nodes
+                            .iter()
+                            .find(|n| n.id == issue.child_id)
+                            .map(|n| matches!(&n.kind, NodeKind::Ui(u) if u.widget == "TXT"))
+                            .unwrap_or(false);
+                        if is_txt && issue.axis == "horizontal" {
+                            Some(serde_json::json!({
+                                "op": "SET_PROP",
+                                "id": issue.child_id.as_str(),
+                                "prop": "w",
+                                "value": "100%"
+                            }))
+                        } else {
+                            Some(serde_json::json!({
+                                "op": "SET_PROP",
+                                "id": issue.child_id.as_str(),
+                                "prop": "w",
+                                "value": (issue.container_width.floor() as i64).max(1)
+                            }))
+                        }
                     };
 
                     let mut diag = Diagnostic::error(

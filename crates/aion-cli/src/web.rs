@@ -518,6 +518,122 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           for (const it of list) tot += Number((fld && it && typeof it === 'object') ? it[fld] : it) || 0;
           return tot / list.length;
         }
+        if (cn === 'DATE_PARSE') {
+          const raw = String(evArgs[0] ?? '').trim();
+          if (!raw) return 0;
+          if (/^-?\d+$/.test(raw)) return Number(raw);
+          const ms = Date.parse(raw.includes('T') || raw.includes(' ') ? (raw.endsWith('Z') ? raw : raw + 'Z') : raw + 'T00:00:00Z');
+          return Number.isNaN(ms) ? 0 : ms;
+        }
+        if (cn === 'DATE_ADD') {
+          const ts = Number(evArgs[0]) || 0, amt = Math.trunc(Number(evArgs[1]) || 0), u = String(evArgs[2] ?? 'days').toLowerCase();
+          if (u.startsWith('ms')) return ts + amt;
+          if (u.startsWith('s')) return ts + amt * 1000;
+          if (u === 'm' || u.startsWith('min')) return ts + amt * 60000;
+          if (u.startsWith('h')) return ts + amt * 3600000;
+          if (u.startsWith('d')) return ts + amt * 86400000;
+          if (u.startsWith('w')) return ts + amt * 604800000;
+          const d = new Date(ts);
+          if (u.startsWith('mo')) d.setUTCMonth(d.getUTCMonth() + amt);
+          else if (u.startsWith('y')) d.setUTCFullYear(d.getUTCFullYear() + amt);
+          return d.getTime();
+        }
+        if (cn === 'DATE_DIFF') {
+          const diff = (Number(evArgs[0]) || 0) - (Number(evArgs[1]) || 0), u = String(evArgs[2] ?? 'days').toLowerCase();
+          if (u.startsWith('ms')) return diff;
+          if (u.startsWith('s')) return diff / 1000;
+          if (u === 'm' || u.startsWith('min')) return diff / 60000;
+          if (u.startsWith('h')) return diff / 3600000;
+          if (u.startsWith('w')) return diff / 604800000;
+          return diff / 86400000;
+        }
+        if (cn === 'DATE_PARTS') {
+          const d = new Date(Number(evArgs[0]) || 0);
+          return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(), hour: d.getUTCHours(), minute: d.getUTCMinutes(), second: d.getUTCSeconds(), weekday: d.getUTCDay() };
+        }
+        if (cn === 'SLICE') {
+          const list = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const s = Math.trunc(Number(evArgs[1]) || 0);
+          return evArgs.length > 2 ? list.slice(s, Math.trunc(Number(evArgs[2]) || 0)) : list.slice(s);
+        }
+        if (cn === 'REVERSE') return Array.isArray(evArgs[0]) ? [...evArgs[0]].reverse() : [];
+        if (cn === 'UNIQUE') {
+          const list = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          const fld = evArgs[1];
+          const seen = new Set(), out = [];
+          for (const it of list) {
+            const k = String((fld && it && typeof it === 'object') ? it[fld] : it);
+            if (!seen.has(k)) { seen.add(k); out.push(it); }
+          }
+          return out;
+        }
+        if (cn === 'PLUCK') {
+          const list = Array.isArray(evArgs[0]) ? evArgs[0] : [], fld = String(evArgs[1] ?? '');
+          return list.map(it => (it && typeof it === 'object') ? it[fld] : null);
+        }
+        if (cn === 'GROUP_BY') {
+          const list = Array.isArray(evArgs[0]) ? evArgs[0] : [], fld = String(evArgs[1] ?? ''), out = {};
+          for (const it of list) {
+            const k = String((it && typeof it === 'object') ? (it[fld] ?? '') : it);
+            if (!out[k]) out[k] = [];
+            out[k].push(it);
+          }
+          return out;
+        }
+        if (cn === 'KEYS') return (evArgs[0] && typeof evArgs[0] === 'object' && !Array.isArray(evArgs[0])) ? Object.keys(evArgs[0]) : [];
+        if (cn === 'MERGE') return Object.assign({}, (evArgs[0] && typeof evArgs[0] === 'object') ? evArgs[0] : {}, (evArgs[1] && typeof evArgs[1] === 'object') ? evArgs[1] : {});
+        if (cn === 'STARTS_WITH') return String(evArgs[0] ?? '').startsWith(String(evArgs[1] ?? ''));
+        if (cn === 'ENDS_WITH') return String(evArgs[0] ?? '').endsWith(String(evArgs[1] ?? ''));
+        if (cn === 'SUBSTR') {
+          const chars = Array.from(String(evArgs[0] ?? ''));
+          let s = Math.trunc(Number(evArgs[1]) || 0);
+          if (s < 0) s = Math.max(0, chars.length + s);
+          const len = evArgs.length > 2 ? Math.max(0, Math.trunc(Number(evArgs[2]) || 0)) : (chars.length - s);
+          return chars.slice(s, s + len).join('');
+        }
+        if (cn === 'PAD_LEFT') return String(evArgs[0] ?? '').padStart(Math.max(0, Math.trunc(Number(evArgs[1]) || 0)), String(evArgs[2] ?? ' ')[0] || ' ');
+        if (cn === 'PAD_RIGHT') return String(evArgs[0] ?? '').padEnd(Math.max(0, Math.trunc(Number(evArgs[1]) || 0)), String(evArgs[2] ?? ' ')[0] || ' ');
+        if (cn === 'URL_ENCODE') return encodeURIComponent(String(evArgs[0] ?? ''));
+        if (cn === 'URL_DECODE') { try { return decodeURIComponent(String(evArgs[0] ?? '').replace(/\+/g, ' ')); } catch { return String(evArgs[0] ?? ''); } }
+        if (cn === 'BASE64_ENCODE') { try { return btoa(unescape(encodeURIComponent(String(evArgs[0] ?? '')))); } catch { return ''; } }
+        if (cn === 'BASE64_DECODE') { try { return decodeURIComponent(escape(atob(String(evArgs[0] ?? '').trim()))); } catch { return ''; } }
+        if (cn === 'CSV_PARSE') {
+          const txt = String(evArgs[0] ?? '');
+          const rows = []; let row = [], cur = '', inQ = false;
+          for (let i = 0; i < txt.length; i++) {
+            const c = txt[i];
+            if (inQ) {
+              if (c === '"' && txt[i + 1] === '"') { cur += '"'; i++; }
+              else if (c === '"') inQ = false;
+              else cur += c;
+            } else if (c === '"') inQ = true;
+            else if (c === ',') { row.push(cur); cur = ''; }
+            else if (c === '\r' || c === '\n') {
+              if (c === '\r' && txt[i + 1] === '\n') i++;
+              row.push(cur); cur = ''; rows.push(row); row = [];
+            } else cur += c;
+          }
+          if (cur.length || row.length) { row.push(cur); rows.push(row); }
+          if (rows.length < 2) return [];
+          const hdr = rows[0].map(h => h.trim());
+          return rows.slice(1).filter(r => !(r.length === 1 && r[0] === '')).map(r => {
+            const o = {}; hdr.forEach((h, idx) => o[h] = r[idx] ?? ''); return o;
+          });
+        }
+        if (cn === 'CSV_STRINGIFY') {
+          const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
+          if (!arr.length) return '';
+          const hdr = [];
+          for (const r of arr) if (r && typeof r === 'object') for (const k of Object.keys(r)) if (!hdr.includes(k)) hdr.push(k);
+          const esc = (v) => { const s = String(v ?? ''); return /[,"\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+          return [hdr.map(esc).join(','), ...arr.map(r => hdr.map(h => esc(r?.[h])).join(','))].join('\n');
+        }
+        if (cn === 'RAND') return Math.random();
+        if (cn === 'RAND_INT') {
+          const a = Math.trunc(Number(evArgs[0]) || 0), b = Math.trunc(Number(evArgs[1]) || 100);
+          const lo = Math.min(a, b), hi = Math.max(a, b);
+          return lo + Math.floor(Math.random() * (hi - lo + 1));
+        }
         if (cn === 'TO_INT') return Math.trunc(Number(evArgs[0]) || 0);
         if (cn === 'TO_FLOAT') return Number(evArgs[0]) || 0;
         if (cn === 'TO_STR') return String(evArgs[0] ?? '');

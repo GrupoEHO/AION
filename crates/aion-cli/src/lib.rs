@@ -737,6 +737,8 @@ mod tests {
                 "aion_layout_tree",
                 "aion_query",
                 "aion_sim",
+                "aion_test",
+                "aion_autofix",
                 "aion_create",
                 "aion_spec",
                 "aion_build_android",

@@ -221,7 +221,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "aion_query",
-            "description": "Query an AION program graph without reading the entire file. Modes: `summary`, `refs` (readers/writers/parents/callers of `target`), `subtree` (descendants + snippet of `root`), and `orphans` (unused nodes).",
+            "description": "Query an AION program graph without reading the entire file. Modes: `summary`, `refs` (readers/writers/parents/callers of `target`), `subtree` (descendants + snippet of `root`), `slice` (full surgical `.aion` code of one screen subtree + all referenced `#S`/`#C`/`#ACT`/`#API`/`#M`/`#E`/`#THEME` dependencies), and `orphans` (unused nodes).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -229,11 +229,11 @@ fn tool_definitions() -> Value {
                     "source": { "type": "string", "description": "Inline AION source code." },
                     "mode": {
                         "type": "string",
-                        "enum": ["summary", "refs", "subtree", "orphans"],
+                        "enum": ["summary", "refs", "subtree", "slice", "orphans"],
                         "default": "summary"
                     },
                     "target": { "type": "string", "description": "Target node ID for `refs` mode (e.g. #S_total)." },
-                    "root": { "type": "string", "description": "Root UI node ID for `subtree` mode (e.g. #N_main)." },
+                    "root": { "type": "string", "description": "Root UI node ID for `subtree` or `slice` mode (e.g. #N_screen_quotes)." },
                     "prefix": { "type": "string", "description": "Optional module/ID prefix filter for `summary` and `orphans` (e.g. \"billing_\")." },
                     "file": { "type": "string", "description": "Optional source file filter for `summary` and `orphans` (e.g. \"modules/billing.aion\")." }
                 }
@@ -268,6 +268,29 @@ fn tool_definitions() -> Value {
                         "type": "object",
                         "description": "Expected final values keyed by signal ID (#S_*, #C_*), `fs:<path>`, `desktop_title`/`desktop_width`/`desktop_height`/`desktop_minimized`/`desktop_maximized`/`desktop_fullscreen`/`desktop_always_on_top`/`desktop_quit`, or active_route / beeps / toasts_count / notifications_count."
                     }
+                }
+            }
+        },
+        {
+            "name": "aion_test",
+            "description": "Execute all native `#TEST_*:UI` and `#TEST_*:API` blocks in an AION program headlessly in milliseconds and return structured pass/fail JSON.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk." },
+                    "source": { "type": "string", "description": "Inline AION source code." }
+                }
+            }
+        },
+        {
+            "name": "aion_autofix",
+            "description": "Automatically apply all deterministic `suggested_patch` fixes from `aion_check` (and canonicalize syntax) in a single atomic call until convergence. When `file_path` is given and `write` is true (default), writes the repaired source back to disk.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk." },
+                    "source": { "type": "string", "description": "Inline AION source code." },
+                    "write": { "type": "boolean", "default": true, "description": "Write repaired source back to `file_path` when fixes were applied." }
                 }
             }
         },
@@ -721,6 +744,62 @@ fn call_tool(
                 }
             };
             crate::sim::run_sim(&prog, args)
+        }
+        "aion_test" => {
+            let prog = match load_program_from_args(args)? {
+                Ok(p) => p,
+                Err(diags) => {
+                    let report = DiagnosticReport::from_diagnostics(diags);
+                    return Ok((serde_json::to_value(report).unwrap(), true));
+                }
+            };
+            let check_rep = check_program(&prog, registry);
+            if !check_rep.ok {
+                return Ok((serde_json::to_value(check_rep).unwrap(), true));
+            }
+            let reg = std::sync::Arc::new(
+                crate::build_registry_with_ext_dir(None, None).unwrap_or_default(),
+            );
+            let (test_rep, ok) = crate::test_runner::run_program_tests(
+                &prog,
+                reg,
+                aion_runtime_net::RuntimeConfig::default(),
+            );
+            Ok((test_rep, !ok))
+        }
+        "aion_autofix" => {
+            let file_path = args.get("file_path").and_then(Value::as_str);
+            let raw_src = if let Some(fp) = file_path {
+                std::fs::read_to_string(fp)
+                    .map_err(|e| format!("failed to read `{fp}`: {e}"))?
+            } else if let Some(s) = args.get("source").and_then(Value::as_str) {
+                s.to_string()
+            } else {
+                return Err("aion_autofix requires `file_path` or `source`".to_string());
+            };
+            let base_path = file_path.map(std::path::Path::new);
+            let res = auto_fix_source(&raw_src, base_path, registry);
+            let should_write = args.get("write").and_then(Value::as_bool).unwrap_or(true);
+            let mut wrote = false;
+            if let Some(fp) = file_path {
+                if should_write && res.applied_fixes > 0 {
+                    if let Some(ref fmt_src) = res.formatted_source {
+                        std::fs::write(fp, fmt_src)
+                            .map_err(|e| format!("failed to write `{fp}`: {e}"))?;
+                        wrote = true;
+                    }
+                }
+            }
+            let payload = json!({
+                "ok": res.report.ok,
+                "applied_fixes": res.applied_fixes,
+                "wrote": wrote,
+                "error_count": res.report.error_count,
+                "warning_count": res.report.warning_count,
+                "diagnostics": res.report.diagnostics,
+                "source": if file_path.is_some() { Value::Null } else { res.formatted_source.map(Value::String).unwrap_or(Value::Null) }
+            });
+            Ok((payload, !res.report.ok))
         }
         "aion_create" => {
             let project_name = args

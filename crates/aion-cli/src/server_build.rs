@@ -688,16 +688,20 @@ impl<'a> CodegenCtx<'a> {
                 if let ExprKind::Ident(fname) = &callee.kind {
                     return match fname.as_str() {
                         "TRIM" | "UPPER" | "LOWER" | "REPLACE" | "JOIN" | "TO_STR"
-                        | "REGEX_REPLACE" | "UID" | "JSON_STRINGIFY" | "FMT_DATE" => RType::Str,
-                        "LEN" | "COUNT" | "TO_INT" => RType::I32,
+                        | "REGEX_REPLACE" | "UID" | "JSON_STRINGIFY" | "FMT_DATE"
+                        | "SUBSTR" | "PAD_LEFT" | "PAD_RIGHT" | "URL_ENCODE" | "URL_DECODE"
+                        | "BASE64_ENCODE" | "BASE64_DECODE" | "CSV_STRINGIFY" => RType::Str,
+                        "LEN" | "COUNT" | "TO_INT" | "RAND_INT" => RType::I32,
                         "ROUND" | "ABS" | "FLOOR" | "CEIL" | "MIN" | "MAX" | "CLAMP"
                         | "SQRT" | "POW" | "HYPOT" | "SIN" | "COS" | "TAN" | "ASIN" | "ACOS"
                         | "ATAN" | "ATAN2" | "LN" | "LOG10" | "EXP" | "LERP" | "SIGN"
                         | "RAD" | "DEG" | "PI" | "AVG"
+                        | "DATE_PARSE" | "DATE_ADD" | "DATE_DIFF" | "RAND"
                         | "TO_FLOAT" | "NOW" => RType::F64,
-                        "CONTAINS" | "REGEX_MATCH" => RType::Bool,
-                        "SPLIT" | "REGEX_FIND" => RType::List(Box::new(RType::Str)),
-                        "FILTER" | "FILTER_CONTAINS" | "SORT_BY" => {
+                        "CONTAINS" | "REGEX_MATCH" | "STARTS_WITH" | "ENDS_WITH" => RType::Bool,
+                        "SPLIT" | "REGEX_FIND" | "KEYS" => RType::List(Box::new(RType::Str)),
+                        "FILTER" | "FILTER_CONTAINS" | "SORT_BY" | "SLICE" | "REVERSE"
+                        | "UNIQUE" | "PLUCK" | "CSV_PARSE" => {
                             RType::List(Box::new(RType::Value))
                         }
                         "LOG" | "SLEEP" => RType::Void,
@@ -1794,6 +1798,59 @@ impl<'a> CodegenCtx<'a> {
                 } else {
                     Ok(format!("({{ let __arr = serde_json::json!({list_code}); if let Some(__xs) = __arr.as_array() {{ if __xs.is_empty() {{ 0.0_f64 }} else {{ __xs.iter().map(aion_val_as_f64).sum::<f64>() / (__xs.len() as f64) }} }} else {{ 0.0_f64 }} }})"))
                 }
+            }
+            "STARTS_WITH" => {
+                let s = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn, borrowed_locals)?;
+                let p = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{s}.starts_with(&{p})"))
+            }
+            "ENDS_WITH" => {
+                let s = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn, borrowed_locals)?;
+                let p = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("{s}.ends_with(&{p})"))
+            }
+            "SUBSTR" => {
+                let s = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn, borrowed_locals)?;
+                let st = self.emit_expr(&args[1], locals, in_fields, Some(&RType::I32), ctx_ident, in_fn, borrowed_locals)?;
+                if let Some(len_arg) = args.get(2) {
+                    let ln = self.emit_expr(len_arg, locals, in_fields, Some(&RType::I32), ctx_ident, in_fn, borrowed_locals)?;
+                    Ok(format!("({{ let __cs: Vec<char> = {s}.chars().collect(); let __t = __cs.len() as i64; let mut __st = {st} as i64; if __st < 0 {{ __st = (__t + __st).max(0); }} let __si = __st.min(__t) as usize; let __ei = (__si + ({ln}.max(0) as usize)).min(__cs.len()); __cs[__si..__ei].iter().collect::<String>() }})"))
+                } else {
+                    Ok(format!("({{ let __cs: Vec<char> = {s}.chars().collect(); let __t = __cs.len() as i64; let mut __st = {st} as i64; if __st < 0 {{ __st = (__t + __st).max(0); }} let __si = __st.min(__t) as usize; __cs[__si..].iter().collect::<String>() }})"))
+                }
+            }
+            "PAD_LEFT" | "PAD_RIGHT" => {
+                let s = self.emit_expr(&args[0], locals, in_fields, Some(&RType::Str), ctx_ident, in_fn, borrowed_locals)?;
+                let w = self.emit_expr(&args[1], locals, in_fields, Some(&RType::I32), ctx_ident, in_fn, borrowed_locals)?;
+                let ch = if let Some(ca) = args.get(2) {
+                    self.emit_expr(ca, locals, in_fields, Some(&RType::Str), ctx_ident, in_fn, borrowed_locals)?
+                } else {
+                    "\" \".to_string()".to_string()
+                };
+                if fname == "PAD_LEFT" {
+                    Ok(format!("({{ let __s = {s}; let __w = ({w}).max(0) as usize; let __c = {ch}.chars().next().unwrap_or(' '); let __l = __s.chars().count(); if __l >= __w {{ __s }} else {{ format!(\"{{}}{{}}\", std::iter::repeat_n(__c, __w - __l).collect::<String>(), __s) }} }})"))
+                } else {
+                    Ok(format!("({{ let __s = {s}; let __w = ({w}).max(0) as usize; let __c = {ch}.chars().next().unwrap_or(' '); let __l = __s.chars().count(); if __l >= __w {{ __s }} else {{ format!(\"{{}}{{}}\", __s, std::iter::repeat_n(__c, __w - __l).collect::<String>()) }} }})"))
+                }
+            }
+            "REVERSE" => {
+                let l = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("({{ let mut __v = serde_json::json!({l}).as_array().cloned().unwrap_or_default(); __v.reverse(); __v }})"))
+            }
+            "KEYS" => {
+                let m = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("({{ serde_json::json!({m}).as_object().map(|o| o.keys().cloned().collect::<Vec<String>>()).unwrap_or_default() }})"))
+            }
+            "MERGE" => {
+                let a = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn, borrowed_locals)?;
+                let b = self.emit_expr(&args[1], locals, in_fields, None, ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("({{ let mut __m = serde_json::json!({a}).as_object().cloned().unwrap_or_default(); if let Some(__b) = serde_json::json!({b}).as_object() {{ for (k, v) in __b {{ __m.insert(k.clone(), v.clone()); }} }} serde_json::Value::Object(__m) }})"))
+            }
+            "RAND" => Ok("((std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) as f64) / 1_000_000_000.0_f64)".to_string()),
+            "RAND_INT" => {
+                let lo = self.emit_expr(&args[0], locals, in_fields, Some(&RType::I32), ctx_ident, in_fn, borrowed_locals)?;
+                let hi = self.emit_expr(&args[1], locals, in_fields, Some(&RType::I32), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("({{ let __a = {lo}; let __b = {hi}; let (__lo, __hi) = if __a <= __b {{ (__a, __b) }} else {{ (__b, __a) }}; let __span = (__hi as i64 - __lo as i64 + 1).max(1) as u64; let __n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0); __lo + ((__n % __span) as i32) }})"))
             }
             "LOG" => {
                 let msg = if let Some(m) = args.first() {
@@ -2905,7 +2962,7 @@ fn generate_server_core(
     }
 
     let mut src = String::with_capacity(8192);
-    src.push_str("#![allow(warnings)]\n");
+    src.push_str("// DO NOT EDIT THIS FILE — AUTO-GENERATED BY AION.\n// Changes here will be overwritten on the next `aion build server`.\n// Fix your `.aion` source instead (or the AION generator in `crates/aion-cli/src/server_build.rs` if it is a runtime bug).\n#![allow(warnings)]\n");
     let mut extra_files: Vec<(String, String)> = Vec::new();
     for rp in ctx.rust_plugins.values() {
         let mut combined = String::new();

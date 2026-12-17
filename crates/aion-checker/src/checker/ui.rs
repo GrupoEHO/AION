@@ -220,25 +220,35 @@ impl<'a> Checker<'a> {
                             let mut known: Vec<&str> =
                                 self.theme_tokens.keys().map(String::as_str).collect();
                             known.sort();
-                            self.diagnostics.push(
-                                Diagnostic::error(
-                                    "E_UNKNOWN_THEME_TOKEN",
-                                    Phase::Checker,
-                                    format!(
-                                        "UI node `{}` references unknown theme token `theme.{tok}`",
-                                        node.id
-                                    ),
-                                    node.span,
-                                )
-                                .with_node_id(node.id.as_str())
-                                .with_expected(known.join(", "))
-                                .with_found(tok.clone())
-                                .with_fix_hint(if known.is_empty() {
-                                    format!("Declare `#THEME{{{tok}: #2563EB}}` before using `theme.{tok}`.")
-                                } else {
-                                    format!("Use one of: {} or add `{tok}` to `#THEME`.", known.join(", "))
-                                }),
-                            );
+                            let mut diag = Diagnostic::error(
+                                "E_UNKNOWN_THEME_TOKEN",
+                                Phase::Checker,
+                                format!(
+                                    "UI node `{}` references unknown theme token `theme.{tok}`",
+                                    node.id
+                                ),
+                                node.span,
+                            )
+                            .with_node_id(node.id.as_str())
+                            .with_expected(known.join(", "))
+                            .with_found(tok.clone())
+                            .with_fix_hint(if known.is_empty() {
+                                format!("Declare `#THEME{{{tok}: #2563EB}}` before using `theme.{tok}`.")
+                            } else {
+                                format!("Use one of: {} or add `{tok}` to `#THEME`.", known.join(", "))
+                            });
+                            if let Some(best) = closest_match(tok, &known, 3) {
+                                let rendered = aion_ast::format_node(node);
+                                let from = format!("theme.{tok}");
+                                let to = format!("theme.{best}");
+                                if rendered.contains(&from) {
+                                    diag = diag.with_suggested_patch(serde_json::json!({
+                                        "op": "UPSERT",
+                                        "code": rendered.replacen(&from, &to, 1)
+                                    }));
+                                }
+                            }
+                            self.diagnostics.push(diag);
                         }
                     }
                 }
