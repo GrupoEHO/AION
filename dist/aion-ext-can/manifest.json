@@ -1,0 +1,86 @@
+{
+  "abi": 1,
+  "id": "aion/can",
+  "ver": "1.0.0",
+  "caps": ["hw"],
+  "types": {},
+  "errs": ["bus_down", "tx_timeout", "rx_timeout", "node_fault"],
+  "fns": {
+    "open": {
+      "args": [
+        { "n": "iface_id", "t": "i32" },
+        { "n": "bitrate", "t": "i32" }
+      ],
+      "ret": "i32",
+      "async": false,
+      "rt_safe": false,
+      "errs": ["bus_down"],
+      "scope": ["server"]
+    },
+    "read_pos": {
+      "args": [{ "n": "node_id", "t": "i32" }],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["rx_timeout", "node_fault"],
+      "scope": ["server"]
+    },
+    "read_vel": {
+      "args": [{ "n": "node_id", "t": "i32" }],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["rx_timeout", "node_fault"],
+      "scope": ["server"]
+    },
+    "read_torque": {
+      "args": [{ "n": "node_id", "t": "i32" }],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["rx_timeout", "node_fault"],
+      "scope": ["server"]
+    },
+    "set_pos": {
+      "args": [
+        { "n": "node_id", "t": "i32" },
+        { "n": "rad", "t": "f64" }
+      ],
+      "ret": "void",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["tx_timeout"],
+      "scope": ["server"]
+    },
+    "set_vel": {
+      "args": [
+        { "n": "node_id", "t": "i32" },
+        { "n": "rad_s", "t": "f64" }
+      ],
+      "ret": "void",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["tx_timeout"],
+      "scope": ["server"]
+    },
+    "set_torque": {
+      "args": [
+        { "n": "node_id", "t": "i32" },
+        { "n": "nm", "t": "f64" }
+      ],
+      "ret": "void",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["tx_timeout"],
+      "scope": ["server"]
+    },
+    "estop_all": {
+      "args": [],
+      "ret": "void",
+      "async": false,
+      "rt_safe": true,
+      "errs": [],
+      "scope": ["server"]
+    }
+  }
+}

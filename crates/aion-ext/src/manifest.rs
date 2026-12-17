@@ -19,6 +19,7 @@ pub enum ExtCapability {
     Ui,
     Camera,
     Biometrics,
+    Hw,
 }
 
 /// Positional function argument descriptor in an ABI manifest.

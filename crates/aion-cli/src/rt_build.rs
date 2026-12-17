@@ -1172,4 +1172,162 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&out_dir);
     }
+
+    #[test]
+    fn dist_robotics_exts_can_mavlink_ros2_check_sim_and_link_real_c_drivers() {
+        let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let dist_dir = workspace_root.join("dist");
+
+        let mut reg = aion_ext::ExtRegistry::new();
+        for pkg in ["aion-ext-can", "aion-ext-mavlink", "aion-ext-ros2"] {
+            let mpath = dist_dir.join(pkg).join("manifest.json");
+            let manifest = aion_ext::ExtManifest::from_file(&mpath)
+                .unwrap_or_else(|e| panic!("failed to load {}: {e}", mpath.display()));
+            reg.register_manifest(manifest).expect("register manifest");
+        }
+
+        // 1. CANopen / CiA 402 manipulator/humanoid controller
+        let can_src = r#"
+#USE "aion/robotics"
+#EXT:can = "aion/can@1.0"
+#FN_estop(code:i32) -> void {
+  can.estop_all()
+}
+#JOB_can_rt:RT[hz:1000, deadline_us:500, watchdog_ms:5, core:1, priority:85, on_fault:#FN_estop] {
+  let pos = can.read_pos(1) ? ERR(1, "rx_timeout")
+  let pid = #FN_pid_step(1.57, pos, 15.0, 1.0, 0.05, 0.001, 0.0, 0.0, -30.0, 30.0)
+  can.set_torque(1, pid.output)
+}
+"#;
+        let can_prog = aion_parser::parse_program_with_stdlib(can_src).expect("parse can");
+        let rep = aion_checker::check_program(&can_prog, &reg);
+        assert!(rep.ok, "aion/can RT check failed: {rep:?}");
+
+        let (sim_can, is_err) = crate::sim::run_sim(
+            &can_prog,
+            &serde_json::json!({
+                "ext_mocks": { "can.read_pos": [1.0, { "$err": "rx_timeout" }] },
+                "steps": [{ "rt_step": "#JOB_can_rt", "ticks": 2 }],
+                "assert": { "rt_ticks": 1, "rt_faults": 1, "rt_time_us": 1000 }
+            }),
+        )
+        .expect("sim can");
+        assert!(!is_err, "can sim failed: {sim_can}");
+        assert!(
+            sim_can["ext_calls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["method"] == "estop_all"),
+            "expected on_fault to invoke can.estop_all()"
+        );
+
+        // 2. MAVLink drone controller
+        let mav_src = r#"
+#USE "aion/robotics"
+#EXT:mav = "aion/mavlink@1.0"
+#FN_failsafe(code:i32) -> void {
+  mav.rtl()
+}
+#JOB_drone_rt:RT[hz:200, deadline_us:2000, watchdog_ms:20, on_fault:#FN_failsafe] {
+  let alt = mav.read_alt()
+  let safe = #FN_in_geofence(10.0, 5.0, alt, 100.0, 50.0)
+  if safe {
+    mav.send_setpoint_ned(10.0, 5.0, -15.0, 0.0)
+  } else {
+    mav.rtl()
+  }
+}
+"#;
+        let mav_prog = aion_parser::parse_program_with_stdlib(mav_src).expect("parse mav");
+        let rep_m = aion_checker::check_program(&mav_prog, &reg);
+        assert!(rep_m.ok, "aion/mavlink RT check failed: {rep_m:?}");
+
+        // 3. ROS 2 humanoid/arm bridge
+        let ros_src = r#"
+#USE "aion/robotics"
+#EXT:ros = "aion/ros2@1.0"
+#FN_estop(code:i32) -> void {
+  ros.estop()
+}
+#JOB_ros_rt:RT[hz:500, deadline_us:1000, watchdog_ms:10, on_fault:#FN_estop] {
+  let q = ros.sub_joint(0)
+  let next_q = #FN_slew_limit(q, 1.0, 2.0, 0.002)
+  ros.pub_joint(0, next_q)
+}
+"#;
+        let ros_prog = aion_parser::parse_program_with_stdlib(ros_src).expect("parse ros");
+        let rep_r = aion_checker::check_program(&ros_prog, &reg);
+        assert!(rep_r.ok, "aion/ros2 RT check failed: {rep_r:?}");
+
+        // 4. Non-rt_safe init functions MUST be rejected inside #JOB:RT
+        let bad_rt = r#"
+#EXT:can = "aion/can@1.0"
+#EXT:mav = "aion/mavlink@1.0"
+#EXT:ros = "aion/ros2@1.0"
+#FN_estop(code:i32) -> void { can.estop_all() }
+#JOB_bad:RT[hz:100, deadline_us:5000, watchdog_ms:20, on_fault:#FN_estop] {
+  can.open(0, 1000000)
+  mav.connect_udp(14540)
+  ros.init(0)
+}
+"#;
+        let bad_prog = aion_parser::parse_program(bad_rt).expect("parse bad_rt");
+        let rep_bad = aion_checker::check_program(&bad_prog, &reg);
+        let blocking_count = rep_bad
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E_RT_BLOCKING_CALL")
+            .count();
+        assert_eq!(
+            blocking_count, 3,
+            "expected 3 E_RT_BLOCKING_CALL for non-rt_safe init calls, got: {rep_bad:?}"
+        );
+
+        // 5. Compile & link generated C99 directly against the real C drivers (no stub macro!)
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        for (name, prog, driver_rel) in [
+            ("can_rt", &can_prog, "aion-ext-can/c/aion_ext_can.c"),
+            ("mav_rt", &mav_prog, "aion-ext-mavlink/c/aion_ext_mavlink.c"),
+            ("ros_rt", &ros_prog, "aion-ext-ros2/c/aion_ext_ros2.c"),
+        ] {
+            let out_dir = std::env::temp_dir().join(format!("aion_ext_{name}_{uniq}"));
+            let opts = RtBuildOptions {
+                app_name: name.to_string(),
+                target: RtTarget::LinuxRt,
+                out_dir: out_dir.clone(),
+                generate_only: true,
+            };
+            generate_rt_project(prog, &opts).expect("generate rt project");
+            let driver_c = dist_dir.join(driver_rel);
+            if let Ok(status) = Command::new("cc")
+                .current_dir(&out_dir)
+                .args([
+                    "-std=c99",
+                    "-O2",
+                    "aion_rt_main.c",
+                    driver_c.to_string_lossy().as_ref(),
+                    "-lm",
+                    "-lpthread",
+                    "-o",
+                    name,
+                ])
+                .status()
+            {
+                assert!(
+                    status.success(),
+                    "failed to compile & link {name} against {}",
+                    driver_c.display()
+                );
+            }
+            let _ = fs::remove_dir_all(&out_dir);
+        }
+    }
 }

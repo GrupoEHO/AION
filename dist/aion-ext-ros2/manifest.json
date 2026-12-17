@@ -1,0 +1,81 @@
+{
+  "abi": 1,
+  "id": "aion/ros2",
+  "ver": "1.0.0",
+  "caps": ["hw", "net"],
+  "types": {},
+  "errs": ["dds_error", "topic_timeout"],
+  "fns": {
+    "init": {
+      "args": [{ "n": "domain_id", "t": "i32" }],
+      "ret": "bool",
+      "async": false,
+      "rt_safe": false,
+      "errs": ["dds_error"],
+      "scope": ["server"]
+    },
+    "pub_joint": {
+      "args": [
+        { "n": "axis", "t": "i32" },
+        { "n": "pos_rad", "t": "f64" }
+      ],
+      "ret": "void",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["dds_error"],
+      "scope": ["server"]
+    },
+    "pub_cmd_vel": {
+      "args": [
+        { "n": "vx", "t": "f64" },
+        { "n": "vy", "t": "f64" },
+        { "n": "wz", "t": "f64" }
+      ],
+      "ret": "void",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["dds_error"],
+      "scope": ["server"]
+    },
+    "sub_joint": {
+      "args": [{ "n": "axis", "t": "i32" }],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["topic_timeout"],
+      "scope": ["server"]
+    },
+    "sub_odom_x": {
+      "args": [],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["topic_timeout"],
+      "scope": ["server"]
+    },
+    "sub_odom_y": {
+      "args": [],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["topic_timeout"],
+      "scope": ["server"]
+    },
+    "sub_odom_yaw": {
+      "args": [],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["topic_timeout"],
+      "scope": ["server"]
+    },
+    "estop": {
+      "args": [],
+      "ret": "void",
+      "async": false,
+      "rt_safe": true,
+      "errs": [],
+      "scope": ["server"]
+    }
+  }
+}

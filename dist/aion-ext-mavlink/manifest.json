@@ -1,0 +1,119 @@
+{
+  "abi": 1,
+  "id": "aion/mavlink",
+  "ver": "1.0.0",
+  "caps": ["hw", "net"],
+  "types": {},
+  "errs": ["link_lost", "arm_denied", "geofence_breach", "tx_error"],
+  "fns": {
+    "connect_udp": {
+      "args": [{ "n": "port", "t": "i32" }],
+      "ret": "bool",
+      "async": false,
+      "rt_safe": false,
+      "errs": ["link_lost"],
+      "scope": ["server"]
+    },
+    "arm": {
+      "args": [],
+      "ret": "bool",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["arm_denied"],
+      "scope": ["server"]
+    },
+    "disarm": {
+      "args": [],
+      "ret": "bool",
+      "async": false,
+      "rt_safe": true,
+      "errs": [],
+      "scope": ["server"]
+    },
+    "set_mode": {
+      "args": [{ "n": "mode_id", "t": "i32" }],
+      "ret": "bool",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["tx_error"],
+      "scope": ["server"]
+    },
+    "takeoff": {
+      "args": [{ "n": "alt_m", "t": "f64" }],
+      "ret": "bool",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["tx_error"],
+      "scope": ["server"]
+    },
+    "land": {
+      "args": [],
+      "ret": "bool",
+      "async": false,
+      "rt_safe": true,
+      "errs": [],
+      "scope": ["server"]
+    },
+    "rtl": {
+      "args": [],
+      "ret": "bool",
+      "async": false,
+      "rt_safe": true,
+      "errs": [],
+      "scope": ["server"]
+    },
+    "send_setpoint_ned": {
+      "args": [
+        { "n": "x", "t": "f64" },
+        { "n": "y", "t": "f64" },
+        { "n": "z", "t": "f64" },
+        { "n": "yaw", "t": "f64" }
+      ],
+      "ret": "void",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["tx_error"],
+      "scope": ["server"]
+    },
+    "read_alt": {
+      "args": [],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["link_lost"],
+      "scope": ["server"]
+    },
+    "read_battery_pct": {
+      "args": [],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["link_lost"],
+      "scope": ["server"]
+    },
+    "read_roll": {
+      "args": [],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["link_lost"],
+      "scope": ["server"]
+    },
+    "read_pitch": {
+      "args": [],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["link_lost"],
+      "scope": ["server"]
+    },
+    "read_yaw": {
+      "args": [],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["link_lost"],
+      "scope": ["server"]
+    }
+  }
+}

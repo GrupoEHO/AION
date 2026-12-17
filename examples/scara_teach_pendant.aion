@@ -1,0 +1,203 @@
+// AION SCARA 4-DOF Teach Pendant (Web/Desktop/Mobile) + Hard Real-Time Controller (`aion build rt`)
+// Run on Web:    aion web examples/scara_teach_pendant.aion
+// Build RT C99:  aion build rt examples/scara_teach_pendant.aion --target linux-rt --generate-only
+#USE "aion/ui"
+#USE "aion/robotics"
+
+#E_RobotState:ENUM{Ready, Running, EStop}
+
+// --- Reactive Robot State (Teach Pendant HMI) ---
+#S_state:#E_RobotState = #E_RobotState.Ready
+#S_l1:f64 = 0.25
+#S_l2:f64 = 0.22
+#S_tx:f64 = 0.28
+#S_ty:f64 = 0.16
+#S_tz:f64 = 0.12
+#S_yaw:f64 = 0.0
+#S_elbow_up:bool = false
+#S_auto:bool = false
+#S_phase:f64 = 0.0
+#S_dir:f64 = 1.0
+#S_gripper:bool = false
+
+// Live Analytical SCARA 4-DOF Inverse Kinematics (in UI)
+#C_r2:f64 = #S_tx * #S_tx + #S_ty * #S_ty
+#C_c2_raw:f64 = (#C_r2 - #S_l1 * #S_l1 - #S_l2 * #S_l2) / (2.0 * #S_l1 * #S_l2)
+#C_reachable:bool = #C_c2_raw >= -1.0 && #C_c2_raw <= 1.0
+#C_c2:f64 = CLAMP(#C_c2_raw, -1.0, 1.0)
+#C_s2_mag:f64 = SQRT(MAX(0.0, 1.0 - #C_c2 * #C_c2))
+#C_s2:f64 = #S_elbow_up ? (0.0 - #C_s2_mag) : #C_s2_mag
+#C_q2:f64 = ATAN2(#C_s2, #C_c2)
+#C_q1:f64 = ATAN2(#S_ty, #S_tx) - ATAN2(#S_l2 * #C_s2, #S_l1 + #S_l2 * #C_c2)
+#C_q1_deg:f64 = ROUND(DEG(#C_q1), 1)
+#C_q2_deg:f64 = ROUND(DEG(#C_q2), 1)
+#C_z_mm:f64 = ROUND(#S_tz * 1000.0, 0)
+#C_tx_mm:f64 = ROUND(#S_tx * 1000.0, 0)
+#C_ty_mm:f64 = ROUND(#S_ty * 1000.0, 0)
+
+// Forward Kinematics -> Canvas Pixel Coordinates (center 170,170; scale 300 px/m)
+#C_j2_x:f64 = 170.0 + #S_l1 * COS(#C_q1) * 300.0
+#C_j2_y:f64 = 170.0 - #S_l1 * SIN(#C_q1) * 300.0
+#C_ee_x:f64 = #C_j2_x + #S_l2 * COS(#C_q1 + #C_q2) * 300.0
+#C_ee_y:f64 = #C_j2_y - #S_l2 * SIN(#C_q1 + #C_q2) * 300.0
+#C_tg_x:f64 = 170.0 + #S_tx * 300.0
+#C_tg_y:f64 = 170.0 - #S_ty * 300.0
+
+// UI Reactive Labels & Colors
+#C_is_estop:bool = #S_state == #E_RobotState.EStop
+#C_status_txt:str = #S_state == #E_RobotState.EStop ? "E-STOP (TORQUE 0 Nm)" : (#S_auto ? "CICLO PICK & PLACE" : "LISTO — TOCA EL LIENZO")
+#C_status_bg:str = #S_state == #E_RobotState.EStop ? "#DC2626" : (#S_auto ? "#059669" : "#2563EB")
+#C_auto_lbl:str = #S_auto ? "Pausar Ciclo" : "Ciclo Pick & Place"
+#C_grip_lbl:str = #S_gripper ? "Pinza: CERRADA" : "Pinza: ABIERTA"
+#C_reach_lbl:str = #C_reachable ? "Dentro de alcance" : "Fuera de alcance (clamped)"
+
+// Live Canvas Render Buffer
+#S_cmds:list<map<str,any>> = []
+
+#ACT_redraw {
+  #S_cmds = [
+    {op:"circle", cx:170, cy:170, r:141, stroke:"#1E293B", sw:2},
+    {op:"circle", cx:170, cy:170, r:90, stroke:"#1E293B", sw:1},
+    {op:"line", x1:20, y1:170, x2:320, y2:170, stroke:"#1E293B", sw:1},
+    {op:"line", x1:170, y1:20, x2:170, y2:320, stroke:"#1E293B", sw:1},
+    {op:"circle", cx:#C_tg_x, cy:#C_tg_y, r:10, stroke:"#F59E0B", sw:2},
+    {op:"line", x1:170, y1:170, x2:#C_j2_x, y2:#C_j2_y, stroke:"#38BDF8", sw:8},
+    {op:"line", x1:#C_j2_x, y1:#C_j2_y, x2:#C_ee_x, y2:#C_ee_y, stroke:"#34D399", sw:6},
+    {op:"circle", cx:170, cy:170, r:10, fill:"#0EA5E9", stroke:"#E0F2FE", sw:2},
+    {op:"circle", cx:#C_j2_x, cy:#C_j2_y, r:7, fill:"#10B981", stroke:"#D1FAE5", sw:2},
+    {op:"circle", cx:#C_ee_x, cy:#C_ee_y, r:6, fill:"#F59E0B", stroke:"#FEF3C7", sw:2},
+    {op:"text", x:14, y:24, text:"SCARA 4-GDL (Vista Superior)", size:12, color:"#94A3B8"},
+    {op:"text", x:14, y:328, text:"Toca o arrastra para mover TCP", size:11, color:"#64748B"}
+  ]
+}
+
+#ACT_estop {
+  #S_auto = false;
+  #S_state = #E_RobotState.EStop;
+  TOAST("E-STOP activado: torque en 0 Nm")
+}
+
+#ACT_reset_estop {
+  #S_state = #E_RobotState.Ready;
+  RUN(#ACT_redraw);
+  TOAST("E-STOP liberado — Robot listo")
+}
+
+#ACT_home {
+  #S_auto = false;
+  #S_state = #E_RobotState.Ready;
+  #S_tx = 0.28;
+  #S_ty = 0.16;
+  #S_tz = 0.12;
+  #S_yaw = 0.0;
+  #S_gripper = false;
+  RUN(#ACT_redraw)
+}
+
+#ACT_toggle_auto {
+  #S_auto = !#S_auto;
+  #S_state = #S_auto ? #E_RobotState.Running : #E_RobotState.Ready;
+  RUN(#ACT_redraw)
+}
+
+#ACT_step_auto {
+  #S_phase = CLAMP(#S_phase + #S_dir * 0.04, 0.0, 1.0);
+  #S_dir = #S_phase >= 1.0 ? -1.0 : (#S_phase <= 0.0 ? 1.0 : #S_dir);
+  #S_tx = LERP(0.28, -0.22, #S_phase * #S_phase * (3.0 - 2.0 * #S_phase));
+  #S_ty = LERP(0.16, 0.24, #S_phase * #S_phase * (3.0 - 2.0 * #S_phase));
+  #S_tz = #S_phase < 0.15 || #S_phase > 0.85 ? 0.04 : 0.15;
+  #S_gripper = #S_phase > 0.15 && #S_phase < 0.85;
+  RUN(#ACT_redraw)
+}
+
+// --- Hard Real-Time 1 kHz Controller (`aion build rt --target linux-rt|zephyr`) ---
+#FN_estop(code:i32) -> void {
+  let zero = 0.0 * code
+  let safe = CLAMP(zero, 0.0, 0.0)
+}
+
+#JOB_scara_rt:RT[hz:1000, deadline_us:500, watchdog_ms:5, core:1, priority:85, on_fault:#FN_estop] {
+  let ik = #FN_scara_ik(0.28, 0.16, 0.12, 0.0, 0.25, 0.22, false)
+  let q_ref = #FN_traj_quintic(0.0, ik.q1, 0.5, 1.0)
+  let pid = #FN_pid_step(q_ref, 0.0, 12.0, 1.0, 0.05, 0.001, 0.0, 0.0, -25.0, 25.0)
+  let cmd = #FN_slew_limit(0.0, pid.output, 200.0, 0.001)
+}
+
+// --- Teach Pendant UI (Web / Desktop / Mobile / Embedded) ---
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#0B1120]{#N_page}
+  @init->RUN(#ACT_redraw)
+  @tick50 if #S_auto && !#C_is_estop -> RUN(#ACT_step_auto)
+
+#N_page:FLEX[dir:col, justify:start, align:center, gap:14, pad:16, w:100%, grow:1, scroll:true]{#N_header, #N_status_pill, #N_workspace, #N_kpis, #N_controls}
+
+#N_header:FLEX[dir_mobile:col, dir_desktop:row, justify:space_between, align:center, gap:10, w:100%, max_w:760]{#N_title_col, #N_estop_btn}
+#N_title_col:FLEX[dir:col, justify:start, align:start, gap:2]{#N_title, #N_sub}
+#N_title:TXT[size:18, weight:700, color:#F8FAFC]{"AION SCARA 4-GDL"}
+#N_sub:TXT[size:12, weight:500, color:#94A3B8]{"Teach Pendant IK/FK + #JOB:RT 1 kHz"}
+
+#N_estop_btn:BTN[w:116, h:42, r:10, bg:#DC2626]{#N_estop_lbl} @tap->RUN(#ACT_estop)
+#N_estop_lbl:TXT[size:13, weight:700, color:#FFFFFF]{"E-STOP"}
+
+#N_status_pill:FLEX[dir:row, justify:space_between, align:center, gap:10, pad_x:14, pad_y:10, r:10, bg:#C_status_bg, w:100%, max_w:760]{#N_status_txt, #N_reach_txt}
+#N_status_txt:TXT[size:13, weight:700, color:#FFFFFF]{"{#C_status_txt}"}
+#N_reach_txt:TXT[size:12, weight:600, color:#E2E8F0]{"{#C_reach_lbl}"}
+
+#N_workspace:FLEX[dir_mobile:col, dir_desktop:row, justify:center, align:center, gap:16, w:100%, max_w:760, scroll:true]{#N_canvas, #N_side_panel}
+
+#N_canvas:CANVAS[w:340, h:340, bg:#0F172A, bind:#S_cmds]
+  @tap if !#C_is_estop -> { #S_auto = false; #S_state = #E_RobotState.Ready; #S_tx = (item.x - 170.0) / 300.0; #S_ty = (170.0 - item.y) / 300.0; RUN(#ACT_redraw) }
+  @drag if !#C_is_estop -> { #S_auto = false; #S_state = #E_RobotState.Ready; #S_tx = (item.x - 170.0) / 300.0; #S_ty = (170.0 - item.y) / 300.0; RUN(#ACT_redraw) }
+
+#N_side_panel:FLEX[dir:col, justify:start, align:stretch, gap:12, pad:16, r:12, bg:#1E293B, w_mobile:340, w_desktop:340]{#N_panel_hdr, #N_elbow_row, #N_z_row, #N_grip_txt, #N_btn_auto, #N_btn_home, #N_btn_reset}
+#N_panel_hdr:TXT[size:15, weight:700, color:#F8FAFC]{"Control de Ejes"}
+
+#N_elbow_row:FLEX[dir:row, justify:space_between, align:center, gap:8]{#N_elbow_lbl, #N_elbow_sw}
+#N_elbow_lbl:TXT[size:13, weight:600, color:#CBD5E1]{"Codo Arriba (Elbow Up)"}
+#N_elbow_sw:SW[w:52, h:30, off:#475569, on:#38BDF8, bind:#S_elbow_up] @change->RUN(#ACT_redraw)
+
+#N_z_row:FLEX[dir:row, justify:space_between, align:center, gap:8]{#N_z_lbl, #N_z_btns}
+#N_z_lbl:TXT[size:13, weight:600, color:#CBD5E1]{"Eje Z: {#C_z_mm} mm"}
+#N_z_btns:FLEX[dir:row, justify:end, align:center, gap:8]{#N_z_down, #N_z_up}
+#N_z_down:BTN[w:44, h:34, r:8, bg:#334155]{#N_z_down_t} @tap if !#C_is_estop -> { #S_tz = CLAMP(#S_tz - 0.02, 0.0, 0.25); RUN(#ACT_redraw) }
+#N_z_down_t:TXT[size:16, weight:700, color:#F8FAFC]{"-"}
+#N_z_up:BTN[w:44, h:34, r:8, bg:#334155]{#N_z_up_t} @tap if !#C_is_estop -> { #S_tz = CLAMP(#S_tz + 0.02, 0.0, 0.25); RUN(#ACT_redraw) }
+#N_z_up_t:TXT[size:16, weight:700, color:#F8FAFC]{"+"}
+
+#N_grip_txt:TXT[size:13, weight:600, color:#34D399]{"{#C_grip_lbl}"}
+
+#N_btn_auto:BTN[w:100%, h:42, r:8, bg:#059669, disabled:#C_is_estop]{#N_btn_auto_t} @tap->RUN(#ACT_toggle_auto)
+#N_btn_auto_t:TXT[size:13, weight:700, color:#FFFFFF]{"{#C_auto_lbl}"}
+
+#N_btn_home:BTN[w:100%, h:40, r:8, bg:#334155]{#N_btn_home_t} @tap->RUN(#ACT_home)
+#N_btn_home_t:TXT[size:13, weight:600, color:#F8FAFC]{"Ir a Home"}
+
+#N_btn_reset:BTN[w:100%, h:40, r:8, bg:#2563EB, visible:#C_is_estop]{#N_btn_reset_t} @tap->RUN(#ACT_reset_estop)
+#N_btn_reset_t:TXT[size:13, weight:700, color:#FFFFFF]{"Liberar E-STOP"}
+
+#N_kpis:FLEX[dir:row, wrap:true, justify:center, align:center, gap:10, w:100%, max_w:760]{#N_k1, #N_k2, #N_k3, #N_k4}
+#N_k1:FLEX[dir:col, justify:center, align:center, gap:2, pad:10, r:10, bg:#1E293B, w:160, h:60]{#N_k1_l, #N_k1_v}
+#N_k1_l:TXT[size:11, weight:600, color:#94A3B8]{"Articulación J1"}
+#N_k1_v:TXT[size:16, weight:700, color:#38BDF8]{"{#C_q1_deg}°"}
+
+#N_k2:FLEX[dir:col, justify:center, align:center, gap:2, pad:10, r:10, bg:#1E293B, w:160, h:60]{#N_k2_l, #N_k2_v}
+#N_k2_l:TXT[size:11, weight:600, color:#94A3B8]{"Articulación J2"}
+#N_k2_v:TXT[size:16, weight:700, color:#34D399]{"{#C_q2_deg}°"}
+
+#N_k3:FLEX[dir:col, justify:center, align:center, gap:2, pad:10, r:10, bg:#1E293B, w:160, h:60]{#N_k3_l, #N_k3_v}
+#N_k3_l:TXT[size:11, weight:600, color:#94A3B8]{"TCP X / Y"}
+#N_k3_v:TXT[size:15, weight:700, color:#F59E0B]{"{#C_tx_mm}, {#C_ty_mm} mm"}
+
+#N_k4:FLEX[dir:col, justify:center, align:center, gap:2, pad:10, r:10, bg:#1E293B, w:160, h:60]{#N_k4_l, #N_k4_v}
+#N_k4_l:TXT[size:11, weight:600, color:#94A3B8]{"Controlador RT"}
+#N_k4_v:TXT[size:15, weight:700, color:#A78BFA]{"1000 Hz / 500 us"}
+
+#N_controls:TXT[size:11, weight:500, color:#64748B]{"Compila el mismo archivo a Linux PREEMPT_RT o Zephyr con: aion build rt examples/scara_teach_pendant.aion"}
+
+#TEST_scara_pendant:UI {
+  tap #N_estop_btn
+  assert #C_is_estop == true
+  tap #N_btn_reset
+  assert #C_is_estop == false
+  tap #N_btn_auto
+  assert #S_auto == true
+}
