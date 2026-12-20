@@ -2221,16 +2221,106 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           const msg = JSON.parse(ev.data);
           if (msg.type === 'hot_reload') {
             await loadViewport(currentViewport, false);
+            reportAgentState();
             showToast('⚡ Hot Reload (rev #' + msg.revision + ') — estado #S preservado');
           } else if (msg.type === 'hot_restart') {
             await loadViewport(currentViewport, true);
+            reportAgentState();
             showToast('🔄 Hot Restart (rev #' + msg.revision + ') — estado #S reiniciado');
           } else if (msg.type === 'check_error') {
             showErrorOverlay(msg.report);
             showToast('Error de compilación detectado');
+          } else if (msg.type === 'agent_command') {
+            await handleAgentCommand(msg.command || {});
           }
         } catch (_) {}
       };
+    }
+
+    async function reportAgentState() {
+      try {
+        await fetch('/__aion/agent/state', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            viewport: currentViewport,
+            active_screens: activeScreens,
+            signals,
+            url: location.href,
+            revision: bundle?.revision || 0
+          })
+        });
+      } catch (_) {}
+    }
+
+    async function handleAgentCommand(cmd) {
+      if (!cmd || !cmd.type) return;
+      if (cmd.type === 'reload') {
+        await loadViewport(currentViewport, false);
+      } else if (cmd.type === 'restart') {
+        await loadViewport(currentViewport, true);
+      } else if (cmd.type === 'viewport' && cmd.viewport) {
+        await loadViewport(cmd.viewport, false);
+      } else if (cmd.type === 'preload') {
+        if (cmd.viewport && cmd.viewport !== currentViewport) {
+          await loadViewport(cmd.viewport, false);
+        }
+        if (cmd.seed && typeof cmd.seed === 'object') {
+          for (const [k, v] of Object.entries(cmd.seed)) {
+            signals[k] = coerceSignalValue(k, v);
+          }
+          savePersistedSignals();
+        }
+        if (cmd.screen) {
+          for (const n of (bundle?.program?.nodes || [])) {
+            if (n.kind?.node_type === 'ui' && n.kind.widget === 'ROUTER') {
+              activeScreens[n.id] = cmd.screen;
+            }
+          }
+        }
+        render();
+      } else if (cmd.type === 'nav' && cmd.screen) {
+        for (const n of (bundle?.program?.nodes || [])) {
+          if (n.kind?.node_type === 'ui' && n.kind.widget === 'ROUTER') {
+            activeScreens[n.id] = cmd.screen;
+          }
+        }
+        render();
+      } else if (cmd.type === 'tap' && (cmd.node || cmd.target)) {
+        const id = cmd.node || cmd.target;
+        const found = (bundle?.program?.nodes || []).find(n => n.id === id && n.kind?.node_type === 'ui');
+        if (found) await runNodeEvent(found.kind, 'tap', null);
+      } else if (cmd.type === 'change' && (cmd.node || cmd.target)) {
+        const id = cmd.node || cmd.target;
+        const found = (bundle?.program?.nodes || []).find(n => n.id === id && n.kind?.node_type === 'ui');
+        if (found) {
+          const bindArg = (found.kind.args || []).find(a => a.named?.key === 'bind');
+          const sigId = bindArg?.named?.val?.node_ref;
+          if (sigId) {
+            signals[sigId] = coerceSignalValue(sigId, cmd.value);
+            savePersistedSignals();
+          }
+          await runNodeEvent(found.kind, 'change', cmd.value);
+        }
+      }
+      await reportAgentState();
+    }
+
+    async function bootWithQueryParams() {
+      const qs = new URLSearchParams(location.search);
+      const vp = qs.get('viewport') || 'mobile';
+      await loadViewport(vp, true);
+      const seedRaw = qs.get('seed');
+      const screen = qs.get('screen');
+      if (seedRaw || screen) {
+        let seed = null;
+        if (seedRaw) {
+          try { seed = JSON.parse(seedRaw); } catch (_) {}
+        }
+        await handleAgentCommand({ type: 'preload', seed, screen });
+      } else {
+        await reportAgentState();
+      }
     }
 
     window.addEventListener('keydown', (e) => {
@@ -2239,7 +2329,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
       if (e.key === 'R') triggerHotRestart();
     });
 
-    loadViewport('mobile', true);
+    bootWithQueryParams();
     connectHotReloadStream();
   </script>
 </body>
@@ -2262,6 +2352,7 @@ pub struct WebState {
     pub config: RuntimeConfig,
     pub live: Arc<RwLock<LiveApp>>,
     pub events_tx: broadcast::Sender<String>,
+    pub agent_state: Arc<RwLock<Option<serde_json::Value>>>,
     pub shutdown_notify: Arc<tokio::sync::Notify>,
 }
 
@@ -2288,6 +2379,7 @@ impl WebState {
                 last_error: None,
             })),
             events_tx,
+            agent_state: Arc::new(RwLock::new(None)),
             shutdown_notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
@@ -2374,6 +2466,11 @@ pub fn build_web_router(state: WebState) -> Router {
         .route("/__aion/events", get(serve_sse_events))
         .route("/__aion/reload", post(handle_hot_reload))
         .route("/__aion/restart", post(handle_hot_restart))
+        .route("/__aion/agent/command", post(handle_agent_command))
+        .route(
+            "/__aion/agent/state",
+            get(get_agent_state).post(post_agent_state),
+        )
         .route("/__aion/shutdown", post(handle_shutdown))
         .route("/ext/{*path}", get(serve_ext_asset))
         .fallback(forward_to_live_api)
@@ -2592,6 +2689,45 @@ async fn handle_hot_restart(State(state): State<WebState>) -> Response {
             StatusCode::BAD_REQUEST,
             [(header::CONTENT_TYPE, "application/json")],
             report.to_json_pretty().unwrap_or_default(),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_agent_command(
+    State(state): State<WebState>,
+    axum::Json(command): axum::Json<serde_json::Value>,
+) -> Response {
+    let receivers = state.events_tx.receiver_count();
+    let _ = state
+        .events_tx
+        .send(json!({ "type": "agent_command", "command": command }).to_string());
+    (
+        StatusCode::OK,
+        axum::Json(json!({
+            "ok": true,
+            "delivered_to": receivers,
+            "command": command,
+        })),
+    )
+        .into_response()
+}
+
+async fn post_agent_state(
+    State(state): State<WebState>,
+    axum::Json(snapshot): axum::Json<serde_json::Value>,
+) -> Response {
+    *state.agent_state.write().unwrap() = Some(snapshot);
+    (StatusCode::OK, axum::Json(json!({ "ok": true }))).into_response()
+}
+
+async fn get_agent_state(State(state): State<WebState>) -> Response {
+    let snap = state.agent_state.read().unwrap().clone();
+    match snap {
+        Some(val) => (StatusCode::OK, axum::Json(json!({ "ok": true, "state": val }))).into_response(),
+        None => (
+            StatusCode::OK,
+            axum::Json(json!({ "ok": true, "state": null })),
         )
             .into_response(),
     }

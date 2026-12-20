@@ -688,9 +688,19 @@ fn generate_info_plist(opts: &IosBuildOptions, plugins: &IosPluginBundle) -> Str
 	</dict>
 	<key>UILaunchScreen</key>
 	<dict/>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
@@ -902,6 +912,7 @@ fn generate_pbxproj(
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* AionApp.swift in Sources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000011 /* AionApp.swift */; }};
 		A10000000000000000000002 /* aion_bundle.json in Resources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000012 /* aion_bundle.json */; }};
+		A10000000000000000000003 /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = A10000000000000000000014 /* Assets.xcassets */; }};
 {build_files}{spm_fw_build_files}/* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -1004,6 +1015,7 @@ fn generate_pbxproj(
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000002 /* aion_bundle.json in Resources */,
+				A10000000000000000000003 /* Assets.xcassets in Resources */,
 {resources_phase}			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
@@ -1040,7 +1052,7 @@ fn generate_pbxproj(
 				SDKROOT = iphoneos;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = "1";
 			}};
 			name = Debug;
 		}};
@@ -1063,7 +1075,7 @@ fn generate_pbxproj(
 				SDKROOT = iphoneos;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = "1";
 			}};
 			name = Release;
 		}};
@@ -4042,6 +4054,77 @@ extension Color {
     }
 }
 "##
+}
+
+/// Lists available iOS Simulator devices via `xcrun simctl list devices available -j`.
+pub fn list_ios_simulators() -> serde_json::Value {
+    let out = Command::new("xcrun")
+        .args(["simctl", "list", "devices", "available", "-j"])
+        .output();
+    let Ok(output) = out else {
+        return serde_json::json!({
+            "ok": false,
+            "simctl_available": false,
+            "devices": [],
+            "reason": "xcrun not available on this host."
+        });
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return serde_json::json!({
+            "ok": false,
+            "simctl_available": true,
+            "devices": [],
+            "reason": stderr
+        });
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| serde_json::json!({}));
+    let mut devices = Vec::new();
+    if let Some(runtimes) = parsed.get("devices").and_then(serde_json::Value::as_object) {
+        for (runtime, list) in runtimes {
+            if let Some(arr) = list.as_array() {
+                for dev in arr {
+                    let name = dev.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
+                    let udid = dev.get("udid").and_then(serde_json::Value::as_str).unwrap_or("");
+                    let state = dev.get("state").and_then(serde_json::Value::as_str).unwrap_or("");
+                    devices.push(serde_json::json!({
+                        "name": name,
+                        "udid": udid,
+                        "state": state,
+                        "runtime": runtime,
+                    }));
+                }
+            }
+        }
+    }
+    serde_json::json!({
+        "ok": true,
+        "simctl_available": true,
+        "devices": devices,
+    })
+}
+
+/// Captures a PNG screenshot from a booted iOS Simulator (or explicit UDID) via `xcrun simctl io`.
+pub fn capture_ios_screenshot(device: Option<&str>, output_path: &Path) -> Result<u64, String> {
+    let target = device.filter(|s| !s.trim().is_empty()).unwrap_or("booted");
+    let out = Command::new("xcrun")
+        .args([
+            "simctl",
+            "io",
+            target,
+            "screenshot",
+            &output_path.display().to_string(),
+        ])
+        .output()
+        .map_err(|e| format!("Failed to invoke xcrun simctl: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("xcrun simctl screenshot failed for '{target}': {stderr}"));
+    }
+    let meta = fs::metadata(output_path)
+        .map_err(|e| format!("iOS screenshot missing at {}: {e}", output_path.display()))?;
+    Ok(meta.len())
 }
 
 #[cfg(test)]

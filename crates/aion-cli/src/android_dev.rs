@@ -355,6 +355,8 @@ struct DevReloadEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     bundle: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
@@ -393,6 +395,100 @@ async fn handle_dev_poll(
 async fn handle_dev_bundle(State(state): State<Arc<AndroidDevState>>) -> Response {
     let current = state.rx.borrow().clone();
     (StatusCode::OK, Json(current)).into_response()
+}
+
+async fn handle_dev_command(
+    State(state): State<Arc<AndroidDevState>>,
+    Json(command): Json<Value>,
+) -> Response {
+    let next_version = state.rx.borrow().version + 1;
+    let mode = command
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("command")
+        .to_string();
+    let prev_bundle = state.rx.borrow().bundle.clone();
+    let _ = state.tx.send(DevReloadEvent {
+        version: next_version,
+        mode,
+        bundle: prev_bundle,
+        command: Some(command.clone()),
+        error: None,
+    });
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "version": next_version,
+            "command": command,
+        })),
+    )
+        .into_response()
+}
+
+/// Captures a PNG screenshot from a connected Android device/emulator via `adb exec-out screencap -p`.
+pub fn capture_android_screenshot(device: Option<&str>, output_path: &Path) -> Result<u64, String> {
+    let (adb, serial) = ensure_android_device(device)?;
+    let out = Command::new(&adb)
+        .args(["-s", &serial, "exec-out", "screencap", "-p"])
+        .output()
+        .map_err(|e| format!("Failed to invoke adb screencap: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("adb screencap failed on {serial}: {stderr}"));
+    }
+    if out.stdout.is_empty() {
+        return Err(format!("adb screencap returned empty output on {serial}"));
+    }
+    fs::write(output_path, &out.stdout)
+        .map_err(|e| format!("Failed to write Android screenshot {}: {e}", output_path.display()))?;
+    Ok(out.stdout.len() as u64)
+}
+
+/// Sends a low-level input action (`input_tap`, `input_text`, `input_key`, `input_swipe`, `back`)
+/// to a connected Android device/emulator via `adb shell input`.
+pub fn send_android_input(device: Option<&str>, action: &Value) -> Result<String, String> {
+    let (adb, serial) = ensure_android_device(device)?;
+    let kind = action
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    match kind {
+        "input_tap" => {
+            let x = action.get("x").and_then(Value::as_i64).unwrap_or(0).to_string();
+            let y = action.get("y").and_then(Value::as_i64).unwrap_or(0).to_string();
+            run_adb_checked(&adb, &serial, &["shell", "input", "tap", &x, &y])?;
+            Ok(format!("tapped ({x}, {y}) on {serial}"))
+        }
+        "input_text" => {
+            let raw = action.get("text").and_then(Value::as_str).unwrap_or("");
+            let escaped = raw.replace(' ', "%s");
+            run_adb_checked(&adb, &serial, &["shell", "input", "text", &escaped])?;
+            Ok(format!("typed text on {serial}"))
+        }
+        "input_key" => {
+            let code = action
+                .get("keycode")
+                .and_then(Value::as_str)
+                .unwrap_or("KEYCODE_ENTER");
+            run_adb_checked(&adb, &serial, &["shell", "input", "keyevent", code])?;
+            Ok(format!("sent key {code} on {serial}"))
+        }
+        "input_swipe" => {
+            let x1 = action.get("x1").and_then(Value::as_i64).unwrap_or(0).to_string();
+            let y1 = action.get("y1").and_then(Value::as_i64).unwrap_or(0).to_string();
+            let x2 = action.get("x2").and_then(Value::as_i64).unwrap_or(0).to_string();
+            let y2 = action.get("y2").and_then(Value::as_i64).unwrap_or(0).to_string();
+            let ms = action.get("duration_ms").and_then(Value::as_i64).unwrap_or(300).to_string();
+            run_adb_checked(&adb, &serial, &["shell", "input", "swipe", &x1, &y1, &x2, &y2, &ms])?;
+            Ok(format!("swiped ({x1},{y1})->({x2},{y2}) on {serial}"))
+        }
+        "back" => {
+            run_adb_checked(&adb, &serial, &["shell", "input", "keyevent", "KEYCODE_BACK"])?;
+            Ok(format!("pressed BACK on {serial}"))
+        }
+        other => Err(format!("Unsupported Android input action '{other}'.")),
+    }
 }
 
 fn compile_checked_bundle(
@@ -528,6 +624,7 @@ pub async fn run_android_dev(opts: AndroidDevOptions) -> Result<(), String> {
         version: 0,
         mode: "reload".to_string(),
         bundle: Some(initial_bundle),
+        command: None,
         error: None,
     });
     let dev_state = Arc::new(AndroidDevState { tx, rx });
@@ -535,6 +632,7 @@ pub async fn run_android_dev(opts: AndroidDevOptions) -> Result<(), String> {
     let app = Router::new()
         .route("/__aion/dev/poll", get(handle_dev_poll))
         .route("/__aion/dev/bundle", get(handle_dev_bundle))
+        .route("/__aion/dev/command", axum::routing::post(handle_dev_command))
         .with_state(Arc::clone(&dev_state));
 
     let addr = format!("127.0.0.1:{}", opts.dev_port);
@@ -575,6 +673,7 @@ pub async fn run_android_dev(opts: AndroidDevOptions) -> Result<(), String> {
                         version: next_ver,
                         mode: mode.to_string(),
                         bundle: Some(bundle),
+                        command: None,
                         error: None,
                     });
                     let label = if mode == "restart" {
@@ -592,6 +691,7 @@ pub async fn run_android_dev(opts: AndroidDevOptions) -> Result<(), String> {
                         version: next_ver,
                         mode: mode.to_string(),
                         bundle: None,
+                        command: None,
                         error: Some(err.clone()),
                     });
                     eprintln!("[AION] Error al recargar: {err}");

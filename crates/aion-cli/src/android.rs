@@ -1411,8 +1411,11 @@ public class MainActivity extends Activity {{
                                 ).show());
                             }} else {{
                                 JSONObject nextBundle = msg.optJSONObject("bundle");
+                                JSONObject agentCmd = msg.optJSONObject("command");
                                 String mode = msg.optString("mode", "reload");
-                                if (nextBundle != null) {{
+                                if (agentCmd != null) {{
+                                    mainHandler.post(() -> handleAgentCommand(agentCmd));
+                                }} else if (nextBundle != null) {{
                                     boolean isRestart = "restart".equals(mode);
                                     mainHandler.post(() -> {{
                                         try {{
@@ -2807,6 +2810,54 @@ public class MainActivity extends Activity {{
     private void applyRouterVisibility() {{
         for (Map.Entry<String, View> e : viewMap.entrySet()) {{
             e.getValue().setVisibility(isNodeVisible(e.getKey()) ? View.VISIBLE : View.GONE);
+        }}
+    }}
+
+    private void handleAgentCommand(JSONObject cmd) {{
+        String type = cmd.optString("type", "");
+        if ("preload".equals(type)) {{
+            JSONObject seed = cmd.optJSONObject("seed");
+            if (seed != null) {{
+                java.util.Iterator<String> keys = seed.keys();
+                while (keys.hasNext()) {{
+                    String k = keys.next();
+                    signals.put(k, coerceSignalObj(k, seed.opt(k)));
+                }}
+                recomputeComputedSignals();
+                savePersistedSignals();
+            }}
+            String screen = cmd.optString("screen", "");
+            if (!screen.isEmpty()) {{
+                navigateTo(screen);
+            }}
+            updateTexts();
+            return;
+        }}
+        if ("nav".equals(type)) {{
+            String screen = cmd.optString("screen", "");
+            if (!screen.isEmpty()) navigateTo(screen);
+            return;
+        }}
+        if ("tap".equals(type)) {{
+            String nodeId = cmd.optString("node", cmd.optString("target", ""));
+            JSONObject ui = nodeMap.get(nodeId);
+            if (ui != null) runNodeEvent(ui, "tap", null, -1);
+            return;
+        }}
+        if ("change".equals(type)) {{
+            String nodeId = cmd.optString("node", cmd.optString("target", ""));
+            JSONObject ui = nodeMap.get(nodeId);
+            if (ui != null) {{
+                Object val = cmd.opt("value");
+                String boundSig = getUiString(ui.optJSONArray("args"), "bind", 4, null);
+                if (boundSig != null) {{
+                    signals.put(boundSig, coerceSignalObj(boundSig, val));
+                    recomputeComputedSignals();
+                    savePersistedSignals();
+                    updateTexts();
+                }}
+                runNodeEvent(ui, "change", null, -1);
+            }}
         }}
     }}
 

@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 pub mod android;
 pub mod android_dev;
 pub mod conformance;
@@ -9,6 +11,7 @@ pub mod ios;
 pub mod lsp;
 pub mod mcp;
 pub mod native_args;
+pub mod preview;
 pub mod query;
 pub mod rt_build;
 pub mod server_build;
@@ -738,6 +741,7 @@ mod tests {
                 "aion_layout_tree",
                 "aion_query",
                 "aion_sim",
+                "aion_preview",
                 "aion_test",
                 "aion_autofix",
                 "aion_create",

@@ -218,6 +218,160 @@ fn main() {
                 }
             }
         }
+        "preview" => {
+            let mut file_arg: Option<String> = None;
+            let mut platform = "web".to_string();
+            let mut mode = "render".to_string();
+            let mut viewport: Option<String> = None;
+            let mut theme: Option<String> = None;
+            let mut screen: Option<String> = None;
+            let mut seed_json: Option<String> = None;
+            let mut steps_json: Option<String> = None;
+            let mut output_path: Option<String> = None;
+            let mut target_url: Option<String> = None;
+            let mut device: Option<String> = None;
+            let mut command_json: Option<String> = None;
+
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--platform" | "-p" if i + 1 < args.len() => {
+                        platform = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--mode" | "-m" if i + 1 < args.len() => {
+                        mode = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--viewport" | "-v" if i + 1 < args.len() => {
+                        viewport = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--theme" if i + 1 < args.len() => {
+                        theme = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--screen" if i + 1 < args.len() => {
+                        screen = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--seed" if i + 1 < args.len() => {
+                        seed_json = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--steps" if i + 1 < args.len() => {
+                        steps_json = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--out" | "-o" if i + 1 < args.len() => {
+                        output_path = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--url" if i + 1 < args.len() => {
+                        target_url = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--device" if i + 1 < args.len() => {
+                        device = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--command" if i + 1 < args.len() => {
+                        command_json = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--manifests-dir" | "--ext-dir" if i + 1 < args.len() => {
+                        i += 2;
+                    }
+                    a if !a.starts_with('-') && file_arg.is_none() => {
+                        file_arg = Some(a.to_string());
+                        i += 1;
+                    }
+                    _ => {
+                        i += 1;
+                    }
+                }
+            }
+
+            let mut payload_args = serde_json::json!({
+                "platform": platform,
+                "mode": mode,
+            });
+            if let Some(obj) = payload_args.as_object_mut() {
+                if let Some(v) = viewport {
+                    obj.insert("viewport".to_string(), serde_json::Value::String(v));
+                }
+                if let Some(v) = theme {
+                    obj.insert("theme".to_string(), serde_json::Value::String(v));
+                }
+                if let Some(v) = screen {
+                    obj.insert("screen".to_string(), serde_json::Value::String(v));
+                }
+                if let Some(v) = output_path {
+                    obj.insert("output_path".to_string(), serde_json::Value::String(v));
+                }
+                if let Some(v) = target_url {
+                    obj.insert("target_url".to_string(), serde_json::Value::String(v));
+                }
+                if let Some(v) = device {
+                    obj.insert("device".to_string(), serde_json::Value::String(v));
+                }
+                if let Some(raw) = seed_json {
+                    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|e| {
+                        eprintln!("Invalid --seed JSON: {e}");
+                        process::exit(2);
+                    });
+                    obj.insert("seed".to_string(), parsed);
+                }
+                if let Some(raw) = steps_json {
+                    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|e| {
+                        eprintln!("Invalid --steps JSON: {e}");
+                        process::exit(2);
+                    });
+                    obj.insert("steps".to_string(), parsed);
+                }
+                if let Some(raw) = command_json {
+                    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|e| {
+                        eprintln!("Invalid --command JSON: {e}");
+                        process::exit(2);
+                    });
+                    obj.insert("command".to_string(), parsed);
+                }
+            }
+
+            let file_path = file_arg.as_deref().map(Path::new);
+            let prog = if mode == "render" {
+                let Some(path) = file_path else {
+                    eprintln!("Usage: aion preview <file.aion> [--platform web|android|ios] [--mode render|capture|devices|command] [--viewport mobile|tablet|desktop|ipad] [--theme light|dark] [--screen #N_scr] [--seed '{{...}}'] [--steps '[...]'] [--out path.svg]");
+                    process::exit(2);
+                };
+                match parse_file_with_includes(path) {
+                    Ok(p) => Some(p),
+                    Err(diags) => {
+                        let report = DiagnosticReport::from_diagnostics(diags);
+                        println!("{}", report.to_json_pretty().unwrap());
+                        process::exit(1);
+                    }
+                }
+            } else {
+                None
+            };
+
+            match aion_cli::preview::run_preview(prog.as_ref(), file_path, &payload_args) {
+                Ok((val, is_err)) => {
+                    println!("{}", serde_json::to_string_pretty(&val).unwrap());
+                    if is_err {
+                        process::exit(1);
+                    }
+                }
+                Err(err) => {
+                    println!(
+                        "{}",
+                        serde_json::json!({ "ok": false, "error": err })
+                    );
+                    process::exit(1);
+                }
+            }
+        }
         "test" => {
             let file_arg = args
                 .iter()

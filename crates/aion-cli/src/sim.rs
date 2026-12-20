@@ -97,6 +97,25 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
         trace: Vec::new(),
     };
 
+    // Optional preload: seed initial `#S_*` values before running steps.
+    if let Some(seed_obj) = args.get("seed").and_then(Value::as_object) {
+        for (sig_name, raw_val) in seed_obj {
+            let sig_id = NodeId::new(sig_name);
+            if ctx.signals.is_computed(&sig_id) {
+                continue;
+            }
+            let val = json_to_signal_value(raw_val);
+            let _ = ctx.signals.set(&sig_id, val);
+        }
+    }
+
+    // Optional preload: jump straight to a specific `#N_*` screen inside a `ROUTER`.
+    if let Some(screen) = args.get("screen").and_then(Value::as_str) {
+        if !screen.is_empty() {
+            ctx.active_route = Some(NodeId::new(screen));
+        }
+    }
+
     if let Some(steps) = args.get("steps").and_then(Value::as_array) {
         for (idx, step) in steps.iter().enumerate() {
             ctx.exec_step(idx, step)?;

@@ -247,6 +247,14 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "file_path": { "type": "string", "description": "Path to a .aion file on disk (preferred; resolves #USE includes)." },
                     "source": { "type": "string", "description": "Inline AION source code." },
+                    "seed": {
+                        "type": "object",
+                        "description": "Optional initial `#S_*` signal overrides to preload before executing steps."
+                    },
+                    "screen": {
+                        "type": "string",
+                        "description": "Optional initial active `#N_*` screen inside a `ROUTER` to preload before executing steps."
+                    },
                     "steps": {
                         "type": "array",
                         "items": { "type": "object" },
@@ -268,6 +276,30 @@ fn tool_definitions() -> Value {
                         "type": "object",
                         "description": "Expected final values keyed by signal ID (#S_*, #C_*), `fs:<path>`, `desktop_title`/`desktop_width`/`desktop_height`/`desktop_minimized`/`desktop_maximized`/`desktop_fullscreen`/`desktop_always_on_top`/`desktop_quit`, or active_route / beeps / toasts_count / notifications_count."
                     }
+                }
+            }
+        },
+        {
+            "name": "aion_preview",
+            "description": "Preload state/screen, navigate UI steps, visualize changes as a deterministic SVG (zero deps, all 16 primitives + Taffy layout + overflow overlay + theme tokens + device frame) or capture live PNG screenshots and send live commands across Web, Android, and iOS.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk." },
+                    "source": { "type": "string", "description": "Inline AION source code." },
+                    "platform": { "type": "string", "enum": ["web", "android", "ios"], "default": "web", "description": "Target UI platform frame/runtime." },
+                    "mode": { "type": "string", "enum": ["render", "capture", "devices", "command"], "default": "render", "description": "`render`: deterministic SVG preview; `capture`: live PNG screenshot via Chrome/adb/simctl; `devices`: list available targets; `command`: send preload/nav/tap/change/reload command to running dev server or adb." },
+                    "viewport": { "type": "string", "enum": ["mobile", "tablet", "desktop", "ipad"], "description": "Target viewport preset (defaults to mobile)." },
+                    "theme": { "type": "string", "enum": ["light", "dark"], "description": "Optional #THEME mode override." },
+                    "screen": { "type": "string", "description": "Optional initial `#N_*` screen inside a ROUTER to preload." },
+                    "seed": { "type": "object", "description": "Optional `#S_*` initial values to preload before rendering." },
+                    "steps": { "type": "array", "items": { "type": "object" }, "description": "Optional navigation/interaction steps (same format as `aion_sim`) to replay before rendering." },
+                    "assert": { "type": "object", "description": "Optional assertions checked after replay." },
+                    "ext_mocks": { "type": "object", "description": "Optional `#EXT` mock replies for headless replay." },
+                    "output_path": { "type": "string", "description": "Optional output file path (.svg or .png)." },
+                    "target_url": { "type": "string", "description": "Live dev server URL for `mode:'capture'` (web) or `mode:'command'` (default http://127.0.0.1:8080)." },
+                    "device": { "type": "string", "description": "Optional Android serial/AVD or iOS simulator UDID (defaults to active/booted)." },
+                    "command": { "type": "object", "description": "Live command payload for `mode:'command'` (e.g. `{type:'preload', screen:'#N_home', seed:{...}}`, `{type:'nav', screen:'#N_cards'}`, `{type:'tap', node:'#N_btn'}`, `{type:'change', node:'#N_inp', value:'hi'}`, `{type:'reload'}`)." }
                 }
             }
         },
@@ -759,6 +791,30 @@ fn call_tool(
                 }
             };
             crate::sim::run_sim(&prog, args)
+        }
+        "aion_preview" => {
+            let mode = args
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("render")
+                .trim()
+                .to_ascii_lowercase();
+            let file_path = args
+                .get("file_path")
+                .and_then(Value::as_str)
+                .map(std::path::PathBuf::from);
+            let prog = if mode == "render" {
+                match load_program_from_args(args)? {
+                    Ok(p) => Some(p),
+                    Err(diags) => {
+                        let report = DiagnosticReport::from_diagnostics(diags);
+                        return Ok((serde_json::to_value(report).unwrap(), true));
+                    }
+                }
+            } else {
+                None
+            };
+            crate::preview::run_preview(prog.as_ref(), file_path.as_deref(), args)
         }
         "aion_test" => {
             let prog = match load_program_from_args(args)? {
