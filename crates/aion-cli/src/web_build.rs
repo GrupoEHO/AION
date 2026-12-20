@@ -247,6 +247,7 @@ pub fn build_web_bundle(
         )
     };
 
+    let html = apply_pwa_assets(&opts.out_dir, &opts.app_name, html);
     fs::write(&index_html_path, &html).map_err(|e| format!("write index.html: {e}"))?;
 
     let total_size_bytes = bundle_json.len() as u64
@@ -2145,6 +2146,21 @@ fn generate_wasm_index_html(
       const bdr = getUiArg(ui, 'border', null);
       if (bdr) applyBorderStyle(div, bdr); else div.style.border = '1px solid #E2E8F0';
       applyShadowStyle(div, getUiArg(ui, 'shadow', null));
+      const wArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'w')?.value?.value;
+      if (wArg) {{
+        if (wArg.arg_kind === 'percent') {{
+          div.style.width = wArg.value + '%';
+          div.style.flexShrink = '0';
+        }} else if (typeof wArg.value === 'number') {{
+          div.style.width = wArg.value + 'px';
+          div.style.flexShrink = '0';
+        }}
+      }}
+      const hArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'h')?.value?.value;
+      if (hArg) {{
+        if (hArg.arg_kind === 'percent') div.style.minHeight = hArg.value + '%';
+        else if (typeof hArg.value === 'number') div.style.minHeight = hArg.value + 'px';
+      }}
       for (const ch of (ui.body?.body_kind === 'children' ? ui.body.value : [])) {{
         const c = renderDynamicNode(ch, nodeMap, signals, itemCtx);
         if (c) div.appendChild(c);
@@ -2616,8 +2632,8 @@ fn generate_wasm_index_html(
           el.style.borderRadius = '12px';
           el.style.background = bgHex;
           el.style.overflow = 'hidden';
-          const cw = Math.max(80, Math.round(b.width || 320));
-          const ch = Math.max(32, Math.round(b.height || 220));
+          const cw = Math.max(80, Math.round(box.width || 320));
+          const ch = Math.max(32, Math.round(box.height || 220));
           const cvs = document.createElement('canvas');
           cvs.style.position = 'absolute';
           cvs.style.left = '0';
@@ -2946,8 +2962,8 @@ fn generate_wasm_index_html(
           el.style.borderRadius = '12px';
           el.style.background = bgHex;
           el.style.overflow = 'hidden';
-          const cw = Math.max(80, Math.round(b.width || 320));
-          const ch = Math.max(32, Math.round(b.height || 220));
+          const cw = Math.max(80, Math.round(box.width || 320));
+          const ch = Math.max(32, Math.round(box.height || 220));
           const cvs = document.createElement('canvas');
           cvs.style.position = 'absolute';
           cvs.style.left = '0';
@@ -3622,7 +3638,14 @@ fn generate_wasm_index_html(
             applyShadowStyle(el, getUiArg(ui, 'shadow', null));
             applyVisualExtras(el, ui);
             if (isScrollFlex) {{
-              el.style.overflow = 'auto';
+              const fDir = getUiArg(ui, 'dir', null);
+              if (fDir === 'h' || fDir === 'row') {{
+                el.style.overflowX = 'auto';
+                el.style.overflowY = 'hidden';
+              }} else {{
+                el.style.overflowY = 'auto';
+                el.style.overflowX = 'hidden';
+              }}
               scrollContainers.add(id);
             }}
           }}
@@ -5185,6 +5208,21 @@ fn generate_prod_index_html(
       const bdr = getUiArg(ui, 'border', null);
       if (bdr) applyBorderStyle(div, bdr); else div.style.border = '1px solid #E2E8F0';
       applyShadowStyle(div, getUiArg(ui, 'shadow', null));
+      const wArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'w')?.value?.value;
+      if (wArg) {{
+        if (wArg.arg_kind === 'percent') {{
+          div.style.width = wArg.value + '%';
+          div.style.flexShrink = '0';
+        }} else if (typeof wArg.value === 'number') {{
+          div.style.width = wArg.value + 'px';
+          div.style.flexShrink = '0';
+        }}
+      }}
+      const hArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'h')?.value?.value;
+      if (hArg) {{
+        if (hArg.arg_kind === 'percent') div.style.minHeight = hArg.value + '%';
+        else if (typeof hArg.value === 'number') div.style.minHeight = hArg.value + 'px';
+      }}
       for (const ch of (ui.body?.body_kind === 'children' ? ui.body.value : [])) {{
         const c = renderDynamicNode(ch, nodeMap, itemCtx);
         if (c) div.appendChild(c);
@@ -6006,7 +6044,14 @@ fn generate_prod_index_html(
             applyShadowStyle(el, getUiArg(ui, 'shadow', null));
             applyVisualExtras(el, ui);
             if (isScrollFlex) {{
-              el.style.overflow = 'auto';
+              const fDir = getUiArg(ui, 'dir', null);
+              if (fDir === 'h' || fDir === 'row') {{
+                el.style.overflowX = 'auto';
+                el.style.overflowY = 'hidden';
+              }} else {{
+                el.style.overflowY = 'auto';
+                el.style.overflowX = 'hidden';
+              }}
               scrollContainers.add(id);
             }}
           }}
@@ -6252,4 +6297,81 @@ fn generate_prod_index_html(
 </html>
 "##
     )
+}
+
+fn copy_dir_files(src: &Path, dst: &Path) {
+    let Ok(entries) = fs::read_dir(src) else { return };
+    if fs::create_dir_all(dst).is_err() { return; }
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if let Some(name) = path.file_name() {
+                let _ = fs::copy(&path, dst.join(name));
+            }
+        }
+    }
+}
+
+fn apply_pwa_assets(out_dir: &Path, app_name: &str, mut html: String) -> String {
+    let icons_src = Path::new("assets/icons");
+    let pwa_src = Path::new("assets/pwa");
+
+    if icons_src.is_dir() {
+        let icons_dst = out_dir.join("icons");
+        copy_dir_files(icons_src, &icons_dst);
+        let fav = icons_src.join("favicon.ico");
+        if fav.is_file() {
+            let _ = fs::copy(&fav, out_dir.join("favicon.ico"));
+        }
+    }
+    if pwa_src.is_dir() {
+        copy_dir_files(pwa_src, out_dir);
+    }
+
+    let has_manifest = out_dir.join("manifest.webmanifest").is_file();
+    let has_sw = out_dir.join("sw.js").is_file();
+    let has_fav = out_dir.join("favicon.ico").is_file();
+    let has_icons = out_dir.join("icons").is_dir();
+
+    if has_manifest || has_fav || has_icons {
+        let mut head_tags = String::new();
+        if !html.contains("name=\"theme-color\"") {
+            head_tags.push_str("\n  <meta name=\"theme-color\" content=\"#1B365D\" />");
+        }
+        if has_manifest && !html.contains("apple-mobile-web-app-capable") {
+            let safe_name = app_name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+            head_tags.push_str(&format!(
+                "\n  <meta name=\"apple-mobile-web-app-capable\" content=\"yes\" />\n  <meta name=\"mobile-web-app-capable\" content=\"yes\" />\n  <meta name=\"apple-mobile-web-app-status-bar-style\" content=\"black-translucent\" />\n  <meta name=\"apple-mobile-web-app-title\" content=\"{safe_name}\" />"
+            ));
+        }
+        if has_fav && !html.contains("rel=\"icon\"") {
+            head_tags.push_str("\n  <link rel=\"icon\" href=\"/favicon.ico\" sizes=\"any\" />");
+        }
+        if out_dir.join("icons/favicon-32.png").is_file() && !html.contains("favicon-32.png") {
+            head_tags.push_str("\n  <link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/icons/favicon-32.png\" />");
+        }
+        if out_dir.join("icons/icon-192.png").is_file() && !html.contains("icon-192.png") {
+            head_tags.push_str("\n  <link rel=\"icon\" type=\"image/png\" sizes=\"192x192\" href=\"/icons/icon-192.png\" />");
+        }
+        if out_dir.join("icons/apple-touch-icon.png").is_file() && !html.contains("apple-touch-icon") {
+            head_tags.push_str("\n  <link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/icons/apple-touch-icon.png\" />");
+        }
+        if has_manifest && !html.contains("rel=\"manifest\"") {
+            head_tags.push_str("\n  <link rel=\"manifest\" href=\"/manifest.webmanifest\" />");
+        }
+        if !head_tags.is_empty() {
+            if let Some(pos) = html.find("</title>") {
+                html.insert_str(pos + "</title>".len(), &head_tags);
+            }
+        }
+    }
+
+    if has_sw && !html.contains("navigator.serviceWorker.register") {
+        let sw_snippet = "  <script>\n    if ('serviceWorker' in navigator) {\n      window.addEventListener('load', () => {\n        navigator.serviceWorker.register('/sw.js').catch(() => {});\n      });\n    }\n  </script>\n</body>";
+        if let Some(pos) = html.rfind("</body>") {
+            html.replace_range(pos..pos + "</body>".len(), sw_snippet);
+        }
+    }
+
+    html
 }

@@ -1069,6 +1069,21 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
       const bdr = getUiArg(ui, 'border', null);
       if (bdr) applyBorderStyle(div, bdr); else div.style.border = '1px solid #E2E8F0';
       applyShadowStyle(div, getUiArg(ui, 'shadow', null));
+      const wArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'w')?.value?.value;
+      if (wArg) {
+        if (wArg.arg_kind === 'percent') {
+          div.style.width = wArg.value + '%';
+          div.style.flexShrink = '0';
+        } else if (typeof wArg.value === 'number') {
+          div.style.width = wArg.value + 'px';
+          div.style.flexShrink = '0';
+        }
+      }
+      const hArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'h')?.value?.value;
+      if (hArg) {
+        if (hArg.arg_kind === 'percent') div.style.minHeight = hArg.value + '%';
+        else if (typeof hArg.value === 'number') div.style.minHeight = hArg.value + 'px';
+      }
       for (const ch of (ui.body?.body_kind === 'children' ? ui.body.value : [])) {
         const c = renderDynamicNode(ch, nodeMap, itemCtx);
         if (c) div.appendChild(c);
@@ -1513,8 +1528,8 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           el.style.borderRadius = '12px';
           el.style.background = bgHex;
           el.style.overflow = 'hidden';
-          const cw = Math.max(80, Math.round(b.width || 320));
-          const ch = Math.max(32, Math.round(b.height || 220));
+          const cw = Math.max(80, Math.round(box.width || 320));
+          const ch = Math.max(32, Math.round(box.height || 220));
           const cvs = document.createElement('canvas');
           cvs.style.position = 'absolute';
           cvs.style.left = '0';
@@ -1848,7 +1863,14 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
             if (fBorder) applyBorderStyle(el, fBorder);
             applyShadowStyle(el, getUiArg(ui, 'shadow', null));
             if (isScrollFlex) {
-              el.style.overflow = 'auto';
+              const fDir = getUiArg(ui, 'dir', null);
+              if (fDir === 'h' || fDir === 'row') {
+                el.style.overflowX = 'auto';
+                el.style.overflowY = 'hidden';
+              } else {
+                el.style.overflowY = 'auto';
+                el.style.overflowX = 'hidden';
+              }
               scrollContainers.add(id);
             }
           }

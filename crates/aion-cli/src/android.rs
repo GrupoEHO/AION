@@ -301,6 +301,76 @@ fn build_android_bundle_payload_with_plugins(
     Ok(obj)
 }
 
+fn parse_properties(path: &std::path::Path) -> Option<std::collections::HashMap<String, String>> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut m = std::collections::HashMap::new();
+    for line in text.lines() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = l.split_once('=') {
+            m.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    Some(m)
+}
+
+/// Fills missing signing fields (explicit flags win): env vars, then `key.properties` in the
+/// output dir / its parents / cwd (also under `android/`), then `~/.aion/signing/<app_id>.properties`
+/// and `~/.aion/signing.properties`. Relative `storeFile` resolves against the properties file.
+fn resolve_signing(opts: &AndroidBuildOptions) -> AndroidBuildOptions {
+    let mut o = opts.clone();
+    if o.keystore.is_some() {
+        return o;
+    }
+    if let Ok(ks) = std::env::var("AION_KEYSTORE") {
+        o.keystore = Some(PathBuf::from(ks));
+        o.keystore_pass = o.keystore_pass.or_else(|| std::env::var("AION_KEYSTORE_PASS").ok());
+        o.key_alias = o.key_alias.or_else(|| std::env::var("AION_KEY_ALIAS").ok());
+        o.key_pass = o.key_pass.or_else(|| std::env::var("AION_KEY_PASS").ok());
+    } else {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        let base = fs::canonicalize(&o.out_dir).unwrap_or_else(|_| o.out_dir.clone());
+        let mut dirs: Vec<PathBuf> = base.ancestors().map(|p| p.to_path_buf()).collect();
+        if let Ok(cwd) = std::env::current_dir() {
+            dirs.push(cwd);
+        }
+        for d in dirs {
+            candidates.push(d.join("key.properties"));
+            candidates.push(d.join("android/key.properties"));
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let h = PathBuf::from(home).join(".aion");
+            candidates.push(h.join("signing").join(format!("{}.properties", o.app_id)));
+            candidates.push(h.join("signing.properties"));
+        }
+        for c in candidates {
+            if let Some(m) = parse_properties(&c) {
+                if let Some(sf) = m.get("storeFile") {
+                    let mut p = PathBuf::from(sf);
+                    if p.is_relative() {
+                        p = c.parent().unwrap_or(std::path::Path::new(".")).join(p);
+                    }
+                    if !p.is_file() {
+                        continue;
+                    }
+                    o.keystore = Some(p);
+                    o.keystore_pass = o.keystore_pass.or_else(|| m.get("storePassword").cloned());
+                    o.key_alias = o.key_alias.or_else(|| m.get("keyAlias").cloned());
+                    o.key_pass = o.key_pass.or_else(|| m.get("keyPassword").cloned());
+                    eprintln!("aion: signing with keystore from {}", c.display());
+                    break;
+                }
+            }
+        }
+    }
+    if o.keystore.is_some() && o.key_pass.is_none() {
+        o.key_pass = o.keystore_pass.clone();
+    }
+    o
+}
+
 /// Generates a self-contained native Android project for `program` and compiles an
 /// Android App Bundle (`.aab`) via Gradle (`:app:bundleRelease` or `:app:bundleDebug`).
 pub fn build_android_aab(
@@ -308,6 +378,20 @@ pub fn build_android_aab(
     opts: &AndroidBuildOptions,
 ) -> Result<AndroidBuildResult, String> {
     validate_app_id(&opts.app_id)?;
+    let resolved_opts = resolve_signing(opts);
+    let opts = &resolved_opts;
+    if !opts.debug && !opts.generate_only && opts.keystore.is_none() {
+        return Err(
+            "release build has no signing key (Google Play rejects unsigned bundles). Provide \
+             --keystore/--keystore-pass/--key-alias/--key-pass, env AION_KEYSTORE, AION_KEYSTORE_PASS, \
+             AION_KEY_ALIAS, AION_KEY_PASS, or a `key.properties` (storeFile, storePassword, keyAlias, \
+             keyPassword) in the project dir, or ~/.aion/signing/<app_id>.properties"
+                .to_string(),
+        );
+    }
+    if opts.keystore.is_some() && !(opts.keystore_pass.is_some() && opts.key_alias.is_some()) {
+        return Err("incomplete signing config: keystore needs password and key alias".to_string());
+    }
 
     let project_dir = &opts.out_dir;
     let app_dir = project_dir.join("app");

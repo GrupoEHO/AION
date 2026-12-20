@@ -1989,4 +1989,79 @@ mod tests {
         let (sim_res, is_err) = crate::sim::run_sim(&prog, &sim_args).expect("sim ok");
         assert!(!is_err, "sim failed: {sim_res}");
     }
+
+    #[test]
+    fn ui_sidebar_supports_logo_justify_and_pinned_footer() {
+        let src = r#"
+#USE "aion/ui"
+
+#S_tab:str = "home"
+#S_logged_out:bool = false
+
+#N_root:ROOT[pad_x:12, pad_y:12, w:100%, h:100%, bg:#F8FAFC]{#N_page}
+#N_page:UiPage[max_w:1280, pad:12, gap:12]{#N_shell}
+#N_shell:UiResponsiveRow[gap:12, align:start]{#N_side, #N_main}
+
+#N_logo:ICON[size:24, color:#38BDF8]{"star"}
+#N_side:UiSidebar[title:"Monbai", logo:#N_logo, footer:#N_session, justify:space_between, w:240, h:320]{#N_nav_home, #N_nav_orders}
+#N_nav_home:UiBtn[label:"Inicio", w:180, h:40] @tap->#S_tab="home"
+#N_nav_orders:UiBtnTonal[label:"Pedidos", w:180, h:40] @tap->#S_tab="orders"
+
+#N_session:FLEX[dir:col, justify:start, align:stretch, gap:8, pad:10, bg:#1E293B, r:10, w:100%, h:80]{#N_user_lbl, #N_logout_btn}
+#N_user_lbl:TXT[size:12, weight:600, color:#CBD5E1]{"admin@monbai.mx"}
+#N_logout_btn:UiBtnGhost[label:"Cerrar sesion", color:#F8FAFC, w:160, h:36] @tap->#S_logged_out=true
+
+#N_main:FLEX[dir:col, justify:start, align:stretch, gap:12, w_mobile:100%, w_desktop:0, h:320, grow:1]{#N_body_lbl}
+#N_body_lbl:TXT[size:16, weight:700, color:#0F172A]{"Vista: {#S_tab}"}
+"#;
+        let prog = aion_parser::parse_program_with_stdlib(src).expect("parse sidebar app");
+        let reg = crate::build_registry(None).expect("registry");
+        let rep = aion_checker::check_program(&prog, &reg);
+        assert!(
+            rep.ok,
+            "expected 0 errors for UiSidebar with logo/justify/footer, got: {:?}",
+            rep.diagnostics
+        );
+
+        let expanded = aion_ast::expand_components(&prog).expect("expand components");
+        let side = expanded
+            .nodes
+            .iter()
+            .find(|n| n.id.as_str() == "#N_side")
+            .expect("expanded #N_side");
+        match &side.kind {
+            aion_ast::NodeKind::Ui(u) => {
+                assert!(
+                    u.args.iter().any(|a| matches!(
+                        a,
+                        aion_ast::UiArg::Named { key, value }
+                            if key == "justify" && matches!(value.as_ref(), aion_ast::UiArg::Ident(v) if v == "space_between")
+                    )),
+                    "expected justify:space_between on expanded #N_side, got: {:?}",
+                    u.args
+                );
+                match &u.body {
+                    aion_ast::UiBody::Children(ch) => {
+                        assert_eq!(ch.len(), 2, "expected [#N_top, #N_session], got: {ch:?}");
+                        assert_eq!(ch[1].as_str(), "#N_session");
+                    }
+                    other => panic!("expected children on #N_side, got: {other:?}"),
+                }
+            }
+            other => panic!("expected UI node for #N_side, got: {other:?}"),
+        }
+
+        let sim_args = serde_json::json!({
+            "steps": [
+                { "tap": "#N_nav_orders" },
+                { "tap": "#N_logout_btn" }
+            ],
+            "assert": {
+                "#S_tab": "orders",
+                "#S_logged_out": true
+            }
+        });
+        let (sim_res, is_err) = crate::sim::run_sim(&prog, &sim_args).expect("sim ok");
+        assert!(!is_err, "sim failed: {sim_res}");
+    }
 }

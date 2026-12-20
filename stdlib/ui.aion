@@ -192,8 +192,10 @@
 
 // --- Desktop Workspace Components ---
 
-#CMP_UiSidebar(title:str = "", bg:str = #0F172A, color:str = #F8FAFC, border:str = #1E293B, w:i32 = 240, h:i32 = 520, pad:i32 = 14, gap:i32 = 8) {
-  #N_side:FLEX[dir:col, justify:start, align:stretch, gap:gap, pad:pad, bg:bg, border:border, r:12, w:100%, w_mobile:100%, w_desktop:w, h:h, scroll:true]{#N_title, #SLOT}
+#CMP_UiSidebar(title:str = "", logo:any = "", footer:any = "", bg:str = #0F172A, color:str = #F8FAFC, border:str = #1E293B, w:i32 = 240, h:i32 = 520, pad:i32 = 14, gap:i32 = 8, justify:str = start) {
+  #N_side:FLEX[dir:col, justify:justify, align:stretch, gap:gap, pad:pad, bg:bg, border:border, r:12, w:100%, w_mobile:100%, w_desktop:w, h:h, scroll:true]{#N_top, #SLOT_footer}
+  #N_top:FLEX[dir:col, justify:start, align:stretch, gap:gap, w:100%]{#N_hdr, #SLOT}
+  #N_hdr:FLEX[dir:row, justify:start, align:center, gap:10, w:100%, h:32]{#SLOT_logo, #N_title}
   #N_title:TXT[size:15, weight:700, color:color]{"{title}"}
 }
 

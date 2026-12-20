@@ -353,6 +353,10 @@ fn subst_ui_body(
                     if let UiBody::Children(inst_ch) = inst_body {
                         expanded.extend(inst_ch.iter().cloned());
                     }
+                } else if let Some(slot_name) = c.as_str().strip_prefix("#SLOT_") {
+                    if let Some(UiArg::NodeRef(target)) = params.get(slot_name) {
+                        expanded.push(target.clone());
+                    }
                 } else {
                     expanded.push(id_remap.get(c).cloned().unwrap_or_else(|| c.clone()));
                 }

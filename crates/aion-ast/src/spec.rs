@@ -1277,9 +1277,9 @@ pub const STD_UI_COMPONENTS: &[StdUiComponentSpec] = &[
     StdUiComponentSpec {
         name: "UiSidebar",
         category: "desktop",
-        signature: "UiSidebar[title:\"\", bg:#0F172A, color:#F8FAFC, border:#1E293B, w:240, h:520, pad:14, gap:8]{#N_nav...}",
+        signature: "UiSidebar[title:\"\", logo:#N_logo?, footer:#N_footer?, bg:#0F172A, color:#F8FAFC, border:#1E293B, w:240, h:520, pad:14, gap:8, justify:start]{#N_nav...}",
         accepts_slot: true,
-        description: "Responsive desktop navigation sidebar (w_desktop:w, w_mobile:100%, scroll:true) with title and #SLOT items.",
+        description: "Responsive desktop navigation sidebar (w_desktop:w, w_mobile:100%, scroll:true) with header (optional logo slot + title), #SLOT nav items, configurable justify (e.g. space_between), and optional pinned footer/session slot.",
     },
     StdUiComponentSpec {
         name: "UiToolbar",
@@ -1398,7 +1398,7 @@ pub fn build_spec_json(version: &str) -> Value {
             "#S": "#S_items:list<#M_Item> = [] @persist | #S_token:str = \"\" @sensitive (persistence is opt-in via @persist; @sensitive blocks @persist and masks values in debug inspectors)",
             "#C": "#C_pct:f64 = #S_left * 100 / #S_total (read-only reactive computed signal)",
             "#ACT": "#ACT_reset { #S_running=false; #S_left=#S_total } | #ACT_select(id:str, tab:#E_Tab) { #S_sel=id; #S_tab=tab } (named reusable action invoked via RUN(#ACT_reset) or RUN(#ACT_select, item.id, #E_Tab.Detail))",
-            "#CMP": "#CMP_Card(title:str, bg:str = #FFFFFF) { #N_box:FLEX[dir:v,pad:12,bg:bg,r:8]{#N_t,#SLOT} ... } (parameterized flat component with optional defaults & #SLOT, instantiated as #N_c1:Card[title:\"A\"]{#N_body})",
+            "#CMP": "#CMP_Card(title:str, bg:str = #FFFFFF, footer:any = \"\") { #N_box:FLEX[dir:col,pad:12,bg:bg,r:8]{#N_t,#SLOT,#SLOT_footer} ... } (parameterized flat component with optional defaults, #SLOT, and optional named #SLOT_<param> node refs, instantiated as #N_c1:Card[title:\"A\", footer:#N_f]{#N_body})",
             "#THEME": "#THEME[mode:#S_dark]{primary:#2563EB | #60A5FA, surface:#FFFFFF | #1E293B, text:#0F172A | #F8FAFC} (declarative light/dark design tokens referenced as theme.primary, theme.surface, etc.)",
             "#TEST": "#TEST_flow:UI { tap #N_btn; assert #S_count == 1 } | #TEST_api:API { call POST \"/v1/items\" {name:\"A\"} => status 200 } (first-class tests runnable with `aion test <file.aion>`)",
             "#N": "#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_main}"
