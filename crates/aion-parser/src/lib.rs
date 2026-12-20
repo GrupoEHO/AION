@@ -154,8 +154,10 @@ pub fn resolve_program_includes(
     program: &Program,
     base_dir: Option<&std::path::Path>,
 ) -> Result<Program, Vec<Diagnostic>> {
-    let mut visited_files = std::collections::HashSet::new();
-    let mut stack_files = std::collections::HashSet::new();
+    let mut visited_files: std::collections::HashSet<(std::path::PathBuf, Option<String>)> =
+        std::collections::HashSet::new();
+    let mut stack_files: std::collections::HashSet<(std::path::PathBuf, Option<String>)> =
+        std::collections::HashSet::new();
     let mut visited_std = std::collections::HashSet::new();
     let mut merged = Vec::new();
     for node in &program.nodes {
@@ -169,8 +171,10 @@ pub fn resolve_program_includes(
                 )?;
             } else if let Some(dir) = base_dir {
                 let child_path = dir.join(&u.path);
-                load_recursive(
+                load_recursive_with_overlay(
                     &child_path,
+                    u.namespace.as_deref(),
+                    &std::collections::HashMap::new(),
                     &mut visited_files,
                     &mut stack_files,
                     &mut visited_std,
@@ -190,11 +194,31 @@ pub fn resolve_program_includes(
 /// and embedded standard libraries (`#USE "aion/ui"`) into a single flat-graph [`Program`],
 /// rejecting missing files and cyclic includes.
 pub fn parse_file_with_includes(entry_path: &std::path::Path) -> Result<Program, Vec<Diagnostic>> {
-    let mut visited = std::collections::HashSet::new();
-    let mut stack = std::collections::HashSet::new();
+    parse_file_with_includes_overlay(entry_path, &std::collections::HashMap::new())
+}
+
+/// Same as [`parse_file_with_includes`], but substitutes in-memory source strings from `overlays`
+/// (keyed by canonicalized file path) before falling back to disk reads.
+/// Used for transactional multi-file `aion_patch` validation prior to writing to disk.
+pub fn parse_file_with_includes_overlay(
+    entry_path: &std::path::Path,
+    overlays: &std::collections::HashMap<std::path::PathBuf, String>,
+) -> Result<Program, Vec<Diagnostic>> {
+    let mut visited: std::collections::HashSet<(std::path::PathBuf, Option<String>)> =
+        std::collections::HashSet::new();
+    let mut stack: std::collections::HashSet<(std::path::PathBuf, Option<String>)> =
+        std::collections::HashSet::new();
     let mut visited_std = std::collections::HashSet::new();
     let mut merged = Vec::new();
-    load_recursive(entry_path, &mut visited, &mut stack, &mut visited_std, &mut merged)?;
+    load_recursive_with_overlay(
+        entry_path,
+        None,
+        overlays,
+        &mut visited,
+        &mut stack,
+        &mut visited_std,
+        &mut merged,
+    )?;
     Ok(Program::new(merged))
 }
 
@@ -221,15 +245,18 @@ fn load_std_recursive(
     Ok(())
 }
 
-fn load_recursive(
+fn load_recursive_with_overlay(
     path: &std::path::Path,
-    visited: &mut std::collections::HashSet<std::path::PathBuf>,
-    stack: &mut std::collections::HashSet<std::path::PathBuf>,
+    namespace: Option<&str>,
+    overlays: &std::collections::HashMap<std::path::PathBuf, String>,
+    visited: &mut std::collections::HashSet<(std::path::PathBuf, Option<String>)>,
+    stack: &mut std::collections::HashSet<(std::path::PathBuf, Option<String>)>,
     visited_std: &mut std::collections::HashSet<String>,
     out: &mut Vec<aion_ast::FlatNode>,
 ) -> Result<(), Vec<Diagnostic>> {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if !stack.insert(canonical.clone()) {
+    let key = (canonical.clone(), namespace.map(|s| s.to_string()));
+    if !stack.insert(key.clone()) {
         return Err(vec![Diagnostic::error(
             "E_CIRCULAR_INCLUDE",
             Phase::Parser,
@@ -237,36 +264,73 @@ fn load_recursive(
             Span::default(),
         )]);
     }
-    if visited.contains(&canonical) {
-        stack.remove(&canonical);
+    if visited.contains(&key) {
+        stack.remove(&key);
         return Ok(());
     }
-    let src = std::fs::read_to_string(path).map_err(|e| {
-        vec![Diagnostic::error(
-            "E_INCLUDE_NOT_FOUND",
-            Phase::Parser,
-            format!("failed to read included file `{}`: {e}", path.display()),
-            Span::default(),
-        )]
-    })?;
+    let src = if let Some(mem) = overlays.get(&canonical).or_else(|| overlays.get(path)) {
+        mem.clone()
+    } else {
+        std::fs::read_to_string(path).map_err(|e| {
+            vec![Diagnostic::error(
+                "E_INCLUDE_NOT_FOUND",
+                Phase::Parser,
+                format!("failed to read included file `{}`: {e}", path.display()),
+                Span::default(),
+            )]
+        })?
+    };
     let source_label = path.to_string_lossy().replace('\\', "/");
     let prog = parse_program(&src)?;
     let base_dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+
+    // Collect local non-#USE nodes separately so scoped `#USE:<ns>` can deterministically prefix
+    // all declarations and internal references within this module without touching shared imports.
+    let mut local_nodes: Vec<aion_ast::FlatNode> = Vec::new();
     for mut node in prog.nodes {
         if let aion_ast::NodeKind::Use(u) = &node.kind {
             if let Some(std_src) = resolve_std_lib(&u.path) {
                 load_std_recursive(&u.path, std_src, visited_std, out)?;
             } else {
                 let child_path = base_dir.join(&u.path);
-                load_recursive(&child_path, visited, stack, visited_std, out)?;
+                let child_ns: Option<String> = match (namespace, u.namespace.as_deref()) {
+                    (Some(parent_ns), Some(sub_ns)) => Some(format!("{parent_ns}_{sub_ns}")),
+                    (None, Some(sub_ns)) => Some(sub_ns.to_string()),
+                    _ => None,
+                };
+                load_recursive_with_overlay(
+                    &child_path,
+                    child_ns.as_deref(),
+                    overlays,
+                    visited,
+                    stack,
+                    visited_std,
+                    out,
+                )?;
             }
         } else {
             node.source_file = Some(source_label.clone());
-            out.push(node);
+            local_nodes.push(node);
         }
     }
-    stack.remove(&canonical);
-    visited.insert(canonical);
+
+    if let Some(ns) = namespace {
+        let mut local_prog = Program::new(local_nodes);
+        let mut remap: std::collections::HashMap<aion_ast::NodeId, aion_ast::NodeId> =
+            std::collections::HashMap::new();
+        for n in &local_prog.nodes {
+            if let Some(scoped) = aion_ast::scope_node_id(&n.id, ns) {
+                remap.insert(n.id.clone(), scoped);
+            }
+        }
+        aion_ast::rename_node_ids_in_program(&mut local_prog, &remap);
+        out.extend(local_prog.nodes);
+    } else {
+        out.extend(local_nodes);
+    }
+
+    stack.remove(&key);
+    visited.insert(key);
     Ok(())
 }
 

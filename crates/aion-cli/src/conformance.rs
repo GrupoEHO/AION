@@ -2646,4 +2646,181 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn android_manifest_enforces_least_privilege_permissions() {
+        let offline_src = r#"
+#S_count:i32 = 0
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->#S_count = #S_count + 1
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Count: {#S_count}"}
+"#;
+        let offline_prog = aion_parser::parse_program(offline_src).unwrap();
+        let tmp_off = std::env::temp_dir().join("aion_android_least_priv_offline");
+        let _ = fs::remove_dir_all(&tmp_off);
+        crate::android::build_android_aab(
+            &offline_prog,
+            &crate::android::AndroidBuildOptions {
+                out_dir: tmp_off.clone(),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let manifest_off =
+            fs::read_to_string(tmp_off.join("app/src/main/AndroidManifest.xml")).unwrap();
+        assert!(!manifest_off.contains("android.permission.INTERNET"), "offline app should not request INTERNET:\n{manifest_off}");
+        assert!(!manifest_off.contains("android.permission.VIBRATE"), "offline app should not request VIBRATE:\n{manifest_off}");
+        assert!(!manifest_off.contains("android.permission.POST_NOTIFICATIONS"), "offline app should not request POST_NOTIFICATIONS:\n{manifest_off}");
+        let _ = fs::remove_dir_all(&tmp_off);
+
+        let full_src = r#"
+#SRV_api:REMOTE[url:"https://api.example.com"]
+#API_ping:#SRV_api.GET["/ping"] OUT{ok:bool}
+#S_ok:bool = false
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->{ BEEP(); NOTIFY("Hi", "Body"); CALL(#API_ping, {})=>#S_ok=res.ok } @err->TOAST("Err")
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Ping"}
+"#;
+        let full_prog = aion_parser::parse_program(full_src).unwrap();
+        let tmp_full = std::env::temp_dir().join("aion_android_least_priv_full");
+        let _ = fs::remove_dir_all(&tmp_full);
+        crate::android::build_android_aab(
+            &full_prog,
+            &crate::android::AndroidBuildOptions {
+                out_dir: tmp_full.clone(),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let manifest_full =
+            fs::read_to_string(tmp_full.join("app/src/main/AndroidManifest.xml")).unwrap();
+        assert!(manifest_full.contains("android.permission.INTERNET"));
+        assert!(manifest_full.contains("android.permission.VIBRATE"));
+        assert!(manifest_full.contains("android.permission.POST_NOTIFICATIONS"));
+        let _ = fs::remove_dir_all(&tmp_full);
+    }
+
+    #[test]
+    fn differential_fuzz_random_programs_parse_unparse_check_lower_and_sim_parity() {
+        let reg = crate::build_sdk_registry().unwrap();
+        // Deterministic xorshift64 PRNG for 100% reproducible CI differential fuzzing.
+        let mut state: u64 = 0xA10F_2026_DEAD_BEEF;
+        let mut next_u64 = || -> u64 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        for seed_idx in 0..40 {
+            let init_a = (next_u64() % 41) as i64 - 20; // -20..=20
+            let init_b = (next_u64() % 31) as i64 - 10; // -10..=20
+            let step_a = ((next_u64() % 9) as i64) + 1; // 1..=9
+            let step_b = ((next_u64() % 7) as i64) + 1; // 1..=7
+            let clamp_lo = -15_i64;
+            let clamp_hi = 35_i64;
+            let threshold = (next_u64() % 20) as i64;
+            let taps_a = (next_u64() % 5) as usize;
+            let taps_b = (next_u64() % 5) as usize;
+            let toggle_flag = (next_u64() % 2) == 1;
+
+            let src = format!(
+                r#"
+#S_a:i32 = {init_a}
+#S_b:i32 = {init_b}
+#S_flag:bool = false
+#C_sum:i32 = #S_a + #S_b
+#C_clamped:f64 = CLAMP(#C_sum, {clamp_lo}, {clamp_hi})
+#C_high:bool = #C_sum >= {threshold}
+#C_label:str = #C_high ? "HIGH" : "LOW"
+#ACT_inc_a {{ #S_a = #S_a + {step_a} }}
+#ACT_dec_b {{ #S_b = #S_b - {step_b} }}
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{{#N_col}}
+#N_col:FLEX[dir:col, justify:start, align:center, gap:8]{{#N_txt, #N_btn_a, #N_btn_b, #N_btn_f}}
+#N_txt:TXT[size:14, weight:600, color:#0F172A]{{"{{#C_label}}: {{#C_clamped}}"}}
+#N_btn_a:BTN[w:120, h:40, r:8, bg:#2563EB]{{#N_la}} @tap->RUN(#ACT_inc_a)
+#N_la:TXT[size:14, weight:600, color:#FFFFFF]{{"A"}}
+#N_btn_b:BTN[w:120, h:40, r:8, bg:#16A34A]{{#N_lb}} @tap if #S_flag -> RUN(#ACT_dec_b)
+#N_lb:TXT[size:14, weight:600, color:#FFFFFF]{{"B"}}
+#N_btn_f:BTN[w:120, h:40, r:8, bg:#64748B]{{#N_lf}} @tap->#S_flag = !#S_flag
+#N_lf:TXT[size:14, weight:600, color:#FFFFFF]{{"F"}}
+"#
+            );
+
+            // 1. Parse -> format_program -> re-parse round-trip parity
+            let prog = aion_parser::parse_program(&src)
+                .unwrap_or_else(|e| panic!("seed {seed_idx} failed parse: {e:?}"));
+            let formatted = aion_ast::format_program(&prog);
+            let reparsed = aion_parser::parse_program(&formatted)
+                .unwrap_or_else(|e| panic!("seed {seed_idx} failed reparse:\n{formatted}\n{e:?}"));
+            assert_eq!(
+                prog.nodes.len(),
+                reparsed.nodes.len(),
+                "seed {seed_idx} node count drift"
+            );
+
+            // 2. Static check (0 errors, 0 layout overflows)
+            let rep = check_program(&reparsed, &reg);
+            assert!(
+                rep.ok,
+                "seed {seed_idx} failed check: {:?}",
+                rep.diagnostics
+            );
+
+            // 3. IR lowering + least-privilege capabilities (offline program -> all false)
+            let lowered = aion_ir::LoweredProgram::for_ui_target(&reparsed)
+                .unwrap_or_else(|e| panic!("seed {seed_idx} IR lowering failed: {e:?}"));
+            assert!(!lowered.capabilities.uses_network);
+            assert!(!lowered.capabilities.uses_notifications);
+            assert!(!lowered.capabilities.uses_vibration);
+
+            // 4. Independent reference state machine vs `aion_sim`
+            let mut ref_a = init_a;
+            let mut ref_b = init_b;
+            let mut ref_flag = false;
+            let mut steps = Vec::new();
+            if toggle_flag {
+                ref_flag = !ref_flag;
+                steps.push(json!({ "tap": "#N_btn_f" }));
+            }
+            for _ in 0..taps_a {
+                ref_a += step_a;
+                steps.push(json!({ "tap": "#N_btn_a" }));
+            }
+            for _ in 0..taps_b {
+                if ref_flag {
+                    ref_b -= step_b;
+                }
+                steps.push(json!({ "tap": "#N_btn_b" }));
+            }
+
+            let ref_sum = ref_a + ref_b;
+            let ref_clamped = ref_sum.clamp(clamp_lo, clamp_hi);
+            let ref_high = ref_sum >= threshold;
+            let ref_label = if ref_high { "HIGH" } else { "LOW" };
+
+            let (sim_val, is_err) = crate::sim::run_sim(
+                &reparsed,
+                &json!({
+                    "steps": steps,
+                    "assert": {
+                        "#S_a": ref_a,
+                        "#S_b": ref_b,
+                        "#S_flag": ref_flag,
+                        "#C_sum": ref_sum,
+                        "#C_clamped": ref_clamped,
+                        "#C_high": ref_high,
+                        "#C_label": ref_label
+                    }
+                }),
+            )
+            .unwrap_or_else(|e| panic!("seed {seed_idx} sim error: {e}"));
+            assert!(
+                !is_err && sim_val["ok"] == true,
+                "seed {seed_idx} differential mismatch: {sim_val}"
+            );
+        }
+    }
 }

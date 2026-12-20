@@ -1396,6 +1396,11 @@ fn eval_std_fn(
             let raw = args.first().map(ext_value_to_string).unwrap_or_default();
             let val: serde_json::Value = serde_json::from_str(&raw)
                 .map_err(|e| RuntimeNetError::Eval(format!("JSON_PARSE failed: {e}")))?;
+            if args.len() >= 2 && !val.is_object() {
+                return Err(RuntimeNetError::Eval(
+                    "JSON_PARSE with target model expects a JSON object".to_string(),
+                ));
+            }
             json_to_ext_value(&val)
         }
         "JSON_STRINGIFY" => {

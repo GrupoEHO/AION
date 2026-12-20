@@ -26,6 +26,10 @@ pub enum PatchOp {
     Del {
         id: NodeId,
     },
+    RenameId {
+        from: NodeId,
+        to: NodeId,
+    },
 }
 
 /// Granular mutation payload for `PATCH` operations.
@@ -127,6 +131,24 @@ impl Program {
                     .ok_or_else(|| PatchError::NodeNotFound(id.clone()))?;
                 apply_delta(target, delta)
             }
+            PatchOp::RenameId { from, to } => {
+                if from == to {
+                    return Ok(());
+                }
+                if from.prefix() != to.prefix() {
+                    return Err(PatchError::IdMismatch {
+                        expected: from.clone(),
+                        found: to.clone(),
+                    });
+                }
+                if self.get(to).is_some() {
+                    return Err(PatchError::DuplicateNode(to.clone()));
+                }
+                let mut remap = std::collections::HashMap::new();
+                remap.insert(from.clone(), to.clone());
+                crate::rename::rename_node_ids_in_program(self, &remap);
+                Ok(())
+            }
         }
     }
 
@@ -143,6 +165,200 @@ impl Program {
             total_nodes: self.nodes.len(),
         })
     }
+}
+
+/// Applies `ops` transactionally to `source` using the byte spans recorded in `orig_prog`.
+///
+/// Untouched nodes, `//` comments, and blank-line grouping are preserved verbatim.
+/// Returns `(patched_source, patched_program, patch_report, touched_node_ids)`.
+pub fn apply_patches_to_source(
+    source: &str,
+    orig_prog: &Program,
+    ops: &[PatchOp],
+) -> Result<(String, Program, PatchReport, Vec<NodeId>), PatchError> {
+    let mut staged = orig_prog.clone();
+    let report = staged.apply_patches(ops)?;
+
+    let mut touched_order: Vec<NodeId> = Vec::new();
+    let mut touched_set: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
+    let mut rename_steps: Vec<(NodeId, NodeId)> = Vec::new();
+    for op in ops {
+        match op {
+            PatchOp::Add { node, .. } | PatchOp::Upsert { node, .. } => {
+                if touched_set.insert(node.id.clone()) {
+                    touched_order.push(node.id.clone());
+                }
+            }
+            PatchOp::Patch { id, .. } | PatchOp::Del { id } => {
+                if touched_set.insert(id.clone()) {
+                    touched_order.push(id.clone());
+                }
+            }
+            PatchOp::RenameId { from, to } => {
+                rename_steps.push((from.clone(), to.clone()));
+            }
+        }
+    }
+
+    let resolve_renamed_id = |orig_id: &NodeId| -> NodeId {
+        let mut cur = orig_id.clone();
+        for (from, to) in &rename_steps {
+            if &cur == from {
+                cur = to.clone();
+            }
+        }
+        cur
+    };
+
+    // When `RenameId` is present, detect every node whose ID or references changed.
+    let orig_final_id_map: std::collections::HashMap<&NodeId, NodeId> = orig_prog
+        .nodes
+        .iter()
+        .map(|n| (&n.id, resolve_renamed_id(&n.id)))
+        .collect();
+
+    if !rename_steps.is_empty() {
+        let final_lookup: std::collections::HashMap<&NodeId, &FlatNode> =
+            staged.nodes.iter().map(|n| (&n.id, n)).collect();
+        for orig_node in &orig_prog.nodes {
+            let eff_id = &orig_final_id_map[&orig_node.id];
+            if let Some(final_node) = final_lookup.get(eff_id) {
+                if eff_id != &orig_node.id
+                    || crate::unparse::format_node(orig_node)
+                        != crate::unparse::format_node(final_node)
+                {
+                    if touched_set.insert(eff_id.clone()) {
+                        touched_order.push(eff_id.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    // Verify all original spans are valid byte ranges in `source` and non-overlapping.
+    // If not (e.g., synthetic AST without spans), fall back to canonical full formatting.
+    let mut prev_end = 0usize;
+    let spans_valid = orig_prog.nodes.iter().all(|n| {
+        let s = n.span.start;
+        let e = n.span.end;
+        let ok = s < e
+            && e <= source.len()
+            && s >= prev_end
+            && source.is_char_boundary(s)
+            && source.is_char_boundary(e);
+        prev_end = e;
+        ok
+    });
+
+    if !spans_valid {
+        let formatted = crate::unparse::format_program(&staged);
+        return Ok((formatted, staged, report, touched_order));
+    }
+
+    let orig_by_final_id: std::collections::HashMap<NodeId, &FlatNode> = orig_prog
+        .nodes
+        .iter()
+        .map(|n| (orig_final_id_map[&n.id].clone(), n))
+        .collect();
+    let final_by_id: std::collections::HashMap<&NodeId, &FlatNode> = staged
+        .nodes
+        .iter()
+        .map(|n| (&n.id, n))
+        .collect();
+
+    // Byte-range replacements: `(start, end, replacement)`.
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+
+    // 1. Deleted or modified original nodes.
+    for orig_node in &orig_prog.nodes {
+        let eff_id = &orig_final_id_map[&orig_node.id];
+        match final_by_id.get(eff_id) {
+            None => {
+                // Node deleted: expand deletion to consume a single trailing line break when the
+                // node occupies its own line(s), avoiding stray blank lines.
+                let mut del_start = orig_node.span.start;
+                let mut del_end = orig_node.span.end;
+                let bytes = source.as_bytes();
+                let line_start = source[..del_start]
+                    .rfind('\n')
+                    .map(|p| p + 1)
+                    .unwrap_or(0);
+                let leading_only_ws = source[line_start..del_start]
+                    .chars()
+                    .all(|c| c == ' ' || c == '\t');
+                if leading_only_ws {
+                    del_start = line_start;
+                }
+                if bytes.get(del_end) == Some(&b'\r') && bytes.get(del_end + 1) == Some(&b'\n') {
+                    del_end += 2;
+                } else if bytes.get(del_end) == Some(&b'\n') {
+                    del_end += 1;
+                } else if del_start > 0 && bytes.get(del_start - 1) == Some(&b'\n') {
+                    del_start -= 1;
+                    if del_start > 0 && bytes.get(del_start - 1) == Some(&b'\r') {
+                        del_start -= 1;
+                    }
+                }
+                edits.push((del_start, del_end, String::new()));
+            }
+            Some(final_node) => {
+                if touched_set.contains(&orig_node.id) || touched_set.contains(eff_id) {
+                    edits.push((
+                        orig_node.span.start,
+                        orig_node.span.end,
+                        crate::unparse::format_node(final_node),
+                    ));
+                }
+            }
+        }
+    }
+
+    // 2. Newly added nodes grouped by insertion point (nearest preceding original node's `span.end`,
+    //    or byte `0` when inserted before all original nodes).
+    let mut insertions: std::collections::BTreeMap<usize, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let mut last_orig_end: Option<usize> = None;
+    for node in &staged.nodes {
+        if let Some(orig) = orig_by_final_id.get(&node.id) {
+            last_orig_end = Some(orig.span.end);
+        } else {
+            let pos = last_orig_end.unwrap_or(0);
+            insertions
+                .entry(pos)
+                .or_default()
+                .push(crate::unparse::format_node(node));
+        }
+    }
+
+    for (pos, snippets) in insertions {
+        let joined = snippets.join("\n");
+        let text = if pos == 0 {
+            if source.is_empty() {
+                format!("{joined}\n")
+            } else {
+                format!("{joined}\n")
+            }
+        } else {
+            format!("\n{joined}")
+        };
+        edits.push((pos, pos, text));
+    }
+
+    // Apply edits from right to left so earlier byte offsets stay valid.
+    // For identical `start`, apply insertions (`start == end`) after? Wait: if `orig` is at
+    // `10..20`, replacement is `(10, 20)` and insertion after `orig` is `(20, 20)`.
+    // Since `20 > 10`, `(20, 20)` runs first, then `(10, 20)` runs safely!
+    edits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    let mut out = source.to_string();
+    for (start, end, repl) in edits {
+        out.replace_range(start..end, &repl);
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+
+    Ok((out, staged, report, touched_order))
 }
 
 fn apply_delta(target: &mut FlatNode, delta: &PatchDelta) -> Result<(), PatchError> {

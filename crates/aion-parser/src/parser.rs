@@ -1049,12 +1049,19 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         });
 
     let use_node = select! { Token::NodeTag(t) if t == "#USE" => () }
-        .ignore_then(string_parser())
-        .map_with_span(move |path, range| FlatNode {
-            id: NodeId::new(format!("#USE:{path}")),
-            span: to_span(src, range),
-            source_file: None,
-            kind: NodeKind::Use(UseNode { path }),
+        .ignore_then(just(Token::Colon).ignore_then(ident_parser()).or_not())
+        .then(string_parser())
+        .map_with_span(move |(namespace, path), range| {
+            let id = match &namespace {
+                Some(ns) => NodeId::new(format!("#USE:{ns}:{path}")),
+                None => NodeId::new(format!("#USE:{path}")),
+            };
+            FlatNode {
+                id,
+                span: to_span(src, range),
+                source_file: None,
+                kind: NodeKind::Use(UseNode { path, namespace }),
+            }
         });
 
     let widget_name = ident_parser()

@@ -396,15 +396,91 @@ pub(super) fn canonical_ui_prop_alias(key: &str) -> Option<&'static str> {
         "width" => Some("w"),
         "height" => Some("h"),
         "background" | "background_color" | "bgcolor" => Some("bg"),
-        "radius" | "border_radius" => Some("r"),
+        "radius" | "border_radius" | "corner_radius" | "rounded" => Some("r"),
         "padding" => Some("pad"),
-        "padding_x" | "px" => Some("pad_x"),
-        "padding_y" | "py" => Some("pad_y"),
-        "direction" => Some("dir"),
+        "padding_x" | "px" | "horizontal_padding" | "padding_horizontal" => Some("pad_x"),
+        "padding_y" | "py" | "vertical_padding" | "padding_vertical" => Some("pad_y"),
+        "direction" | "flex_direction" => Some("dir"),
+        "justify_content" | "main_axis" => Some("justify"),
+        "align_items" | "cross_axis" | "text_align" => Some("align"),
+        "spacing" | "item_spacing" => Some("gap"),
         "font_size" => Some("size"),
         "font_weight" => Some("weight"),
+        "text_color" | "fg" | "foreground" => Some("color"),
+        "border_width" => Some("border_w"),
+        "border_color" => Some("border"),
+        "flex_grow" | "flex" => Some("grow"),
         "scrollable" => Some("scroll"),
         "max_width" => Some("max_w"),
+        "value" | "model" => Some("bind"),
+        _ => None,
+    }
+}
+
+pub(super) const BUILTIN_UI_EVENTS: &[&str] = &[
+    "tap",
+    "change",
+    "err",
+    "loading",
+    "init",
+    "drag",
+    "hover",
+    "context",
+    "online",
+    "offline",
+    "end_reached",
+    "tick",
+];
+
+pub(super) fn is_valid_builtin_ui_event(event: &str) -> bool {
+    BUILTIN_UI_EVENTS.contains(&event)
+        || event.starts_with("key:")
+        || event
+            .strip_prefix("tick")
+            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+}
+
+pub(super) fn canonical_ui_event_alias(event: &str) -> Option<&'static str> {
+    match event.to_ascii_lowercase().as_str() {
+        "click" | "onclick" | "on_click" | "press" | "onpress" | "on_press" | "ontap"
+        | "on_tap" | "touch" => Some("tap"),
+        "onchange" | "on_change" | "input" | "oninput" | "on_input" | "update" => Some("change"),
+        "onerror" | "on_error" | "error" | "fail" | "catch" => Some("err"),
+        "onload" | "on_load" | "load" | "mount" | "onmount" | "on_mount" | "ready" | "start" => {
+            Some("init")
+        }
+        "contextmenu" | "context_menu" | "right_click" | "rightclick" | "long_press" => {
+            Some("context")
+        }
+        "mouseenter" | "mouseover" | "onhover" | "on_hover" => Some("hover"),
+        "ondrag" | "on_drag" | "move" | "pan" => Some("drag"),
+        "scroll_end" | "load_more" | "bottom_reached" => Some("end_reached"),
+        "onloading" | "on_loading" | "busy" => Some("loading"),
+        _ => None,
+    }
+}
+
+pub(super) fn canonical_flex_prop_value_alias(key: &str, raw: &str) -> Option<&'static str> {
+    let lc = raw.to_ascii_lowercase();
+    match key {
+        "dir" | "dir_mobile" | "dir_desktop" => match lc.as_str() {
+            "column" | "vertical" | "vert" => Some("col"),
+            "horizontal" | "horiz" => Some("row"),
+            _ => None,
+        },
+        "justify" => match lc.as_str() {
+            "flex_start" | "flex-start" | "left" | "top" => Some("start"),
+            "flex_end" | "flex-end" | "right" | "bottom" => Some("end"),
+            "between" | "space-between" | "spacebetween" => Some("space_between"),
+            "around" | "space-around" | "spacearound" => Some("space_around"),
+            _ => None,
+        },
+        "align" => match lc.as_str() {
+            "flex_start" | "flex-start" | "left" | "top" => Some("start"),
+            "flex_end" | "flex-end" | "right" | "bottom" => Some("end"),
+            "full" | "fill" => Some("stretch"),
+            _ => None,
+        },
         _ => None,
     }
 }

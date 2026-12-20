@@ -412,24 +412,49 @@ impl<'a> Checker<'a> {
                                     match arg {
                                         UiArg::Named { key, value } => {
                                             if !allowed_keys.contains(&key.as_str()) {
-                                                self.diagnostics.push(
-                                                    Diagnostic::error(
-                                                        "E_UNKNOWN_UI_PROP",
-                                                        Phase::Ext,
-                                                        format!(
-                                                            "unknown property `{key}` on external widget `{alias}.{widget_name}` in `{}`",
-                                                            node.id
-                                                        ),
-                                                        node.span,
-                                                    )
-                                                    .with_node_id(node.id.as_str())
-                                                    .with_expected(allowed_keys.join(", "))
-                                                    .with_found(key.clone())
-                                                    .with_fix_hint(format!(
+                                                let suggestion = closest_match(key, &allowed_keys, 2);
+                                                let hint = match suggestion {
+                                                    Some(s) => format!(
+                                                        "Did you mean `{s}`? Supported properties on `{alias}.{widget_name}`: {}.",
+                                                        allowed_keys.join(", ")
+                                                    ),
+                                                    None => format!(
                                                         "Use a supported property on `{alias}.{widget_name}`: {}.",
                                                         allowed_keys.join(", ")
-                                                    )),
-                                                );
+                                                    ),
+                                                };
+                                                let mut diag = Diagnostic::error(
+                                                    "E_UNKNOWN_UI_PROP",
+                                                    Phase::Ext,
+                                                    format!(
+                                                        "unknown property `{key}` on external widget `{alias}.{widget_name}` in `{}`",
+                                                        node.id
+                                                    ),
+                                                    node.span,
+                                                )
+                                                .with_node_id(node.id.as_str())
+                                                .with_expected(allowed_keys.join(", "))
+                                                .with_found(key.clone())
+                                                .with_fix_hint(hint);
+                                                if let Some(suggested_key) = suggestion {
+                                                    let mut fixed_node = node.clone();
+                                                    if let NodeKind::Ui(ref mut fixed_ui) = fixed_node.kind {
+                                                        for a in &mut fixed_ui.args {
+                                                            if let UiArg::Named { key: k, .. } = a {
+                                                                if k == key {
+                                                                    *k = suggested_key.to_string();
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    let mut fixed_code = String::new();
+                                                    aion_ast::format_flat_node(&fixed_node, &mut fixed_code);
+                                                    diag = diag.with_suggested_patch(serde_json::json!({
+                                                        "op": "UPSERT",
+                                                        "code": fixed_code.trim()
+                                                    }));
+                                                }
+                                                self.diagnostics.push(diag);
                                             }
                                             if let UiArg::NodeRef(sig_id) = value.as_ref() {
                                                 if self.signal_or_computed_ty(sig_id).is_none() {
@@ -687,6 +712,151 @@ impl<'a> Checker<'a> {
                                         .with_found(format!("{value:?}"))
                                         .with_fix_hint("Use `grad_dir:row`, `grad_dir:col`, or `grad_dir:diag`."),
                                     );
+                                }
+                            } else if matches!(key.as_str(), "dir" | "dir_mobile" | "dir_desktop")
+                                && matches!(ui.widget.as_str(), "FLEX" | "LIST")
+                            {
+                                if let UiArg::Ident(s) | UiArg::Str(s) = value.as_ref() {
+                                    if !matches!(s.as_str(), "col" | "row" | "v" | "h") {
+                                        let suggestion = canonical_flex_prop_value_alias(key, s)
+                                            .or_else(|| closest_match(s, &["col", "row"], 2));
+                                        let mut diag = Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "invalid `{key}` value `{s}` on `{}`: expected `col` or `row`",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("col | row")
+                                        .with_found(s.clone())
+                                        .with_fix_hint(match suggestion {
+                                            Some(best) => format!("Did you mean `{key}:{best}`? Use `col` or `row`."),
+                                            None => format!("Use `{key}:col` or `{key}:row`."),
+                                        });
+                                        if let Some(best) = suggestion {
+                                            let mut fixed_node = node.clone();
+                                            if let NodeKind::Ui(ref mut fixed_ui) = fixed_node.kind {
+                                                for a in &mut fixed_ui.args {
+                                                    if let UiArg::Named { key: k, value: v } = a {
+                                                        if k == key {
+                                                            *v = Box::new(UiArg::Ident(best.to_string()));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            diag = diag.with_suggested_patch(serde_json::json!({
+                                                "op": "UPSERT",
+                                                "code": aion_ast::format_node(&fixed_node)
+                                            }));
+                                        }
+                                        self.diagnostics.push(diag);
+                                    }
+                                }
+                            } else if key == "justify" && ui.widget == "FLEX" {
+                                if let UiArg::Ident(s) | UiArg::Str(s) = value.as_ref() {
+                                    let valid_vals = [
+                                        "start",
+                                        "center",
+                                        "end",
+                                        "space_between",
+                                        "space_around",
+                                        "s",
+                                        "c",
+                                        "e",
+                                        "sb",
+                                        "sa",
+                                    ];
+                                    if !valid_vals.contains(&s.as_str()) {
+                                        let canonical_vals = [
+                                            "start",
+                                            "center",
+                                            "end",
+                                            "space_between",
+                                            "space_around",
+                                        ];
+                                        let suggestion = canonical_flex_prop_value_alias(key, s)
+                                            .or_else(|| closest_match(s, &canonical_vals, 2));
+                                        let mut diag = Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "invalid `justify` value `{s}` on `{}`: expected start, center, end, space_between, or space_around",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("start | center | end | space_between | space_around")
+                                        .with_found(s.clone())
+                                        .with_fix_hint(match suggestion {
+                                            Some(best) => format!("Did you mean `justify:{best}`?"),
+                                            None => "Use `start`, `center`, `end`, `space_between`, or `space_around`.".to_string(),
+                                        });
+                                        if let Some(best) = suggestion {
+                                            let mut fixed_node = node.clone();
+                                            if let NodeKind::Ui(ref mut fixed_ui) = fixed_node.kind {
+                                                for a in &mut fixed_ui.args {
+                                                    if let UiArg::Named { key: k, value: v } = a {
+                                                        if k == key {
+                                                            *v = Box::new(UiArg::Ident(best.to_string()));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            diag = diag.with_suggested_patch(serde_json::json!({
+                                                "op": "UPSERT",
+                                                "code": aion_ast::format_node(&fixed_node)
+                                            }));
+                                        }
+                                        self.diagnostics.push(diag);
+                                    }
+                                }
+                            } else if key == "align" && ui.widget == "FLEX" {
+                                if let UiArg::Ident(s) | UiArg::Str(s) = value.as_ref() {
+                                    let valid_vals = [
+                                        "start", "center", "end", "stretch", "s", "c", "e", "st",
+                                    ];
+                                    if !valid_vals.contains(&s.as_str()) {
+                                        let canonical_vals = ["start", "center", "end", "stretch"];
+                                        let suggestion = canonical_flex_prop_value_alias(key, s)
+                                            .or_else(|| closest_match(s, &canonical_vals, 2));
+                                        let mut diag = Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "invalid `align` value `{s}` on `{}`: expected start, center, end, or stretch",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("start | center | end | stretch")
+                                        .with_found(s.clone())
+                                        .with_fix_hint(match suggestion {
+                                            Some(best) => format!("Did you mean `align:{best}`?"),
+                                            None => "Use `start`, `center`, `end`, or `stretch`.".to_string(),
+                                        });
+                                        if let Some(best) = suggestion {
+                                            let mut fixed_node = node.clone();
+                                            if let NodeKind::Ui(ref mut fixed_ui) = fixed_node.kind {
+                                                for a in &mut fixed_ui.args {
+                                                    if let UiArg::Named { key: k, value: v } = a {
+                                                        if k == key {
+                                                            *v = Box::new(UiArg::Ident(best.to_string()));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            diag = diag.with_suggested_patch(serde_json::json!({
+                                                "op": "UPSERT",
+                                                "code": aion_ast::format_node(&fixed_node)
+                                            }));
+                                        }
+                                        self.diagnostics.push(diag);
+                                    }
                                 }
                             } else if key == "align" && ui.widget == "TXT" {
                                 let aval = match value.as_ref() {
@@ -1328,6 +1498,47 @@ impl<'a> Checker<'a> {
                                 AionType::Map(Box::new(AionType::Str), Box::new(AionType::Any)),
                             );
                         }
+                    } else if handler.event != "key" && !is_valid_builtin_ui_event(&handler.event) {
+                        let suggestion = canonical_ui_event_alias(&handler.event)
+                            .or_else(|| closest_match(&handler.event, BUILTIN_UI_EVENTS, 2));
+                        let hint = match suggestion {
+                            Some(s) => format!(
+                                "Did you mean `@{s}`? Valid UI events: {}.",
+                                BUILTIN_UI_EVENTS.join(", ")
+                            ),
+                            None => format!(
+                                "Use a valid UI event ({}, `@tick<ms>`, or `@key<Combo>`).",
+                                BUILTIN_UI_EVENTS.join(", ")
+                            ),
+                        };
+                        let mut diag = Diagnostic::error(
+                            "E_UNKNOWN_UI_EVENT",
+                            Phase::Checker,
+                            format!(
+                                "unknown UI event `@{}` on `{}` widget `{}`",
+                                handler.event, ui.widget, node.id
+                            ),
+                            handler.span,
+                        )
+                        .with_node_id(node.id.as_str())
+                        .with_expected(BUILTIN_UI_EVENTS.join(", "))
+                        .with_found(format!("@{}", handler.event))
+                        .with_fix_hint(hint);
+                        if let Some(suggested_ev) = suggestion {
+                            let mut fixed_node = node.clone();
+                            if let NodeKind::Ui(ref mut fixed_ui) = fixed_node.kind {
+                                for ev in &mut fixed_ui.events {
+                                    if ev.event == handler.event {
+                                        ev.event = suggested_ev.to_string();
+                                    }
+                                }
+                            }
+                            diag = diag.with_suggested_patch(serde_json::json!({
+                                "op": "UPSERT",
+                                "code": aion_ast::format_node(&fixed_node)
+                            }));
+                        }
+                        self.diagnostics.push(diag);
                     }
 
                     if let Some(g) = &handler.guard {
@@ -1467,6 +1678,7 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
+                    self.check_sql_query_against_model(node_id, value, &sig.ty);
                     if !self.check_expr_compatible(node_id, value, &sig.ty, ui_locals) {
                         let val_ty = self.eval_expr(node_id, value, ui_locals, None);
                         if val_ty != AionType::Unknown && !val_ty.is_assignable_to(&sig.ty) {

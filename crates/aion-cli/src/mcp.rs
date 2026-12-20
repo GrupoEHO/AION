@@ -1,11 +1,15 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use aion_ast::{DiagnosticReport, NodeId, NodeKind, PatchDelta, PatchOp, Program, UiArg};
+use aion_ast::{
+    apply_patches_to_source, format_node, DiagnosticReport, NodeId, NodeKind, PatchDelta, PatchOp,
+    PatchReport, Program, UiArg,
+};
 use aion_checker::check_program;
 use aion_ext::{manifest_to_wit, ExtRegistry};
 use aion_parser::{
-    parse_file_with_includes, parse_program, parse_program_with_stdlib, resolve_program_includes,
+    parse_file_with_includes, parse_file_with_includes_overlay, parse_program,
+    parse_program_with_stdlib, resolve_program_includes, resolve_std_lib,
 };
 use aion_runtime_ui::{compute_layout, SignalStore, Viewport};
 use serde::{Deserialize, Serialize};
@@ -170,24 +174,33 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "aion_patch",
-            "description": "Transactionally apply AI-First patches (UPSERT/SET_PROP/APPEND_EVENT/REPLACE_EVENTS in AION syntax or AST ADD/PATCH/DEL), validate the result, and return canonical formatted_source. Accepts `file_path` or `source`.",
+            "description": "Transactionally apply lossless surgical AI-First patches (preserving `//` comments and automatically routing `#ID` edits across `#USE` files). Supports UPSERT/SET_PROP/APPEND_EVENT/REPLACE_EVENTS/RENAME_ID/DEL in AION syntax or AST PatchOp. Accepts `file_path` (preferred) or inline `source`. When `write: true`, returns a compact token-saving response (`touched_nodes`, `written_files`, `check_report`) unless `include_source`/`include_ast` are enabled.",
             "inputSchema": {
                 "type": "object",
                 "required": ["patches"],
                 "properties": {
-                    "file_path": { "type": "string", "description": "Path to a .aion file on disk (preferred)." },
+                    "file_path": { "type": "string", "description": "Path to a .aion file on disk (preferred; routes edits automatically across `#USE` files)." },
                     "source": { "type": "string", "description": "Inline AION source code (alternative to file_path)." },
                     "patches": {
-                        "description": "A single patch object or array of patch objects. High-level ops: {op:'UPSERT', code:'#N_...'}, {op:'SET_PROP', id:'#N_...', prop:'bg', value:'#2563EB'}, {op:'APPEND_EVENT', id:'#N_...', code:'@err->TOAST(\"Error\")'}, {op:'REPLACE_EVENTS', id:'#N_...', event:'tap', code:'@tap->...'}, {op:'DEL', id:'#N_...'}, or low-level AST PatchOp."
+                        "description": "A single patch object or array of patch objects. High-level ops: {op:'UPSERT', code:'#N_...'}, {op:'SET_PROP', id:'#N_...', prop:'bg', value:'#2563EB'}, {op:'APPEND_EVENT', id:'#N_...', code:'@err->TOAST(\"Error\")'}, {op:'REPLACE_EVENTS', id:'#N_...', event:'tap', code:'@tap->...'}, {op:'RENAME_ID', from:'#S_old', to:'#S_new'}, {op:'DEL', id:'#N_...'}, or low-level AST PatchOp."
                     },
                     "write": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When `file_path` is provided and validation succeeds, overwrite `file_path` with canonical formatted_source."
+                        "description": "When `file_path` is provided and validation succeeds, surgically write modified file(s) back to disk preserving comments."
                     },
                     "write_path": {
                         "type": "string",
-                        "description": "Optional path to overwrite with canonical formatted_source if validation succeeds."
+                        "description": "Optional path to write patched source if validation succeeds."
+                    },
+                    "include_source": {
+                        "type": "boolean",
+                        "description": "Include full `formatted_source` in the response (defaults to `false` when `write: true` or `write_path` is set to save tokens; `true` otherwise)."
+                    },
+                    "include_ast": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Include serialized AST `program` in the response (defaults to `false` to save tokens)."
                     }
                 }
             }
@@ -518,8 +531,6 @@ fn tool_definitions() -> Value {
                     "codegen_rust": { "type": "boolean", "default": false, "description": "Opt-in: use legacy Rust/Axum Cargo codegen instead of standalone AIONBIN1 bundling." },
                     "debug": { "type": "boolean", "default": false },
                     "offline": { "type": "boolean", "default": false },
-                    "stub_path": { "type": "string", "description": "Optional path to a prebuilt aion-desktop-stub binary." },
-                    "codegen_rust": { "type": "boolean", "default": false, "description": "Opt-in: use legacy Rust/Cargo codegen instead of standalone AIONBIN1 bundling." },
                     "generate_only": { "type": "boolean", "default": false }
                 }
             }
@@ -663,78 +674,386 @@ fn call_tool(
                 .or_else(|| args.get("path"))
                 .and_then(Value::as_str)
                 .map(PathBuf::from);
-            let source_str = match &file_path_opt {
-                Some(fp) => std::fs::read_to_string(fp)
-                    .map_err(|e| format!("failed to read `{}`: {e}", fp.display()))?,
-                None => args
-                    .get("source")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        "missing required string argument `file_path` or `source`".to_string()
-                    })?
-                    .to_string(),
-            };
             let patches_val = args
                 .get("patches")
                 .ok_or_else(|| "missing required argument `patches`".to_string())?;
             let ops = parse_patch_ops_value(patches_val)?;
+            let write_flag = args.get("write").and_then(Value::as_bool).unwrap_or(false);
+            let write_path_opt = args
+                .get("write_path")
+                .and_then(Value::as_str)
+                .map(PathBuf::from);
+            let will_write = write_flag || write_path_opt.is_some();
+            let include_source = args
+                .get("include_source")
+                .and_then(Value::as_bool)
+                .unwrap_or(!will_write);
+            let include_ast = args
+                .get("include_ast")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
 
-            let mut prog = match parse_program(&source_str) {
-                Ok(p) => p,
-                Err(diags) => {
-                    let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+            if let Some(entry_path) = file_path_opt {
+                let entry_canon =
+                    std::fs::canonicalize(&entry_path).unwrap_or_else(|_| entry_path.clone());
+                let full_prog = match parse_file_with_includes(&entry_path) {
+                    Ok(p) => p,
+                    Err(diags) => {
+                        let report = DiagnosticReport::from_diagnostics(diags);
+                        return Ok((serde_json::to_value(report).unwrap(), true));
+                    }
+                };
+
+                let mut node_to_file: std::collections::HashMap<NodeId, PathBuf> =
+                    std::collections::HashMap::new();
+                let mut readonly_std_nodes: std::collections::HashSet<NodeId> =
+                    std::collections::HashSet::new();
+                let mut project_files: Vec<(PathBuf, PathBuf)> =
+                    vec![(entry_canon.clone(), entry_path.clone())];
+                let mut seen_project_files: std::collections::HashSet<PathBuf> =
+                    [entry_canon.clone()].into_iter().collect();
+                for n in &full_prog.nodes {
+                    if let Some(ref sf) = n.source_file {
+                        if resolve_std_lib(sf).is_some() {
+                            readonly_std_nodes.insert(n.id.clone());
+                        } else {
+                            let pb = PathBuf::from(sf);
+                            let cp = std::fs::canonicalize(&pb).unwrap_or_else(|_| pb.clone());
+                            if seen_project_files.insert(cp.clone()) {
+                                project_files.push((cp, pb.clone()));
+                            }
+                            node_to_file.insert(n.id.clone(), pb);
+                        }
+                    }
                 }
-            };
 
-            match prog.apply_patches(&ops) {
-                Ok(patch_report) => {
-                    let base_dir = file_path_opt
-                        .as_deref()
-                        .and_then(|fp| fp.parent());
-                    let program_to_check = match resolve_program_includes(&prog, base_dir) {
-                        Ok(expanded) => expanded,
+                // Route each PatchOp to the file(s) that own its target/anchor node.
+                let mut file_order: Vec<PathBuf> = Vec::new();
+                let mut file_display: std::collections::HashMap<PathBuf, PathBuf> =
+                    std::collections::HashMap::new();
+                let mut grouped_ops: std::collections::HashMap<PathBuf, Vec<PatchOp>> =
+                    std::collections::HashMap::new();
+
+                for op in ops {
+                    if let PatchOp::RenameId { ref from, ref to } = op {
+                        if readonly_std_nodes.contains(from) {
+                            return Ok((
+                                json!({
+                                    "ok": false,
+                                    "patch_error": format!(
+                                        "cannot rename read-only embedded stdlib node `{from}`"
+                                    )
+                                }),
+                                true,
+                            ));
+                        }
+                        if from != to {
+                            if from.prefix() != to.prefix() {
+                                return Ok((
+                                    json!({
+                                        "ok": false,
+                                        "patch_error": format!(
+                                            "cannot rename `{from}` to `{to}` across different node prefixes"
+                                        )
+                                    }),
+                                    true,
+                                ));
+                            }
+                            if !node_to_file.contains_key(from) {
+                                return Ok((
+                                    json!({
+                                        "ok": false,
+                                        "patch_error": format!("node `{from}` not found")
+                                    }),
+                                    true,
+                                ));
+                            }
+                            if node_to_file.contains_key(to) || readonly_std_nodes.contains(to) {
+                                return Ok((
+                                    json!({
+                                        "ok": false,
+                                        "patch_error": format!("target node `{to}` already exists")
+                                    }),
+                                    true,
+                                ));
+                            }
+                            if let Some(owner) = node_to_file.remove(from) {
+                                node_to_file.insert(to.clone(), owner);
+                            }
+                        }
+                        // Fan out RENAME_ID across all project files (untouched files are skipped on write).
+                        for (cp, dp) in &project_files {
+                            if !grouped_ops.contains_key(cp) {
+                                file_order.push(cp.clone());
+                                file_display.insert(cp.clone(), dp.clone());
+                            }
+                            grouped_ops.entry(cp.clone()).or_default().push(op.clone());
+                        }
+                        continue;
+                    }
+
+                    let target_id_for_ro_check: Option<&NodeId> = match &op {
+                        PatchOp::Patch { id, .. } | PatchOp::Del { id } => Some(id),
+                        PatchOp::Upsert { node, .. } => Some(&node.id),
+                        PatchOp::Add { .. } | PatchOp::RenameId { .. } => None,
+                    };
+                    if let Some(tid) = target_id_for_ro_check {
+                        if readonly_std_nodes.contains(tid) {
+                            return Ok((
+                                json!({
+                                    "ok": false,
+                                    "patch_error": format!(
+                                        "cannot patch read-only embedded stdlib node `{tid}`"
+                                    )
+                                }),
+                                true,
+                            ));
+                        }
+                    }
+
+                    let target_path = match &op {
+                        PatchOp::Patch { id, .. } | PatchOp::Del { id } => node_to_file
+                            .get(id)
+                            .cloned()
+                            .unwrap_or_else(|| entry_path.clone()),
+                        PatchOp::Upsert { node, after } => node_to_file
+                            .get(&node.id)
+                            .cloned()
+                            .or_else(|| {
+                                after
+                                    .as_ref()
+                                    .and_then(|a| node_to_file.get(a).cloned())
+                            })
+                            .unwrap_or_else(|| entry_path.clone()),
+                        PatchOp::Add { after, .. } => after
+                            .as_ref()
+                            .and_then(|a| node_to_file.get(a).cloned())
+                            .unwrap_or_else(|| entry_path.clone()),
+                        PatchOp::RenameId { .. } => entry_path.clone(),
+                    };
+
+                    if let PatchOp::Add { node, .. } | PatchOp::Upsert { node, .. } = &op {
+                        node_to_file.insert(node.id.clone(), target_path.clone());
+                    }
+
+                    let canon =
+                        std::fs::canonicalize(&target_path).unwrap_or_else(|_| target_path.clone());
+                    if !grouped_ops.contains_key(&canon) {
+                        file_order.push(canon.clone());
+                        file_display.insert(canon.clone(), target_path);
+                    }
+                    grouped_ops.entry(canon).or_default().push(op);
+                }
+
+                let mut overlays: std::collections::HashMap<PathBuf, String> =
+                    std::collections::HashMap::new();
+                let mut touched_nodes: Vec<Value> = Vec::new();
+                let mut total_applied = 0usize;
+                let mut primary_patched_prog: Option<Program> = None;
+
+                for canon in &file_order {
+                    let display_path = &file_display[canon];
+                    let file_src = std::fs::read_to_string(display_path).map_err(|e| {
+                        format!("failed to read `{}`: {e}", display_path.display())
+                    })?;
+                    let file_prog = match parse_program(&file_src) {
+                        Ok(p) => p,
                         Err(diags) => {
                             let report = DiagnosticReport::from_diagnostics(diags);
                             return Ok((serde_json::to_value(report).unwrap(), true));
                         }
                     };
-                    let check_report = check_program(&program_to_check, registry);
-                    let is_err = !check_report.ok;
-                    let formatted_source = aion_ast::format_program(&prog);
-                    let mut written_to: Option<String> = None;
-                    let write_flag = args.get("write").and_then(Value::as_bool).unwrap_or(false);
-                    let target_write: Option<PathBuf> = args
-                        .get("write_path")
-                        .and_then(Value::as_str)
-                        .map(PathBuf::from)
-                        .or_else(|| if write_flag { file_path_opt.clone() } else { None });
-                    if check_report.ok {
-                        if let Some(wp) = target_write {
-                            std::fs::write(&wp, &formatted_source)
-                                .map_err(|e| format!("failed writing to `{}`: {e}", wp.display()))?;
-                            written_to = Some(wp.display().to_string());
+                    let file_ops = &grouped_ops[canon];
+                    match apply_patches_to_source(&file_src, &file_prog, file_ops) {
+                        Ok((patched_src, patched_prog, rep, touched_ids)) => {
+                            if touched_ids.is_empty() && patched_src == file_src {
+                                continue;
+                            }
+                            total_applied += rep.applied;
+                            let file_label = display_path.to_string_lossy().replace('\\', "/");
+                            for tid in touched_ids {
+                                if let Some(node) = patched_prog.get(&tid) {
+                                    touched_nodes.push(json!({
+                                        "id": tid.as_str(),
+                                        "file": file_label,
+                                        "code": format_node(node)
+                                    }));
+                                } else {
+                                    touched_nodes.push(json!({
+                                        "id": tid.as_str(),
+                                        "file": file_label,
+                                        "deleted": true
+                                    }));
+                                }
+                            }
+                            if canon == &entry_canon {
+                                primary_patched_prog = Some(patched_prog);
+                            }
+                            overlays.insert(canon.clone(), patched_src);
+                        }
+                        Err(patch_err) => {
+                            return Ok((
+                                json!({
+                                    "ok": false,
+                                    "patch_error": patch_err.to_string()
+                                }),
+                                true,
+                            ));
                         }
                     }
-                    Ok((
-                        json!({
+                }
+
+                let program_to_check = match parse_file_with_includes_overlay(&entry_path, &overlays)
+                {
+                    Ok(expanded) => expanded,
+                    Err(diags) => {
+                        let report = DiagnosticReport::from_diagnostics(diags);
+                        return Ok((serde_json::to_value(report).unwrap(), true));
+                    }
+                };
+                let check_report = check_program(&program_to_check, registry);
+                let is_err = !check_report.ok;
+                let patch_report = PatchReport {
+                    applied: total_applied,
+                    total_nodes: program_to_check.nodes.len(),
+                };
+
+                let mut written_files: Vec<String> = Vec::new();
+                if check_report.ok {
+                    if let Some(wp) = write_path_opt {
+                        let content = overlays
+                            .get(&entry_canon)
+                            .or_else(|| file_order.first().and_then(|c| overlays.get(c)));
+                        if let Some(src_to_write) = content {
+                            std::fs::write(&wp, src_to_write).map_err(|e| {
+                                format!("failed writing to `{}`: {e}", wp.display())
+                            })?;
+                            written_files.push(wp.display().to_string());
+                        }
+                    } else if write_flag {
+                        for canon in &file_order {
+                            let target = &file_display[canon];
+                            if let Some(src_to_write) = overlays.get(canon) {
+                                std::fs::write(target, src_to_write).map_err(|e| {
+                                    format!("failed writing to `{}`: {e}", target.display())
+                                })?;
+                                written_files.push(target.display().to_string());
+                            }
+                        }
+                    }
+                }
+                let written_to = written_files.first().cloned();
+
+                let mut resp = json!({
+                    "ok": check_report.ok,
+                    "patch_report": patch_report,
+                    "check_report": check_report,
+                    "touched_nodes": touched_nodes,
+                    "written_to": written_to,
+                    "written_files": written_files
+                });
+                if let Some(obj) = resp.as_object_mut() {
+                    if include_source {
+                        if let Some(src_out) = overlays
+                            .get(&entry_canon)
+                            .or_else(|| file_order.first().and_then(|c| overlays.get(c)))
+                        {
+                            obj.insert("formatted_source".to_string(), json!(src_out));
+                        }
+                    }
+                    if include_ast {
+                        if let Some(prog) = primary_patched_prog {
+                            obj.insert("program".to_string(), serde_json::to_value(prog).unwrap());
+                        } else {
+                            obj.insert(
+                                "program".to_string(),
+                                serde_json::to_value(&program_to_check).unwrap(),
+                            );
+                        }
+                    }
+                }
+                Ok((resp, is_err))
+            } else {
+                let source_str = args
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        "missing required string argument `file_path` or `source`".to_string()
+                    })?
+                    .to_string();
+                let prog = match parse_program(&source_str) {
+                    Ok(p) => p,
+                    Err(diags) => {
+                        let report = DiagnosticReport::from_diagnostics(diags);
+                        return Ok((serde_json::to_value(report).unwrap(), true));
+                    }
+                };
+                match apply_patches_to_source(&source_str, &prog, &ops) {
+                    Ok((patched_src, patched_prog, patch_report, touched_ids)) => {
+                        let program_to_check = match resolve_program_includes(&patched_prog, None) {
+                            Ok(expanded) => expanded,
+                            Err(diags) => {
+                                let report = DiagnosticReport::from_diagnostics(diags);
+                                return Ok((serde_json::to_value(report).unwrap(), true));
+                            }
+                        };
+                        let check_report = check_program(&program_to_check, registry);
+                        let is_err = !check_report.ok;
+                        let touched_nodes: Vec<Value> = touched_ids
+                            .into_iter()
+                            .map(|tid| {
+                                if let Some(node) = patched_prog.get(&tid) {
+                                    json!({
+                                        "id": tid.as_str(),
+                                        "code": format_node(node)
+                                    })
+                                } else {
+                                    json!({
+                                        "id": tid.as_str(),
+                                        "deleted": true
+                                    })
+                                }
+                            })
+                            .collect();
+                        let mut written_files: Vec<String> = Vec::new();
+                        if check_report.ok {
+                            if let Some(wp) = write_path_opt {
+                                std::fs::write(&wp, &patched_src).map_err(|e| {
+                                    format!("failed writing to `{}`: {e}", wp.display())
+                                })?;
+                                written_files.push(wp.display().to_string());
+                            }
+                        }
+                        let written_to = written_files.first().cloned();
+                        let mut resp = json!({
                             "ok": check_report.ok,
                             "patch_report": patch_report,
                             "check_report": check_report,
-                            "formatted_source": formatted_source,
+                            "touched_nodes": touched_nodes,
                             "written_to": written_to,
-                            "program": prog
+                            "written_files": written_files
+                        });
+                        if let Some(obj) = resp.as_object_mut() {
+                            if include_source {
+                                obj.insert("formatted_source".to_string(), json!(patched_src));
+                            }
+                            if include_ast {
+                                obj.insert(
+                                    "program".to_string(),
+                                    serde_json::to_value(patched_prog).unwrap(),
+                                );
+                            }
+                        }
+                        Ok((resp, is_err))
+                    }
+                    Err(patch_err) => Ok((
+                        json!({
+                            "ok": false,
+                            "patch_error": patch_err.to_string()
                         }),
-                        is_err,
-                    ))
+                        true,
+                    )),
                 }
-                Err(patch_err) => Ok((
-                    json!({
-                        "ok": false,
-                        "patch_error": patch_err.to_string()
-                    }),
-                    true,
-                )),
             }
         }
         "aion_inspect_ext" => {
@@ -1488,7 +1807,8 @@ pub fn auto_fix_source(
     registry: &ExtRegistry,
 ) -> AutoFixResult {
     const MAX_PASSES: usize = 5;
-    let mut prog = match parse_program(source) {
+    let mut current_source = source.to_string();
+    let mut prog = match parse_program(&current_source) {
         Ok(p) => p,
         Err(diags) => {
             return AutoFixResult {
@@ -1508,7 +1828,7 @@ pub fn auto_fix_source(
                 return AutoFixResult {
                     report: DiagnosticReport::from_diagnostics(diags),
                     applied_fixes,
-                    formatted_source: Some(aion_ast::format_program(&prog)),
+                    formatted_source: Some(current_source),
                 };
             }
         };
@@ -1516,6 +1836,7 @@ pub fn auto_fix_source(
         let mut seen_upsert_targets: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let mut seen_patches: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut pass_ops: Vec<PatchOp> = Vec::new();
         let mut pass_applied = 0usize;
 
         for diag in &report.diagnostics {
@@ -1546,7 +1867,9 @@ pub fn auto_fix_source(
                 continue;
             }
             if let Ok(ops) = parse_patch_ops_value(patch_val) {
-                if prog.apply_patches(&ops).is_ok() {
+                let mut probe = prog.clone();
+                if probe.apply_patches(&ops).is_ok() {
+                    pass_ops.extend(ops);
                     pass_applied += 1;
                 }
             }
@@ -1556,10 +1879,23 @@ pub fn auto_fix_source(
             return AutoFixResult {
                 report,
                 applied_fixes,
-                formatted_source: Some(aion_ast::format_program(&prog)),
+                formatted_source: Some(current_source),
             };
         }
-        applied_fixes += pass_applied;
+
+        if let Ok((patched_src, patched_prog, _, _)) =
+            apply_patches_to_source(&current_source, &prog, &pass_ops)
+        {
+            current_source = patched_src;
+            prog = parse_program(&current_source).unwrap_or(patched_prog);
+            applied_fixes += pass_applied;
+        } else {
+            return AutoFixResult {
+                report,
+                applied_fixes,
+                formatted_source: Some(current_source),
+            };
+        }
     }
 
     let final_report = match resolve_program_includes(&prog, base_dir) {
@@ -1569,7 +1905,7 @@ pub fn auto_fix_source(
     AutoFixResult {
         report: final_report,
         applied_fixes,
-        formatted_source: Some(aion_ast::format_program(&prog)),
+        formatted_source: Some(current_source),
     }
 }
 
@@ -1676,6 +2012,22 @@ pub fn parse_patch_ops_value(val: &Value) -> Result<Vec<PatchOp>, String> {
                         event: event.trim_start_matches('@').to_string(),
                         handlers,
                     },
+                });
+            }
+            "RENAME_ID" => {
+                let from = item
+                    .get("from")
+                    .or_else(|| item.get("id"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "RENAME_ID requires string `from`".to_string())?;
+                let to = item
+                    .get("to")
+                    .or_else(|| item.get("new_id"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "RENAME_ID requires string `to`".to_string())?;
+                out.push(PatchOp::RenameId {
+                    from: NodeId::new(from),
+                    to: NodeId::new(to),
                 });
             }
             _ => {

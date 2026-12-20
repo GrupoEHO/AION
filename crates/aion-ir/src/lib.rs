@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aion_ast::{
     canonical_ui_args, expand_components, expand_parameterized_actions, expand_theme, AionType,
-    Diagnostic, FlatNode, NodeId, NodeKind, Program, UiArg,
+    Diagnostic, EventAction, Expr, ExprKind, FlatNode, NodeId, NodeKind, Program, UiArg, UiBody,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,19 @@ impl LowerOptions {
     }
 }
 
+/// Static least-privilege capability summary inferred from a lowered AION program.
+/// Used by platform generators (e.g. Android `AndroidManifest.xml`, iOS `Info.plist`) to emit
+/// only the OS permissions actually required by the app.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramCapabilities {
+    pub uses_network: bool,
+    pub uses_notifications: bool,
+    pub uses_vibration: bool,
+    pub uses_sqlite: bool,
+    pub uses_clipboard: bool,
+    pub uses_local_persist: bool,
+}
+
 /// Normalized, target-agnostic intermediate representation shared by Web, Android, iOS,
 /// Desktop, Embedded, and `aion_sim`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +78,9 @@ pub struct LoweredProgram {
     pub ext_aliases: BTreeMap<String, String>,
     /// Whether the program declares a local `#SRV:HTTP` backend (as opposed to `#SRV:REMOTE` or local-only).
     pub has_local_http_server: bool,
+    /// Least-privilege runtime capabilities statically inferred from the program graph.
+    #[serde(default)]
+    pub capabilities: ProgramCapabilities,
 }
 
 impl LoweredProgram {
@@ -108,11 +124,15 @@ impl LoweredProgram {
         let mut initial_route = None;
         let mut ext_aliases = BTreeMap::new();
         let mut has_local_http_server = false;
+        let mut capabilities = ProgramCapabilities::default();
 
         for node in &program.nodes {
             match &node.kind {
                 NodeKind::Signal(s) => {
                     signal_types.insert(node.id.clone(), s.ty.clone());
+                    if s.persist {
+                        capabilities.uses_local_persist = true;
+                    }
                 }
                 NodeKind::Computed(_) => {
                     computed_ids.insert(node.id.clone());
@@ -122,13 +142,62 @@ impl LoweredProgram {
                 }
                 NodeKind::Ext(e) => {
                     ext_aliases.insert(e.alias.clone(), e.module_id.clone());
+                    match e.module_id.as_str() {
+                        "aion/sqlite" => capabilities.uses_sqlite = true,
+                        "aion/fcm" => {
+                            capabilities.uses_network = true;
+                            capabilities.uses_notifications = true;
+                        }
+                        "aion/http"
+                        | "aion/ws"
+                        | "aion/mongo"
+                        | "aion/network"
+                        | "aion/maps"
+                        | "aion/firebase"
+                        | "aion/firebase-auth"
+                        | "aion/firebase-storage"
+                        | "aion/firestore" => {
+                            capabilities.uses_network = true;
+                        }
+                        _ => {}
+                    }
                 }
-                NodeKind::Srv(srv) if !srv.protocol.eq_ignore_ascii_case("REMOTE") => {
-                    has_local_http_server = true;
+                NodeKind::Srv(srv) => {
+                    capabilities.uses_network = true;
+                    if !srv.protocol.eq_ignore_ascii_case("REMOTE") {
+                        has_local_http_server = true;
+                    }
                 }
-                NodeKind::Ui(ui) if ui.widget == "ROUTER" && initial_route.is_none() => {
-                    if let Some(UiArg::NodeRef(init)) = ui.get_arg("initial", 0) {
-                        initial_route = Some(init.clone());
+                NodeKind::Api(_) => {
+                    capabilities.uses_network = true;
+                }
+                NodeKind::Action(act) => {
+                    for a in &act.actions {
+                        scan_event_action_caps(a, &mut capabilities);
+                    }
+                }
+                NodeKind::Ui(ui) => {
+                    if ui.widget == "ROUTER" && initial_route.is_none() {
+                        if let Some(UiArg::NodeRef(init)) = ui.get_arg("initial", 0) {
+                            initial_route = Some(init.clone());
+                        }
+                    }
+                    if ui.widget == "IMG" {
+                        if let UiBody::Text {
+                            template,
+                            interpolations,
+                        } = &ui.body
+                        {
+                            if !interpolations.is_empty()
+                                || template.starts_with("http://")
+                                || template.starts_with("https://")
+                            {
+                                capabilities.uses_network = true;
+                            }
+                        }
+                    }
+                    for ev in &ui.events {
+                        scan_event_action_caps(&ev.action, &mut capabilities);
                     }
                 }
                 _ => {}
@@ -143,6 +212,7 @@ impl LoweredProgram {
             initial_route,
             ext_aliases,
             has_local_http_server,
+            capabilities,
         }
     }
 
@@ -167,6 +237,81 @@ fn canonicalize_program_ui_args(program: &mut Program) {
         if let NodeKind::Ui(ui) = &mut node.kind {
             ui.args = canonical_ui_args(ui);
         }
+    }
+}
+
+fn scan_event_action_caps(action: &EventAction, caps: &mut ProgramCapabilities) {
+    match action {
+        EventAction::Call { payload, bind, .. } => {
+            caps.uses_network = true;
+            scan_expr_caps(payload, caps);
+            if let Some(b) = bind {
+                scan_expr_caps(&b.value, caps);
+            }
+        }
+        EventAction::Toast { message } => scan_expr_caps(message, caps),
+        EventAction::Set { value, .. } => scan_expr_caps(value, caps),
+        EventAction::Generic { name, args } => {
+            match name.as_str() {
+                "BEEP" => caps.uses_vibration = true,
+                "NOTIFY" => caps.uses_notifications = true,
+                "CLIPBOARD" => caps.uses_clipboard = true,
+                _ => {}
+            }
+            for a in args {
+                scan_expr_caps(a, caps);
+            }
+        }
+        EventAction::Block { actions } => {
+            for a in actions {
+                scan_event_action_caps(a, caps);
+            }
+        }
+    }
+}
+
+fn scan_expr_caps(expr: &Expr, caps: &mut ProgramCapabilities) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(name) = &callee.kind {
+                match name.as_str() {
+                    "BEEP" => caps.uses_vibration = true,
+                    "NOTIFY" => caps.uses_notifications = true,
+                    "CLIPBOARD" => caps.uses_clipboard = true,
+                    _ => {}
+                }
+            }
+            scan_expr_caps(callee, caps);
+            for a in args {
+                scan_expr_caps(a, caps);
+            }
+        }
+        ExprKind::Member { object, .. } => scan_expr_caps(object, caps),
+        ExprKind::Object(entries) => {
+            for (_, v) in entries {
+                scan_expr_caps(v, caps);
+            }
+        }
+        ExprKind::List(items) => {
+            for item in items {
+                scan_expr_caps(item, caps);
+            }
+        }
+        ExprKind::Binary { left, right, .. } => {
+            scan_expr_caps(left, caps);
+            scan_expr_caps(right, caps);
+        }
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            scan_expr_caps(cond, caps);
+            scan_expr_caps(then_expr, caps);
+            scan_expr_caps(else_expr, caps);
+        }
+        ExprKind::Not(inner) => scan_expr_caps(inner, caps),
+        _ => {}
     }
 }
 

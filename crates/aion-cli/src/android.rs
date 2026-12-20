@@ -28,18 +28,30 @@ struct AndroidPluginBundle {
 fn collect_android_ext_plugins(
     program: &Program,
     reg: &ExtRegistry,
+    needs_dev_net: bool,
 ) -> Result<AndroidPluginBundle, String> {
     let mut out = AndroidPluginBundle {
         min_sdk: 24,
         ..Default::default()
     };
-    let mut seen_perms: BTreeSet<String> = [
-        "android.permission.INTERNET".to_string(),
-        "android.permission.VIBRATE".to_string(),
-        "android.permission.POST_NOTIFICATIONS".to_string(),
-    ]
-    .into_iter()
-    .collect();
+    let caps = aion_ir::LoweredProgram::for_ui_target(program)
+        .map(|l| l.capabilities)
+        .unwrap_or_default();
+    let mut seen_perms: BTreeSet<String> = BTreeSet::new();
+    let mut add_perm = |p: &str| {
+        if seen_perms.insert(p.to_string()) {
+            out.permissions.push(p.to_string());
+        }
+    };
+    if caps.uses_network || needs_dev_net {
+        add_perm("android.permission.INTERNET");
+    }
+    if caps.uses_vibration {
+        add_perm("android.permission.VIBRATE");
+    }
+    if caps.uses_notifications {
+        add_perm("android.permission.POST_NOTIFICATIONS");
+    }
     let mut seen_features: BTreeSet<String> = BTreeSet::new();
     let mut seen_deps: BTreeSet<String> = BTreeSet::new();
     let mut seen_gradle_plugins: BTreeSet<String> = BTreeSet::new();
@@ -240,7 +252,8 @@ pub fn build_android_bundle_payload(
     ext_dir: Option<&Path>,
 ) -> Result<serde_json::Value, String> {
     let reg = crate::build_registry_with_ext_dir(None, ext_dir).unwrap_or_default();
-    let plugin_bundle = collect_android_ext_plugins(program, &reg)?;
+    let needs_dev_net = api_base_url.is_some() || dev_server_url.is_some();
+    let plugin_bundle = collect_android_ext_plugins(program, &reg, needs_dev_net)?;
     build_android_bundle_payload_with_plugins(
         program,
         api_base_url,
@@ -406,7 +419,8 @@ pub fn build_android_aab(
 
     // 1. Precompute mobile (390x844) Taffy layout + Signals + AST + .proto bundle.
     let reg = crate::build_registry_with_ext_dir(None, opts.ext_dir.as_deref()).unwrap_or_default();
-    let plugin_bundle = collect_android_ext_plugins(program, &reg)?;
+    let needs_dev_net = opts.api_base_url.is_some() || opts.dev_server_url.is_some();
+    let plugin_bundle = collect_android_ext_plugins(program, &reg, needs_dev_net)?;
     let bundle_payload = build_android_bundle_payload_with_plugins(
         program,
         opts.api_base_url.as_deref(),
@@ -1031,9 +1045,6 @@ fn generate_manifest(app_name: &str, plugins: &AndroidPluginBundle, is_dark: boo
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 {extra_perms}{extra_features}
     <application
         android:icon="@mipmap/ic_launcher"

@@ -7,6 +7,7 @@ pub mod desktop;
 pub mod embedded;
 pub mod esp32;
 pub mod ext_pkg;
+pub mod import;
 pub mod ios;
 pub mod lsp;
 pub mod mcp;
@@ -3353,5 +3354,322 @@ entry = "app.aion"
         assert!(html.contains("invokeBuiltInWsExt"));
         assert!(html.contains("moduleId === 'aion/ws'"));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_aion_patch_is_lossless_routes_multifile_use_and_returns_compact_payload() {
+        use crate::mcp::{auto_fix_source, serve_mcp_stdio};
+        use std::io::Cursor;
+
+        let reg = build_sdk_registry().unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_lossless_multifile_patch_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let screens_dir = tmp.join("screens");
+        fs::create_dir_all(&screens_dir).unwrap();
+
+        let app_file = tmp.join("app.aion");
+        let child_file = screens_dir.join("home.aion");
+
+        let app_src = "// Main entrypoint comment\n#USE \"screens/home.aion\"\n\n// Root layout\n#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_home}\n";
+        let child_src = "// Home screen header\n#S_count:i32 = 0\n\n// Primary container\n#N_home:FLEX[dir:col, justify:start, align:center, gap:12]{#N_title, #N_btn}\n#N_title:TXT[size:20, weight:700, color:#0F172A]{\"Inicio\"}\n#N_btn:BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->#S_count = #S_count + 1\n#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{\"Click\"}\n";
+        fs::write(&app_file, app_src).unwrap();
+        fs::write(&child_file, child_src).unwrap();
+
+        // Patch a node that lives in `screens/home.aion` by passing only `app.aion` with `write: true`
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "aion_patch",
+                "arguments": {
+                    "file_path": app_file.display().to_string(),
+                    "write": true,
+                    "patches": [
+                        { "op": "SET_PROP", "id": "#N_btn", "prop": "bg", "value": "#16A34A" },
+                        { "op": "UPSERT", "code": "#N_sub:TXT[size:12, weight:400, color:#64748B]{\"Subtitulo\"}", "after": "#N_title" },
+                        { "op": "UPSERT", "code": "#N_home:FLEX[dir:col, justify:start, align:center, gap:12]{#N_title, #N_sub, #N_btn}" }
+                    ]
+                }
+            }
+        });
+
+        let mut output = Vec::new();
+        serve_mcp_stdio(
+            Cursor::new(format!("{}\n", serde_json::to_string(&req).unwrap()).into_bytes()),
+            &mut output,
+            &reg,
+        )
+        .unwrap();
+
+        let resp: Value = serde_json::from_str(String::from_utf8(output).unwrap().trim()).unwrap();
+        assert_eq!(resp["result"]["isError"], false, "patch failed: {resp}");
+        let body: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["ok"], true);
+        // Compact token-saving mode: `formatted_source` and `program` are omitted when `write: true`
+        assert!(body.get("formatted_source").is_none(), "expected compact response without formatted_source");
+        assert!(body.get("program").is_none(), "expected compact response without AST program");
+        assert_eq!(body["touched_nodes"].as_array().unwrap().len(), 3);
+        assert_eq!(body["written_files"].as_array().unwrap().len(), 1);
+        assert!(body["written_files"][0].as_str().unwrap().ends_with("home.aion"));
+
+        // Verify comments & blank lines were preserved verbatim in `screens/home.aion`, and `app.aion` stayed untouched
+        let updated_child = fs::read_to_string(&child_file).unwrap();
+        assert!(updated_child.contains("// Home screen header"), "comment lost:\n{updated_child}");
+        assert!(updated_child.contains("// Primary container"), "comment lost:\n{updated_child}");
+        assert!(updated_child.contains("bg:#16A34A"), "SET_PROP missing:\n{updated_child}");
+        assert!(updated_child.contains("#N_sub:TXT"), "inserted node missing:\n{updated_child}");
+        assert_eq!(fs::read_to_string(&app_file).unwrap(), app_src);
+
+        // Verify lossless `auto_fix_source` fixes @click + dir:column + spacing:12 while preserving comments
+        let buggy = "// Keep my header comment\n#S_c:i32 = 0\n#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}\n// Keep my section comment\n#N_col:FLEX[dir:column, justify:between, align:flex_start, spacing:12]{#N_btn}\n#N_btn:BTN[w:140, h:44, corner_radius:8, bg:#2563EB]{#N_lbl} @click->#S_c = #S_c + 1\n#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{\"Go\"}\n";
+        let fixed = auto_fix_source(buggy, None, &reg);
+        assert!(fixed.report.ok, "auto_fix should converge cleanly: {:?}", fixed.report);
+        assert!(fixed.applied_fixes >= 4, "expected >=4 fixes, got {}", fixed.applied_fixes);
+        let fixed_src = fixed.formatted_source.unwrap();
+        assert!(fixed_src.contains("// Keep my header comment"), "header comment lost:\n{fixed_src}");
+        assert!(fixed_src.contains("// Keep my section comment"), "section comment lost:\n{fixed_src}");
+        assert!(fixed_src.contains("dir:col"));
+        assert!(fixed_src.contains("justify:space_between"));
+        assert!(fixed_src.contains("align:start"));
+        assert!(fixed_src.contains("gap:12"));
+        assert!(fixed_src.contains("r:8"));
+        assert!(fixed_src.contains("@tap->"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn scoped_use_modules_isolate_parallel_screens_and_support_multifile_rename_id() {
+        use crate::mcp::serve_mcp_stdio;
+        use aion_parser::parse_file_with_includes;
+        use std::io::Cursor;
+
+        let reg = build_sdk_registry().unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_scoped_use_rename_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let screens_dir = tmp.join("screens");
+        fs::create_dir_all(&screens_dir).unwrap();
+
+        // Two independent screens authored with identical internal IDs (`#S_total`, `#C_double`,
+        // `#ACT_inc`, `#N_screen`, `#N_title`, `#N_btn`, `#N_lbl`), plus reading a shared `#S_currency`.
+        let screen_template = r#"// Screen module
+#S_total:i32 = 0
+#C_double:i32 = #S_total * 2
+#ACT_inc { #S_total = #S_total + 5 }
+#N_screen:FLEX[dir:col, justify:start, align:center, gap:12]{#N_title, #N_btn}
+#N_title:TXT[size:18, weight:700, color:#0F172A]{"Total: {#S_currency}{#S_total} (x2={#C_double})"}
+#N_btn:BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->RUN(#ACT_inc)
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Sumar"}
+"#;
+        fs::write(screens_dir.join("pos.aion"), screen_template).unwrap();
+        fs::write(screens_dir.join("inv.aion"), screen_template).unwrap();
+
+        let app_file = tmp.join("app.aion");
+        let app_src = r#"// Root app with scoped modules
+#USE:pos "screens/pos.aion"
+#USE:inv "screens/inv.aion"
+#USE:extra "screens/pos.aion"
+
+// Shared global signal
+#S_currency:str = "$"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_router}
+#N_router:ROUTER[initial:#N_pos_screen]{#N_pos_screen, #N_inv_screen, #N_extra_screen}
+"#;
+        fs::write(&app_file, app_src).unwrap();
+
+        // 1. Scoped `#USE:pos`, `#USE:inv`, and reusing `pos.aion` under `#USE:extra` compile with 0 collisions!
+        let prog = parse_file_with_includes(&app_file).expect("scoped includes should parse");
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "scoped modules must check cleanly: {:?}", rep.diagnostics);
+
+        // 2. Simulate independent state mutations across `pos`, `inv`, and `extra`
+        let (sim_val, is_err) = crate::sim::run_sim(
+            &prog,
+            &json!({
+                "steps": [
+                    { "tap": "#N_pos_btn" },
+                    { "tap": "#N_pos_btn" },
+                    { "nav": "#N_inv_screen" },
+                    { "tap": "#N_inv_btn" }
+                ],
+                "assert": {
+                    "#S_pos_total": 10,
+                    "#C_pos_double": 20,
+                    "#S_inv_total": 5,
+                    "#C_inv_double": 10,
+                    "#S_extra_total": 0
+                }
+            }),
+        )
+        .expect("sim should succeed");
+        assert!(!is_err, "sim failed: {sim_val}");
+        assert_eq!(sim_val["ok"], true);
+
+        // 3. Multi-file transactional RENAME_ID via MCP `aion_patch`: rename `#S_currency` -> `#S_sym`
+        //    across `app.aion`, `screens/pos.aion`, and `screens/inv.aion` while preserving comments!
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "aion_patch",
+                "arguments": {
+                    "file_path": app_file.display().to_string(),
+                    "write": true,
+                    "patches": [
+                        { "op": "RENAME_ID", "from": "#S_currency", "to": "#S_sym" }
+                    ]
+                }
+            }
+        });
+        let mut out = Vec::new();
+        serve_mcp_stdio(
+            Cursor::new(format!("{}\n", serde_json::to_string(&req).unwrap()).into_bytes()),
+            &mut out,
+            &reg,
+        )
+        .unwrap();
+        let resp: Value = serde_json::from_str(String::from_utf8(out).unwrap().trim()).unwrap();
+        assert_eq!(resp["result"]["isError"], false, "RENAME_ID failed: {resp}");
+        let body: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["written_files"].as_array().unwrap().len(), 3);
+
+        let app_after = fs::read_to_string(&app_file).unwrap();
+        let pos_after = fs::read_to_string(screens_dir.join("pos.aion")).unwrap();
+        let inv_after = fs::read_to_string(screens_dir.join("inv.aion")).unwrap();
+        assert!(app_after.contains("// Shared global signal"));
+        assert!(app_after.contains("#S_sym:str = \"$\""));
+        assert!(!app_after.contains("#S_currency"));
+        assert!(pos_after.contains("// Screen module"));
+        assert!(pos_after.contains("{#S_sym}{#S_total}"));
+        assert!(inv_after.contains("{#S_sym}{#S_total}"));
+
+        // Re-check full project after rename
+        let prog_after = parse_file_with_includes(&app_file).expect("renamed project should parse");
+        let rep_after = check_program(&prog_after, &reg);
+        assert!(rep_after.ok, "renamed project must check cleanly: {:?}", rep_after.diagnostics);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn import_openapi_and_sql_generate_valid_checked_aion_code() {
+        let reg = build_sdk_registry().unwrap();
+
+        // 1. OpenAPI 3.0 -> #SRV_api:REMOTE, #S_token @sensitive, #E_Role, #M_User (with constraints), #API_*
+        let openapi = r##"{
+            "openapi": "3.0.3",
+            "servers": [{ "url": "https://api.acme.dev" }],
+            "components": {
+                "securitySchemes": {
+                    "bearerAuth": { "type": "http", "scheme": "bearer" }
+                },
+                "schemas": {
+                    "Role": { "type": "string", "enum": ["admin", "member", "guest"] },
+                    "User": {
+                        "type": "object",
+                        "required": ["id", "name", "role"],
+                        "properties": {
+                            "id": { "type": "string" },
+                            "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+                            "age": { "type": "integer", "minimum": 0, "default": 18 },
+                            "role": { "$ref": "#/components/schemas/Role" }
+                        }
+                    }
+                }
+            },
+            "paths": {
+                "/v1/users": {
+                    "get": {
+                        "operationId": "listUsers",
+                        "responses": {
+                            "200": {
+                                "content": {
+                                    "application/json": {
+                                        "schema": { "type": "array", "items": { "$ref": "#/components/schemas/User" } }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "post": {
+                        "operationId": "createUser",
+                        "requestBody": {
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "required": ["name"],
+                                        "properties": {
+                                            "name": { "type": "string" },
+                                            "role": { "$ref": "#/components/schemas/Role" }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "responses": {
+                            "201": {
+                                "content": {
+                                    "application/json": {
+                                        "schema": { "$ref": "#/components/schemas/User" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }"##;
+
+        let oa_res = crate::import::import_openapi_json(openapi, None).expect("openapi import");
+        assert!(oa_res.enums.contains(&"#E_Role".to_string()));
+        assert!(oa_res.models.contains(&"#M_User".to_string()));
+        assert_eq!(oa_res.endpoints.len(), 2);
+        let oa_prog = parse_program(&oa_res.source).expect("generated openapi aion must parse");
+        let oa_rep = check_program(&oa_prog, &reg);
+        assert!(
+            oa_rep.ok,
+            "generated openapi aion must check cleanly:\n{}\n{:?}",
+            oa_res.source, oa_rep.diagnostics
+        );
+
+        // 2. SQL DDL -> #M_* models
+        let sql = r#"
+-- Notes table
+CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    body TEXT,
+    priority INTEGER NOT NULL,
+    done BOOLEAN NOT NULL
+);
+"#;
+        let sql_res = crate::import::import_sql_ddl(sql).expect("sql import");
+        assert_eq!(sql_res.models, vec!["#M_Note".to_string()]);
+        assert!(sql_res.source.contains("body:opt<str>"));
+        assert!(sql_res.source.contains("priority:i32"));
+        assert!(sql_res.source.contains("done:bool"));
+        let sql_prog = parse_program(&sql_res.source).expect("generated sql aion must parse");
+        let sql_rep = check_program(&sql_prog, &reg);
+        assert!(
+            sql_rep.ok,
+            "generated sql aion must check cleanly:\n{}\n{:?}",
+            sql_res.source, sql_rep.diagnostics
+        );
     }
 }

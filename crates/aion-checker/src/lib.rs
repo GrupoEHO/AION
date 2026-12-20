@@ -1846,4 +1846,154 @@ mod tests {
             "expected E_RT_UNBOUNDED_LOOP, got: {rep_body:?}"
         );
     }
+
+    #[test]
+    fn suggests_deterministic_patches_for_unknown_ui_events_and_css_flex_hallucinations() {
+        let reg = ExtRegistry::new();
+        let src = r#"
+#S_count:i32 = 0
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:column, justify:between, align:flex_start, spacing:12]{#N_btn}
+#N_btn:BTN[w:140, h:44, corner_radius:8, bg:#2563EB]{#N_lbl} @click->#S_count = #S_count + 1
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Sumar"}
+"#;
+        let prog = parse_program(src).expect("should parse");
+        let rep = check_program(&prog, &reg);
+        assert!(!rep.ok);
+
+        // 1. @click -> @tap (E_UNKNOWN_UI_EVENT + suggested_patch)
+        let ev_diag = rep
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_UNKNOWN_UI_EVENT" && d.node_id.as_deref() == Some("#N_btn"))
+            .expect("expected E_UNKNOWN_UI_EVENT on #N_btn");
+        let ev_patch = ev_diag
+            .suggested_patch
+            .as_ref()
+            .expect("expected suggested_patch for @click");
+        assert!(
+            ev_patch["code"].as_str().unwrap().contains("@tap->"),
+            "expected @tap in patch: {ev_patch}"
+        );
+
+        // 2. corner_radius -> r and spacing -> gap
+        let spacing_diag = rep
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_UNKNOWN_UI_PROP" && d.found.as_deref() == Some("spacing"))
+            .expect("expected E_UNKNOWN_UI_PROP for spacing");
+        assert!(
+            spacing_diag.suggested_patch.as_ref().unwrap()["code"]
+                .as_str()
+                .unwrap()
+                .contains("gap:12")
+        );
+
+        let radius_diag = rep
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_UNKNOWN_UI_PROP" && d.found.as_deref() == Some("corner_radius"))
+            .expect("expected E_UNKNOWN_UI_PROP for corner_radius");
+        assert!(
+            radius_diag.suggested_patch.as_ref().unwrap()["code"]
+                .as_str()
+                .unwrap()
+                .contains("r:8")
+        );
+
+        // 3. dir:column -> dir:col, justify:between -> justify:space_between, align:flex_start -> align:start
+        let dir_diag = rep
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_TYPE_MISMATCH" && d.found.as_deref() == Some("column"))
+            .expect("expected E_TYPE_MISMATCH for dir:column");
+        assert!(
+            dir_diag.suggested_patch.as_ref().unwrap()["code"]
+                .as_str()
+                .unwrap()
+                .contains("dir:col")
+        );
+
+        let justify_diag = rep
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_TYPE_MISMATCH" && d.found.as_deref() == Some("between"))
+            .expect("expected E_TYPE_MISMATCH for justify:between");
+        assert!(
+            justify_diag.suggested_patch.as_ref().unwrap()["code"]
+                .as_str()
+                .unwrap()
+                .contains("justify:space_between")
+        );
+
+        let align_diag = rep
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_TYPE_MISMATCH" && d.found.as_deref() == Some("flex_start"))
+            .expect("expected E_TYPE_MISMATCH for align:flex_start");
+        assert!(
+            align_diag.suggested_patch.as_ref().unwrap()["code"]
+                .as_str()
+                .unwrap()
+                .contains("align:start")
+        );
+    }
+
+    #[test]
+    fn validates_typed_json_parse_and_static_sql_params_and_columns_against_models() {
+        let mut reg = ExtRegistry::new();
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests");
+        reg.register_manifest_file(&base.join("aion-sqlite-1.0.0.json"))
+            .unwrap();
+
+        // 1. Typed JSON_PARSE(raw, #M_User) checks field access statically
+        let json_src = r#"
+#M_User:User{id:str, email:str}
+#FN_extract(raw:str) -> str {
+  let u = JSON_PARSE(raw, #M_User)
+  u.emial -> RET
+}
+"#;
+        let rep_json = check_program(&parse_program(json_src).expect("parse"), &reg);
+        assert!(
+            rep_json
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E_UNKNOWN_FIELD" && d.found.as_deref() == Some("emial")),
+            "expected E_UNKNOWN_FIELD on typed JSON_PARSE: {:?}",
+            rep_json.diagnostics
+        );
+
+        // 2. SQLite placeholder mismatch (E_SQL_PARAM_MISMATCH) and column typo vs #M_Note (E_SQL_COLUMN_MISMATCH + suggested_patch)
+        let sql_src = r#"
+#EXT:db = "aion/sqlite@1.0"
+#M_Note:Note{id:str, title:str}
+#S_notes:list<#M_Note> = []
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->{ db.open("app.db"); #S_notes = db.query("SELECT id, titlo FROM notes WHERE id = ? AND title = ?", ["1"]) }
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Load"}
+"#;
+        let rep_sql = check_program(&parse_program(sql_src).expect("parse"), &reg);
+        assert!(
+            rep_sql
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E_SQL_PARAM_MISMATCH"),
+            "expected E_SQL_PARAM_MISMATCH: {:?}",
+            rep_sql.diagnostics
+        );
+        let col_diag = rep_sql
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E_SQL_COLUMN_MISMATCH" && d.found.as_deref() == Some("titlo"))
+            .expect("expected E_SQL_COLUMN_MISMATCH for titlo");
+        assert!(
+            col_diag.suggested_patch.as_ref().unwrap()["code"]
+                .as_str()
+                .unwrap()
+                .contains("SELECT id, title FROM notes"),
+            "expected suggested_patch fixing titlo -> title: {:?}",
+            col_diag.suggested_patch
+        );
+    }
 }

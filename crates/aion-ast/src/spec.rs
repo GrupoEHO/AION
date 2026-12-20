@@ -704,8 +704,8 @@ pub const STD_FUNCTIONS: &[StdFnSpec] = &[
     StdFnSpec {
         name: "JSON_PARSE",
         min_args: 1,
-        max_args: 1,
-        signature: "JSON_PARSE(raw: str) -> any",
+        max_args: 2,
+        signature: "JSON_PARSE(raw: str, #M_Model?) -> any | #M_Model",
         ret: "any",
     },
     StdFnSpec {
@@ -1496,7 +1496,7 @@ pub fn build_spec_json(version: &str) -> Value {
         "mcp_tools": [
             "aion_create",
             "aion_check (accepts file_path or source)",
-            "aion_patch (supports UPSERT/SET_PROP/APPEND_EVENT/DEL in AION syntax + AST PatchOp, accepts file_path or source)",
+            "aion_patch (lossless comment-preserving surgical patching + multi-file #USE routing; supports UPSERT/SET_PROP/APPEND_EVENT/REPLACE_EVENTS/RENAME_ID/DEL in AION syntax + AST PatchOp, accepts file_path or source, compact token-saving output with touched_nodes/written_files and opt-in include_source/include_ast)",
             "aion_inspect_ext",
             "aion_ext (catalog, install, sync, checkout, build, new, unlink, export_repo for external #EXT repositories)",
             "aion_layout_tree (accepts file_path or source)",
@@ -1523,7 +1523,10 @@ pub fn build_spec_json(version: &str) -> Value {
             "E_EXT_CLIENT_ONLY": "Server #API/#MW/#FN/#JOB/#TASK invokes a client-only #EXT function (scope does not allow server).",
             "E_UI_OVERFLOW": "Child exceeds non-scrollable parent in mobile (390x844) or desktop (1440x900) Taffy layout; includes SET_PROP suggested_patch when vertical.",
             "E_READONLY_SIGNAL": "Attempted mutation or mutable widget binding on read-only #C_<id> computed signal.",
-            "E_UNKNOWN_UI_PROP": "Unknown named property on a base UI primitive.",
+            "E_UNKNOWN_UI_PROP": "Unknown named property on a base or #EXT UI widget; includes fuzzy/CSS-alias UPSERT suggested_patch when unambiguous.",
+            "E_UNKNOWN_UI_EVENT": "Unknown UI event handler (e.g. @click instead of @tap) on a base UI primitive; includes deterministic UPSERT suggested_patch when unambiguous.",
+            "E_SQL_PARAM_MISMATCH": "SQLite query `?` placeholder count does not match the `params` list literal length.",
+            "E_SQL_COLUMN_MISMATCH": "Explicit SQL `SELECT` column does not exist on the target `#M_*` model; includes fuzzy UPSERT suggested_patch.",
             "E_INVALID_ENUM": "Enum declaration is empty or contains duplicate variants.",
             "E_UNKNOWN_ENUM_VARIANT": "Referenced variant does not exist on the target #E enum.",
             "E_UNKNOWN_FIELD_CONSTRAINT": "Unknown field constraint key (allowed: min, max, min_len, max_len, pattern, default).",
@@ -1539,7 +1542,7 @@ pub fn build_spec_json(version: &str) -> Value {
             "E_RT_UNBOUNDED_LOOP": "Unbounded `for` loop used inside a #JOB:RT hard real-time path."
         },
         "rules": [
-            "Flat graph only (zero nesting). Always use semantic IDs (#N_home, #S_budget, #C_pct, #ACT_reset, #M_Expense, #API_save) — never opaque indices (#N0, #S0).",
+            "Flat graph only (zero nesting). Always use semantic IDs (#N_home, #S_budget, #C_pct, #ACT_reset, #M_Expense, #API_save) — never opaque indices (#N0, #S0). For multi-screen or parallel-agent projects, use scoped flat modules `#USE:<ns> \"screens/pos.aion\"` to deterministically prefix internal IDs (`#N_pos_*`, `#S_pos_*`, `#ACT_pos_*`) without collisions.",
             "Always use canonical key:value UI props (e.g. FLEX[dir:col, justify:start, align:center, gap:12, pad:16, bg:#FFFFFF, r:12]); legacy positional tuples emit W_POSITIONAL_UI_ARGS.",
             "UI base set is frozen at 16 primitives (ROOT, FLEX, LIST, ROUTER, MODAL, NAV, BTN, INP, SEL, SW, TXT, IMG, ICON, PROG, RING, CANVAS). Compose complex widgets via #CMP/#USE or native #EXT widgets.",
             "Use #C_<id> for derived values instead of manually syncing signals across handlers, and #ACT_<id> + RUN(...) for shared mutations.",

@@ -1557,6 +1557,48 @@ fn main() {
                 }
             }
         }
+        "import" => {
+            if args.len() < 4 {
+                eprintln!("Usage: aion import <openapi|sql> <input_file> [--out <file.aion>] [--url <base_url>]");
+                process::exit(2);
+            }
+            let fmt_kind = args[2].as_str();
+            let input_path = PathBuf::from(&args[3]);
+            let out_path = find_flag(&args, "--out").map(PathBuf::from);
+            let url_override = find_flag(&args, "--url");
+            let raw = fs::read_to_string(&input_path).unwrap_or_else(|e| {
+                eprintln!("failed to read `{}`: {e}", input_path.display());
+                process::exit(1);
+            });
+            let result = match fmt_kind {
+                "openapi" => aion_cli::import::import_openapi_json(&raw, url_override.as_deref()),
+                "sql" | "sqlite" => aion_cli::import::import_sql_ddl(&raw),
+                other => Err(format!("unknown import format `{other}` (expected `openapi` or `sql`)")),
+            };
+            match result {
+                Ok(mut summary) => {
+                    if let Some(op) = out_path {
+                        if let Some(parent) = op.parent() {
+                            if !parent.as_os_str().is_empty() {
+                                let _ = fs::create_dir_all(parent);
+                            }
+                        }
+                        if let Err(e) = fs::write(&op, &summary.source) {
+                            eprintln!("failed to write `{}`: {e}", op.display());
+                            process::exit(1);
+                        }
+                        summary.output_path = Some(op.display().to_string());
+                        println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+                    } else {
+                        print!("{}", summary.source);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                    process::exit(1);
+                }
+            }
+        }
         "conformance" => {
             let filter = find_flag(&args, "--filter");
             match run_conformance_suite(filter.as_deref()) {

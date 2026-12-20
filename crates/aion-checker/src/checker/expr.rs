@@ -1029,8 +1029,48 @@ impl<'a> Checker<'a> {
                             if let Some(raw) = args.first() {
                                 self.check_std_arg_type(node_id, fname, raw, &AionType::Str, locals, api_ctx);
                             }
-                            for arg in args.iter().skip(1) {
-                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            if let Some(model_arg) = args.get(1) {
+                                match &model_arg.kind {
+                                    ExprKind::NodeRef(model_id) => {
+                                        if self.models.contains_key(model_id) {
+                                            return AionType::ModelRef(model_id.clone());
+                                        }
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_UNKNOWN_NODE",
+                                                Phase::Checker,
+                                                format!(
+                                                    "`JSON_PARSE` in `{node_id}` references unknown model `{model_id}`"
+                                                ),
+                                                model_arg.span,
+                                            )
+                                            .with_node_id(node_id)
+                                            .with_expected("declared #M_<Name> model")
+                                            .with_found(model_id.as_str())
+                                            .with_fix_hint(format!(
+                                                "Declare `{model_id}:Name{{...}}` before passing it to `JSON_PARSE(raw, {model_id})`."
+                                            )),
+                                        );
+                                        return AionType::Any;
+                                    }
+                                    _ => {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_TYPE_MISMATCH",
+                                                Phase::Checker,
+                                                format!(
+                                                    "2nd argument to `JSON_PARSE` in `{node_id}` must be a `#M_<Name>` model reference"
+                                                ),
+                                                model_arg.span,
+                                            )
+                                            .with_node_id(node_id)
+                                            .with_expected("#M_<Name>")
+                                            .with_found("expression")
+                                            .with_fix_hint("Pass a model ID as 2nd argument, e.g. `JSON_PARSE(raw, #M_User)`."),
+                                        );
+                                        return AionType::Any;
+                                    }
+                                }
                             }
                             return AionType::Any;
                         }
@@ -2005,23 +2045,51 @@ impl<'a> Checker<'a> {
             && matches!(method, "exec" | "query" | "query_one")
         {
             if let Some(sql_arg) = args.first() {
-                if !matches!(sql_arg.kind, ExprKind::Str(_)) {
-                    self.diagnostics.push(
-                        Diagnostic::error(
-                            "E_DYNAMIC_SQL",
-                            Phase::Checker,
-                            format!(
-                                "dynamic SQL expression in `{alias}.{method}` at `{node_id}` is forbidden to prevent SQL injection"
-                            ),
-                            sql_arg.span,
-                        )
-                        .with_node_id(node_id)
-                        .with_expected("static SQL string literal with `?` placeholders")
-                        .with_found("non-literal SQL expression")
-                        .with_fix_hint(format!(
-                            "Pass a static SQL string literal as the first argument to `{alias}.{method}(\"SELECT ... WHERE id = ?\", [val])` and bind dynamic values via the `params` list."
-                        )),
-                    );
+                match &sql_arg.kind {
+                    ExprKind::Str(sql) => {
+                        let expected_params = count_sql_placeholders(sql);
+                        if let Some(params_arg) = args.get(1) {
+                            if let ExprKind::List(items) = &params_arg.kind {
+                                if items.len() != expected_params {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_SQL_PARAM_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "SQL query in `{alias}.{method}` at `{node_id}` has {expected_params} `?` placeholder(s), but `params` list provides {}",
+                                                items.len()
+                                            ),
+                                            params_arg.span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected(format!("{expected_params} param(s)"))
+                                        .with_found(format!("{} param(s)", items.len()))
+                                        .with_fix_hint(format!(
+                                            "Ensure the `params` list in `{alias}.{method}` has exactly {expected_params} value(s) matching the `?` placeholders."
+                                        )),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_DYNAMIC_SQL",
+                                Phase::Checker,
+                                format!(
+                                    "dynamic SQL expression in `{alias}.{method}` at `{node_id}` is forbidden to prevent SQL injection"
+                                ),
+                                sql_arg.span,
+                            )
+                            .with_node_id(node_id)
+                            .with_expected("static SQL string literal with `?` placeholders")
+                            .with_found("non-literal SQL expression")
+                            .with_fix_hint(format!(
+                                "Pass a static SQL string literal as the first argument to `{alias}.{method}(\"SELECT ... WHERE id = ?\", [val])` and bind dynamic values via the `params` list."
+                            )),
+                        );
+                    }
                 }
             }
         }
@@ -2155,4 +2223,270 @@ impl<'a> Checker<'a> {
         ret_ty
     }
 
+    /// Validates explicit `SELECT col1, col2 FROM ...` projections in `aion/sqlite` `query`/`query_one`
+    /// calls against the target `#M_*` model fields when assigned to a typed signal/variable/output.
+    pub(super) fn check_sql_query_against_model(
+        &mut self,
+        node_id: &str,
+        expr: &Expr,
+        expected_ty: &AionType,
+    ) {
+        let model_id = match expected_ty {
+            AionType::ModelRef(m) => m,
+            AionType::List(inner) | AionType::Opt(inner) => match inner.as_ref() {
+                AionType::ModelRef(m) => m,
+                AionType::Opt(inner2) => match inner2.as_ref() {
+                    AionType::ModelRef(m) => m,
+                    _ => return,
+                },
+                _ => return,
+            },
+            _ => return,
+        };
+        let Some((model, _)) = self.models.get(model_id).copied() else {
+            return;
+        };
+
+        let ExprKind::Call { callee, args } = &expr.kind else {
+            return;
+        };
+        let ExprKind::Member { object, field: method } = &callee.kind else {
+            return;
+        };
+        if !matches!(method.as_str(), "query" | "query_one") {
+            return;
+        }
+        let ExprKind::Ident(alias) = &object.kind else {
+            return;
+        };
+        let Some((ext_node, _, _)) = self.ext_nodes.get(alias.as_str()).copied() else {
+            return;
+        };
+        if ext_node.module_id != "aion/sqlite" {
+            return;
+        }
+        let Some(Expr {
+            kind: ExprKind::Str(sql),
+            span,
+        }) = args.first()
+        else {
+            return;
+        };
+
+        let Some(cols) = extract_sql_select_columns(sql) else {
+            return;
+        };
+        let known: Vec<&str> = model.fields.iter().map(|f| f.name.as_str()).collect();
+        for col in cols {
+            if !known.contains(&col.as_str()) {
+                let suggestion = closest_match(&col, &known, 2);
+                let hint = match suggestion {
+                    Some(best) => format!(
+                        "Did you mean `{best}`? Fields declared on `{}` ({model_id}): {}.",
+                        model.name,
+                        known.join(", ")
+                    ),
+                    None => format!(
+                        "Fields declared on `{}` ({model_id}): {}.",
+                        model.name,
+                        known.join(", ")
+                    ),
+                };
+                let mut diag = Diagnostic::error(
+                    "E_SQL_COLUMN_MISMATCH",
+                    Phase::Checker,
+                    format!(
+                        "SQL query in `{node_id}` projects column `{col}`, which does not exist on target model `{}` ({model_id})",
+                        model.name
+                    ),
+                    *span,
+                )
+                .with_node_id(node_id)
+                .with_expected(known.join(", "))
+                .with_found(col.clone())
+                .with_fix_hint(hint);
+
+                if let Some(best) = suggestion {
+                    if let Some(orig_node) = self.program.get(&NodeId::new(node_id)) {
+                        let rendered = aion_ast::format_node(orig_node);
+                        let replaced = replace_sql_word(&rendered, &col, best);
+                        if replaced != rendered {
+                            diag = diag.with_suggested_patch(serde_json::json!({
+                                "op": "UPSERT",
+                                "code": replaced
+                            }));
+                        }
+                    }
+                }
+                self.diagnostics.push(diag);
+            }
+        }
+    }
+}
+
+/// Counts `?` bind placeholders in a SQL literal, ignoring single/double-quoted string literals.
+fn count_sql_placeholders(sql: &str) -> usize {
+    let mut count = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = sql.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' if !in_double => {
+                if in_single && chars.peek() == Some(&'\'') {
+                    chars.next();
+                } else {
+                    in_single = !in_single;
+                }
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+            }
+            '?' if !in_single && !in_double => {
+                count += 1;
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+/// Extracts explicit projected column names from a simple `SELECT <cols> FROM ...` statement.
+/// Returns `None` for `SELECT *`, non-SELECT statements, or complex subqueries.
+fn extract_sql_select_columns(sql: &str) -> Option<Vec<String>> {
+    let trimmed = sql.trim();
+    let upper = trimmed.to_ascii_uppercase();
+    if !upper.starts_with("SELECT ") && !upper.starts_with("SELECT\t") && !upper.starts_with("SELECT\n") {
+        return None;
+    }
+    let after_select = &trimmed[6..];
+    let after_upper = after_select.to_ascii_uppercase();
+    // Find top-level ` FROM ` (depth 0 outside parentheses).
+    let mut depth = 0usize;
+    let bytes = after_upper.as_bytes();
+    let mut from_pos = None;
+    for i in 0..bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 && after_upper[i..].starts_with("FROM") => {
+                let prev_ok = i == 0 || bytes[i - 1].is_ascii_whitespace();
+                let next_ok = i + 4 >= bytes.len() || bytes[i + 4].is_ascii_whitespace();
+                if prev_ok && next_ok {
+                    from_pos = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let cols_slice = after_select[..from_pos?].trim();
+    let cols_slice = cols_slice
+        .strip_prefix("DISTINCT ")
+        .or_else(|| cols_slice.strip_prefix("distinct "))
+        .unwrap_or(cols_slice);
+
+    let mut cols = Vec::new();
+    let mut current = String::new();
+    let mut paren = 0usize;
+    for ch in cols_slice.chars() {
+        match ch {
+            '(' => {
+                paren += 1;
+                current.push(ch);
+            }
+            ')' => {
+                paren = paren.saturating_sub(1);
+                current.push(ch);
+            }
+            ',' if paren == 0 => {
+                if let Some(name) = parse_sql_projection_name(&current) {
+                    cols.push(name);
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.trim().is_empty() {
+        if let Some(name) = parse_sql_projection_name(&current) {
+            cols.push(name);
+        }
+    }
+    if cols.is_empty() {
+        None
+    } else {
+        Some(cols)
+    }
+}
+
+fn parse_sql_projection_name(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.is_empty() || t == "*" || t.ends_with(".*") {
+        return None;
+    }
+    // Check explicit `AS alias` (case-insensitive)
+    let tokens: Vec<&str> = t.split_whitespace().collect();
+    if tokens.len() >= 3 && tokens[tokens.len() - 2].eq_ignore_ascii_case("AS") {
+        let alias = tokens.last()?.trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']');
+        if is_simple_ident(alias) {
+            return Some(alias.to_string());
+        }
+        return None;
+    }
+    // Skip complex expressions without explicit `AS alias`
+    if t.contains('(') || t.contains(' ') {
+        return None;
+    }
+    let col = t
+        .rsplit('.')
+        .next()
+        .unwrap_or(t)
+        .trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']');
+    if is_simple_ident(col) {
+        Some(col.to_string())
+    } else {
+        None
+    }
+}
+
+fn is_simple_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn replace_sql_word(haystack: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(haystack.len());
+    let mut rest = haystack;
+    let mut replaced_once = false;
+    while !replaced_once {
+        let Some(pos) = rest.find(from) else {
+            break;
+        };
+        let before_ok = pos == 0
+            || !rest[..pos]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let after_idx = pos + from.len();
+        let after_ok = after_idx >= rest.len()
+            || !rest[after_idx..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        if before_ok && after_ok {
+            out.push_str(&rest[..pos]);
+            out.push_str(to);
+            rest = &rest[after_idx..];
+            replaced_once = true;
+        } else {
+            out.push_str(&rest[..after_idx]);
+            rest = &rest[after_idx..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
