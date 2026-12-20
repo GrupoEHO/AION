@@ -608,7 +608,7 @@ fn render_preview_svg(
     ));
     svg.push_str("<defs>\n");
     svg.push_str(&format!(
-        "<clipPath id=\"aion-viewport\"><rect x=\"0\" y=\"{chrome_top:.0}\" width=\"{:.0}\" height=\"{:.0}\" /></clipPath>\n",
+        "<clipPath id=\"aion-viewport\"><rect x=\"0\" y=\"0\" width=\"{:.0}\" height=\"{:.0}\" /></clipPath>\n",
         viewport.width, viewport.height
     ));
     for d in &ctx.defs {
@@ -963,6 +963,38 @@ impl<'a> SvgCtx<'a> {
             }
             "BTN" => {
                 self.push_box_rect(node, x, y, w, h, "#2563EB", 8.0);
+                if let UiBody::Children(children) = &node.body {
+                    if children.len() == 1 {
+                        if let Some(child) = self.nodes.get(&children[0]).copied() {
+                            if child.widget == "TXT"
+                                && self.prop_str(child, "align", None).is_none()
+                            {
+                                let size = self.prop_f32(child, "size", None, 14.0);
+                                let weight = self
+                                    .prop_str(child, "weight", None)
+                                    .unwrap_or_else(|| "600".to_string());
+                                let color = self
+                                    .prop_str(child, "color", None)
+                                    .map(|c| self.resolve_color(&c))
+                                    .unwrap_or_else(|| "#FFFFFF".to_string());
+                                let raw = self
+                                    .body_strings(child)
+                                    .first()
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let txt = self.resolve_text(&raw, locals);
+                                let tx = x + w / 2.0;
+                                let ty = y + (h + size * 0.72) / 2.0;
+                                self.nodes_rendered += 1;
+                                self.out.push(format!(
+                                    "<text x=\"{tx:.1}\" y=\"{ty:.1}\" text-anchor=\"middle\" font-family=\"-apple-system,Segoe UI,Roboto,sans-serif\" font-size=\"{size:.1}\" font-weight=\"{weight}\" fill=\"{color}\">{}</text>",
+                                    xml_escape(&txt)
+                                ));
+                                return;
+                            }
+                        }
+                    }
+                }
                 self.render_children(node, dx, dy, locals, depth + 1);
             }
             "TXT" => {
@@ -980,11 +1012,56 @@ impl<'a> SvgCtx<'a> {
                     "right" | "end" => ("end", x + w),
                     _ => ("start", x),
                 };
-                let ty = y + (h + size * 0.72) / 2.0;
-                self.out.push(format!(
-                    "<text x=\"{tx:.1}\" y=\"{ty:.1}\" text-anchor=\"{anchor}\" font-family=\"-apple-system,Segoe UI,Roboto,sans-serif\" font-size=\"{size:.1}\" font-weight=\"{weight}\" fill=\"{color}\">{}</text>",
-                    xml_escape(&txt)
-                ));
+                // Simple word-wrap in SVG preview when text exceeds its measured box width
+                let avg_char_w = size * 0.56;
+                let max_chars = if w > 24.0 && (txt.chars().count() as f32 * avg_char_w) > w * 1.05 {
+                    ((w / avg_char_w).floor() as usize).max(8)
+                } else {
+                    usize::MAX
+                };
+                let mut lines: Vec<String> = Vec::new();
+                if max_chars < usize::MAX {
+                    let mut cur = String::new();
+                    for word in txt.split_whitespace() {
+                        if cur.is_empty() {
+                            cur.push_str(word);
+                        } else if cur.chars().count() + 1 + word.chars().count() <= max_chars {
+                            cur.push(' ');
+                            cur.push_str(word);
+                        } else {
+                            lines.push(std::mem::take(&mut cur));
+                            cur.push_str(word);
+                        }
+                    }
+                    if !cur.is_empty() {
+                        lines.push(cur);
+                    }
+                }
+                if lines.len() <= 1 {
+                    let ty = y + (h + size * 0.72) / 2.0;
+                    self.out.push(format!(
+                        "<text x=\"{tx:.1}\" y=\"{ty:.1}\" text-anchor=\"{anchor}\" font-family=\"-apple-system,Segoe UI,Roboto,sans-serif\" font-size=\"{size:.1}\" font-weight=\"{weight}\" fill=\"{color}\">{}</text>",
+                        xml_escape(&txt)
+                    ));
+                } else {
+                    let line_h = size * 1.25;
+                    let total_h = line_h * lines.len() as f32;
+                    let start_y = y + ((h - total_h).max(0.0)) / 2.0 + size * 0.88;
+                    self.out.push(format!(
+                        "<text x=\"{tx:.1}\" y=\"{start_y:.1}\" text-anchor=\"{anchor}\" font-family=\"-apple-system,Segoe UI,Roboto,sans-serif\" font-size=\"{size:.1}\" font-weight=\"{weight}\" fill=\"{color}\">"
+                    ));
+                    for (i, line) in lines.iter().enumerate() {
+                        if i == 0 {
+                            self.out.push(format!("<tspan x=\"{tx:.1}\">{}</tspan>", xml_escape(line)));
+                        } else {
+                            self.out.push(format!(
+                                "<tspan x=\"{tx:.1}\" dy=\"{line_h:.1}\">{}</tspan>",
+                                xml_escape(line)
+                            ));
+                        }
+                    }
+                    self.out.push("</text>".to_string());
+                }
             }
             "INP" => {
                 self.push_box_rect(node, x, y, w, h, "#FFFFFF", 8.0);
@@ -1096,16 +1173,26 @@ impl<'a> SvgCtx<'a> {
                 let resolved = self.resolve_text(&name, locals);
                 let cx = x + w / 2.0;
                 let cy = y + h / 2.0;
-                let r = (size * 0.42).max(5.0);
-                self.out.push(format!(
-                    "<circle cx=\"{cx:.1}\" cy=\"{cy:.1}\" r=\"{r:.1}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"1.8\" />"
-                ));
-                let glyph = resolved.chars().next().unwrap_or('•').to_ascii_uppercase();
-                self.out.push(format!(
-                    "<text x=\"{cx:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"ui-monospace,monospace\" font-size=\"{:.1}\" font-weight=\"700\" fill=\"{color}\">{glyph}</text>",
-                    cy + size * 0.14,
-                    (size * 0.42).max(7.0)
-                ));
+                let std_map = aion_ext::icons::std_icons();
+                if let Some(path_d) = std_map.get(resolved.trim()) {
+                    let scale = size / 24.0;
+                    let tx = cx - size / 2.0;
+                    let ty = cy - size / 2.0;
+                    self.out.push(format!(
+                        "<g transform=\"translate({tx:.2},{ty:.2}) scale({scale:.4})\"><path d=\"{path_d}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /></g>"
+                    ));
+                } else {
+                    let r = (size * 0.42).max(5.0);
+                    self.out.push(format!(
+                        "<circle cx=\"{cx:.1}\" cy=\"{cy:.1}\" r=\"{r:.1}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"1.8\" />"
+                    ));
+                    let glyph = resolved.chars().next().unwrap_or('•').to_ascii_uppercase();
+                    self.out.push(format!(
+                        "<text x=\"{cx:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"ui-monospace,monospace\" font-size=\"{:.1}\" font-weight=\"700\" fill=\"{color}\">{glyph}</text>",
+                        cy + size * 0.14,
+                        (size * 0.42).max(7.0)
+                    ));
+                }
             }
             "PROG" => {
                 let pct = self.bound_signal_f64(node).clamp(0.0, 100.0) as f32;
@@ -1242,6 +1329,49 @@ impl<'a> SvgCtx<'a> {
                 self.out.push(format!(
                     "<circle cx=\"{cx:.1}\" cy=\"{cy:.1}\" r=\"{r:.1}\" fill=\"{fill}\"{stroke_attr} />"
                 ));
+            }
+            "arc" => {
+                let cx = ox + num("cx", 0.0) as f32;
+                let cy = oy + num("cy", 0.0) as f32;
+                let r = num("r", 0.0) as f32;
+                let start_deg = num("start", 0.0);
+                let sweep_deg = num("sweep", 90.0).clamp(-359.9, 359.9);
+                let a1 = start_deg.to_radians();
+                let a2 = (start_deg + sweep_deg).to_radians();
+                let x1 = cx + r * a1.cos() as f32;
+                let y1 = cy + r * a1.sin() as f32;
+                let x2 = cx + r * a2.cos() as f32;
+                let y2 = cy + r * a2.sin() as f32;
+                let large_arc = if sweep_deg.abs() > 180.0 { 1 } else { 0 };
+                let sweep_flag = if sweep_deg >= 0.0 { 1 } else { 0 };
+                self.out.push(format!(
+                    "<path d=\"M {x1:.1} {y1:.1} A {r:.1} {r:.1} 0 {large_arc} {sweep_flag} {x2:.1} {y2:.1}\" fill=\"{fill}\"{stroke_attr} stroke-linecap=\"round\" />"
+                ));
+            }
+            "path" => {
+                if let Some(SignalValue::List(pts)) = map.get("pts") {
+                    let closed = matches!(map.get("closed"), Some(SignalValue::Bool(true)));
+                    let mut d = String::new();
+                    for (i, pt) in pts.iter().enumerate() {
+                        if let SignalValue::List(coords) = pt {
+                            let px = ox + coords.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                            let py = oy + coords.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                            if i == 0 {
+                                d.push_str(&format!("M {px:.1} {py:.1}"));
+                            } else {
+                                d.push_str(&format!(" L {px:.1} {py:.1}"));
+                            }
+                        }
+                    }
+                    if closed && !d.is_empty() {
+                        d.push_str(" Z");
+                    }
+                    if !d.is_empty() {
+                        self.out.push(format!(
+                            "<path d=\"{d}\" fill=\"{fill}\"{stroke_attr} stroke-linecap=\"round\" stroke-linejoin=\"round\" />"
+                        ));
+                    }
+                }
             }
             "line" => {
                 let x1 = ox + num("x1", 0.0) as f32;

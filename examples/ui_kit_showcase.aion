@@ -37,7 +37,7 @@
 #N_sw_dark:UiSwitchTile[title:"Modo Oscuro", subtitle:"Cambia todos los tokens de #THEME en vivo", bind:#S_dark, bg:theme.surface, border:theme.border, title_color:theme.text, sub_color:theme.muted]
 #N_sw_lock:UiSwitchTile[title:"Bloquear Botones", subtitle:"Activa disabled:#S_locked en toda la galería", bind:#S_locked, bg:theme.surface, border:theme.border, title_color:theme.text, sub_color:theme.muted]
 
-#N_card_btns:UiCard[title:"Botones Modernos ({#S_status} · {#S_count})", bg:theme.surface, border:theme.border, title_color:theme.text, shadow:md, h:280]{#N_btn_row1, #N_btn_row2}
+#N_card_btns:UiCard[title:"Botones Modernos ({#S_status} · {#S_count})", bg:theme.surface, border:theme.border, title_color:theme.text, shadow:md]{#N_btn_row1, #N_btn_row2}
 #N_btn_row1:FLEX[dir:row, dir_mobile:col, dir_desktop:row, justify:start, align:start, gap:10, w:100%]{#N_b_grad, #N_b_prim, #N_b_tonal, #N_b_out}
 #N_btn_row2:FLEX[dir:row, dir_mobile:col, dir_desktop:row, justify:start, align:start, gap:10, w:100%]{#N_b_ico, #N_b_ghost, #N_b_danger, #N_b_fab}
 

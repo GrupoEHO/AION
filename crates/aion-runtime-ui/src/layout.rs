@@ -254,18 +254,33 @@ pub fn compute_layout(
         }
 
         let (mut style, scrollable) = ui_node_to_style(ui, signals, viewport);
+        let parent_widget = parent_map
+            .get(node_id)
+            .and_then(|pid| ui_nodes.get(pid))
+            .map(|p| p.widget.as_str());
         // Direct children of a ROUTER are overlaid full-size screens so all screens
         // are statically checked for overflow without stacking vertically.
-        if let Some(pid) = parent_map.get(node_id) {
-            if let Some(parent_ui) = ui_nodes.get(pid) {
-                if parent_ui.widget == "ROUTER" {
-                    style.position = Position::Absolute;
-                    style.inset = Rect {
-                        left: length(0.0_f32),
-                        right: length(0.0_f32),
-                        top: length(0.0_f32),
-                        bottom: length(0.0_f32),
-                    };
+        if parent_widget == Some("ROUTER") {
+            style.position = Position::Absolute;
+            style.inset = Rect {
+                left: length(0.0_f32),
+                right: length(0.0_f32),
+                top: length(0.0_f32),
+                bottom: length(0.0_f32),
+            };
+        }
+        // Nested FLEX nodes without an explicit `h:` should size to content (`auto`)
+        // instead of forcing `height: 100%`, which previously stretched every sibling
+        // card/header/list-row to equal fractions or full list height.
+        if ui.widget == "FLEX" && ui.get_named("h").is_none() {
+            let fills_parent = matches!(
+                parent_widget,
+                None | Some("ROOT") | Some("ROUTER") | Some("MODAL")
+            );
+            if !fills_parent {
+                style.size.height = auto();
+                if scrollable && style.flex_grow == 0.0 {
+                    style.flex_grow = 1.0;
                 }
             }
         }
