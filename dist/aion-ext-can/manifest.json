@@ -82,5 +82,8 @@
       "errs": [],
       "scope": ["server"]
     }
+  },
+  "c": {
+    "sources": ["c/aion_ext_can.c"]
   }
 }

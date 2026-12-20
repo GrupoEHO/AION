@@ -22,9 +22,12 @@ use aion_cli::server_build::{build_server, ServerBuildOptions};
 use aion_cli::test_runner::run_program_tests;
 use aion_cli::web_build::{build_web_bundle, ProjectMeta, WebBuildOptions};
 use aion_cli::windows::{build_windows_exe, WindowsBuildOptions};
-use aion_cli::ext_pkg::{install_remote_ext, is_remote_ext_source, sync_ext_from_toml};
+use aion_cli::ext_pkg::{
+    cmd_ext_build, cmd_ext_catalog, cmd_ext_checkout, cmd_ext_export_repo, cmd_ext_new,
+    cmd_ext_unlink, install_ext_smart, sync_ext_from_toml,
+};
 use aion_cli::{
-    build_registry_with_ext_dir, build_sdk_registry, cmd_create, cmd_ext_inspect, cmd_ext_install,
+    build_registry_with_ext_dir, build_sdk_registry, cmd_create, cmd_ext_inspect,
     cmd_ext_list, cmd_ext_remove, cmd_patch, global_ext_dir, local_ext_dir,
 };
 use aion_parser::{parse_file_with_includes, parse_program};
@@ -188,7 +191,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!(
-            "Usage:\n  aion create <name> [dir]\n  aion parse <file.aion>\n  aion check <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion test <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion patch <file.aion> <patch.json> [--manifests-dir <dir>]\n  aion ext <list|install|remove|inspect> [args...]\n  aion devices\n  aion dev android [file.aion] [-d|--device <serial|avd>] [--dev-port <port>] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build appbundle|apk [--release|--debug] [file.aion] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build ios|ipa [--release|--debug] [--simulator] [--no-codesign] [file.aion] [--bundle-id <id>] [--name <name>] [--team-id <id>] [--out <dir>]\n  aion build web [--release|--debug] [--wasm] [file.aion] [--name <name>] [--api-base-url <url>] [--out <dir>]\n  aion build windows [--release|--debug] [--generate-only] [file.aion] [--name <name>] [--width <px>] [--height <px>] [--api-base-url <url>] [--out <dir>]\n  aion build server [--release|--debug] [--generate-only] [--offline] [--target <triple>] [file.aion] [--name <name>] [--out <dir>]\n  aion run <file.aion> [-d|--device <serial|avd>] [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion web <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion mcp [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion lsp [--manifests-dir <dir>] [--ext-dir <dir>]"
+            "Usage:\n  aion create <name> [dir]\n  aion parse <file.aion>\n  aion check <file.aion> [--fix] [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion fmt <file.aion> [--write]\n  aion test <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion preview <file.aion> [--platform web|android|ios] [--mode render|capture|devices|command] [--viewport mobile|tablet|desktop|ipad] [--theme light|dark] [--screen #N_scr] [--seed '{{...}}'] [--steps '[...]'] [--out <path>]\n  aion patch <file.aion> <patch.json> [--write] [--manifests-dir <dir>]\n  aion conformance [--filter <name>]\n  aion ext <catalog|list|install|sync|checkout|build|new|unlink|export-repo|remove|inspect> [args...]\n  aion devices\n  aion dev android [file.aion] [-d|--device <serial|avd>] [--dev-port <port>] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build appbundle|apk [--release|--debug] [file.aion] [--app-id <id>] [--name <name>] [--out <dir>]\n  aion build ios|ipa [--release|--debug] [--simulator] [--no-codesign] [file.aion] [--bundle-id <id>] [--name <name>] [--team-id <id>] [--out <dir>]\n  aion build web [--release|--debug] [--wasm] [file.aion] [--name <name>] [--api-base-url <url>] [--out <dir>]\n  aion build windows|desktop|macos|linux [--release|--debug] [--generate-only] [--codegen-rust] [file.aion] [--name <name>] [--width <px>] [--height <px>] [--api-base-url <url>] [--out <dir>]\n  aion build server [--release|--debug] [--embed-web] [--codegen-rust] [--generate-only] [--offline] [--target <triple>] [file.aion] [--name <name>] [--out <dir>]\n  aion build esp32 [--chip esp32|esp32c3|esp32c6|esp32s3] [file.aion] [--out <dir>]\n  aion build rt [--target linux-rt|zephyr] [file.aion] [--out <dir>]\n  aion build embedded [--width <px>] [--height <px>] [--fullscreen] [--target <triple>] [--stub <path>] [--offline] [file.aion] [--name <name>] [--out <dir>]\n  aion run <file.aion> [--prod|--debug] [--web-dir <dir>|--no-web] [-d|--device <serial|avd>] [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion web <file.aion> [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion mcp [--manifests-dir <dir>] [--ext-dir <dir>]\n  aion lsp [--manifests-dir <dir>] [--ext-dir <dir>]"
         );
         process::exit(2);
     }
@@ -1358,13 +1361,39 @@ fn main() {
         "ext" => {
             if args.len() < 3 {
                 eprintln!(
-                    "Usage:\n  aion ext list [--ext-dir <dir>]\n  aion ext install <github.com/owner/repo[@tag] | local-dir> [--global]\n  aion ext sync [--global]\n  aion ext remove <org/pkg> [--global]\n  aion ext inspect <org/pkg> [version]"
+                    "Usage:\n  aion ext catalog [--query <q>]\n  aion ext list [--ext-dir <dir>]\n  aion ext install <org/pkg[@ver] | github.com/owner/repo[@tag] | local-dir> [--global]\n  aion ext sync [--global]\n  aion ext checkout <org/pkg | github.com/owner/repo | local-dir> [--dir <path>]\n  aion ext build <org/pkg | local-dir> [--no-install] [--global]\n  aion ext new <org/pkg> [--template wasm|hybrid|c-rt] [--dir <path>]\n  aion ext unlink <org/pkg>\n  aion ext export-repo <org/pkg> [--out <dir>]\n  aion ext remove <org/pkg> [--global]\n  aion ext inspect <org/pkg> [version]"
                 );
                 process::exit(2);
             }
             let sub = args[2].as_str();
             let is_global = args.iter().any(|a| a == "--global" || a == "-g");
+            let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let resolve_target_root = |global: bool| -> PathBuf {
+                if global {
+                    global_ext_dir().unwrap_or_else(|| {
+                        eprintln!("{{\"ok\":false,\"error\":\"cannot resolve user home directory\"}}");
+                        process::exit(1);
+                    })
+                } else {
+                    local_ext_dir()
+                }
+            };
             match sub {
+                "catalog" => {
+                    let reg = build_registry_with_ext_dir(Some(&manifests_dir), ext_dir.as_deref())
+                        .unwrap_or_else(|e| {
+                            eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
+                            process::exit(1);
+                        });
+                    let q = find_flag(&args, "--query").or_else(|| {
+                        args.get(3).filter(|a| !a.starts_with('-')).cloned()
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&cmd_ext_catalog(&reg, q.as_deref(), &cwd))
+                            .unwrap()
+                    );
+                }
                 "list" => {
                     let reg = build_registry_with_ext_dir(Some(&manifests_dir), ext_dir.as_deref())
                         .unwrap_or_else(|e| {
@@ -1375,50 +1404,116 @@ fn main() {
                 }
                 "install" => {
                     if args.len() < 4 {
-                        eprintln!("Usage: aion ext install <github.com/owner/repo[@tag] | local-dir> [--global]");
+                        eprintln!("Usage: aion ext install <org/pkg[@ver] | github.com/owner/repo[@tag] | local-dir> [--global]");
                         process::exit(2);
                     }
                     let source = &args[3];
-                    let target_root = if is_global {
-                        global_ext_dir().unwrap_or_else(|| {
-                            eprintln!("{{\"ok\":false,\"error\":\"cannot resolve user home directory\"}}");
-                            process::exit(1);
-                        })
+                    let target_root = resolve_target_root(is_global);
+                    let toml_path = cwd.join("aion.toml");
+                    let project_toml = if !is_global && toml_path.is_file() {
+                        Some(toml_path.as_path())
                     } else {
-                        local_ext_dir()
+                        None
                     };
-                    let res = if is_remote_ext_source(source) {
-                        let toml_path = PathBuf::from("aion.toml");
-                        let project_toml = if !is_global && toml_path.is_file() {
-                            Some(toml_path.as_path())
-                        } else {
-                            None
-                        };
-                        install_remote_ext(source, &target_root, project_toml)
-                    } else {
-                        cmd_ext_install(Path::new(source), &target_root)
-                    };
-                    match res {
+                    match install_ext_smart(source, &target_root, project_toml, &cwd) {
                         Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
                         Err(e) => {
-                            eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
                             process::exit(1);
                         }
                     }
                 }
                 "sync" => {
-                    let target_root = if is_global {
-                        global_ext_dir().unwrap_or_else(|| {
-                            eprintln!("{{\"ok\":false,\"error\":\"cannot resolve user home directory\"}}");
-                            process::exit(1);
-                        })
-                    } else {
-                        local_ext_dir()
-                    };
+                    let target_root = resolve_target_root(is_global);
                     match sync_ext_from_toml(Path::new("aion.toml"), &target_root) {
                         Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
                         Err(e) => {
-                            eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            process::exit(1);
+                        }
+                    }
+                }
+                "checkout" => {
+                    if args.len() < 4 {
+                        eprintln!("Usage: aion ext checkout <org/pkg | github.com/owner/repo | local-dir> [--dir <path>]");
+                        process::exit(2);
+                    }
+                    let custom_dir = find_flag(&args, "--dir").map(PathBuf::from);
+                    match cmd_ext_checkout(&args[3], custom_dir.as_deref(), &cwd) {
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Err(e) => {
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            process::exit(1);
+                        }
+                    }
+                }
+                "build" => {
+                    if args.len() < 4 {
+                        eprintln!("Usage: aion ext build <org/pkg | local-dir> [--no-install] [--global]");
+                        process::exit(2);
+                    }
+                    let install = !args.iter().any(|a| a == "--no-install");
+                    let target_root = resolve_target_root(is_global);
+                    match cmd_ext_build(&args[3], &cwd, &target_root, install) {
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Err(e) => {
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            process::exit(1);
+                        }
+                    }
+                }
+                "new" => {
+                    if args.len() < 4 {
+                        eprintln!("Usage: aion ext new <org/pkg> [--template wasm|hybrid|c-rt] [--dir <path>]");
+                        process::exit(2);
+                    }
+                    let module_id = &args[3];
+                    let template = find_flag(&args, "--template").unwrap_or_else(|| "wasm".to_string());
+                    let default_name = module_id
+                        .split_once('/')
+                        .map(|(_, pkg)| format!("aion-ext-{pkg}"))
+                        .unwrap_or_else(|| "aion-ext-plugin".to_string());
+                    let out_dir = find_flag(&args, "--dir")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| cwd.join(&default_name));
+                    match cmd_ext_new(module_id, &template, &out_dir, Some(&cwd)) {
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Err(e) => {
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            process::exit(1);
+                        }
+                    }
+                }
+                "unlink" => {
+                    if args.len() < 4 {
+                        eprintln!("Usage: aion ext unlink <org/pkg>");
+                        process::exit(2);
+                    }
+                    match cmd_ext_unlink(&args[3], &cwd) {
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Err(e) => {
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            process::exit(1);
+                        }
+                    }
+                }
+                "export-repo" => {
+                    if args.len() < 4 {
+                        eprintln!("Usage: aion ext export-repo <org/pkg> [--out <dir>]");
+                        process::exit(2);
+                    }
+                    let module_id = &args[3];
+                    let default_name = module_id
+                        .split_once('/')
+                        .map(|(_, pkg)| format!("aion-ext-{pkg}"))
+                        .unwrap_or_else(|| "aion-ext-export".to_string());
+                    let out_dir = find_flag(&args, "--out")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| cwd.join("exports").join(&default_name));
+                    match cmd_ext_export_repo(module_id, &cwd, &out_dir) {
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Err(e) => {
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
                             process::exit(1);
                         }
                     }
@@ -1428,18 +1523,11 @@ fn main() {
                         eprintln!("Usage: aion ext remove <org/pkg> [--global]");
                         process::exit(2);
                     }
-                    let target_root = if is_global {
-                        global_ext_dir().unwrap_or_else(|| {
-                            eprintln!("{{\"ok\":false,\"error\":\"cannot resolve user home directory\"}}");
-                            process::exit(1);
-                        })
-                    } else {
-                        local_ext_dir()
-                    };
+                    let target_root = resolve_target_root(is_global);
                     match cmd_ext_remove(&args[3], &target_root) {
                         Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
                         Err(e) => {
-                            eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
                             process::exit(1);
                         }
                     }
@@ -1458,13 +1546,13 @@ fn main() {
                     match cmd_ext_inspect(&reg, &args[3], ver) {
                         Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
                         Err(e) => {
-                            eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
                             process::exit(1);
                         }
                     }
                 }
                 other => {
-                    eprintln!("Unknown `aion ext` subcommand `{other}`. Expected: list | install | remove | inspect");
+                    eprintln!("Unknown `aion ext` subcommand `{other}`. Expected: catalog | list | install | sync | checkout | build | new | unlink | export-repo | remove | inspect");
                     process::exit(2);
                 }
             }

@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="878" viewBox="0 0 390 878">
+<defs>
+<clipPath id="aion-viewport"><rect x="0" y="0" width="390" height="844" /></clipPath>
+<linearGradient id="aion-g0" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB" /><stop offset="100%" stop-color="#7C3AED" /></linearGradient>
+<linearGradient id="aion-g1" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB" /><stop offset="100%" stop-color="#7C3AED" /></linearGradient>
+<linearGradient id="aion-g2" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB" /><stop offset="100%" stop-color="#1D4ED8" /></linearGradient>
+<linearGradient id="aion-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB" /><stop offset="100%" stop-color="#7C3AED" /></linearGradient>
+</defs>
+<rect x="0" y="0" width="390" height="878" fill="#0F172A" />
+<rect x="0" y="0" width="390" height="34" fill="#1E293B" />
+<circle cx="16" cy="17" r="5" fill="#EF4444" /><circle cx="32" cy="17" r="5" fill="#F59E0B" /><circle cx="48" cy="17" r="5" fill="#22C55E" />
+<text x="195.0" y="21" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="11" fill="#94A3B8">AION Web Preview · mobile (390×844)</text>
+<g clip-path="url(#aion-viewport)" transform="translate(0,34.0)">
+<rect x="0" y="0" width="390" height="844" fill="#FFFFFF" />
+<rect x="0.0" y="0.0" width="390.0" height="844.0" rx="0.0" fill="#F8FAFC" />
+<rect x="0.0" y="0.0" width="390.0" height="56.0" rx="0.0" fill="#0F172A" />
+<text x="61.0" y="34.5" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="18.0" font-weight="700" fill="#FFFFFF">AION UI Kit</text>
+<rect x="291.0" y="9.0" width="38.0" height="38.0" rx="21.0" fill="url(#aion-g0)" stroke="#FFFFFF" stroke-width="2.0" />
+<text x="309.5" y="33.0" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="14.0" font-weight="700" fill="#FFFFFF">AE</text>
+<rect x="0.0" y="56.0" width="390.0" height="797.0" rx="0.0" fill="#F8FAFC" />
+<rect x="16.0" y="72.0" width="358.0" height="64.0" rx="10.0" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.0" />
+<g transform="translate(28.00,94.00) scale(0.8333)"><path d="M12 2C6.48 2 2 6.48 2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2ZM12 16v-4M12 8h.01" fill="none" stroke="#1E40AF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="60.0" y="100.5" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="14.0" font-weight="700" fill="#1E40AF">Nuevo UI Kit v0.2</text>
+<text x="60.0" y="116.6" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="12.0" font-weight="400" fill="#1E40AF">
+<tspan x="60.0">Gradientes, hover, disabled, #THEME</tspan>
+<tspan x="60.0" dy="15.0">light/dark y micro-interacciones nativas.</tspan>
+</text>
+<rect x="16.0" y="152.0" width="358.0" height="64.0" rx="10.0" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.0" />
+<text x="28.0" y="180.5" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="14.0" font-weight="600" fill="#0F172A">Modo Oscuro</text>
+<text x="28.0" y="197.8" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="12.0" font-weight="400" fill="#64748B">Cambia todos los tokens de #THEME en vivo</text>
+<rect x="310.0" y="169.0" width="52.0" height="30.0" rx="15.0" fill="#CBD5E1" />
+<circle cx="325.0" cy="184.0" r="12.0" fill="#FFFFFF" />
+<rect x="16.0" y="224.0" width="358.0" height="64.0" rx="10.0" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.0" />
+<text x="28.0" y="252.5" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="14.0" font-weight="600" fill="#0F172A">Bloquear Botones</text>
+<text x="28.0" y="268.6" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="12.0" font-weight="400" fill="#64748B">
+<tspan x="28.0">Activa disabled:#S_locked en toda la</tspan>
+<tspan x="28.0" dy="15.0">galería</tspan>
+</text>
+<rect x="310.0" y="241.0" width="52.0" height="30.0" rx="15.0" fill="#CBD5E1" />
+<circle cx="325.0" cy="256.0" r="12.0" fill="#FFFFFF" />
+<rect x="16.0" y="304.0" width="358.0" height="280.0" rx="12.0" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.0" />
+<text x="32.0" y="335.8" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="16.0" font-weight="700" fill="#0F172A">Botones Modernos (Listo · 0)</text>
+<rect x="32.0" y="352.0" width="170.0" height="46.0" rx="12.0" fill="url(#aion-g1)" />
+<text x="117.0" y="380.0" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="14.0" font-weight="700" fill="#FFFFFF">Comenzar Ahora</text>
+<rect x="32.0" y="408.0" width="130.0" height="44.0" rx="10.0" fill="#2563EB" />
+<text x="97.0" y="435.0" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="14.0" font-weight="600" fill="#FFFFFF">Guardar</text>
+<rect x="32.0" y="462.0" width="130.0" height="44.0" rx="10.0" fill="#DBEAFE" />
+<text x="97.0" y="489.0" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="14.0" font-weight="600" fill="#1D4ED8">Secundario</text>
+<rect x="32.0" y="516.0" width="110.0" height="44.0" rx="10.0" fill="#FFFFFF" stroke="#2563EB" stroke-width="2.0" />
+<text x="87.0" y="543.0" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="14.0" font-weight="600" fill="#2563EB">Borde</text>
+<rect x="32.0" y="572.0" width="140.0" height="44.0" rx="10.0" fill="#2563EB" />
+<g transform="translate(58.00,585.00) scale(0.7500)"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="84.0" y="599.0" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="14.0" font-weight="600" fill="#FFFFFF">Favorito</text>
+<rect x="32.0" y="626.0" width="110.0" height="40.0" rx="8.0" fill="#00000000" />
+<text x="87.0" y="651.0" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="14.0" font-weight="600" fill="#64748B">Cancelar</text>
+<rect x="32.0" y="676.0" width="120.0" height="44.0" rx="10.0" fill="#DC2626" />
+<text x="92.0" y="703.0" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="14.0" font-weight="600" fill="#FFFFFF">Eliminar</text>
+<rect x="32.0" y="730.0" width="56.0" height="56.0" rx="28.0" fill="url(#aion-g2)" />
+<g transform="translate(48.00,746.00) scale(1.0000)"><path d="M12 5v14M5 12h14" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></g>
+<rect x="16.0" y="600.0" width="358.0" height="1.0" rx="0.0" fill="#E2E8F0" />
+<rect x="16.0" y="617.0" width="358.0" height="220.0" rx="14.0" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.0" />
+<g transform="translate(179.00,660.00) scale(1.3333)"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" fill="none" stroke="#94A3B8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="195.0" y="715.8" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="16.0" font-weight="700" fill="#0F172A">Sin elementos todavía</text>
+<text x="195.0" y="740.7" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="13.0" font-weight="400" fill="#64748B">Crea tu primer registro con el botón de abajo.</text>
+<rect x="110.0" y="752.0" width="170.0" height="42.0" rx="12.0" fill="url(#aion-g3)" />
+<text x="195.0" y="778.0" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="14.0" font-weight="700" fill="#FFFFFF">Crear primero</text>
+</g>
+</svg>

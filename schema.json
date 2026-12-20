@@ -39,7 +39,8 @@
                     "clock",
                     "ui",
                     "camera",
-                    "biometrics"
+                    "biometrics",
+                    "hw"
                 ]
             },
             "description": "Permisos de runtime requeridos por el módulo."
@@ -124,6 +125,11 @@
                             ]
                         },
                         "description": "Ámbitos de ejecución permitidos (client, server, web, android, ios, desktop)."
+                    },
+                    "rt_safe": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Indica si la función es determinista, sin heap ni bloqueo, apta para bucles #JOB:RT."
                     }
                 }
             }
@@ -154,6 +160,10 @@
         "rust": {
             "type": "object",
             "description": "Integración nativa Rust para compilación AOT de servidor."
+        },
+        "c": {
+            "type": "object",
+            "description": "Drivers nativos en C99 para compilación Hard Real-Time (#JOB:RT / aion build rt)."
         }
     }
 }

@@ -220,6 +220,9 @@ impl ExtRegistry {
                         || manifest.ios.is_some()
                         || manifest.web.is_some()
                         || manifest.rust.is_some()
+                        || manifest.c.is_some()
+                        || !manifest.widgets.is_empty()
+                        || !manifest.icons.is_empty()
                     {
                         self.register_native_platform_plugin(manifest, cur.clone())
                             .map_err(|e| {

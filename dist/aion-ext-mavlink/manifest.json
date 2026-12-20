@@ -115,5 +115,8 @@
       "errs": ["link_lost"],
       "scope": ["server"]
     }
+  },
+  "c": {
+    "sources": ["c/aion_ext_mavlink.c"]
   }
 }

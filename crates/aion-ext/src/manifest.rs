@@ -232,6 +232,21 @@ pub struct RustExtSpec {
     pub module: Option<String>,
 }
 
+/// Native C / Hard Real-Time driver metadata for `#EXT` plugins (`aion/can`, `aion/mavlink`, `aion/ros2`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CExtSpec {
+    /// Relative `.c` source paths inside the plugin directory (e.g. `c/aion_ext_can.c`).
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// Relative `.h` header paths inside the plugin directory.
+    #[serde(default)]
+    pub headers: Vec<String>,
+    /// Optional C linker flags / libraries (e.g. `["pthread", "m"]`).
+    #[serde(default)]
+    pub libs: Vec<String>,
+}
+
 /// AION External Module ABI v1 Manifest (`https://aion.dev/schemas/ext-abi-v1.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -258,6 +273,8 @@ pub struct ExtManifest {
     pub ios: Option<IosExtSpec>,
     #[serde(default)]
     pub rust: Option<RustExtSpec>,
+    #[serde(default)]
+    pub c: Option<CExtSpec>,
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -292,6 +309,8 @@ pub enum ManifestError {
     InvalidIosSourcePath(String),
     #[error("invalid rust source path `{0}` (must be relative without `..`)")]
     InvalidRustSourcePath(String),
+    #[error("invalid c source path `{0}` (must be relative without `..`)")]
+    InvalidCSourcePath(String),
     #[error("android widget_classes references undeclared widget `{0}`")]
     UnknownAndroidWidgetClass(String),
 }
@@ -419,6 +438,19 @@ impl ExtManifest {
             for src in &rust.sources {
                 if !is_safe_rel_path(src) {
                     return Err(ManifestError::InvalidRustSourcePath(src.clone()));
+                }
+            }
+        }
+
+        if let Some(c) = &self.c {
+            for src in &c.sources {
+                if !is_safe_rel_path(src) {
+                    return Err(ManifestError::InvalidCSourcePath(src.clone()));
+                }
+            }
+            for hdr in &c.headers {
+                if !is_safe_rel_path(hdr) {
+                    return Err(ManifestError::InvalidCSourcePath(hdr.clone()));
                 }
             }
         }

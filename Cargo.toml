@@ -12,11 +12,8 @@ members = [
     "crates/aion-server-stub",
     "crates/aion-cli",
     "plugins/aion-ext-crypto",
-    "plugins/aion-ext-dotenv",
-    "plugins/aion-ext-firebase",
     "plugins/aion-ext-fs",
     "plugins/aion-ext-http",
-    "plugins/aion-ext-mongo",
     "plugins/aion-ext-sqlite",
 ]
 exclude = [

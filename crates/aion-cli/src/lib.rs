@@ -113,7 +113,7 @@ pub fn build_registry_with_ext_dir(
         }
     }
 
-    // Auto-discover external WebAssembly plugins (global -> project-local -> explicit --ext-dir).
+    // Auto-discover external WebAssembly plugins (global -> project-local -> explicit --ext-dir -> editable overrides).
     if let Some(gdir) = global_ext_dir() {
         let _ = reg.load_wasm_dir(&gdir);
     }
@@ -121,6 +121,24 @@ pub fn build_registry_with_ext_dir(
     let _ = reg.load_wasm_dir(&ldir);
     if let Some(extra) = ext_dir {
         reg.load_wasm_dir(extra)?;
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for (_id, entry) in crate::ext_pkg::read_ext_overrides(&cwd) {
+            let src_dir = PathBuf::from(&entry.source_dir);
+            let manifest_path = src_dir.join("manifest.json");
+            let wasm_path = src_dir.join("plugin.wasm");
+            if manifest_path.is_file() {
+                if wasm_path.is_file() {
+                    if let Ok(plugin) = WasmExtPlugin::from_files(&manifest_path, &wasm_path) {
+                        let _ = reg.register_plugin(Arc::new(plugin));
+                        continue;
+                    }
+                }
+                if let Ok(manifest) = aion_ext::ExtManifest::from_file(&manifest_path) {
+                    let _ = reg.register_manifest(manifest);
+                }
+            }
+        }
     }
 
     Ok(reg)
@@ -180,10 +198,23 @@ pub fn cmd_ext_install(source_dir: &Path, target_root: &Path) -> Result<Value, S
         .as_ref()
         .map(|r| !r.sources.is_empty())
         .unwrap_or(false);
+    let has_c = manifest
+        .c
+        .as_ref()
+        .map(|c| !c.sources.is_empty() || !c.headers.is_empty())
+        .unwrap_or(false);
+    let has_manifest_only_ui = !manifest.widgets.is_empty() || !manifest.icons.is_empty();
 
-    if !has_wasm && !has_web && !has_android && !has_ios && !has_rust {
+    if !has_wasm
+        && !has_web
+        && !has_android
+        && !has_ios
+        && !has_rust
+        && !has_c
+        && !has_manifest_only_ui
+    {
         return Err(format!(
-            "missing plugin.wasm (and no web/android/ios/rust sources declared in manifest.json) in {}",
+            "missing plugin.wasm (and no web/android/ios/rust/c sources or widgets/icons declared in manifest.json) in {}",
             source_dir.display()
         ));
     }
@@ -241,6 +272,17 @@ pub fn cmd_ext_install(source_dir: &Path, target_root: &Path) -> Result<Value, S
             if !src_file.is_file() {
                 return Err(format!(
                     "missing declared rust source `{rel}` in {}",
+                    source_dir.display()
+                ));
+            }
+        }
+    }
+    if let Some(c) = &manifest.c {
+        for rel in c.sources.iter().chain(c.headers.iter()) {
+            let src_file = source_dir.join(rel);
+            if !src_file.is_file() {
+                return Err(format!(
+                    "missing declared c source `{rel}` in {}",
                     source_dir.display()
                 ));
             }
@@ -315,14 +357,20 @@ pub fn cmd_ext_install(source_dir: &Path, target_root: &Path) -> Result<Value, S
     if let Some(rust) = &manifest.rust {
         let _ = copy_rel_files(&rust.sources)?;
     }
+    if let Some(c) = &manifest.c {
+        let _ = copy_rel_files(&c.sources)?;
+        let _ = copy_rel_files(&c.headers)?;
+    }
 
-    let has_native = has_web || has_android || has_ios || has_rust;
+    let has_native = has_web || has_android || has_ios || has_rust || has_c;
     let backend = if has_wasm && has_native {
         "wasm+native-platform"
     } else if has_wasm {
         "wasm"
-    } else {
+    } else if has_native {
         "native-platform"
+    } else {
+        "manifest-only"
     };
 
     Ok(json!({
@@ -738,6 +786,7 @@ mod tests {
                 "aion_check",
                 "aion_patch",
                 "aion_inspect_ext",
+                "aion_ext",
                 "aion_layout_tree",
                 "aion_query",
                 "aion_sim",
@@ -2496,6 +2545,9 @@ entry = "app.aion"
         let arch = fs::read_to_string(root.join("ARCHITECTURE.md")).expect("read ARCHITECTURE.md");
         let skill = fs::read_to_string(root.join(".agents/skills/aion-language/SKILL.md"))
             .expect("read SKILL.md");
+        let readme_es = fs::read_to_string(root.join("README.md")).expect("read README.md");
+        let readme_en = fs::read_to_string(root.join("README.en.md")).expect("read README.en.md");
+        let schema_json = fs::read_to_string(root.join("schema.json")).expect("read schema.json");
 
         // All 16 frozen base primitives must be documented in both ARCHITECTURE.md and SKILL.md
         for w in aion_ast::spec::BASE_UI_WIDGETS {
@@ -2511,7 +2563,7 @@ entry = "app.aion"
             );
         }
 
-        // All registered MCP tools must be documented in SKILL.md
+        // All registered MCP tools must be documented in SKILL.md, README.md, and README.en.md
         let reg = ExtRegistry::new();
         let tools_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}\n";
         let mut out_buf = Vec::new();
@@ -2532,7 +2584,28 @@ entry = "app.aion"
                 skill.contains(name),
                 "SKILL.md missing registered MCP tool `{name}`"
             );
+            assert!(
+                readme_es.contains(name),
+                "README.md missing registered MCP tool `{name}`"
+            );
+            assert!(
+                readme_en.contains(name),
+                "README.en.md missing registered MCP tool `{name}`"
+            );
         }
+
+        // ABI schema.json must stay in sync with ExtCapability::Hw and ExtFnSig::rt_safe
+        assert!(
+            schema_json.contains("\"hw\"") && schema_json.contains("\"rt_safe\""),
+            "schema.json must include `hw` capability and `rt_safe` function property"
+        );
+
+        // aion_spec must include pointer hover and infinite-scroll events
+        let spec_str = aion_ast::spec::build_spec_json(env!("CARGO_PKG_VERSION")).to_string();
+        assert!(
+            spec_str.contains("@hover") && spec_str.contains("@end_reached"),
+            "aion_spec must document @hover and @end_reached"
+        );
 
         // Regression guards against previously fixed doc drift
         assert!(

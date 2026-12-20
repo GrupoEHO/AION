@@ -1,10 +1,9 @@
 /target/
+crates/*/target/
 plugins/*/target/
-/AION/
 .DS_Store
 **/*.rs.bk
 *.log
-/simpletimer/
 
 # Benchmark runner artifacts & React harness node_modules
 benchmarks/react-harness/node_modules/

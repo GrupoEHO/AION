@@ -5,8 +5,8 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_PATH="$REPO_DIR/target/release/aion"
 STUB_PATH="$REPO_DIR/target/release/aion-server-stub"
 MANIFESTS_DIR="$REPO_DIR/manifests"
-SKILL_SRC="$REPO_DIR/.agents/skills/aion-language/SKILL.md"
-SKILL_DEST="$HOME/.gemini/config/skills/aion-language/SKILL.md"
+SKILL_DIR_SRC="$REPO_DIR/.agents/skills/aion-language"
+SKILL_DIR_DEST="$HOME/.gemini/config/skills/aion-language"
 MCP_CONFIG="$HOME/.gemini/config/mcp_config.json"
 
 echo "==> 1/4 Compilando binarios aion y aion-server-stub (release)..."
@@ -28,9 +28,12 @@ echo "    Enlazado: $TARGET_BIN -> $BIN_PATH"
 echo "    Enlazado: $(dirname "$TARGET_BIN")/aion-server-stub -> $STUB_PATH"
 
 echo "==> 3/4 Instalando Skill global 'aion-language' para Antigravity..."
-mkdir -p "$(dirname "$SKILL_DEST")"
-cp "$SKILL_SRC" "$SKILL_DEST"
-echo "    Copiado: $SKILL_DEST"
+mkdir -p "$SKILL_DIR_DEST/references"
+cp "$SKILL_DIR_SRC/SKILL.md" "$SKILL_DIR_DEST/SKILL.md"
+if [ -d "$SKILL_DIR_SRC/references" ]; then
+  cp -R "$SKILL_DIR_SRC/references/." "$SKILL_DIR_DEST/references/"
+fi
+echo "    Copiado: $SKILL_DIR_DEST/SKILL.md (+ references/)"
 
 echo "==> 4/4 Configurando servidor MCP global en $MCP_CONFIG..."
 mkdir -p "$(dirname "$MCP_CONFIG")"

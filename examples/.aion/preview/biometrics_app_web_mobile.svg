@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="878" viewBox="0 0 390 878">
+<defs>
+<clipPath id="aion-viewport"><rect x="0" y="0" width="390" height="844" /></clipPath>
+</defs>
+<rect x="0" y="0" width="390" height="878" fill="#0F172A" />
+<rect x="0" y="0" width="390" height="34" fill="#1E293B" />
+<circle cx="16" cy="17" r="5" fill="#EF4444" /><circle cx="32" cy="17" r="5" fill="#F59E0B" /><circle cx="48" cy="17" r="5" fill="#22C55E" />
+<text x="195.0" y="21" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="11" fill="#94A3B8">AION Web Preview · mobile (390×844)</text>
+<g clip-path="url(#aion-viewport)" transform="translate(0,34.0)">
+<rect x="0" y="0" width="390" height="844" fill="#FFFFFF" />
+<rect x="0.0" y="0.0" width="390.0" height="844.0" rx="0.0" fill="#F8FAFC" />
+<rect x="16.0" y="16.0" width="358.0" height="812.0" rx="16.0" fill="#FFFFFF" />
+<g transform="translate(179.00,307.00) scale(1.3333)"><path d="M5 11h14v10H5zM8 11V7C8 4.79 9.79 3 12 3C14.21 3 16 4.79 16 7v4" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="102.0" y="374.7" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="20.0" font-weight="700" fill="#0F172A">Acceso Biométrico</text>
+<text x="48.0" y="409.2" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="13.0" font-weight="400" fill="#475569">Tipo: desconocido · Estado: Sin verificar</text>
+<rect x="75.0" y="429.0" width="240.0" height="44.0" rx="10.0" fill="#E2E8F0" />
+<text x="195.0" y="456.0" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="14.0" font-weight="600" fill="#0F172A">Verificar disponibilidad</text>
+<rect x="75.0" y="489.0" width="240.0" height="48.0" rx="10.0" fill="#2563EB" />
+<text x="195.0" y="518.4" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="15.0" font-weight="600" fill="#FFFFFF">Desbloquear con biometría</text>
+</g>
+</svg>

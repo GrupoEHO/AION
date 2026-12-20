@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "description": "Curated catalog of official external AION #EXT modules hosted in independent GitHub repositories. Built-in SDK primitives (aion/http, aion/fs, aion/crypto, aion/sqlite) ship inside the aion binary.",
+  "modules": {
+    "aion/dotenv": {
+      "repo": "github.com/GrupoEHO/aion-ext-dotenv",
+      "latest": "1.0.0",
+      "targets": ["wasm"],
+      "summary": "Load .env files into runtime environment and #CFG variables."
+    },
+    "aion/mongo": {
+      "repo": "github.com/GrupoEHO/aion-ext-mongo",
+      "latest": "1.2.0",
+      "targets": ["wasm"],
+      "summary": "MongoDB document store driver (connect, find_one, ins, upd, del)."
+    },
+    "aion/firebase-auth": {
+      "repo": "github.com/GrupoEHO/aion-ext-firebase",
+      "latest": "2.1.0",
+      "targets": ["wasm", "web", "android", "ios"],
+      "summary": "Firebase Authentication RS256 verification and client sign-in/sign-up."
+    },
+    "aion/firestore": {
+      "repo": "github.com/GrupoEHO/aion-ext-firestore",
+      "latest": "1.0.0",
+      "targets": ["wasm", "web", "android", "ios"],
+      "summary": "Cloud Firestore document and collection CRUD across backend and clients."
+    },
+    "aion/firebase-storage": {
+      "repo": "github.com/GrupoEHO/aion-ext-firebase-storage",
+      "latest": "1.0.0",
+      "targets": ["wasm"],
+      "summary": "Firebase Storage binary upload, download, and signed URLs."
+    },
+    "aion/fcm": {
+      "repo": "github.com/GrupoEHO/aion-ext-fcm",
+      "latest": "1.0.0",
+      "targets": ["wasm"],
+      "summary": "Firebase Cloud Messaging push notifications."
+    },
+    "aion/sqlite": {
+      "repo": "github.com/GrupoEHO/aion-ext-sqlite",
+      "latest": "1.0.0",
+      "targets": ["wasm"],
+      "summary": "Optional Turso/libSQL WASM override for the built-in local SQLite primitive."
+    },
+    "aion/pdf": {
+      "repo": "github.com/GrupoEHO/aion-ext-pdf",
+      "latest": "1.0.0",
+      "targets": ["wasm"],
+      "summary": "PDF document generation and structured invoice/report rendering."
+    },
+    "aion/sat": {
+      "repo": "github.com/GrupoEHO/aion-ext-sat",
+      "latest": "1.0.0",
+      "targets": ["wasm"],
+      "summary": "SAT CFDI 4.0 XML signing, CSD/FIEL cryptographic helpers, and PAC utilities."
+    },
+    "aion/camera": {
+      "repo": "github.com/GrupoEHO/aion-ext-camera",
+      "latest": "1.0.0",
+      "targets": ["android"],
+      "summary": "Native CameraX preview and photo capture widget."
+    },
+    "aion/barcode": {
+      "repo": "github.com/GrupoEHO/aion-ext-barcode",
+      "latest": "1.0.0",
+      "targets": ["android"],
+      "summary": "Native ML Kit barcode and QR scanner widget."
+    },
+    "aion/biometrics": {
+      "repo": "github.com/GrupoEHO/aion-ext-biometrics",
+      "latest": "1.0.0",
+      "targets": ["android", "ios"],
+      "summary": "Native BiometricPrompt (Android) and Face ID / Touch ID (iOS) authentication."
+    },
+    "aion/charts": {
+      "repo": "github.com/GrupoEHO/aion-ext-charts",
+      "latest": "1.0.0",
+      "targets": ["web", "desktop", "android", "ios"],
+      "summary": "10 native chart widgets (Bar, Line, Area, Pie, Donut, Scatter, Radar, etc.)."
+    },
+    "aion/can": {
+      "repo": "github.com/GrupoEHO/aion-ext-can",
+      "latest": "1.0.0",
+      "targets": ["c"],
+      "summary": "SocketCAN / CANopen deterministic C99 driver for #JOB:RT robotics actuators."
+    },
+    "aion/mavlink": {
+      "repo": "github.com/GrupoEHO/aion-ext-mavlink",
+      "latest": "1.0.0",
+      "targets": ["c"],
+      "summary": "MAVLink v2 UDP/serial C99 driver for PX4/ArduPilot UAVs in #JOB:RT."
+    },
+    "aion/ros2": {
+      "repo": "github.com/GrupoEHO/aion-ext-ros2",
+      "latest": "1.0.0",
+      "targets": ["c"],
+      "summary": "ROS 2 / micro-ROS C99 bridge for joint states, cmd_vel, and odometry in #JOB:RT."
+    }
+  }
+}

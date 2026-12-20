@@ -123,7 +123,16 @@ pub fn build_embedded_standalone(
     let exe_stem = sanitize_exe_stem(&opts.app_name);
     let bin_path = opts.out_dir.join(format!("{exe_stem}{suffix}"));
 
-    let wasm_exts = collect_wasm_exts_for_program(program, opts.ext_dir.as_deref())?;
+    let lowered = aion_ir::LoweredProgram::for_ui_target(program).map_err(|diags| {
+        diags
+            .into_iter()
+            .map(|d| d.message)
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    let lowered_program = lowered.program;
+
+    let wasm_exts = collect_wasm_exts_for_program(&lowered_program, opts.ext_dir.as_deref())?;
 
     let bundle_input = ServerBundleInput {
         app_name: opts.app_name.clone(),
@@ -139,7 +148,7 @@ pub fn build_embedded_standalone(
             embed_backend: false,
             api_base_url: None,
         }),
-        program: program.clone(),
+        program: lowered_program,
         wasm_exts,
         web_assets: vec![],
     };

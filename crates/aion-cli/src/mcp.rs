@@ -194,12 +194,59 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "aion_inspect_ext",
-            "description": "Inspect registered #EXT ABI manifests (functions, types, widgets, icons, errors, and WIT interface).",
+            "description": "Inspect registered #EXT ABI manifests (functions, types, widgets, icons, errors, WIT interface, and active editable source_dir if checked out).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "module_id": { "type": "string", "description": "Optional module id (e.g. aion/mongo)." },
                     "version": { "type": "string", "description": "Optional version constraint (e.g. 1.2)." }
+                }
+            }
+        },
+        {
+            "name": "aion_ext",
+            "description": "Manage external #EXT repositories: browse `ext-registry.json` (`catalog`), install from catalog/GitHub (`install`/`sync`), open a plugin repo locally in `go.work`-style editable mode (`checkout`), rebuild & hot-sync after editing (`build`), scaffold a new standalone GitHub plugin repo (`new`), remove an editable override (`unlink`), or extract an in-repo plugin into a standalone repo (`export_repo`).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["catalog", "install", "sync", "checkout", "build", "new", "unlink", "export_repo"],
+                        "description": "External #EXT lifecycle operation to perform."
+                    },
+                    "module": {
+                        "type": "string",
+                        "description": "Module ID (e.g. `aion/sat`), GitHub spec (`github.com/owner/repo@v1.0.0`), or local directory path."
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Optional search filter for `catalog`."
+                    },
+                    "template": {
+                        "type": "string",
+                        "enum": ["wasm", "hybrid", "c-rt"],
+                        "default": "wasm",
+                        "description": "Template for `new`."
+                    },
+                    "dir": {
+                        "type": "string",
+                        "description": "Optional target directory for `checkout`, `new`, or `export_repo`."
+                    },
+                    "project_dir": {
+                        "type": "string",
+                        "description": "Optional AION app project directory (defaults to current working directory)."
+                    },
+                    "global": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Install into `~/.aion/ext` instead of project-local `./.aion/ext`."
+                    },
+                    "install": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "For `build`: hot-sync the compiled plugin into `.aion/ext` immediately."
+                    }
                 }
             }
         },
@@ -691,6 +738,8 @@ fn call_tool(
             }
         }
         "aion_inspect_ext" => {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let overrides = crate::ext_pkg::read_ext_overrides(&cwd);
             if let Some(module_id) = args.get("module_id").and_then(Value::as_str) {
                 let version = args
                     .get("version")
@@ -705,20 +754,26 @@ fn call_tool(
                     });
                 if let Some(manifest) = registry.resolve(module_id, version) {
                     let wit = manifest_to_wit(manifest);
+                    let ov = overrides.get(module_id);
                     Ok((
                         json!({
                             "ok": true,
                             "manifest": manifest,
-                            "wit": wit
+                            "wit": wit,
+                            "editable": ov.is_some(),
+                            "source_dir": ov.map(|o| o.source_dir.as_str())
                         }),
                         false,
                     ))
                 } else {
+                    let catalog = crate::ext_pkg::load_ext_catalog(Some(&cwd));
+                    let catalog_match = catalog.modules.get(module_id);
                     Ok((
                         json!({
                             "ok": false,
                             "error": format!("module `{module_id}` not found"),
-                            "available": registry.list_modules()
+                            "available": registry.list_modules(),
+                            "in_catalog": catalog_match
                         }),
                         true,
                     ))
@@ -728,10 +783,132 @@ fn call_tool(
                     .list_modules_detailed()
                     .into_iter()
                     .map(|(id, ver, backend, caps)| {
-                        json!({ "id": id, "ver": ver, "backend": backend, "caps": caps })
+                        let ov = overrides.get(id);
+                        json!({
+                            "id": id,
+                            "ver": ver,
+                            "backend": backend,
+                            "caps": caps,
+                            "editable": ov.is_some(),
+                            "source_dir": ov.map(|o| o.source_dir.as_str())
+                        })
                     })
                     .collect();
-                Ok((json!({ "ok": true, "modules": modules }), false))
+                let catalog = crate::ext_pkg::cmd_ext_catalog(registry, None, &cwd);
+                Ok((
+                    json!({
+                        "ok": true,
+                        "modules": modules,
+                        "catalog": catalog["modules"]
+                    }),
+                    false,
+                ))
+            }
+        }
+        "aion_ext" => {
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("catalog");
+            let project_root = args
+                .get("project_dir")
+                .and_then(Value::as_str)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let is_global = args.get("global").and_then(Value::as_bool).unwrap_or(false);
+            let target_root = if is_global {
+                crate::global_ext_dir().unwrap_or_else(|| project_root.join(".aion").join("ext"))
+            } else {
+                project_root.join(".aion").join("ext")
+            };
+
+            let res: Result<Value, String> = match action {
+                "catalog" => {
+                    let q = args.get("query").and_then(Value::as_str);
+                    Ok(crate::ext_pkg::cmd_ext_catalog(registry, q, &project_root))
+                }
+                "install" => {
+                    let module = args
+                        .get("module")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "missing required `module` for action `install`".to_string())?;
+                    let toml_path = project_root.join("aion.toml");
+                    let project_toml = if !is_global && toml_path.is_file() {
+                        Some(toml_path.as_path())
+                    } else {
+                        None
+                    };
+                    crate::ext_pkg::install_ext_smart(module, &target_root, project_toml, &project_root)
+                }
+                "sync" => {
+                    let toml_path = project_root.join("aion.toml");
+                    crate::ext_pkg::sync_ext_from_toml(&toml_path, &target_root)
+                }
+                "checkout" => {
+                    let module = args
+                        .get("module")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "missing required `module` for action `checkout`".to_string())?;
+                    let custom_dir = args.get("dir").and_then(Value::as_str).map(PathBuf::from);
+                    crate::ext_pkg::cmd_ext_checkout(module, custom_dir.as_deref(), &project_root)
+                }
+                "build" => {
+                    let module = args
+                        .get("module")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "missing required `module` for action `build`".to_string())?;
+                    let install = args.get("install").and_then(Value::as_bool).unwrap_or(true);
+                    crate::ext_pkg::cmd_ext_build(module, &project_root, &target_root, install)
+                }
+                "new" => {
+                    let module = args
+                        .get("module")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "missing required `module` for action `new`".to_string())?;
+                    let template = args
+                        .get("template")
+                        .and_then(Value::as_str)
+                        .unwrap_or("wasm");
+                    let default_name = module
+                        .split_once('/')
+                        .map(|(_, pkg)| format!("aion-ext-{pkg}"))
+                        .unwrap_or_else(|| "aion-ext-plugin".to_string());
+                    let out_dir = args
+                        .get("dir")
+                        .and_then(Value::as_str)
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| project_root.join(&default_name));
+                    crate::ext_pkg::cmd_ext_new(module, template, &out_dir, Some(&project_root))
+                }
+                "unlink" => {
+                    let module = args
+                        .get("module")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "missing required `module` for action `unlink`".to_string())?;
+                    crate::ext_pkg::cmd_ext_unlink(module, &project_root)
+                }
+                "export_repo" => {
+                    let module = args
+                        .get("module")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "missing required `module` for action `export_repo`".to_string())?;
+                    let default_name = module
+                        .split_once('/')
+                        .map(|(_, pkg)| format!("aion-ext-{pkg}"))
+                        .unwrap_or_else(|| "aion-ext-export".to_string());
+                    let out_dir = args
+                        .get("dir")
+                        .and_then(Value::as_str)
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| project_root.join("exports").join(&default_name));
+                    crate::ext_pkg::cmd_ext_export_repo(module, &project_root, &out_dir)
+                }
+                other => Err(format!("unknown `aion_ext` action `{other}`")),
+            };
+
+            match res {
+                Ok(val) => Ok((val, false)),
+                Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }
         }
         "aion_layout_tree" => {

@@ -3,19 +3,24 @@ $ErrorActionPreference = "Stop"
 
 $RepoDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BinSrc = Join-Path $RepoDir "target\release\aion.exe"
+$StubSrc = Join-Path $RepoDir "target\release\aion-server-stub.exe"
 $InstallBinDir = Join-Path $env:USERPROFILE ".aion\bin"
 $BinDest = Join-Path $InstallBinDir "aion.exe"
+$StubDest = Join-Path $InstallBinDir "aion-server-stub.exe"
 $ManifestsDir = Join-Path $RepoDir "manifests"
-$SkillSrc = Join-Path $RepoDir ".agents\skills\aion-language\SKILL.md"
+$SkillSrcDir = Join-Path $RepoDir ".agents\skills\aion-language"
+$SkillSrc = Join-Path $SkillSrcDir "SKILL.md"
+$SkillRefSrc = Join-Path $SkillSrcDir "references"
 $SkillDestDir = Join-Path $env:USERPROFILE ".gemini\config\skills\aion-language"
 $SkillDest = Join-Path $SkillDestDir "SKILL.md"
+$SkillRefDest = Join-Path $SkillDestDir "references"
 $McpConfigDir = Join-Path $env:USERPROFILE ".gemini\config"
 $McpConfigPath = Join-Path $McpConfigDir "mcp_config.json"
 
-Write-Host "==> 1/4 Compilando binario aion.exe (release)..."
-cargo build --release --bin aion --manifest-path (Join-Path $RepoDir "Cargo.toml")
+Write-Host "==> 1/4 Compilando binarios aion.exe y aion-server-stub.exe (release)..."
+cargo build --release --bin aion --bin aion-server-stub --manifest-path (Join-Path $RepoDir "Cargo.toml")
 if ($LASTEXITCODE -ne 0) {
-    throw "Error compilando aion.exe con cargo."
+    throw "Error compilando aion.exe y aion-server-stub.exe con cargo."
 }
 
 Write-Host "==> 2/4 Instalando aion.exe en PATH de usuario ($InstallBinDir)..."
@@ -35,6 +40,9 @@ if (Test-Path $BinDest) {
 } else {
     Copy-Item -Force $BinSrc $BinDest
 }
+if (Test-Path $StubSrc) {
+    Copy-Item -Force $StubSrc $StubDest
+}
 
 $CurrentUserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (-not $CurrentUserPath) { $CurrentUserPath = "" }
@@ -51,7 +59,11 @@ if ($PathParts -notcontains $InstallBinDir) {
 Write-Host "==> 3/4 Instalando Skill global 'aion-language' para Antigravity..."
 New-Item -ItemType Directory -Force -Path $SkillDestDir | Out-Null
 Copy-Item -Force $SkillSrc $SkillDest
-Write-Host "    Copiado: $SkillDest"
+if (Test-Path $SkillRefSrc) {
+    New-Item -ItemType Directory -Force -Path $SkillRefDest | Out-Null
+    Copy-Item -Recurse -Force (Join-Path $SkillRefSrc "*") $SkillRefDest
+}
+Write-Host "    Copiado: $SkillDest (+ references\)"
 
 Write-Host "==> 4/4 Configurando servidor MCP global en $McpConfigPath..."
 New-Item -ItemType Directory -Force -Path $McpConfigDir | Out-Null

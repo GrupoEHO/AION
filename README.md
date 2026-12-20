@@ -8,7 +8,7 @@
 
 **AION** es un lenguaje de programación full-stack nativo —con compilador, verificador estático, runtimes de backend/UI y servidor MCP escritos en **Rust**— diseñado **exclusivamente para ser escrito, parcheado y mantenido por agentes de IA (LLMs)**.
 
-En AION, un solo archivo `.aion` describe el backend (servidor HTTP/Protobuf, middlewares, funciones, tareas programadas, modelos de datos, endpoints e integraciones externas) y el frontend reactivo (estado `#S`, señales computadas `#C`, acciones `#ACT`, componentes planos `#CMP` y las 16 primitivas congeladas de `aion-ui` en sintaxis canónica `clave:valor`) usando un **grafo plano de nodos** (`#CFG`, `#EXT`, `#USE`, `#SRV`, `#MW`, `#M`, `#API`, `#FN`, `#JOB`, `#TASK`, `#S`, `#C`, `#ACT`, `#CMP`, `#N`).
+En AION, un solo archivo `.aion` describe el backend (servidor HTTP/Protobuf, middlewares, funciones, tareas programadas y lazos de tiempo real `#JOB:RT`, modelos de datos `#M`, enums `#E`, endpoints e integraciones externas) y el frontend reactivo (estado `#S`, señales computadas `#C`, acciones parametrizadas `#ACT`, temas `#THEME`, tests nativos `#TEST`, componentes planos `#CMP` y las 16 primitivas congeladas de `aion-ui` en sintaxis canónica `clave:valor`) usando un **grafo plano de nodos** (`#CFG`, `#EXT`, `#USE`, `#SRV`, `#MW`, `#E`, `#M`, `#API`, `#FN`, `#JOB`, `#TASK`, `#THEME`, `#TEST`, `#S`, `#C`, `#ACT`, `#CMP`, `#N`).
 
 ---
 
@@ -39,12 +39,12 @@ Las **Fases A, B y C** de [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md) y los h
 
 | Área | Estado Actual | Próxima Evolución |
 | :--- | :--- | :--- |
-| **Lenguaje, Parser y AST** | Completo: grafo plano (`#CFG`, `#EXT`, `#USE`, `#SRV:HTTP/REMOTE`, `#MW`, `#M`, `#API`, `#FN`, `#JOB`, `#TASK`, `#S`, `#C`, `#ACT`, `#CMP`, `#N`), sintaxis canónica `clave:valor`, *unparser* (`aion fmt --write`), parches transaccionales (`UPSERT`/`SET_PROP`/`APPEND_EVENT`/`DEL`), helpers declarativos (`UPDATE_WHERE`/`REMOVE_WHERE`/`FILTER`/`SORT_BY`), `SWIPE` en `LIST` y modularidad multi-archivo 1:1. | Macros de migración y mejoras ergonómicas de refactorización multi-archivo. |
-| **Verificador (`aion-checker`)** | Tipos estrictos (`bool` sin coerción), ciclos (`E_CIRCULAR_REF`), contratos `#EXT`, `@err` obligatorio, `@sensitive`/`@persist`, validación de `CANVAS`, seguridad estática (`E_DYNAMIC_SQL`, `W_CFG_EXPOSURE`), controles `#SRV` (`cors`, `rate_limit`, `max_body`, `timeout_ms`), *overflow* de layout (`E_UI_OVERFLOW`) y `suggested_patch` con `aion check --fix`. | Lint de prefijo modular y análisis estático adicional para targets embebidos. |
-| **Backend (`aion-runtime-net` + AOT)** | Servidor HTTP `axum` + `tokio`, middlewares `#MW`, funciones `#FN`, control de flujo (`if`/`else`, `for`, `let mut`), jobs `#JOB` (`CRON`/`EVERY`), tareas `#TASK` CLI, Protobuf binario dinámico (`prost-reflect`), fallback JSON, `/__aion/schema.proto`, compilador AOT `aion build server` (Rust/Axum) y empaquetado *standalone* `AIONBIN1`. | Observabilidad/métricas nativas (OpenTelemetry) y streaming SSE avanzado. |
-| **Plugins `#EXT`** | ABI v1 + 4 primitivas locales (`http` con protección SSRF, `fs`, `crypto`, `sqlite` nativo en backend/Android/iOS) + plugins WebAssembly (`.wasm` con *fuel*, capacidades y *pooling* de instancias), `aion.lock` con pinning SHA-256, `aion/desktop`, `aion/biometrics`, `aion/esp32-*` y carga vía `aion ext install/sync` (GitHub sin servidor central). | Registro descentralizado de recetas verificadas y más plugins nativos de hardware. |
-| **UI (`aion-runtime-ui` + `aion/ui`)** | 16 primitivas congeladas, motor reactivo `Signals` (`#S`/`#C`/`#ACT`), librería estándar fluida embebida `#USE "aion/ui"` (`#CMP_*` + `#SLOT`, incluyendo `UiSearchSelect`, `UiResponsiveRow`, `UiSidebar`, `UiDataTable`), layout `taffy`, preview web con Hot Reload (`aion web`), `aion dev android` y paridad en `aion conformance` (Sim/Web/Android/iOS). | Mejoras de rendimiento WebGPU/WASM y animaciones declarativas avanzadas. |
-| **CLI y MCP (`aion-cli`)** | Binario global `aion` (`create`, `parse`, `check --fix`, `fmt`, `patch`, `web`, `run`, `dev android`, `conformance`, `ext`, `build web/android/ios/ipa/windows/desktop/server/esp32/embedded`, `mcp`), **16 herramientas MCP** sobre `stdio` (incluyendo `aion_query`, `aion_sim` y `aion_build_*`) y Skill global `aion-language`. | Herramientas avanzadas de migración asistida y filtrado modular en `aion_query`. |
+| **Lenguaje, Parser, AST e IR** | Completo (`v0.2.0`): grafo plano (`#CFG`, `#EXT`, `#USE`, `#SRV:HTTP/REMOTE`, `#MW`, `#E`, `#M` con restricciones/defaults, `#API`, `#FN`, `#JOB:CRON/EVERY/RT`, `#TASK`, `#THEME`, `#TEST:UI/API`, `#S`, `#C`, `#ACT` parametrizadas, `#CMP`, `#N`), `opt<T>` + `??`, sintaxis canónica `clave:valor`, IR compartida (`aion-ir`), *unparser* (`aion fmt --write`), parches transaccionales (`UPSERT`/`SET_PROP`/`APPEND_EVENT`/`DEL`), helpers declarativos (`UPDATE_WHERE`/`REMOVE_WHERE`/`FILTER`/`SORT_BY`), `SWIPE` en `LIST` y modularidad multi-archivo 1:1. | Macros de migración y mejoras ergonómicas de refactorización multi-archivo. |
+| **Verificador (`aion-checker`)** | Arquitectura modular (`types_and_cycles`, `expr`, `backend`, `ui`, `layout_and_security`): tipos estrictos (`bool` sin coerción, `#E`, `opt<T>`), ciclos (`E_CIRCULAR_REF`), contratos `#EXT`, `@err` obligatorio, `@sensitive`/`@persist`, validación de `CANVAS`, reglas estáticas Hard Real-Time (`E_RT_HEAP_ALLOC`, `E_RT_BLOCKING_CALL`, `E_RT_UNBOUNDED_LOOP`, `E_RT_MISSING_FAULT_HANDLER`), seguridad (`E_DYNAMIC_SQL`, `W_CFG_EXPOSURE`), controles `#SRV` (`cors`, `rate_limit`, `max_body`, `timeout_ms`), *overflow* de layout (`E_UI_OVERFLOW`) y `suggested_patch` con `aion check --fix` / `aion_autofix`. | Lint de prefijo modular y análisis estático adicional para targets embebidos. |
+| **Backend (`aion-runtime-net` + AOT + RT)** | Servidor HTTP `axum` + `tokio`, middlewares `#MW`, funciones `#FN`, control de flujo (`if`/`else`, `for`, `let mut`), jobs `#JOB` (`CRON`/`EVERY`/`RT`), tareas `#TASK` CLI, Protobuf binario dinámico (`prost-reflect`), fallback JSON, `/__aion/schema.proto`, compilador AOT `aion build server` (Rust/Axum), empaquetado *standalone* `AIONBIN1` y generador C99 zero-heap `aion build rt` (`linux-rt` PREEMPT_RT / `zephyr`). | Observabilidad/métricas nativas (OpenTelemetry) y streaming SSE avanzado. |
+| **Plugins `#EXT`** | ABI v1 + 4 primitivas locales (`http` con protección SSRF, `fs`, `crypto`, `sqlite` nativo en backend/Android/iOS) + plugins WebAssembly (`.wasm` con *fuel*, capacidades y *pooling* de instancias), `aion.lock` con pinning SHA-256, `aion/desktop`, `aion/biometrics`, `aion/charts`, `aion/esp32-*`, robótica C (`aion/can`, `aion/mavlink`, `aion/ros2` con capacidad `hw` y `rt_safe`) y carga vía `aion ext install/sync` (GitHub sin servidor central). | Registro descentralizado de recetas verificadas y más plugins nativos de hardware. |
+| **UI (`aion-runtime-ui` + `aion/ui` + Stdlib)** | 16 primitivas congeladas, motor reactivo `Signals` (`#S`/`#C`/`#ACT`), temas `#THEME`, librerías estándar puras embebidas (`#USE "aion/ui"`, `aion/math`, `aion/validate`, `aion/robotics`), layout `taffy`, preview web con Hot Reload (`aion web`), `aion preview` (SVG determinista / captura viva Web, Android, iOS), `aion dev android` y paridad en `aion conformance` (Sim/Web/Android/iOS + Intérprete/AOT). | Mejoras de rendimiento WebGPU/WASM y animaciones declarativas avanzadas. |
+| **CLI, LSP y MCP (`aion-cli`)** | Binario global `aion` (`create`, `parse`, `check --fix`, `fmt`, `test`, `preview`, `patch`, `web`, `run`, `dev android`, `conformance`, `ext catalog/install/checkout/build/new/unlink`, `lsp`, `build web/android/ios/ipa/windows/desktop/server/esp32/rt/embedded`, `mcp`), extensión VS Code/Antigravity (`editors/vscode-aion`), **21 herramientas MCP** sobre `stdio` (incluyendo `aion_ext`, `aion_query`, `aion_sim`, `aion_preview`, `aion_test`, `aion_autofix` y `aion_build_*`) y Skill global `aion-language`. | Herramientas avanzadas de migración asistida y filtrado modular en `aion_query`. |
 
 ---
 
@@ -53,16 +53,19 @@ Las **Fases A, B y C** de [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md) y los h
 | Crate / Directorio | Descripción |
 | :--- | :--- |
 | `crates/aion-ast` | Grafo plano, tipos, especificación centralizada (`spec.rs`), *lowering* de `#CMP`, *unparser* canónico y motor de parches transaccionales. |
+| `crates/aion-ir` | Representación intermedia normalizada compartida entre targets UI (`web_build`, `web`, `android`, `ios`, `desktop`, `embedded`, `sim`, `preview`). |
 | `crates/aion-parser` | Lexer y parser `chumsky` con recuperación multi-error, resolución recursiva de `#USE` y diagnósticos JSON. |
 | `crates/aion-ext` | Cargador/validador ABI v1 (`schema.json`), runtime WebAssembly (`wasmi` con *fuel* y capacidades), registro de plugins (`ExtPlugin`) y generador WIT. |
-| `crates/aion-checker` | Verificador estático de tipos, ciclos, contratos `#EXT`, `@err`, `@sensitive`, `CANVAS`, *overflow* con Taffy y `suggested_patch`. |
+| `crates/aion-checker` | Verificador estático modular de tipos, enums `#E`, `opt<T>`, ciclos, contratos `#EXT`, `@err`, `@sensitive`, `CANVAS`, `#JOB:RT`, *overflow* con Taffy y `suggested_patch`. |
 | `crates/aion-runtime-net` | Servidor HTTP `axum` + `tokio`, pipeline `#MW`, evaluador `#FN`/`#API`/`#JOB`/`#TASK`, Protobuf binario dinámico (`prost-reflect`) + JSON y `/__aion/schema.proto`. |
 | `crates/aion-runtime-ui` | Reactividad (`Signals`), layout `taffy` (`mobile` + `desktop`), puente `CALL(#API...)` y renderizador GPU (`wgpu` + `cosmic-text`). |
 | `crates/aion-web-wasm` | Runtime cliente compilable a `wasm32-unknown-unknown` (`aion build web --wasm`). |
 | `crates/aion-*-stub` | *Stubs* precompilados zero-Rust (`aion-server-stub`, `aion-desktop-stub`, `aion-embedded-stub`) para binarios autónomos `AIONBIN1`. |
-| `crates/aion-cli` | Binario `aion`, generadores multiplataforma (Web, Android, iOS, Windows, Desktop, Server AOT, ESP32, Embedded), simulador `aion_sim`, `aion_query`, `aion conformance` y servidor MCP (16 herramientas). |
-| `stdlib/ui.aion` | Librería estándar de componentes UI (`#USE "aion/ui"`) construida 100% en AION puro sobre las 16 primitivas congeladas. |
-| `plugins/` | Plugins nativos y WebAssembly (`aion-ext-http`, `fs`, `crypto`, `sqlite`, `mongo`, `firebase`, `dotenv`, etc.). |
+| `crates/aion-cli` | Binario `aion`, generadores multiplataforma (Web, Android, iOS, Windows, Desktop, Server AOT, ESP32, RT C99, Embedded), `aion_sim`, `aion_preview`, `aion_query`, `aion test`, `aion lsp`, `aion conformance` y servidor MCP (21 herramientas). |
+| `ext-registry.json` | Catálogo curado de módulos `#EXT` alojados en repositorios independientes de GitHub (soporta `aion ext catalog/install/checkout/build/new/unlink` y `aion_ext`). |
+| `stdlib/` | Librerías estándar embebidas 100% en AION puro: `ui.aion` (`#USE "aion/ui"`), `math.aion` (`aion/math`), `validate.aion` (`aion/validate`) y `robotics.aion` (`aion/robotics`). |
+| `editors/vscode-aion` | Extensión de sintaxis y cliente LSP (`aion lsp`) para VS Code / Antigravity. |
+| `plugins/` y `dist/` | Plugins base (`aion-ext-http`, `fs`, `crypto`, `sqlite`), plugins WebAssembly (`*-wasm`) y paquetes listos para instalar (`dist/aion-ext-*`, incluyendo `can`, `mavlink`, `ros2`, `charts`, `biometrics`, `firebase`, `firestore`, `mongo`, etc.). |
 | `benchmarks/` | Suite reproducible de benchmarks AI-First comparando AION vs React+TS vs Flutter ([RESULTS.md](./benchmarks/RESULTS.md)). |
 | `manifests/` | Manifiestos JSON ABI v1 de módulos externos (`#EXT`). |
 | `.agents/skills/aion-language/` | Skill global (`SKILL.md` + `references/deploy_and_cli.md`) para agentes en Antigravity. |
@@ -155,10 +158,10 @@ Edita (o crea) `~/.gemini/config/mcp_config.json` reemplazando `/RUTA/ABSOLUTA/A
 ```
 
 #### 5. Recargar Antigravity y Verificar
-1. En Antigravity ve a **Additional Options (`...`) > MCP Servers** y verifica que aparezca **`aion`** con las **12 herramientas**:
-   - `aion_create`, `aion_check`, `aion_patch`, `aion_inspect_ext`, `aion_layout_tree`, `aion_spec`
-   - `aion_query`, `aion_sim`
-   - `aion_build_web`, `aion_build_android`, `aion_build_ios`, `aion_build_windows`
+1. En Antigravity ve a **Additional Options (`...`) > MCP Servers** y verifica que aparezca **`aion`** con las **21 herramientas**:
+   - Núcleo y análisis: `aion_create`, `aion_check`, `aion_autofix`, `aion_patch`, `aion_inspect_ext`, `aion_ext`, `aion_layout_tree`, `aion_spec`, `aion_query`
+   - Simulación, pruebas y previsualización: `aion_sim`, `aion_preview`, `aion_test`
+   - Compilación multiplataforma: `aion_build_web`, `aion_build_android`, `aion_build_ios`, `aion_build_windows`, `aion_build_desktop`, `aion_build_server`, `aion_build_esp32`, `aion_build_rt`, `aion_build_embedded`
 2. Abre una **conversación nueva** en cualquier carpeta vacía y prueba pedirle al agente:
    > *"Crea un proyecto nuevo llamado `mi_app` en AION y valídalo con `aion_check`"*
 
@@ -170,8 +173,14 @@ Edita (o crea) `~/.gemini/config/mcp_config.json` reemplazando `/RUTA/ABSOLUTA/A
 # Crear un proyecto mínimo canónico (aion.toml, app.aion, AGENTS.md)
 aion create mi_app
 
-# Validar sintaxis, tipos, #EXT, @err y layout móvil/desktop (salida JSON)
-aion check examples/promg_web_demo.aion
+# Validar sintaxis, tipos, #EXT, @err y layout móvil/desktop (salida JSON; --fix aplica suggested_patch)
+aion check examples/promg_web_demo.aion --fix
+
+# Ejecutar tests nativos (#TEST_*:UI y #TEST_*:API) de forma determinista y headless
+aion test examples/task_tracker_v02.aion
+
+# Previsualizar pantallas (SVG determinista o captura viva en Web/Android/iOS)
+aion preview examples/task_tracker_v02.aion --platform web --mode render --viewport mobile
 
 # Ver el AST plano en JSON
 aion parse examples/promg_web_demo.aion
@@ -198,10 +207,15 @@ aion build ipa --release --no-codesign
 aion build web --release
 aion build web --wasm --release
 
+# Compilar controlador Hard Real-Time C99 zero-heap (Linux PREEMPT_RT o Zephyr) o firmware ESP-IDF
+aion build rt --target linux-rt examples/scara_teach_pendant.aion
+aion build esp32 --chip esp32s3 app.aion
+
 # Levantar solo el servidor HTTP/Protobuf de producción
 aion run app.aion
 
-# Ejecutar servidor MCP por stdio (usado por Antigravity / agentes)
+# Ejecutar servidor LSP (VS Code / Antigravity) o servidor MCP por stdio
+aion lsp --manifests-dir ./manifests
 aion mcp --manifests-dir ./manifests
 ```
 

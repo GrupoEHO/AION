@@ -77,5 +77,8 @@
       "errs": [],
       "scope": ["server"]
     }
+  },
+  "c": {
+    "sources": ["c/aion_ext_ros2.c"]
   }
 }

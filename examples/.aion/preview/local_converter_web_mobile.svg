@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="878" viewBox="0 0 390 878">
+<defs>
+<clipPath id="aion-viewport"><rect x="0" y="0" width="390" height="844" /></clipPath>
+</defs>
+<rect x="0" y="0" width="390" height="878" fill="#0F172A" />
+<rect x="0" y="0" width="390" height="34" fill="#1E293B" />
+<circle cx="16" cy="17" r="5" fill="#EF4444" /><circle cx="32" cy="17" r="5" fill="#F59E0B" /><circle cx="48" cy="17" r="5" fill="#22C55E" />
+<text x="195.0" y="21" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="11" fill="#94A3B8">AION Web Preview · mobile (390×844)</text>
+<g clip-path="url(#aion-viewport)" transform="translate(0,34.0)">
+<rect x="0" y="0" width="390" height="844" fill="#FFFFFF" />
+<rect x="0.0" y="0.0" width="390.0" height="844.0" rx="0.0" fill="#F8FAFC" />
+<text x="16.0" y="37.9" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="22.0" font-weight="700" fill="#0F172A">Conversor local (MXN)</text>
+<rect x="16.0" y="56.0" width="320.0" height="44.0" rx="8.0" fill="#FFFFFF" />
+<rect x="16.0" y="56.0" width="320.0" height="44.0" rx="8.0" fill="none" stroke="#CBD5E1" stroke-width="1" />
+<text x="28.0" y="82.5" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="13" fill="#0F172A">Peso MXN</text>
+<polyline points="316.0,76.0 320.0,80.5 324.0,76.0" fill="none" stroke="#64748B" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="16.0" y="112.0" width="320.0" height="44.0" rx="8.0" fill="#2563EB" />
+<text x="176.0" y="139.4" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="15.0" font-weight="600" fill="#FFFFFF">Usar tasa USD</text>
+<text x="16.0" y="185.5" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="18.0" font-weight="600" fill="#0F172A">Total: 100</text>
+<rect x="16.0" y="202.0" width="320.0" height="44.0" rx="8.0" fill="#16A34A" />
+<text x="176.0" y="229.4" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="15.0" font-weight="600" fill="#FFFFFF">Guardar en historial</text>
+</g>
+</svg>
