@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use aion_ast::{NodeKind, Program};
@@ -1133,6 +1133,7 @@ pub fn build_desktop_standalone(
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp_web_dir = std::env::temp_dir().join(format!("aion_desktop_web_{uniq}"));
+    let use_wasm = should_use_wasm_for_desktop(false);
     let web_opts = WebBuildOptions {
         app_name: opts.app_name.clone(),
         version_name: opts.version_name.clone(),
@@ -1141,7 +1142,7 @@ pub fn build_desktop_standalone(
         api_base_url: opts.api_base_url.clone(),
         out_dir: tmp_web_dir.clone(),
         release: !opts.debug,
-        wasm: false,
+        wasm: use_wasm,
         ..Default::default()
     };
     build_web_bundle(program, &web_opts)?;
@@ -1217,6 +1218,7 @@ pub fn build_desktop_app(
         .map_err(|e| format!("failed to create {}: {e}", src_dir.display()))?;
 
     // 1. Generate the full AION static web bundle (all 16 primitives + icons + bundle JSON) into assets/.
+    let use_wasm = should_use_wasm_for_desktop(opts.generate_only);
     let web_opts = WebBuildOptions {
         app_name: opts.app_name.clone(),
         version_name: opts.version_name.clone(),
@@ -1225,7 +1227,7 @@ pub fn build_desktop_app(
         api_base_url: opts.api_base_url.clone(),
         out_dir: assets_dir.clone(),
         release: !opts.debug,
-        wasm: false,
+        wasm: use_wasm,
         ..Default::default()
     };
     build_web_bundle(program, &web_opts)?;
@@ -1572,38 +1574,15 @@ fn main() -> wry::Result<()> {{
                 final_bin.display()
             )
         })?;
+        let has_icon = bundle_macos_app_icon(&app_bundle, project_dir);
         let bundle_id = format!("dev.aion.{}", crate_name.replace('_', "-"));
-        let plist = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleDevelopmentRegion</key>
-    <string>en</string>
-    <key>CFBundleExecutable</key>
-    <string>{exec_xml}</string>
-    <key>CFBundleIdentifier</key>
-    <string>{bundle_id_xml}</string>
-    <key>CFBundleInfoDictionaryVersion</key>
-    <string>6.0</string>
-    <key>CFBundleName</key>
-    <string>{name_xml}</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>{ver_xml}</string>
-    <key>CFBundleVersion</key>
-    <string>{build_num}</string>
-    <key>NSHighResolutionCapable</key>
-    <true/>
-</dict>
-</plist>
-"#,
-            exec_xml = xml_escape(&exe_stem),
-            bundle_id_xml = xml_escape(&bundle_id),
-            name_xml = xml_escape(&opts.app_name),
-            ver_xml = xml_escape(&semver),
-            build_num = opts.build_number,
+        let plist = format_macos_info_plist(
+            &exe_stem,
+            &bundle_id,
+            &opts.app_name,
+            &semver,
+            opts.build_number,
+            has_icon,
         );
         fs::write(app_bundle.join("Contents").join("Info.plist"), plist)
             .map_err(|e| format!("failed to write Info.plist: {e}"))?;
@@ -1631,10 +1610,269 @@ fn main() -> wry::Result<()> {{
     })
 }
 
+fn should_use_wasm_for_desktop(generate_only: bool) -> bool {
+    if let Ok(val) = std::env::var("AION_DESKTOP_WASM") {
+        let lower = val.trim().to_ascii_lowercase();
+        if matches!(lower.as_str(), "1" | "true" | "yes" | "on") {
+            return true;
+        }
+        if matches!(lower.as_str(), "0" | "false" | "no" | "off") {
+            return false;
+        }
+    }
+    if generate_only {
+        return false;
+    }
+    let has_target = Command::new("rustup")
+        .args(["target", "list", "--installed"])
+        .output()
+        .is_ok_and(|o| {
+            o.status.success()
+                && String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|l| l.trim() == "wasm32-unknown-unknown")
+        });
+    if !has_target {
+        return false;
+    }
+    Command::new("wasm-bindgen")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn format_macos_info_plist(
+    exe_stem: &str,
+    bundle_id: &str,
+    app_name: &str,
+    semver: &str,
+    build_number: u32,
+    has_icon: bool,
+) -> String {
+    let icon_entry = if has_icon {
+        "    <key>CFBundleIconFile</key>\n    <string>AppIcon</string>\n"
+    } else {
+        ""
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>{exec_xml}</string>
+{icon_entry}    <key>CFBundleIdentifier</key>
+    <string>{bundle_id_xml}</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>{name_xml}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>{ver_xml}</string>
+    <key>CFBundleVersion</key>
+    <string>{build_num}</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+"#,
+        exec_xml = xml_escape(exe_stem),
+        icon_entry = icon_entry,
+        bundle_id_xml = xml_escape(bundle_id),
+        name_xml = xml_escape(app_name),
+        ver_xml = xml_escape(semver),
+        build_num = build_number,
+    )
+}
+
+fn pack_png_entries_as_icns(entries: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let total_len: u32 = 8 + entries
+        .iter()
+        .map(|(_, data)| 8u32.saturating_add(data.len() as u32))
+        .sum::<u32>();
+    let mut out = Vec::with_capacity(total_len as usize);
+    out.extend_from_slice(b"icns");
+    out.extend_from_slice(&total_len.to_be_bytes());
+    for (ostype, data) in entries {
+        let chunk_len = 8u32.saturating_add(data.len() as u32);
+        out.extend_from_slice(ostype);
+        out.extend_from_slice(&chunk_len.to_be_bytes());
+        out.extend_from_slice(data);
+    }
+    out
+}
+
+/// Populates `Contents/Resources/AppIcon.icns` inside a macOS `.app` bundle.
+///
+/// Prefers a pre-built `AppIcon.icns` from the app's assets directory; otherwise
+/// packs a custom PNG icon (or the embedded AION default icon) into a standard
+/// PNG-backed `.icns` container (using `sips` on macOS for multi-resolution
+/// representations when available).
+fn bundle_macos_app_icon(app_bundle: &Path, project_dir: &Path) -> bool {
+    let resources_dir = app_bundle.join("Contents").join("Resources");
+    if fs::create_dir_all(&resources_dir).is_err() {
+        return false;
+    }
+    let icns_dst = resources_dir.join("AppIcon.icns");
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(app_root) = project_dir.parent().and_then(Path::parent) {
+        roots.push(app_root.to_path_buf());
+    }
+    if let Some(parent) = project_dir.parent() {
+        roots.push(parent.to_path_buf());
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+
+    let icns_candidates = [
+        "assets/icons/macos/AppIcon.icns",
+        "assets/icons/AppIcon.icns",
+        "AppIcon.icns",
+    ];
+    for root in &roots {
+        for rel in &icns_candidates {
+            let cand = root.join(rel);
+            if cand.is_file() && fs::copy(&cand, &icns_dst).is_ok() {
+                return true;
+            }
+        }
+    }
+
+    let png_candidates = [
+        "assets/icons/macos/AppIcon-1024.png",
+        "assets/icons/AppIcon-1024.png",
+        "assets/icons/icon-1024.png",
+        "assets/icons/ios/AppIcon-1024.png",
+        "assets/icons/icon-512.png",
+        "assets/aion-icon.png",
+    ];
+    let mut custom_png: Option<PathBuf> = None;
+    'search: for root in &roots {
+        for rel in &png_candidates {
+            let cand = root.join(rel);
+            if cand.is_file() {
+                custom_png = Some(cand);
+                break 'search;
+            }
+        }
+    }
+
+    let tmp_root = std::env::temp_dir().join(format!("aion_macos_icon_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let mut entries: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+
+    let src_png_bytes = custom_png
+        .as_ref()
+        .and_then(|p| fs::read(p).ok())
+        .unwrap_or_else(|| include_bytes!("../../../assets/icons/ios/AppIcon-1024.png").to_vec());
+
+    if cfg!(target_os = "macos") && fs::create_dir_all(&tmp_root).is_ok() {
+        let src_png_path = match custom_png {
+            Some(p) => p,
+            None => {
+                let fallback = tmp_root.join("src.png");
+                if fs::write(&fallback, &src_png_bytes).is_ok() {
+                    fallback
+                } else {
+                    let _ = fs::remove_dir_all(&tmp_root);
+                    let icns = pack_png_entries_as_icns(&[(*b"ic10", src_png_bytes)]);
+                    return fs::write(&icns_dst, icns).is_ok();
+                }
+            }
+        };
+
+        let specs: &[(u32, [u8; 4])] = &[
+            (32, *b"ic11"),   // 16x16@2x
+            (64, *b"ic12"),   // 32x32@2x
+            (128, *b"ic07"),  // 128x128
+            (256, *b"ic08"),  // 256x256
+            (256, *b"ic13"),  // 128x128@2x
+            (512, *b"ic09"),  // 512x512
+            (512, *b"ic14"),  // 256x256@2x
+            (1024, *b"ic10"), // 512x512@2x
+        ];
+        for (px, ostype) in specs {
+            let out_file = tmp_root.join(format!("{px}_{}.png", std::str::from_utf8(ostype).unwrap_or("ic")));
+            let status = Command::new("sips")
+                .args([
+                    "-s",
+                    "format",
+                    "png",
+                    "-z",
+                    &px.to_string(),
+                    &px.to_string(),
+                    &src_png_path.to_string_lossy(),
+                    "--out",
+                    &out_file.to_string_lossy(),
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            if matches!(status, Ok(s) if s.success()) {
+                if let Ok(bytes) = fs::read(&out_file) {
+                    entries.push((*ostype, bytes));
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    if entries.is_empty() {
+        entries.push((*b"ic10", src_png_bytes));
+    }
+    let icns = pack_png_entries_as_icns(&entries);
+    fs::write(&icns_dst, icns).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use aion_parser::parse_program;
+
+    #[test]
+    fn macos_info_plist_includes_cf_bundle_icon_file_when_present() {
+        let with_icon =
+            format_macos_info_plist("MyApp", "dev.aion.myapp", "My App", "1.0.0", 1, true);
+        assert!(with_icon.contains("<key>CFBundleIconFile</key>"));
+        assert!(with_icon.contains("<string>AppIcon</string>"));
+
+        let without_icon =
+            format_macos_info_plist("MyApp", "dev.aion.myapp", "My App", "1.0.0", 1, false);
+        assert!(!without_icon.contains("CFBundleIconFile"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_bundle_app_icon_generates_icns_file() {
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_macos_bundle_icon_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let app_bundle = tmp.join("build/desktop/TestApp.app");
+        let project_dir = tmp.join("build/desktop");
+        fs::create_dir_all(&project_dir).unwrap();
+
+        let ok = bundle_macos_app_icon(&app_bundle, &project_dir);
+        assert!(ok, "expected AppIcon.icns generation to succeed on macOS");
+        let icns = app_bundle.join("Contents/Resources/AppIcon.icns");
+        assert!(icns.is_file());
+        let bytes = fs::read(&icns).unwrap();
+        assert!(bytes.len() > 16);
+        assert_eq!(&bytes[0..4], b"icns");
+        let declared_len = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+        assert_eq!(declared_len, bytes.len());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn generates_local_first_desktop_project_with_embedded_sqlite_backend() {

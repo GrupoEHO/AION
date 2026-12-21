@@ -739,6 +739,9 @@ pub(crate) fn client_ext_runtime_js() -> &'static str {
       }
       return [Number(res), pos];
     }
+    function _pbPrim(ty) { return typeof ty === 'string' ? ty.toLowerCase() : ''; }
+    function _pbModelRef(ty) { return (ty && typeof ty === 'object') ? (ty.model_ref || ty.ModelRef || null) : null; }
+    function _pbListType(ty) { return (ty && typeof ty === 'object') ? (ty.list || ty.List || null) : null; }
     function _pbResolveFields(typeRef, nodeMap) {
       if (!typeRef) return [];
       if (Array.isArray(typeRef)) return typeRef;
@@ -757,28 +760,32 @@ pub(crate) fn client_ext_runtime_js() -> &'static str {
         const val = obj ? obj[f.name] : undefined;
         if (val === undefined || val === null) continue;
         const ty = f.ty;
-        if (ty === 'i32' || ty === 'bool') {
+        const prim = _pbPrim(ty);
+        const modelRef = _pbModelRef(ty);
+        const listTy = _pbListType(ty);
+        if (prim === 'i32' || prim === 'bool') {
           _pbWriteVarint(out, (tag << 3) | 0);
-          _pbWriteVarint(out, ty === 'bool' ? (val ? 1 : 0) : val);
-        } else if (ty === 'f64') {
+          _pbWriteVarint(out, prim === 'bool' ? (val ? 1 : 0) : val);
+        } else if (prim === 'f64') {
           _pbWriteVarint(out, (tag << 3) | 1);
           const dv = new DataView(new ArrayBuffer(8));
           dv.setFloat64(0, Number(val) || 0, true);
           for (let j = 0; j < 8; j++) out.push(dv.getUint8(j));
-        } else if (ty === 'str' || ty === 'ts') {
+        } else if (prim === 'str' || prim === 'ts') {
           const bytes = enc.encode(String(val));
           _pbWriteVarint(out, (tag << 3) | 2);
           _pbWriteVarint(out, bytes.length);
           for (const b of bytes) out.push(b);
-        } else if (ty && typeof ty === 'object' && ty.model_ref) {
-          const sub = encodeProtoMessage(val, ty.model_ref, nodeMap);
+        } else if (modelRef) {
+          const sub = encodeProtoMessage(val, modelRef, nodeMap);
           _pbWriteVarint(out, (tag << 3) | 2);
           _pbWriteVarint(out, sub.length);
           for (const b of sub) out.push(b);
-        } else if (ty && typeof ty === 'object' && ty.list && Array.isArray(val)) {
+        } else if (listTy && Array.isArray(val)) {
+          const elModelRef = _pbModelRef(listTy);
           for (const el of val) {
-            if (typeof ty.list === 'object' && ty.list.model_ref) {
-              const sub = encodeProtoMessage(el, ty.list.model_ref, nodeMap);
+            if (elModelRef) {
+              const sub = encodeProtoMessage(el, elModelRef, nodeMap);
               _pbWriteVarint(out, (tag << 3) | 2);
               _pbWriteVarint(out, sub.length);
               for (const b of sub) out.push(b);
@@ -798,7 +805,7 @@ pub(crate) fn client_ext_runtime_js() -> &'static str {
       const flds = _pbResolveFields(fields, nodeMap);
       const res = {};
       for (const f of flds) {
-        if (f.ty && typeof f.ty === 'object' && f.ty.list) res[f.name] = [];
+        if (_pbListType(f.ty)) res[f.name] = [];
       }
       let pos = 0;
       while (pos < u8.length) {
@@ -809,7 +816,7 @@ pub(crate) fn client_ext_runtime_js() -> &'static str {
         const f = flds[fieldNum - 1];
         if (wireType === 0) {
           let v; [v, pos] = _pbReadVarint(u8, pos);
-          if (f) res[f.name] = (f.ty === 'bool') ? Boolean(v) : v;
+          if (f) res[f.name] = (_pbPrim(f.ty) === 'bool') ? Boolean(v) : v;
         } else if (wireType === 1) {
           const dv = new DataView(u8.buffer, u8.byteOffset + pos, 8);
           const v = dv.getFloat64(0, true);
@@ -820,14 +827,17 @@ pub(crate) fn client_ext_runtime_js() -> &'static str {
           const slice = u8.subarray(pos, pos + len);
           pos += len;
           if (f) {
-            if (f.ty && typeof f.ty === 'object' && f.ty.list) {
-              if (typeof f.ty.list === 'object' && f.ty.list.model_ref) {
-                res[f.name].push(decodeProtoMessage(slice, f.ty.list.model_ref, nodeMap));
+            const listTy = _pbListType(f.ty);
+            const modelRef = _pbModelRef(f.ty);
+            if (listTy) {
+              const elModelRef = _pbModelRef(listTy);
+              if (elModelRef) {
+                res[f.name].push(decodeProtoMessage(slice, elModelRef, nodeMap));
               } else {
                 res[f.name].push(dec.decode(slice));
               }
-            } else if (f.ty && typeof f.ty === 'object' && f.ty.model_ref) {
-              res[f.name] = decodeProtoMessage(slice, f.ty.model_ref, nodeMap);
+            } else if (modelRef) {
+              res[f.name] = decodeProtoMessage(slice, modelRef, nodeMap);
             } else {
               res[f.name] = dec.decode(slice);
             }
@@ -1995,9 +2005,16 @@ fn generate_wasm_index_html(
               headers['Content-Type'] = 'application/x-protobuf';
               headers['Accept'] = 'application/x-protobuf';
             }}
+            const nodeMap = isProto
+              ? Object.fromEntries(((bundle && bundle.program && bundle.program.nodes) || []).map(n => [n.id, n.kind]))
+              : null;
             const reqBody = (method === 'GET' || method === 'DELETE')
               ? undefined
-              : (isProto ? encodeProtoMessage(remaining, apiNode.input_fields, nodeMap) : JSON.stringify(remaining));
+              : (isProto
+                  ? (typeof wasmApp.encode_proto_in === 'function'
+                      ? wasmApp.encode_proto_in(act.api, JSON.stringify(remaining))
+                      : encodeProtoMessage(remaining, apiNode.input_fields, nodeMap))
+                  : JSON.stringify(remaining));
             const resp = await fetch(finalUrl, {{
               method,
               headers,
@@ -2005,7 +2022,9 @@ fn generate_wasm_index_html(
             }});
             const ct = (resp.headers.get('content-type') || '').toLowerCase();
             const data = (isProto && ct.includes('protobuf'))
-              ? decodeProtoMessage(new Uint8Array(await resp.arrayBuffer()), apiNode.output, nodeMap)
+              ? (typeof wasmApp.decode_proto_out === 'function'
+                  ? JSON.parse(wasmApp.decode_proto_out(act.api, new Uint8Array(await resp.arrayBuffer())))
+                  : decodeProtoMessage(new Uint8Array(await resp.arrayBuffer()), apiNode.output, nodeMap))
               : await resp.json().catch(() => ({{}}));
             const acceptStatus = (apiNode.props || []).find(p => p.key === 'accept_status')?.value;
             const isAccepted = resp.ok || (Array.isArray(acceptStatus) && acceptStatus.includes(resp.status));
@@ -4440,6 +4459,9 @@ fn generate_prod_index_html(
               headers['Content-Type'] = 'application/x-protobuf';
               headers['Accept'] = 'application/x-protobuf';
             }}
+            const nodeMap = isProto
+              ? Object.fromEntries(((bundle && bundle.program && bundle.program.nodes) || []).map(n => [n.id, n.kind]))
+              : null;
             const reqBody = (method === 'GET' || method === 'DELETE')
               ? undefined
               : (isProto ? encodeProtoMessage(remaining, apiNode.input_fields, nodeMap) : JSON.stringify(remaining));

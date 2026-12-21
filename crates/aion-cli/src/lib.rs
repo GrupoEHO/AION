@@ -1022,6 +1022,36 @@ entry = "app.aion"
     }
 
     #[test]
+    fn web_build_proto_codec_handles_pascal_case_and_nodemap_scope() {
+        let prog = parse_program(EXAMPLE_AION).unwrap();
+        let tmp = std::env::temp_dir().join(format!("aion_web_proto_codec_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let opts = crate::web_build::WebBuildOptions {
+            out_dir: tmp.clone(),
+            wasm: false,
+            ..Default::default()
+        };
+        let res = crate::web_build::build_web_bundle(&prog, &opts).unwrap();
+        assert!(res.ok);
+
+        let html = fs::read_to_string(tmp.join("index.html")).unwrap();
+        assert!(html.contains("function _pbPrim(ty)"));
+        assert!(html.contains("function _pbModelRef(ty)"));
+        assert!(html.contains("function _pbListType(ty)"));
+        assert!(html.contains("ty.model_ref || ty.ModelRef || null"));
+        assert!(html.contains("ty.list || ty.List || null"));
+        assert!(
+            html.contains("const nodeMap = isProto\n              ? Object.fromEntries(((bundle && bundle.program && bundle.program.nodes) || []).map(n => [n.id, n.kind]))"),
+            "runNodeEvent must build nodeMap in scope before calling encodeProtoMessage/decodeProtoMessage"
+        );
+        assert!(!html.contains("ty.model_ref &&"));
+        assert!(!html.contains("f.ty.list.model_ref"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn mcp_ai_first_features_file_path_patches_query_sim_and_spec_parity() {
         let reg = build_registry(None).unwrap();
         let example_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

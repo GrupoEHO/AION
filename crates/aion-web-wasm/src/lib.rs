@@ -1,7 +1,11 @@
+mod proto;
+
 use aion_ast::{NodeId, NodeKind, Program};
 use aion_runtime_ui::{compute_layout, SignalStore, SignalValue, Viewport};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
+
+pub use proto::{decode_api_output, decode_model, encode_api_input, encode_model};
 
 /// WebAssembly runtime executing AION's Rust `taffy` Flexbox layout engine and `Signals`
 /// reactive state graph directly inside the browser.
@@ -63,6 +67,24 @@ impl AionWasmApp {
     /// Returns all current `#S` and `#C` signal values as a JSON object string.
     pub fn signals_json(&self) -> String {
         serde_json::Value::Object(self.signals_map()).to_string()
+    }
+
+    /// Encodes an `#API` node's `IN` payload from JSON into Protobuf wire bytes
+    /// using the compiled Rust AST types (eliminating JS case-mismatch and scope bugs).
+    pub fn encode_proto_in(&self, api_id: &str, input_json: &str) -> Result<Vec<u8>, JsValue> {
+        let jv: serde_json::Value = serde_json::from_str(input_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid proto input JSON: {e}")))?;
+        proto::encode_api_input(&self.program, api_id, &jv)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Decodes an `#API` node's `OUT` Protobuf wire bytes into a JSON string
+    /// using the compiled Rust AST types.
+    pub fn decode_proto_out(&self, api_id: &str, bytes: &[u8]) -> Result<String, JsValue> {
+        let val = proto::decode_api_output(&self.program, api_id, bytes)
+            .map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&val)
+            .map_err(|e| JsValue::from_str(&format!("serialize proto output JSON error: {e}")))
     }
 }
 
