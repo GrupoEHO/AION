@@ -2633,666 +2633,6 @@ fn generate_wasm_index_html(
           el.style.background = bgHex;
           el.style.overflow = 'hidden';
           const cw = Math.max(80, Math.round(box.width || 320));
-          const ch = Math.max(32, Math.round(box.height || 220));
-          const cvs = document.createElement('canvas');
-          cvs.style.position = 'absolute';
-          cvs.style.left = '0';
-          cvs.style.top = '0';
-          cvs.style.width = cw + 'px';
-          cvs.style.height = ch + 'px';
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          cvs.width = Math.round(cw * dpr);
-          cvs.height = Math.round(ch * dpr);
-          el.appendChild(cvs);
-          const addTxt = (text, x, y, opts = {{}}) => {{
-            const s = document.createElement('span');
-            s.className = 'aion-txt';
-            s.textContent = String(text);
-            s.style.position = 'absolute';
-            s.style.left = Math.round(x) + 'px';
-            s.style.top = Math.round(y) + 'px';
-            s.style.fontSize = (opts.size ?? labelSize) + 'px';
-            s.style.fontWeight = String(opts.weight ?? 400);
-            s.style.color = opts.color ?? labelColor;
-            s.style.whiteSpace = 'nowrap';
-            s.style.pointerEvents = 'none';
-            s.style.lineHeight = '1';
-            if (opts.align === 'center') s.style.transform = 'translate(-50%, -50%)';
-            else if (opts.align === 'right') s.style.transform = 'translate(-100%, -50%)';
-            else if (opts.vcenter) s.style.transform = 'translateY(-50%)';
-            el.appendChild(s);
-          }};
-          const ctx = cvs.getContext('2d');
-          if (ctx) {{
-            ctx.scale(dpr, dpr);
-            ctx.fillStyle = bgHex;
-            ctx.fillRect(0, 0, cw, ch);
-            const padT = showTitle ? 32 : 16;
-            const padB = showLabels ? 28 : 14;
-            let padL = showAxes ? 42 : 14;
-            const padR = 16;
-            if (showTitle) {{
-              addTxt(title, 14, 10, {{ size: 13, weight: 600, color: '#0F172A' }});
-            }}
-            if ((chartType === 'LineChart' || chartType === 'AreaChart') && items.length > 0) {{
-              const ys = items.map(it => Number(it.y ?? it.value ?? 0));
-              const maxY = Math.max(1, ...ys) * 1.1;
-              const minY = Math.min(0, ...ys);
-              if (showAxes) {{
-                const maxLblLen = Math.max(String(Math.round(maxY)).length, String(Math.round(minY)).length);
-                padL = Math.max(40, Math.min(82, Math.round(maxLblLen * labelSize * 0.68 + 14)));
-              }}
-              const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
-              const curved = getUiArg(ui, 'curved', null) !== false;
-              const fillArea = chartType === 'AreaChart' ? true : (getUiArg(ui, 'fill', null) !== false);
-              const showDots = getUiArg(ui, 'show_dots', null) !== false;
-              for (let g = 0; g <= 4; g++) {{
-                const gy = padT + (ph * g) / 4;
-                if (showGrid) {{
-                  ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
-                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
-                }}
-                if (showAxes) {{
-                  addTxt(Math.round(maxY - ((maxY - minY) * g) / 4), padL - 6, gy, {{ align: 'right' }});
-                }}
-              }}
-              const pts = items.map((it, i) => ({{
-                x: padL + (items.length === 1 ? pw / 2 : (pw * i) / (items.length - 1)),
-                y: padT + ph - ((Number(it.y ?? it.value ?? 0) - minY) / Math.max(0.001, maxY - minY)) * ph,
-                label: String(it.label ?? i)
-              }}));
-              const trace = () => {{
-                ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
-                for (let i = 1; i < pts.length; i++) {{
-                  if (curved) {{
-                    const mx = (pts[i - 1].x + pts[i].x) / 2;
-                    ctx.bezierCurveTo(mx, pts[i - 1].y, mx, pts[i].y, pts[i].x, pts[i].y);
-                  }} else ctx.lineTo(pts[i].x, pts[i].y);
-                }}
-              }};
-              if (fillArea) {{
-                trace(); ctx.lineTo(pts[pts.length - 1].x, padT + ph); ctx.lineTo(pts[0].x, padT + ph); ctx.closePath();
-                const grad = ctx.createLinearGradient(0, padT, 0, padT + ph);
-                grad.addColorStop(0, accent + (chartType === 'AreaChart' ? '66' : '44')); grad.addColorStop(1, accent + '05');
-                ctx.fillStyle = grad; ctx.fill();
-              }}
-              trace(); ctx.strokeStyle = accent; ctx.lineWidth = 2.5; ctx.stroke();
-              pts.forEach(p => {{
-                if (showDots) {{
-                  ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-                  ctx.fillStyle = '#FFFFFF'; ctx.fill();
-                  ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
-                }}
-                if (showLabels) {{
-                  addTxt(p.label, p.x, padT + ph + 13, {{ align: 'center' }});
-                }}
-              }});
-            }} else if (chartType === 'SparklineChart' && items.length > 0) {{
-              const ys = items.map(it => typeof it === 'number' ? it : Number(it.y ?? it.value ?? 0));
-              const maxY = Math.max(...ys), minY = Math.min(...ys);
-              const span = Math.max(0.001, maxY - minY);
-              const sp = 6, spw = Math.max(10, cw - sp * 2), sph = Math.max(10, ch - sp * 2);
-              const curved = getUiArg(ui, 'curved', null) !== false;
-              const fillArea = getUiArg(ui, 'fill', null) !== false;
-              const pts = ys.map((v, i) => ({{
-                x: sp + (ys.length === 1 ? spw / 2 : (spw * i) / (ys.length - 1)),
-                y: sp + sph - ((v - minY) / span) * sph
-              }}));
-              const trace = () => {{
-                ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
-                for (let i = 1; i < pts.length; i++) {{
-                  if (curved) {{
-                    const mx = (pts[i - 1].x + pts[i].x) / 2;
-                    ctx.bezierCurveTo(mx, pts[i - 1].y, mx, pts[i].y, pts[i].x, pts[i].y);
-                  }} else ctx.lineTo(pts[i].x, pts[i].y);
-                }}
-              }};
-              if (fillArea && pts.length > 1) {{
-                trace(); ctx.lineTo(pts[pts.length - 1].x, sp + sph); ctx.lineTo(pts[0].x, sp + sph); ctx.closePath();
-                const grad = ctx.createLinearGradient(0, sp, 0, sp + sph);
-                grad.addColorStop(0, accent + '44'); grad.addColorStop(1, accent + '00');
-                ctx.fillStyle = grad; ctx.fill();
-              }}
-              trace(); ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
-            }} else if (chartType === 'BarChart' && items.length > 0) {{
-              const vals = items.map(it => Number(it.value ?? it.y ?? 0));
-              const maxV = Math.max(1, ...vals) * 1.15;
-              if (showAxes) {{
-                const maxLblLen = String(Math.round(maxV)).length;
-                padL = Math.max(40, Math.min(82, Math.round(maxLblLen * labelSize * 0.68 + 14)));
-              }}
-              const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
-              const barR = Number(getUiArg(ui, 'radius', null) ?? 6);
-              for (let g = 0; g <= 4; g++) {{
-                const gy = padT + (ph * g) / 4;
-                if (showGrid) {{
-                  ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
-                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
-                }}
-                if (showAxes) {{
-                  addTxt(Math.round(maxV - (maxV * g) / 4), padL - 6, gy, {{ align: 'right' }});
-                }}
-              }}
-              const slot = pw / items.length;
-              const bw = Math.min(Number(getUiArg(ui, 'bar_width', null) ?? slot * 0.56), slot * 0.8);
-              items.forEach((it, i) => {{
-                const v = Number(it.value ?? it.y ?? 0);
-                const bh = Math.max(2, (v / maxV) * ph);
-                const bx = padL + slot * i + (slot - bw) / 2;
-                const by = padT + ph - bh;
-                ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]);
-                ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, [barR, barR, 0, 0]); ctx.fill();
-                if (showLabels) {{
-                  addTxt(String(it.label ?? i), bx + bw / 2, padT + ph + 13, {{ align: 'center' }});
-                }}
-                if (showValues) {{
-                  addTxt(String(v), bx + bw / 2, by - 9, {{ align: 'center', weight: 600, color: '#0F172A' }});
-                }}
-              }});
-            }} else if (chartType === 'HorizontalBarChart' && items.length > 0) {{
-              const vals = items.map(it => Number(it.value ?? it.y ?? 0));
-              const maxV = Math.max(1, ...vals) * 1.15;
-              const barR = Number(getUiArg(ui, 'radius', null) ?? 6);
-              const hPadL = showLabels ? 72 : 14, hPadR = showValues ? 40 : 16;
-              const hpw = Math.max(20, cw - hPadL - hPadR), ph = Math.max(20, ch - padT - 14);
-              if (showGrid) {{
-                ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
-                for (let g = 0; g <= 4; g++) {{
-                  const gx = hPadL + (hpw * g) / 4;
-                  ctx.beginPath(); ctx.moveTo(gx, padT); ctx.lineTo(gx, padT + ph); ctx.stroke();
-                }}
-              }}
-              const slot = ph / items.length;
-              const bh = Math.min(Number(getUiArg(ui, 'bar_height', null) ?? slot * 0.58), slot * 0.82);
-              items.forEach((it, i) => {{
-                const v = Number(it.value ?? it.y ?? 0);
-                const bw = Math.max(2, (v / maxV) * hpw);
-                const by = padT + slot * i + (slot - bh) / 2;
-                ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]);
-                ctx.beginPath(); ctx.roundRect(hPadL, by, bw, bh, [0, barR, barR, 0]); ctx.fill();
-                if (showLabels) {{
-                  addTxt(String(it.label ?? i), hPadL - 8, by + bh / 2, {{ align: 'right' }});
-                }}
-                if (showValues) {{
-                  addTxt(String(v), hPadL + bw + 6, by + bh / 2, {{ vcenter: true, weight: 600, color: '#0F172A' }});
-                }}
-              }});
-            }} else if ((chartType === 'PieChart' || chartType === 'DonutChart') && items.length > 0) {{
-              const pw = Math.max(20, cw - 32), ph = Math.max(20, ch - padT - 16);
-              const total = Math.max(0.001, items.reduce((s, it) => s + Math.max(0, Number(it.value ?? 0)), 0));
-              const donut = chartType === 'DonutChart' || getUiArg(ui, 'donut', null) === true;
-              const cx = showLegend ? cw * 0.36 : cw / 2, cy = padT + ph / 2 + 2;
-              const r = Math.max(24, Math.min(showLegend ? cw * 0.3 : pw, ph) * 0.44);
-              let ang = -Math.PI / 2;
-              items.forEach((it, i) => {{
-                const v = Math.max(0, Number(it.value ?? 0));
-                const slice = (v / total) * Math.PI * 2;
-                ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, r, ang, ang + slice); ctx.closePath();
-                ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]); ctx.fill();
-                if (showLabels && slice > 0.25) {{
-                  const mid = ang + slice / 2;
-                  const lr = donut ? r * 0.74 : r * 0.62;
-                  addTxt(Math.round((v / total) * 100) + '%', cx + Math.cos(mid) * lr, cy + Math.sin(mid) * lr, {{ align: 'center', size: 11, weight: 600, color: '#FFFFFF' }});
-                }}
-                ang += slice;
-              }});
-              if (donut) {{
-                ctx.beginPath(); ctx.arc(cx, cy, r * 0.52, 0, Math.PI * 2);
-                ctx.fillStyle = bgHex; ctx.fill();
-                const centerText = getUiArg(ui, 'center_text', null);
-                if (showValues && (centerText || chartType === 'DonutChart')) {{
-                  addTxt(String(centerText ?? Math.round(total)), cx, cy, {{ align: 'center', size: 14, weight: 700, color: '#0F172A' }});
-                }}
-              }}
-              if (showLegend) {{
-                const lx = cw * 0.68, lyStart = padT + 14;
-                items.forEach((it, i) => {{
-                  const ly = lyStart + i * 20;
-                  ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]);
-                  ctx.fillRect(lx, ly - 5, 10, 10);
-                  addTxt(String(it.label ?? i), lx + 15, ly, {{ vcenter: true, size: 11, color: '#334155' }});
-                }});
-              }}
-            }} else if (chartType === 'GaugeChart') {{
-              const pw = Math.max(20, cw - 32), ph = Math.max(20, ch - padT - padB);
-              const rawVal = getUiArg(ui, 'value', 2);
-              const valNum = Number(typeof rawVal === 'string' && (rawVal.startsWith('#S') || rawVal.startsWith('#C')) ? signals[rawVal] : (rawVal ?? 0));
-              const maxV = Math.max(0.001, Number(getUiArg(ui, 'max', null) ?? 100));
-              const pct = Math.max(0, Math.min(1, valNum / maxV));
-              const trackCol = resolveColor(getUiArg(ui, 'track', null), '#E2E8F0');
-              const unit = String(getUiArg(ui, 'unit', null) ?? '%');
-              const cx = cw / 2, cy = padT + ph * 0.82;
-              const r = Math.max(28, Math.min(pw * 0.45, ph * 0.72));
-              const lw = Math.max(10, r * 0.2);
-              ctx.lineCap = 'round';
-              ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI, Math.PI * 2);
-              ctx.strokeStyle = trackCol; ctx.lineWidth = lw; ctx.stroke();
-              if (pct > 0) {{
-                ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI, Math.PI + Math.PI * pct);
-                ctx.strokeStyle = accent; ctx.lineWidth = lw; ctx.stroke();
-              }}
-              if (showValues) {{
-                addTxt(Math.round(valNum) + unit, cx, cy - 16, {{ align: 'center', size: 22, weight: 700, color: '#0F172A' }});
-              }}
-              if (showLabels) {{
-                addTxt('0', cx - r, cy + 14, {{ align: 'center' }});
-                addTxt(String(Math.round(maxV)), cx + r, cy + 14, {{ align: 'center' }});
-              }}
-            }} else if (chartType === 'ScatterChart' && items.length > 0) {{
-              const xs = items.map(it => Number(it.x ?? 0)), ys = items.map(it => Number(it.y ?? 0));
-              const maxX = Math.max(1, ...xs) * 1.1, maxY = Math.max(1, ...ys) * 1.1;
-              if (showAxes) {{
-                padL = Math.max(40, Math.min(82, Math.round(String(Math.round(maxY)).length * labelSize * 0.68 + 14)));
-              }}
-              const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
-              const dr = Number(getUiArg(ui, 'dot_radius', null) ?? 6);
-              for (let g = 0; g <= 4; g++) {{
-                const gy = padT + (ph * g) / 4;
-                if (showGrid) {{
-                  ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
-                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
-                }}
-                if (showAxes) {{
-                  addTxt(Math.round(maxY - (maxY * g) / 4), padL - 6, gy, {{ align: 'right' }});
-                }}
-              }}
-              items.forEach((it, i) => {{
-                const px = padL + (Number(it.x ?? 0) / maxX) * pw;
-                const py = padT + ph - (Number(it.y ?? 0) / maxY) * ph;
-                const pr = Number(it.r ?? it.size ?? dr);
-                ctx.beginPath(); ctx.arc(px, py, pr, 0, Math.PI * 2);
-                ctx.fillStyle = resolveColor(it.color, accent); ctx.fill();
-                if (showLabels && it.label) {{
-                  addTxt(String(it.label), px, py - pr - 7, {{ align: 'center' }});
-                }}
-              }});
-            }} else if (chartType === 'RadarChart' && items.length >= 3) {{
-              const pw = Math.max(20, cw - 32), ph = Math.max(20, ch - padT - 16);
-              const cx = cw / 2, cy = padT + ph / 2 + 2;
-              const r = Math.max(24, Math.min(pw, ph) * 0.40);
-              const ticks = Math.max(2, Number(getUiArg(ui, 'ticks', null) ?? 4));
-              const maxV = Math.max(1, ...items.map(it => Number(it.value ?? 0)));
-              const n = items.length;
-              for (let t = 1; t <= ticks; t++) {{
-                ctx.beginPath();
-                for (let i = 0; i < n; i++) {{
-                  const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
-                  const rr = (r * t) / ticks;
-                  const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
-                  if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-                }}
-                ctx.closePath(); ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1; ctx.stroke();
-              }}
-              ctx.beginPath();
-              items.forEach((it, i) => {{
-                const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
-                const rr = (Number(it.value ?? 0) / maxV) * r;
-                const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
-                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-              }});
-              ctx.closePath(); ctx.fillStyle = accent + '33'; ctx.fill();
-              ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
-              if (showLabels) {{
-                items.forEach((it, i) => {{
-                  const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
-                  addTxt(String(it.label ?? i), cx + Math.cos(a) * (r + 14), cy + Math.sin(a) * (r + 14), {{ align: 'center' }});
-                }});
-              }}
-            }}
-          }}
-        }} else if (/\.(LineChart|AreaChart|BarChart|HorizontalBarChart|PieChart|DonutChart|GaugeChart|ScatterChart|RadarChart|SparklineChart)$/.test(ui.widget)) {{
-          const chartType = ui.widget.split('.').pop();
-          const dataArg = getUiArg(ui, 'data', 2);
-          const rawData = typeof dataArg === 'string' && (dataArg.startsWith('#S') || dataArg.startsWith('#C')) ? signals[dataArg] : dataArg;
-          const items = Array.isArray(rawData) ? rawData : [];
-          const bgHex = resolveColor(getUiArg(ui, 'bg', null), '#FFFFFF');
-          const accent = resolveColor(getUiArg(ui, 'color', null), '#2563EB');
-          const title = getUiArg(ui, 'title', null);
-          const showTitle = getUiArg(ui, 'show_title', null) !== false && !!title;
-          const showGrid = getUiArg(ui, 'show_grid', null) !== false;
-          const showAxes = getUiArg(ui, 'show_axes', null) !== false;
-          const showLabels = getUiArg(ui, 'show_labels', null) !== false;
-          const showValues = getUiArg(ui, 'show_values', null) !== false;
-          const showLegend = getUiArg(ui, 'show_legend', null) === true;
-          const labelColor = resolveColor(getUiArg(ui, 'label_color', null), '#64748B');
-          const labelSize = Number(getUiArg(ui, 'label_size', null) ?? 10);
-          const palette = ['#2563EB', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#06B6D4', '#EC4899'];
-          el = document.createElement('div');
-          el.className = 'aion-node';
-          el.style.borderRadius = '12px';
-          el.style.background = bgHex;
-          el.style.overflow = 'hidden';
-          const cw = Math.max(80, Math.round(box.width || 320));
-          const ch = Math.max(32, Math.round(box.height || 220));
-          const cvs = document.createElement('canvas');
-          cvs.style.position = 'absolute';
-          cvs.style.left = '0';
-          cvs.style.top = '0';
-          cvs.style.width = cw + 'px';
-          cvs.style.height = ch + 'px';
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          cvs.width = Math.round(cw * dpr);
-          cvs.height = Math.round(ch * dpr);
-          el.appendChild(cvs);
-          const addTxt = (text, x, y, opts = {{}}) => {{
-            const s = document.createElement('span');
-            s.className = 'aion-txt';
-            s.textContent = String(text);
-            s.style.position = 'absolute';
-            s.style.left = Math.round(x) + 'px';
-            s.style.top = Math.round(y) + 'px';
-            s.style.fontSize = (opts.size ?? labelSize) + 'px';
-            s.style.fontWeight = String(opts.weight ?? 400);
-            s.style.color = opts.color ?? labelColor;
-            s.style.whiteSpace = 'nowrap';
-            s.style.pointerEvents = 'none';
-            s.style.lineHeight = '1';
-            if (opts.align === 'center') s.style.transform = 'translate(-50%, -50%)';
-            else if (opts.align === 'right') s.style.transform = 'translate(-100%, -50%)';
-            else if (opts.vcenter) s.style.transform = 'translateY(-50%)';
-            el.appendChild(s);
-          }};
-          const ctx = cvs.getContext('2d');
-          if (ctx) {{
-            ctx.scale(dpr, dpr);
-            ctx.fillStyle = bgHex;
-            ctx.fillRect(0, 0, cw, ch);
-            const padT = showTitle ? 32 : 16;
-            const padB = showLabels ? 28 : 14;
-            let padL = showAxes ? 42 : 14;
-            const padR = 16;
-            if (showTitle) {{
-              addTxt(title, 14, 10, {{ size: 13, weight: 600, color: '#0F172A' }});
-            }}
-            if ((chartType === 'LineChart' || chartType === 'AreaChart') && items.length > 0) {{
-              const ys = items.map(it => Number(it.y ?? it.value ?? 0));
-              const maxY = Math.max(1, ...ys) * 1.1;
-              const minY = Math.min(0, ...ys);
-              if (showAxes) {{
-                const maxLblLen = Math.max(String(Math.round(maxY)).length, String(Math.round(minY)).length);
-                padL = Math.max(40, Math.min(82, Math.round(maxLblLen * labelSize * 0.68 + 14)));
-              }}
-              const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
-              const curved = getUiArg(ui, 'curved', null) !== false;
-              const fillArea = chartType === 'AreaChart' ? true : (getUiArg(ui, 'fill', null) !== false);
-              const showDots = getUiArg(ui, 'show_dots', null) !== false;
-              for (let g = 0; g <= 4; g++) {{
-                const gy = padT + (ph * g) / 4;
-                if (showGrid) {{
-                  ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
-                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
-                }}
-                if (showAxes) {{
-                  addTxt(Math.round(maxY - ((maxY - minY) * g) / 4), padL - 6, gy, {{ align: 'right' }});
-                }}
-              }}
-              const pts = items.map((it, i) => ({{
-                x: padL + (items.length === 1 ? pw / 2 : (pw * i) / (items.length - 1)),
-                y: padT + ph - ((Number(it.y ?? it.value ?? 0) - minY) / Math.max(0.001, maxY - minY)) * ph,
-                label: String(it.label ?? i)
-              }}));
-              const trace = () => {{
-                ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
-                for (let i = 1; i < pts.length; i++) {{
-                  if (curved) {{
-                    const mx = (pts[i - 1].x + pts[i].x) / 2;
-                    ctx.bezierCurveTo(mx, pts[i - 1].y, mx, pts[i].y, pts[i].x, pts[i].y);
-                  }} else ctx.lineTo(pts[i].x, pts[i].y);
-                }}
-              }};
-              if (fillArea) {{
-                trace(); ctx.lineTo(pts[pts.length - 1].x, padT + ph); ctx.lineTo(pts[0].x, padT + ph); ctx.closePath();
-                const grad = ctx.createLinearGradient(0, padT, 0, padT + ph);
-                grad.addColorStop(0, accent + (chartType === 'AreaChart' ? '66' : '44')); grad.addColorStop(1, accent + '05');
-                ctx.fillStyle = grad; ctx.fill();
-              }}
-              trace(); ctx.strokeStyle = accent; ctx.lineWidth = 2.5; ctx.stroke();
-              pts.forEach(p => {{
-                if (showDots) {{
-                  ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-                  ctx.fillStyle = '#FFFFFF'; ctx.fill();
-                  ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
-                }}
-                if (showLabels) {{
-                  addTxt(p.label, p.x, padT + ph + 13, {{ align: 'center' }});
-                }}
-              }});
-            }} else if (chartType === 'SparklineChart' && items.length > 0) {{
-              const ys = items.map(it => typeof it === 'number' ? it : Number(it.y ?? it.value ?? 0));
-              const maxY = Math.max(...ys), minY = Math.min(...ys);
-              const span = Math.max(0.001, maxY - minY);
-              const sp = 6, spw = Math.max(10, cw - sp * 2), sph = Math.max(10, ch - sp * 2);
-              const curved = getUiArg(ui, 'curved', null) !== false;
-              const fillArea = getUiArg(ui, 'fill', null) !== false;
-              const pts = ys.map((v, i) => ({{
-                x: sp + (ys.length === 1 ? spw / 2 : (spw * i) / (ys.length - 1)),
-                y: sp + sph - ((v - minY) / span) * sph
-              }}));
-              const trace = () => {{
-                ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
-                for (let i = 1; i < pts.length; i++) {{
-                  if (curved) {{
-                    const mx = (pts[i - 1].x + pts[i].x) / 2;
-                    ctx.bezierCurveTo(mx, pts[i - 1].y, mx, pts[i].y, pts[i].x, pts[i].y);
-                  }} else ctx.lineTo(pts[i].x, pts[i].y);
-                }}
-              }};
-              if (fillArea && pts.length > 1) {{
-                trace(); ctx.lineTo(pts[pts.length - 1].x, sp + sph); ctx.lineTo(pts[0].x, sp + sph); ctx.closePath();
-                const grad = ctx.createLinearGradient(0, sp, 0, sp + sph);
-                grad.addColorStop(0, accent + '44'); grad.addColorStop(1, accent + '00');
-                ctx.fillStyle = grad; ctx.fill();
-              }}
-              trace(); ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
-            }} else if (chartType === 'BarChart' && items.length > 0) {{
-              const vals = items.map(it => Number(it.value ?? it.y ?? 0));
-              const maxV = Math.max(1, ...vals) * 1.15;
-              if (showAxes) {{
-                const maxLblLen = String(Math.round(maxV)).length;
-                padL = Math.max(40, Math.min(82, Math.round(maxLblLen * labelSize * 0.68 + 14)));
-              }}
-              const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
-              const barR = Number(getUiArg(ui, 'radius', null) ?? 6);
-              for (let g = 0; g <= 4; g++) {{
-                const gy = padT + (ph * g) / 4;
-                if (showGrid) {{
-                  ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
-                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
-                }}
-                if (showAxes) {{
-                  addTxt(Math.round(maxV - (maxV * g) / 4), padL - 6, gy, {{ align: 'right' }});
-                }}
-              }}
-              const slot = pw / items.length;
-              const bw = Math.min(Number(getUiArg(ui, 'bar_width', null) ?? slot * 0.56), slot * 0.8);
-              items.forEach((it, i) => {{
-                const v = Number(it.value ?? it.y ?? 0);
-                const bh = Math.max(2, (v / maxV) * ph);
-                const bx = padL + slot * i + (slot - bw) / 2;
-                const by = padT + ph - bh;
-                ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]);
-                ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, [barR, barR, 0, 0]); ctx.fill();
-                if (showLabels) {{
-                  addTxt(String(it.label ?? i), bx + bw / 2, padT + ph + 13, {{ align: 'center' }});
-                }}
-                if (showValues) {{
-                  addTxt(String(v), bx + bw / 2, by - 9, {{ align: 'center', weight: 600, color: '#0F172A' }});
-                }}
-              }});
-            }} else if (chartType === 'HorizontalBarChart' && items.length > 0) {{
-              const vals = items.map(it => Number(it.value ?? it.y ?? 0));
-              const maxV = Math.max(1, ...vals) * 1.15;
-              const barR = Number(getUiArg(ui, 'radius', null) ?? 6);
-              const hPadL = showLabels ? 72 : 14, hPadR = showValues ? 40 : 16;
-              const hpw = Math.max(20, cw - hPadL - hPadR), ph = Math.max(20, ch - padT - 14);
-              if (showGrid) {{
-                ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
-                for (let g = 0; g <= 4; g++) {{
-                  const gx = hPadL + (hpw * g) / 4;
-                  ctx.beginPath(); ctx.moveTo(gx, padT); ctx.lineTo(gx, padT + ph); ctx.stroke();
-                }}
-              }}
-              const slot = ph / items.length;
-              const bh = Math.min(Number(getUiArg(ui, 'bar_height', null) ?? slot * 0.58), slot * 0.82);
-              items.forEach((it, i) => {{
-                const v = Number(it.value ?? it.y ?? 0);
-                const bw = Math.max(2, (v / maxV) * hpw);
-                const by = padT + slot * i + (slot - bh) / 2;
-                ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]);
-                ctx.beginPath(); ctx.roundRect(hPadL, by, bw, bh, [0, barR, barR, 0]); ctx.fill();
-                if (showLabels) {{
-                  addTxt(String(it.label ?? i), hPadL - 8, by + bh / 2, {{ align: 'right' }});
-                }}
-                if (showValues) {{
-                  addTxt(String(v), hPadL + bw + 6, by + bh / 2, {{ vcenter: true, weight: 600, color: '#0F172A' }});
-                }}
-              }});
-            }} else if ((chartType === 'PieChart' || chartType === 'DonutChart') && items.length > 0) {{
-              const pw = Math.max(20, cw - 32), ph = Math.max(20, ch - padT - 16);
-              const total = Math.max(0.001, items.reduce((s, it) => s + Math.max(0, Number(it.value ?? 0)), 0));
-              const donut = chartType === 'DonutChart' || getUiArg(ui, 'donut', null) === true;
-              const cx = showLegend ? cw * 0.36 : cw / 2, cy = padT + ph / 2 + 2;
-              const r = Math.max(24, Math.min(showLegend ? cw * 0.3 : pw, ph) * 0.44);
-              let ang = -Math.PI / 2;
-              items.forEach((it, i) => {{
-                const v = Math.max(0, Number(it.value ?? 0));
-                const slice = (v / total) * Math.PI * 2;
-                ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, r, ang, ang + slice); ctx.closePath();
-                ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]); ctx.fill();
-                if (showLabels && slice > 0.25) {{
-                  const mid = ang + slice / 2;
-                  const lr = donut ? r * 0.74 : r * 0.62;
-                  addTxt(Math.round((v / total) * 100) + '%', cx + Math.cos(mid) * lr, cy + Math.sin(mid) * lr, {{ align: 'center', size: 11, weight: 600, color: '#FFFFFF' }});
-                }}
-                ang += slice;
-              }});
-              if (donut) {{
-                ctx.beginPath(); ctx.arc(cx, cy, r * 0.52, 0, Math.PI * 2);
-                ctx.fillStyle = bgHex; ctx.fill();
-                const centerText = getUiArg(ui, 'center_text', null);
-                if (showValues && (centerText || chartType === 'DonutChart')) {{
-                  addTxt(String(centerText ?? Math.round(total)), cx, cy, {{ align: 'center', size: 14, weight: 700, color: '#0F172A' }});
-                }}
-              }}
-              if (showLegend) {{
-                const lx = cw * 0.68, lyStart = padT + 14;
-                items.forEach((it, i) => {{
-                  const ly = lyStart + i * 20;
-                  ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]);
-                  ctx.fillRect(lx, ly - 5, 10, 10);
-                  addTxt(String(it.label ?? i), lx + 15, ly, {{ vcenter: true, size: 11, color: '#334155' }});
-                }});
-              }}
-            }} else if (chartType === 'GaugeChart') {{
-              const pw = Math.max(20, cw - 32), ph = Math.max(20, ch - padT - padB);
-              const rawVal = getUiArg(ui, 'value', 2);
-              const valNum = Number(typeof rawVal === 'string' && (rawVal.startsWith('#S') || rawVal.startsWith('#C')) ? signals[rawVal] : (rawVal ?? 0));
-              const maxV = Math.max(0.001, Number(getUiArg(ui, 'max', null) ?? 100));
-              const pct = Math.max(0, Math.min(1, valNum / maxV));
-              const trackCol = resolveColor(getUiArg(ui, 'track', null), '#E2E8F0');
-              const unit = String(getUiArg(ui, 'unit', null) ?? '%');
-              const cx = cw / 2, cy = padT + ph * 0.82;
-              const r = Math.max(28, Math.min(pw * 0.45, ph * 0.72));
-              const lw = Math.max(10, r * 0.2);
-              ctx.lineCap = 'round';
-              ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI, Math.PI * 2);
-              ctx.strokeStyle = trackCol; ctx.lineWidth = lw; ctx.stroke();
-              if (pct > 0) {{
-                ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI, Math.PI + Math.PI * pct);
-                ctx.strokeStyle = accent; ctx.lineWidth = lw; ctx.stroke();
-              }}
-              if (showValues) {{
-                addTxt(Math.round(valNum) + unit, cx, cy - 16, {{ align: 'center', size: 22, weight: 700, color: '#0F172A' }});
-              }}
-              if (showLabels) {{
-                addTxt('0', cx - r, cy + 14, {{ align: 'center' }});
-                addTxt(String(Math.round(maxV)), cx + r, cy + 14, {{ align: 'center' }});
-              }}
-            }} else if (chartType === 'ScatterChart' && items.length > 0) {{
-              const xs = items.map(it => Number(it.x ?? 0)), ys = items.map(it => Number(it.y ?? 0));
-              const maxX = Math.max(1, ...xs) * 1.1, maxY = Math.max(1, ...ys) * 1.1;
-              if (showAxes) {{
-                padL = Math.max(40, Math.min(82, Math.round(String(Math.round(maxY)).length * labelSize * 0.68 + 14)));
-              }}
-              const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
-              const dr = Number(getUiArg(ui, 'dot_radius', null) ?? 6);
-              for (let g = 0; g <= 4; g++) {{
-                const gy = padT + (ph * g) / 4;
-                if (showGrid) {{
-                  ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
-                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
-                }}
-                if (showAxes) {{
-                  addTxt(Math.round(maxY - (maxY * g) / 4), padL - 6, gy, {{ align: 'right' }});
-                }}
-              }}
-              items.forEach((it, i) => {{
-                const px = padL + (Number(it.x ?? 0) / maxX) * pw;
-                const py = padT + ph - (Number(it.y ?? 0) / maxY) * ph;
-                const pr = Number(it.r ?? it.size ?? dr);
-                ctx.beginPath(); ctx.arc(px, py, pr, 0, Math.PI * 2);
-                ctx.fillStyle = resolveColor(it.color, accent); ctx.fill();
-                if (showLabels && it.label) {{
-                  addTxt(String(it.label), px, py - pr - 7, {{ align: 'center' }});
-                }}
-              }});
-            }} else if (chartType === 'RadarChart' && items.length >= 3) {{
-              const pw = Math.max(20, cw - 32), ph = Math.max(20, ch - padT - 16);
-              const cx = cw / 2, cy = padT + ph / 2 + 2;
-              const r = Math.max(24, Math.min(pw, ph) * 0.40);
-              const ticks = Math.max(2, Number(getUiArg(ui, 'ticks', null) ?? 4));
-              const maxV = Math.max(1, ...items.map(it => Number(it.value ?? 0)));
-              const n = items.length;
-              for (let t = 1; t <= ticks; t++) {{
-                ctx.beginPath();
-                for (let i = 0; i < n; i++) {{
-                  const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
-                  const rr = (r * t) / ticks;
-                  const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
-                  if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-                }}
-                ctx.closePath(); ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1; ctx.stroke();
-              }}
-              ctx.beginPath();
-              items.forEach((it, i) => {{
-                const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
-                const rr = (Number(it.value ?? 0) / maxV) * r;
-                const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
-                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-              }});
-              ctx.closePath(); ctx.fillStyle = accent + '33'; ctx.fill();
-              ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
-              if (showLabels) {{
-                items.forEach((it, i) => {{
-                  const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
-                  addTxt(String(it.label ?? i), cx + Math.cos(a) * (r + 14), cy + Math.sin(a) * (r + 14), {{ align: 'center' }});
-                }});
-              }}
-            }}
-          }}
-        }} else if (/\.(LineChart|AreaChart|BarChart|HorizontalBarChart|PieChart|DonutChart|GaugeChart|ScatterChart|RadarChart|SparklineChart)$/.test(ui.widget)) {{
-          const chartType = ui.widget.split('.').pop();
-          const dataArg = getUiArg(ui, 'data', 2);
-          const rawData = typeof dataArg === 'string' && (dataArg.startsWith('#S') || dataArg.startsWith('#C')) ? sigVal(dataArg) : dataArg;
-          const items = Array.isArray(rawData) ? rawData : [];
-          const bgHex = resolveColor(getUiArg(ui, 'bg', null), '#FFFFFF');
-          const accent = resolveColor(getUiArg(ui, 'color', null), '#2563EB');
-          const title = getUiArg(ui, 'title', null);
-          const showTitle = getUiArg(ui, 'show_title', null) !== false && !!title;
-          const showGrid = getUiArg(ui, 'show_grid', null) !== false;
-          const showAxes = getUiArg(ui, 'show_axes', null) !== false;
-          const showLabels = getUiArg(ui, 'show_labels', null) !== false;
-          const showValues = getUiArg(ui, 'show_values', null) !== false;
-          const showLegend = getUiArg(ui, 'show_legend', null) === true;
-          const labelColor = resolveColor(getUiArg(ui, 'label_color', null), '#64748B');
-          const labelSize = Number(getUiArg(ui, 'label_size', null) ?? 10);
-          const palette = ['#2563EB', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#06B6D4', '#EC4899'];
-          el = document.createElement('div');
-          el.className = 'aion-node';
-          el.style.borderRadius = '12px';
-          el.style.background = bgHex;
-          el.style.overflow = 'hidden';
-          const cw = Math.max(80, Math.round(box.width || 320));
           const ch = Math.max(32, Math.round(box.height || 210));
           const cvs = document.createElement('canvas');
           cvs.style.position = 'absolute';
@@ -3334,18 +2674,33 @@ fn generate_wasm_index_html(
             if (showTitle) {{
               addTxt(title, 14, 10, {{ size: 13, weight: 600, color: '#0F172A' }});
             }}
+            const fmtChartTick = (v) => {{
+              const av = Math.abs(v);
+              if (av >= 1000000) return (v / 1000000).toFixed(av >= 10000000 ? 0 : 1).replace(/\.0$/, '') + 'M';
+              if (av >= 10000) return (v / 1000).toFixed(av >= 100000 ? 0 : 1).replace(/\.0$/, '') + 'k';
+              if (av >= 1000) return Math.round(v).toLocaleString('es-MX');
+              return String(Math.round(v));
+            }};
+            const fmtChartVal = (v, compact) => {{
+              const av = Math.abs(v);
+              if (compact && av >= 1000) return fmtChartTick(v);
+              return Number.isInteger(v) ? v.toLocaleString('es-MX') : v.toLocaleString('es-MX', {{ maximumFractionDigits: 2 }});
+            }};
             if ((chartType === 'LineChart' || chartType === 'AreaChart') && items.length > 0) {{
               const ys = items.map(it => Number(it.y ?? it.value ?? 0));
               const maxY = Math.max(1, ...ys) * 1.1;
               const minY = Math.min(0, ...ys);
               if (showAxes) {{
-                const maxLblLen = Math.max(String(Math.round(maxY)).length, String(Math.round(minY)).length);
-                padL = Math.max(40, Math.min(82, Math.round(maxLblLen * labelSize * 0.68 + 14)));
+                const maxLblLen = Math.max(fmtChartTick(maxY).length, fmtChartTick(minY).length);
+                padL = Math.max(38, Math.min(72, Math.round(maxLblLen * labelSize * 0.68 + 14)));
               }}
               const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
               const curved = getUiArg(ui, 'curved', null) !== false;
               const fillArea = chartType === 'AreaChart' ? true : (getUiArg(ui, 'fill', null) !== false);
               const showDots = getUiArg(ui, 'show_dots', null) !== false;
+              const dotInset = showDots ? 8 : 0;
+              const plotW = Math.max(10, pw - dotInset * 2);
+              let lastTickTxt = null;
               for (let g = 0; g <= 4; g++) {{
                 const gy = padT + (ph * g) / 4;
                 if (showGrid) {{
@@ -3353,11 +2708,15 @@ fn generate_wasm_index_html(
                   ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
                 }}
                 if (showAxes) {{
-                  addTxt(Math.round(maxY - ((maxY - minY) * g) / 4), padL - 6, gy, {{ align: 'right' }});
+                  const tLbl = fmtChartTick(maxY - ((maxY - minY) * g) / 4);
+                  if (tLbl !== lastTickTxt) {{
+                    addTxt(tLbl, padL - 8, gy, {{ align: 'right' }});
+                    lastTickTxt = tLbl;
+                  }}
                 }}
               }}
               const pts = items.map((it, i) => ({{
-                x: padL + (items.length === 1 ? pw / 2 : (pw * i) / (items.length - 1)),
+                x: padL + dotInset + (items.length === 1 ? plotW / 2 : (plotW * i) / (items.length - 1)),
                 y: padT + ph - ((Number(it.y ?? it.value ?? 0) - minY) / Math.max(0.001, maxY - minY)) * ph,
                 label: String(it.label ?? i)
               }}));
@@ -3416,37 +2775,61 @@ fn generate_wasm_index_html(
               trace(); ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
             }} else if (chartType === 'BarChart' && items.length > 0) {{
               const vals = items.map(it => Number(it.value ?? it.y ?? 0));
-              const maxV = Math.max(1, ...vals) * 1.15;
+              const maxRaw = Math.max(0, ...vals);
+              const maxV = maxRaw > 0 ? maxRaw * 1.15 : 1;
               if (showAxes) {{
-                const maxLblLen = String(Math.round(maxV)).length;
-                padL = Math.max(40, Math.min(82, Math.round(maxLblLen * labelSize * 0.68 + 14)));
+                const maxLblLen = fmtChartTick(maxV).length;
+                padL = Math.max(38, Math.min(72, Math.round(maxLblLen * labelSize * 0.68 + 14)));
               }}
               const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
               const barR = Number(getUiArg(ui, 'radius', null) ?? 6);
-              for (let g = 0; g <= 4; g++) {{
-                const gy = padT + (ph * g) / 4;
-                if (showGrid) {{
-                  ctx.strokeStyle = 'rgba(148,163,184,0.22)'; ctx.lineWidth = 1;
-                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+              if (maxRaw <= 0) {{
+                for (let g = 0; g <= 4; g++) {{
+                  const gy = padT + (ph * g) / 4;
+                  if (showGrid) {{
+                    ctx.strokeStyle = 'rgba(148,163,184,0.22)'; ctx.lineWidth = 1;
+                    ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+                  }}
                 }}
                 if (showAxes) {{
-                  addTxt(Math.round(maxV - (maxV * g) / 4), padL - 6, gy, {{ align: 'right' }});
+                  addTxt('1', padL - 8, padT, {{ align: 'right' }});
+                  addTxt('0', padL - 8, padT + ph, {{ align: 'right' }});
+                }}
+              }} else {{
+                let lastTickTxt = null;
+                for (let g = 0; g <= 4; g++) {{
+                  const gy = padT + (ph * g) / 4;
+                  if (showGrid) {{
+                    ctx.strokeStyle = 'rgba(148,163,184,0.22)'; ctx.lineWidth = 1;
+                    ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+                  }}
+                  if (showAxes) {{
+                    const tLbl = fmtChartTick(maxV - (maxV * g) / 4);
+                    if (tLbl !== lastTickTxt) {{
+                      addTxt(tLbl, padL - 8, gy, {{ align: 'right' }});
+                      lastTickTxt = tLbl;
+                    }}
+                  }}
                 }}
               }}
               const slot = pw / items.length;
               const bw = Math.min(Number(getUiArg(ui, 'bar_width', null) ?? slot * 0.56), slot * 0.8);
+              const maxXLen = items.reduce((m, it, i) => Math.max(m, String(it.label ?? i).length), 0);
+              const estLblW = maxXLen * labelSize * 0.62 + 6;
+              const lblStep = items.length > 1 && estLblW > slot ? Math.ceil(estLblW / Math.max(10, slot)) : 1;
+              const compactVals = slot < 56;
               items.forEach((it, i) => {{
                 const v = Number(it.value ?? it.y ?? 0);
-                const bh = Math.max(2, (v / maxV) * ph);
+                const bh = maxRaw > 0 ? Math.max(2, (v / maxV) * ph) : 2;
                 const bx = padL + slot * i + (slot - bw) / 2;
                 const by = padT + ph - bh;
                 ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]);
                 ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, [barR, barR, 0, 0]); ctx.fill();
-                if (showLabels) {{
+                if (showLabels && (i % lblStep === 0 || (i === items.length - 1 && (items.length - 1) % lblStep >= Math.ceil(lblStep * 0.7)))) {{
                   addTxt(String(it.label ?? i), bx + bw / 2, padT + ph + 13, {{ align: 'center' }});
                 }}
-                if (showValues) {{
-                  addTxt(String(v), bx + bw / 2, by - 9, {{ align: 'center', weight: 600, color: '#0F172A' }});
+                if (showValues && (maxRaw > 0 || !compactVals)) {{
+                  addTxt(fmtChartVal(v, compactVals), bx + bw / 2, by - 9, {{ align: 'center', weight: 600, color: '#0F172A' }});
                 }}
               }});
             }} else if (chartType === 'HorizontalBarChart' && items.length > 0) {{
@@ -3516,7 +2899,7 @@ fn generate_wasm_index_html(
             }} else if (chartType === 'GaugeChart') {{
               const pw = Math.max(20, cw - 32), ph = Math.max(20, ch - padT - padB);
               const rawVal = getUiArg(ui, 'value', 2);
-              const valNum = Number(typeof rawVal === 'string' && (rawVal.startsWith('#S') || rawVal.startsWith('#C')) ? sigVal(rawVal) : (rawVal ?? 0));
+              const valNum = Number(typeof rawVal === 'string' && (rawVal.startsWith('#S') || rawVal.startsWith('#C')) ? signals[rawVal] : (rawVal ?? 0));
               const maxV = Math.max(0.001, Number(getUiArg(ui, 'max', null) ?? 100));
               const pct = Math.max(0, Math.min(1, valNum / maxV));
               const trackCol = resolveColor(getUiArg(ui, 'track', null), '#E2E8F0');
@@ -5698,7 +5081,7 @@ fn generate_prod_index_html(
           el.style.borderRadius = '12px';
           el.style.background = bgHex;
           el.style.overflow = 'hidden';
-          const cw = Math.max(80, Math.round(box.width || 320));
+          const cw = Math.max(80, Math.round((box.width * sx) || 320));
           const ch = Math.max(32, Math.round(box.height || 210));
           const cvs = document.createElement('canvas');
           cvs.style.position = 'absolute';
@@ -5740,18 +5123,33 @@ fn generate_prod_index_html(
             if (showTitle) {{
               addTxt(title, 14, 10, {{ size: 13, weight: 600, color: '#0F172A' }});
             }}
+            const fmtChartTick = (v) => {{
+              const av = Math.abs(v);
+              if (av >= 1000000) return (v / 1000000).toFixed(av >= 10000000 ? 0 : 1).replace(/\.0$/, '') + 'M';
+              if (av >= 10000) return (v / 1000).toFixed(av >= 100000 ? 0 : 1).replace(/\.0$/, '') + 'k';
+              if (av >= 1000) return Math.round(v).toLocaleString('es-MX');
+              return String(Math.round(v));
+            }};
+            const fmtChartVal = (v, compact) => {{
+              const av = Math.abs(v);
+              if (compact && av >= 1000) return fmtChartTick(v);
+              return Number.isInteger(v) ? v.toLocaleString('es-MX') : v.toLocaleString('es-MX', {{ maximumFractionDigits: 2 }});
+            }};
             if ((chartType === 'LineChart' || chartType === 'AreaChart') && items.length > 0) {{
               const ys = items.map(it => Number(it.y ?? it.value ?? 0));
               const maxY = Math.max(1, ...ys) * 1.1;
               const minY = Math.min(0, ...ys);
               if (showAxes) {{
-                const maxLblLen = Math.max(String(Math.round(maxY)).length, String(Math.round(minY)).length);
-                padL = Math.max(40, Math.min(82, Math.round(maxLblLen * labelSize * 0.68 + 14)));
+                const maxLblLen = Math.max(fmtChartTick(maxY).length, fmtChartTick(minY).length);
+                padL = Math.max(38, Math.min(72, Math.round(maxLblLen * labelSize * 0.68 + 14)));
               }}
               const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
               const curved = getUiArg(ui, 'curved', null) !== false;
               const fillArea = chartType === 'AreaChart' ? true : (getUiArg(ui, 'fill', null) !== false);
               const showDots = getUiArg(ui, 'show_dots', null) !== false;
+              const dotInset = showDots ? 8 : 0;
+              const plotW = Math.max(10, pw - dotInset * 2);
+              let lastTickTxt = null;
               for (let g = 0; g <= 4; g++) {{
                 const gy = padT + (ph * g) / 4;
                 if (showGrid) {{
@@ -5759,11 +5157,15 @@ fn generate_prod_index_html(
                   ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
                 }}
                 if (showAxes) {{
-                  addTxt(Math.round(maxY - ((maxY - minY) * g) / 4), padL - 6, gy, {{ align: 'right' }});
+                  const tLbl = fmtChartTick(maxY - ((maxY - minY) * g) / 4);
+                  if (tLbl !== lastTickTxt) {{
+                    addTxt(tLbl, padL - 8, gy, {{ align: 'right' }});
+                    lastTickTxt = tLbl;
+                  }}
                 }}
               }}
               const pts = items.map((it, i) => ({{
-                x: padL + (items.length === 1 ? pw / 2 : (pw * i) / (items.length - 1)),
+                x: padL + dotInset + (items.length === 1 ? plotW / 2 : (plotW * i) / (items.length - 1)),
                 y: padT + ph - ((Number(it.y ?? it.value ?? 0) - minY) / Math.max(0.001, maxY - minY)) * ph,
                 label: String(it.label ?? i)
               }}));
@@ -5822,37 +5224,61 @@ fn generate_prod_index_html(
               trace(); ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.stroke();
             }} else if (chartType === 'BarChart' && items.length > 0) {{
               const vals = items.map(it => Number(it.value ?? it.y ?? 0));
-              const maxV = Math.max(1, ...vals) * 1.15;
+              const maxRaw = Math.max(0, ...vals);
+              const maxV = maxRaw > 0 ? maxRaw * 1.15 : 1;
               if (showAxes) {{
-                const maxLblLen = String(Math.round(maxV)).length;
-                padL = Math.max(40, Math.min(82, Math.round(maxLblLen * labelSize * 0.68 + 14)));
+                const maxLblLen = fmtChartTick(maxV).length;
+                padL = Math.max(38, Math.min(72, Math.round(maxLblLen * labelSize * 0.68 + 14)));
               }}
               const pw = Math.max(20, cw - padL - padR), ph = Math.max(20, ch - padT - padB);
               const barR = Number(getUiArg(ui, 'radius', null) ?? 6);
-              for (let g = 0; g <= 4; g++) {{
-                const gy = padT + (ph * g) / 4;
-                if (showGrid) {{
-                  ctx.strokeStyle = 'rgba(148,163,184,0.22)'; ctx.lineWidth = 1;
-                  ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+              if (maxRaw <= 0) {{
+                for (let g = 0; g <= 4; g++) {{
+                  const gy = padT + (ph * g) / 4;
+                  if (showGrid) {{
+                    ctx.strokeStyle = 'rgba(148,163,184,0.22)'; ctx.lineWidth = 1;
+                    ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+                  }}
                 }}
                 if (showAxes) {{
-                  addTxt(Math.round(maxV - (maxV * g) / 4), padL - 6, gy, {{ align: 'right' }});
+                  addTxt('1', padL - 8, padT, {{ align: 'right' }});
+                  addTxt('0', padL - 8, padT + ph, {{ align: 'right' }});
+                }}
+              }} else {{
+                let lastTickTxt = null;
+                for (let g = 0; g <= 4; g++) {{
+                  const gy = padT + (ph * g) / 4;
+                  if (showGrid) {{
+                    ctx.strokeStyle = 'rgba(148,163,184,0.22)'; ctx.lineWidth = 1;
+                    ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+                  }}
+                  if (showAxes) {{
+                    const tLbl = fmtChartTick(maxV - (maxV * g) / 4);
+                    if (tLbl !== lastTickTxt) {{
+                      addTxt(tLbl, padL - 8, gy, {{ align: 'right' }});
+                      lastTickTxt = tLbl;
+                    }}
+                  }}
                 }}
               }}
               const slot = pw / items.length;
               const bw = Math.min(Number(getUiArg(ui, 'bar_width', null) ?? slot * 0.56), slot * 0.8);
+              const maxXLen = items.reduce((m, it, i) => Math.max(m, String(it.label ?? i).length), 0);
+              const estLblW = maxXLen * labelSize * 0.62 + 6;
+              const lblStep = items.length > 1 && estLblW > slot ? Math.ceil(estLblW / Math.max(10, slot)) : 1;
+              const compactVals = slot < 56;
               items.forEach((it, i) => {{
                 const v = Number(it.value ?? it.y ?? 0);
-                const bh = Math.max(2, (v / maxV) * ph);
+                const bh = maxRaw > 0 ? Math.max(2, (v / maxV) * ph) : 2;
                 const bx = padL + slot * i + (slot - bw) / 2;
                 const by = padT + ph - bh;
                 ctx.fillStyle = resolveColor(it.color, palette[i % palette.length]);
                 ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, [barR, barR, 0, 0]); ctx.fill();
-                if (showLabels) {{
+                if (showLabels && (i % lblStep === 0 || (i === items.length - 1 && (items.length - 1) % lblStep >= Math.ceil(lblStep * 0.7)))) {{
                   addTxt(String(it.label ?? i), bx + bw / 2, padT + ph + 13, {{ align: 'center' }});
                 }}
-                if (showValues) {{
-                  addTxt(String(v), bx + bw / 2, by - 9, {{ align: 'center', weight: 600, color: '#0F172A' }});
+                if (showValues && (maxRaw > 0 || !compactVals)) {{
+                  addTxt(fmtChartVal(v, compactVals), bx + bw / 2, by - 9, {{ align: 'center', weight: 600, color: '#0F172A' }});
                 }}
               }});
             }} else if (chartType === 'HorizontalBarChart' && items.length > 0) {{

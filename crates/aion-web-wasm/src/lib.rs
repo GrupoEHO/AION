@@ -60,7 +60,7 @@ impl AionWasmApp {
         self.signals.resolve_text(template)
     }
 
-    /// Returns all current `#S` signal values as a JSON object string.
+    /// Returns all current `#S` and `#C` signal values as a JSON object string.
     pub fn signals_json(&self) -> String {
         serde_json::Value::Object(self.signals_map()).to_string()
     }
@@ -70,7 +70,7 @@ impl AionWasmApp {
     fn signals_map(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut map = serde_json::Map::new();
         for node in &self.program.nodes {
-            if let NodeKind::Signal(_) = &node.kind {
+            if matches!(node.kind, NodeKind::Signal(_) | NodeKind::Computed(_)) {
                 if let Some(v) = self.signals.get(&node.id) {
                     map.insert(
                         node.id.as_str().to_string(),
@@ -175,5 +175,58 @@ mod tests {
         let update = app.set_signal("#S0", "42").unwrap();
         assert!(update.contains("\"#N1\""));
         assert_eq!(app.resolve_text("Total: {#S0}"), "Total: 42");
+    }
+
+    #[test]
+    fn wasm_app_exports_and_recomputes_computed_signals() {
+        let prog = Program::new(vec![
+            aion_ast::FlatNode {
+                id: NodeId::new("#S_a"),
+                span: aion_ast::Span::default(),
+                kind: NodeKind::Signal(aion_ast::SignalNode {
+                    ty: aion_ast::AionType::I32,
+                    init: aion_ast::Expr {
+                        kind: aion_ast::ExprKind::Int(10),
+                        span: aion_ast::Span::default(),
+                    },
+                    persist: false,
+                    sensitive: false,
+                }),
+                source_file: None,
+            },
+            aion_ast::FlatNode {
+                id: NodeId::new("#C_double"),
+                span: aion_ast::Span::default(),
+                kind: NodeKind::Computed(aion_ast::ComputedNode {
+                    ty: aion_ast::AionType::I32,
+                    expr: aion_ast::Expr {
+                        kind: aion_ast::ExprKind::Binary {
+                            op: aion_ast::BinaryOp::Mul,
+                            left: Box::new(aion_ast::Expr {
+                                kind: aion_ast::ExprKind::NodeRef(NodeId::new("#S_a")),
+                                span: aion_ast::Span::default(),
+                            }),
+                            right: Box::new(aion_ast::Expr {
+                                kind: aion_ast::ExprKind::Int(2),
+                                span: aion_ast::Span::default(),
+                            }),
+                        },
+                        span: aion_ast::Span::default(),
+                    },
+                }),
+                source_file: None,
+            },
+        ]);
+
+        let json = serde_json::to_string(&prog).unwrap();
+        let mut app = AionWasmApp::new(&json).unwrap();
+        let initial: serde_json::Value = serde_json::from_str(&app.signals_json()).unwrap();
+        assert_eq!(initial["#S_a"], 10);
+        assert_eq!(initial["#C_double"], 20);
+
+        let updated: serde_json::Value =
+            serde_json::from_str(&app.set_signal("#S_a", "25").unwrap()).unwrap();
+        assert_eq!(updated["signals"]["#S_a"], 25);
+        assert_eq!(updated["signals"]["#C_double"], 50);
     }
 }
