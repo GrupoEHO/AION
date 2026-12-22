@@ -491,6 +491,31 @@ pub fn eval_signal_expr(
                         let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
                         return SignalValue::F64(v.clamp(lo, hi));
                     }
+                    "CANVAS_TO_PNG" => {
+                        return SignalValue::List(vec![
+                            SignalValue::I32(137),
+                            SignalValue::I32(80),
+                            SignalValue::I32(78),
+                            SignalValue::I32(71),
+                            SignalValue::I32(13),
+                            SignalValue::I32(10),
+                            SignalValue::I32(26),
+                            SignalValue::I32(10),
+                        ]);
+                    }
+                    "PICK_FILE" => {
+                        let mut m = BTreeMap::new();
+                        m.insert("name".to_string(), SignalValue::Str("selected.bin".to_string()));
+                        m.insert(
+                            "mime".to_string(),
+                            SignalValue::Str("application/octet-stream".to_string()),
+                        );
+                        m.insert("bytes".to_string(), SignalValue::List(vec![]));
+                        return SignalValue::Map(m);
+                    }
+                    "PICK_FILES" => {
+                        return SignalValue::List(vec![]);
+                    }
                     "MAP_GET" => {
                         let key = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
                         let default_val = eval_args.get(2).cloned().unwrap_or(SignalValue::Null);

@@ -1303,6 +1303,93 @@ impl<'a> Checker<'a> {
                             }
                             return AionType::I32;
                         }
+                        "PICK_FILE" | "PICK_FILES" => {
+                            if args.len() > 1 {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_ARG_COUNT",
+                                        Phase::Checker,
+                                        format!("`{fname}` expects 0..=1 arguments (accept?), found {}", args.len()),
+                                        expr.span,
+                                    )
+                                    .with_node_id(node_id)
+                                    .with_expected(format!("{fname}(accept?: str)")),
+                                );
+                            }
+                            if let Some(arg) = args.first() {
+                                self.check_std_arg_type(node_id, fname, arg, &AionType::Str, locals, api_ctx);
+                            }
+                            let file_map = AionType::Map(Box::new(AionType::Str), Box::new(AionType::Any));
+                            return if fname == "PICK_FILES" {
+                                AionType::List(Box::new(file_map))
+                            } else {
+                                file_map
+                            };
+                        }
+                        "CANVAS_TO_PNG" => {
+                            if args.len() != 1 {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_ARG_COUNT",
+                                        Phase::Checker,
+                                        format!("`CANVAS_TO_PNG` expects 1 argument (#N_canvas), found {}", args.len()),
+                                        expr.span,
+                                    )
+                                    .with_node_id(node_id)
+                                    .with_expected("CANVAS_TO_PNG(#N_canvas)"),
+                                );
+                                return AionType::Bytes;
+                            }
+                            match &args[0].kind {
+                                ExprKind::NodeRef(target_id) => {
+                                    match self.uis.get(target_id) {
+                                        Some((ui_node, _)) if ui_node.widget == "CANVAS" => {}
+                                        Some((ui_node, _)) => {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E_INVALID_ARG",
+                                                    Phase::Checker,
+                                                    format!(
+                                                        "`CANVAS_TO_PNG` expects a `CANVAS` node, found `{target_id}` (`{}`)",
+                                                        ui_node.widget
+                                                    ),
+                                                    args[0].span,
+                                                )
+                                                .with_node_id(node_id)
+                                                .with_expected("#N_<canvas_id> (CANVAS)")
+                                                .with_found(ui_node.widget.clone()),
+                                            );
+                                        }
+                                        None => {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E_UNKNOWN_NODE",
+                                                    Phase::Checker,
+                                                    format!(
+                                                        "`CANVAS_TO_PNG` references undefined UI node `{target_id}`"
+                                                    ),
+                                                    args[0].span,
+                                                )
+                                                .with_node_id(node_id),
+                                            );
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            "`CANVAS_TO_PNG` expects a `#N_*` CANVAS node reference".to_string(),
+                                            args[0].span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected("#N_<canvas_id>"),
+                                    );
+                                }
+                            }
+                            return AionType::Bytes;
+                        }
                         "MAP_GET" => {
                             if args.len() < 2 || args.len() > 3 {
                                 self.diagnostics.push(
@@ -1758,7 +1845,7 @@ impl<'a> Checker<'a> {
                 let else_ty = self.eval_expr(node_id, else_expr, locals, api_ctx);
                 let numeric_pair = matches!(
                     (&then_ty, &else_ty),
-                    (AionType::I32, AionType::F64) | (AionType::F64, AionType::I32)
+                    (AionType::I32 | AionType::I64 | AionType::U64 | AionType::F64, AionType::I32 | AionType::I64 | AionType::U64 | AionType::F64)
                 );
                 if then_ty != AionType::Unknown
                     && then_ty != AionType::Any

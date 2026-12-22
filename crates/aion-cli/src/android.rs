@@ -1189,6 +1189,16 @@ public class MainActivity extends Activity {{
     private final List<Runnable> extSignalListeners = new ArrayList<>();
     private final Map<Integer, Runnable[]> pendingPerms = new HashMap<>();
     private int nextPermReqCode = 7000;
+    private static final int AION_PICK_FILE_REQ = 7901;
+    private String pendingPickSigId = null;
+    private boolean pendingPickMulti = false;
+    private JSONObject pendingPickUi = null;
+    private JSONArray pendingPickEvents = null;
+    private List<JSONObject> pendingPickChain = null;
+    private int pendingPickNextIdx = 0;
+    private Object pendingPickItem = null;
+    private int pendingPickIndex = -1;
+    private boolean pendingPickAllowLoading = false;
     private boolean ticking = false;
     private String devServerUrl = "";
     private volatile boolean devReloadRunning = false;
@@ -3019,6 +3029,13 @@ public class MainActivity extends Activity {{
                     aionClipboard(txt == null ? "" : String.valueOf(txt));
                     continue;
                 }}
+                if ("DOWNLOAD".equals(gName) && gArgs != null && gArgs.length() > 0) {{
+                    Object rawData = evalExpr(gArgs.optJSONObject(0), null, itemCtx, indexCtx);
+                    String fname = gArgs.length() > 1 ? String.valueOf(evalExpr(gArgs.optJSONObject(1), null, itemCtx, indexCtx)) : "download";
+                    String mime = gArgs.length() > 2 ? String.valueOf(evalExpr(gArgs.optJSONObject(2), null, itemCtx, indexCtx)) : "application/octet-stream";
+                    aionSaveBlob(rawData, fname, mime);
+                    continue;
+                }}
                 if ("NOTIFY".equals(gName) && gArgs != null && gArgs.length() >= 2) {{
                     Object t = evalExpr(gArgs.optJSONObject(0), null, itemCtx, indexCtx);
                     Object b = evalExpr(gArgs.optJSONObject(1), null, itemCtx, indexCtx);
@@ -3177,6 +3194,36 @@ public class MainActivity extends Activity {{
             if ("set".equals(actKind)) {{
                 String sigId = act.optString("signal");
                 JSONObject valExpr = act.optJSONObject("value");
+                JSONObject vKind = valExpr != null ? valExpr.optJSONObject("kind") : null;
+                if (vKind != null && "call".equals(vKind.optString("expr_kind"))) {{
+                    JSONObject cv = vKind.optJSONObject("value");
+                    JSONObject callee = cv != null ? cv.optJSONObject("callee") : null;
+                    JSONObject ck = callee != null ? callee.optJSONObject("kind") : null;
+                    String fn = ck != null ? ck.optString("value", "") : "";
+                    if ("PICK_FILE".equals(fn) || "PICK_FILES".equals(fn)) {{
+                        JSONArray pargs = cv.optJSONArray("args");
+                        String accept = (pargs != null && pargs.length() > 0)
+                            ? String.valueOf(evalExpr(pargs.optJSONObject(0), null, itemCtx, indexCtx))
+                            : "*/*";
+                        pendingPickSigId = sigId;
+                        pendingPickMulti = "PICK_FILES".equals(fn);
+                        pendingPickUi = ui;
+                        pendingPickEvents = events;
+                        pendingPickChain = chain;
+                        pendingPickNextIdx = idx + 1;
+                        pendingPickItem = itemCtx;
+                        pendingPickIndex = indexCtx;
+                        pendingPickAllowLoading = allowLoading;
+                        try {{
+                            android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
+                            intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+                            intent.setType(accept != null && accept.contains("/") ? accept : "*/*");
+                            if (pendingPickMulti) intent.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true);
+                            startActivityForResult(intent, AION_PICK_FILE_REQ);
+                        }} catch (Exception ignored) {{}}
+                        return;
+                    }}
+                }}
                 JSONObject extCall = extractExtMemberCall(valExpr);
                 if (extCall != null && !isSqliteAlias(extCall.optString("alias"))) {{
                     String alias = extCall.optString("alias");
@@ -3254,12 +3301,38 @@ public class MainActivity extends Activity {{
                 }}
             }}
             final java.util.Set<Integer> acceptStatuses = new java.util.HashSet<>();
+            boolean apiProtoFlag = false;
+            boolean apiProtoSet = false;
+            boolean apiMultipart = false;
+            String apiRespMode = "";
+            String srvOn401Act = null;
+            boolean srvProtoFlag = false;
+            String srvAuthProp = null;
+            if (srvNode != null && "srv".equals(srvNode.optString("node_type"))
+                    && "REMOTE".equalsIgnoreCase(srvNode.optString("protocol", ""))) {{
+                srvAuthProp = getSrvProp(srvNode, "auth");
+                JSONArray sProps = srvNode.optJSONArray("props");
+                if (sProps != null) {{
+                    for (int pi = 0; pi < sProps.length(); pi++) {{
+                        JSONObject p = sProps.optJSONObject(pi);
+                        if (p == null) continue;
+                        String pk = p.optString("key");
+                        if ("proto".equals(pk)) {{
+                            srvProtoFlag = Boolean.TRUE.equals(p.opt("value"));
+                        }} else if ("on_401".equals(pk) || "refresh".equals(pk)) {{
+                            String v = p.optString("value", "");
+                            if (v.startsWith("#ACT")) srvOn401Act = v;
+                        }}
+                    }}
+                }}
+            }}
             JSONArray apiProps = apiNode.optJSONArray("props");
             if (apiProps != null) {{
                 for (int pi = 0; pi < apiProps.length(); pi++) {{
                     JSONObject p = apiProps.optJSONObject(pi);
                     if (p == null) continue;
-                    if ("headers".equals(p.optString("key"))) {{
+                    String pk = p.optString("key");
+                    if ("headers".equals(pk)) {{
                         JSONObject hm = p.optJSONObject("value");
                         if (hm != null) {{
                             Iterator<String> hkIt = hm.keys();
@@ -3276,7 +3349,7 @@ public class MainActivity extends Activity {{
                                 }}
                             }}
                         }}
-                    }} else if ("accept_status".equals(p.optString("key"))) {{
+                    }} else if ("accept_status".equals(pk)) {{
                         JSONArray arr = p.optJSONArray("value");
                         if (arr != null) {{
                             for (int ai = 0; ai < arr.length(); ai++) {{
@@ -3284,6 +3357,13 @@ public class MainActivity extends Activity {{
                                 if (codeObj instanceof Number) acceptStatuses.add(((Number) codeObj).intValue());
                             }}
                         }}
+                    }} else if ("proto".equals(pk)) {{
+                        apiProtoSet = true;
+                        apiProtoFlag = Boolean.TRUE.equals(p.opt("value"));
+                    }} else if ("multipart".equals(pk)) {{
+                        apiMultipart = Boolean.TRUE.equals(p.opt("value"));
+                    }} else if ("response".equals(pk)) {{
+                        apiRespMode = p.optString("value", "").toLowerCase();
                     }}
                 }}
             }}
@@ -3317,38 +3397,133 @@ public class MainActivity extends Activity {{
                 }}
             }}
 
+            if (!apiMultipart) {{
+                Iterator<String> mk = remaining.keys();
+                while (mk.hasNext()) {{
+                    Object v = remaining.opt(mk.next());
+                    if (v instanceof JSONObject && ((JSONObject) v).has("bytes") && ((JSONObject) v).has("name")) {{
+                        apiMultipart = true;
+                        break;
+                    }}
+                }}
+            }}
+            final boolean isMultipart = apiMultipart;
+            final boolean isProto = !isMultipart && (apiProtoSet ? apiProtoFlag : srvProtoFlag);
+            final String respMode = apiRespMode;
+            final String on401Act = srvOn401Act;
+            final String fSrvAuthProp = srvAuthProp;
+            final JSONObject fApiNode = apiNode;
             final String reqUrl = finalUrlStr;
-            final String reqAuth = authHeader;
-            final String bodyJson = remaining.toString();
+            final String initialAuth = authHeader;
+            final String mpBoundary = "----AionBoundary" + System.currentTimeMillis();
+            final byte[] reqBodyBytes;
+            if ("GET".equals(method) || "DELETE".equals(method)) {{
+                reqBodyBytes = null;
+            }} else if (isMultipart) {{
+                reqBodyBytes = buildMultipartBody(remaining, mpBoundary);
+            }} else if (isProto) {{
+                reqBodyBytes = encodeProtoMessage(remaining, apiNode.optJSONArray("input_fields"));
+            }} else {{
+                reqBodyBytes = remaining.toString().getBytes(StandardCharsets.UTF_8);
+            }}
             final int nextIdx = idx + 1;
 
             executor.execute(() -> {{
                 try {{
-                    URL url = new URL(reqUrl);
-                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                    conn.setRequestMethod(method);
-                    conn.setConnectTimeout(8000);
-                    conn.setReadTimeout(8000);
-                    conn.setRequestProperty("Content-Type", "application/json");
-                    conn.setRequestProperty("Accept", "application/json");
-                    if (reqAuth != null) conn.setRequestProperty("Authorization", reqAuth);
-                    for (java.util.Map.Entry<String, String> he : extraHeaders.entrySet()) {{
-                        conn.setRequestProperty(he.getKey(), he.getValue());
-                    }}
-                    if (!"GET".equals(method) && !"DELETE".equals(method)) {{
-                        conn.setDoOutput(true);
-                        try (OutputStream os = conn.getOutputStream()) {{
-                            os.write(bodyJson.getBytes(StandardCharsets.UTF_8));
+                    String curAuth = initialAuth;
+                    int status = 0;
+                    String respCt = "";
+                    byte[] rawRespBytes = new byte[0];
+                    for (int attempt = 0; attempt < 2; attempt++) {{
+                        URL url = new URL(reqUrl);
+                        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                        conn.setRequestMethod(method);
+                        conn.setConnectTimeout(8000);
+                        conn.setReadTimeout(8000);
+                        if (isMultipart) {{
+                            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + mpBoundary);
+                            conn.setRequestProperty("Accept", "application/json");
+                        }} else if (isProto) {{
+                            conn.setRequestProperty("Content-Type", "application/x-protobuf");
+                            conn.setRequestProperty("Accept", "application/x-protobuf");
+                        }} else {{
+                            conn.setRequestProperty("Content-Type", "application/json");
+                            conn.setRequestProperty("Accept", "application/json");
                         }}
+                        if (curAuth != null) conn.setRequestProperty("Authorization", curAuth);
+                        for (java.util.Map.Entry<String, String> he : extraHeaders.entrySet()) {{
+                            conn.setRequestProperty(he.getKey(), he.getValue());
+                        }}
+                        if (reqBodyBytes != null) {{
+                            conn.setDoOutput(true);
+                            try (OutputStream os = conn.getOutputStream()) {{
+                                os.write(reqBodyBytes);
+                            }}
+                        }}
+                        status = conn.getResponseCode();
+                        respCt = conn.getContentType() != null ? conn.getContentType().toLowerCase() : "";
+                        InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                        if (is != null) {{
+                            byte[] buf = new byte[8192];
+                            int r;
+                            while ((r = is.read(buf)) != -1) baos.write(buf, 0, r);
+                        }}
+                        rawRespBytes = baos.toByteArray();
+                        if (status == 401 && attempt == 0 && on401Act != null) {{
+                            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+                            final String[] refreshedAuth = new String[] {{ curAuth }};
+                            mainHandler.post(() -> {{
+                                try {{
+                                    JSONObject actNode = nodeMap.get(on401Act);
+                                    if (actNode != null && "action".equals(actNode.optString("node_type"))) {{
+                                        JSONArray acts = actNode.optJSONArray("actions");
+                                        if (acts != null) {{
+                                            java.util.List<JSONObject> expanded = new java.util.ArrayList<>();
+                                            for (int ai = 0; ai < acts.length(); ai++) {{
+                                                JSONObject a = acts.optJSONObject(ai);
+                                                if (a != null) expandActionList(a, 0, expanded);
+                                            }}
+                                            runActionChain(ui, events, expanded, 0, itemCtx, indexCtx, false);
+                                        }}
+                                    }}
+                                    if (fSrvAuthProp != null && (fSrvAuthProp.startsWith("#S") || fSrvAuthProp.startsWith("#C"))) {{
+                                        Object tok = signals.get(fSrvAuthProp);
+                                        if (tok != null && !String.valueOf(tok).isEmpty()) refreshedAuth[0] = "Bearer " + tok;
+                                    }}
+                                }} finally {{
+                                    latch.countDown();
+                                }}
+                            }});
+                            try {{ latch.await(5, java.util.concurrent.TimeUnit.SECONDS); }} catch (Exception ignored) {{}}
+                            curAuth = refreshedAuth[0];
+                            continue;
+                        }}
+                        break;
                     }}
-                    int status = conn.getResponseCode();
-                    InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-                    String respText = is != null ? readStream(is) : "{{}}";
+                    boolean isBinResp = "blob".equals(respMode) || "bytes".equals(respMode)
+                        || respCt.contains("application/pdf") || respCt.contains("application/xml")
+                        || respCt.contains("text/xml") || respCt.contains("application/zip")
+                        || respCt.contains("text/csv") || respCt.contains("application/octet-stream")
+                        || respCt.startsWith("image/");
                     Object parsedTmp;
-                    try {{
-                        parsedTmp = new JSONTokener(respText).nextValue();
-                    }} catch (Exception parseEx) {{
-                        parsedTmp = new JSONObject();
+                    if (isProto && respCt.contains("protobuf")) {{
+                        parsedTmp = decodeProtoMessage(rawRespBytes, fApiNode.opt("output"));
+                    }} else if (status >= 200 && status < 300 && isBinResp) {{
+                        JSONArray byteArr = new JSONArray();
+                        for (byte b : rawRespBytes) byteArr.put(b & 0xFF);
+                        JSONObject blobObj = new JSONObject();
+                        blobObj.put("bytes", byteArr);
+                        blobObj.put("mime", respCt.split(";")[0].trim());
+                        blobObj.put("name", "download");
+                        parsedTmp = blobObj;
+                    }} else {{
+                        String respText = rawRespBytes.length > 0 ? new String(rawRespBytes, StandardCharsets.UTF_8) : "{{}}";
+                        try {{
+                            parsedTmp = new JSONTokener(respText).nextValue();
+                        }} catch (Exception parseEx) {{
+                            parsedTmp = new JSONObject();
+                        }}
                     }}
                     final Object data = parsedTmp;
                     boolean accepted = (status >= 200 && status < 300) || acceptStatuses.contains(status);
@@ -3873,6 +4048,31 @@ public class MainActivity extends Activity {{
                 double hi = toNum((cargs != null && cargs.length() > 2) ? evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx) : lo);
                 return Math.min(Math.max(v, Math.min(lo, hi)), Math.max(lo, hi));
             }}
+            if ("CANVAS_TO_PNG".equals(cn)) {{
+                String targetId = "";
+                if (cargs != null && cargs.length() > 0) {{
+                    JSONObject a0 = cargs.optJSONObject(0);
+                    JSONObject k0 = a0 != null ? a0.optJSONObject("kind") : null;
+                    if (k0 != null && "node_ref".equals(k0.optString("expr_kind"))) {{
+                        targetId = k0.optString("value", "");
+                    }} else {{
+                        targetId = String.valueOf(evalExpr(a0, resObj, itemCtx, indexCtx));
+                    }}
+                }}
+                return aionCanvasToPng(targetId);
+            }}
+            if ("PICK_FILE".equals(cn)) {{
+                JSONObject emptyFile = new JSONObject();
+                try {{
+                    emptyFile.put("name", "");
+                    emptyFile.put("mime", "application/octet-stream");
+                    emptyFile.put("bytes", new JSONArray());
+                }} catch (Exception ignored) {{}}
+                return emptyFile;
+            }}
+            if ("PICK_FILES".equals(cn)) {{
+                return new JSONArray();
+            }}
             if ("MAP_GET".equals(cn)) {{
                 Object obj = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
                 String key = String.valueOf((cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : "");
@@ -4217,6 +4417,597 @@ public class MainActivity extends Activity {{
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("AION", text == null ? "" : text));
         }} catch (Exception ignored) {{}}
+    }}
+
+    private void aionSaveBlob(Object rawData, String filename, String mime) {{
+        try {{
+            byte[] bytes = new byte[0];
+            String outName = (filename != null && !filename.isEmpty() && !"null".equals(filename)) ? filename : "download";
+            if (rawData instanceof JSONObject) {{
+                JSONObject obj = (JSONObject) rawData;
+                if (obj.has("name") && "download".equals(outName)) outName = obj.optString("name", outName);
+                JSONArray arr = obj.optJSONArray("bytes");
+                if (arr != null) {{
+                    bytes = new byte[arr.length()];
+                    for (int i = 0; i < arr.length(); i++) {{
+                        Object el = arr.opt(i);
+                        bytes[i] = el instanceof Number ? ((Number) el).byteValue() : 0;
+                    }}
+                }}
+            }} else if (rawData instanceof JSONArray) {{
+                JSONArray arr = (JSONArray) rawData;
+                bytes = new byte[arr.length()];
+                for (int i = 0; i < arr.length(); i++) {{
+                    Object el = arr.opt(i);
+                    bytes[i] = el instanceof Number ? ((Number) el).byteValue() : 0;
+                }}
+            }} else if (rawData != null) {{
+                bytes = String.valueOf(rawData).getBytes(StandardCharsets.UTF_8);
+            }}
+            java.io.File outDir = new java.io.File(System.getProperty("java.io.tmpdir", "/tmp"));
+            java.io.File outFile = new java.io.File(outDir, outName);
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {{
+                fos.write(bytes);
+            }}
+            Toast.makeText(MainActivity.this, "Guardado: " + outFile.getName(), Toast.LENGTH_SHORT).show();
+        }} catch (Exception e) {{
+            Toast.makeText(MainActivity.this, "Error al guardar archivo", Toast.LENGTH_SHORT).show();
+        }}
+    }}
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {{
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != AION_PICK_FILE_REQ || pendingPickSigId == null) return;
+        String sigId = pendingPickSigId;
+        boolean multi = pendingPickMulti;
+        JSONObject pUi = pendingPickUi;
+        JSONArray pEvents = pendingPickEvents;
+        List<JSONObject> pChain = pendingPickChain;
+        int pNextIdx = pendingPickNextIdx;
+        Object pItem = pendingPickItem;
+        int pIndex = pendingPickIndex;
+        boolean pAllow = pendingPickAllowLoading;
+        pendingPickSigId = null;
+
+        JSONArray picked = new JSONArray();
+        if (resultCode == RESULT_OK && data != null) {{
+            java.util.List<android.net.Uri> uris = new java.util.ArrayList<>();
+            android.content.ClipData clip = data.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {{
+                for (int i = 0; i < clip.getItemCount(); i++) {{
+                    android.net.Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }}
+            }} else if (data.getData() != null) {{
+                uris.add(data.getData());
+            }}
+            for (android.net.Uri u : uris) {{
+                try (InputStream is = getContentResolver().openInputStream(u)) {{
+                    if (is == null) continue;
+                    java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = is.read(buf)) != -1) baos.write(buf, 0, r);
+                    byte[] raw = baos.toByteArray();
+                    JSONArray barr = new JSONArray();
+                    for (byte b : raw) barr.put(b & 0xFF);
+                    String mime = getContentResolver().getType(u);
+                    String seg = u.getLastPathSegment();
+                    JSONObject fObj = new JSONObject();
+                    fObj.put("name", seg != null ? seg : "file");
+                    fObj.put("mime", mime != null ? mime : "application/octet-stream");
+                    fObj.put("bytes", barr);
+                    fObj.put("size", raw.length);
+                    picked.put(fObj);
+                }} catch (Exception ignored) {{}}
+            }}
+        }}
+        signals.put(sigId, multi ? picked : (picked.length() > 0 ? picked.opt(0) : JSONObject.NULL));
+        recomputeComputedSignals();
+        savePersistedSignals();
+        updateTexts();
+        if (pChain != null && pNextIdx < pChain.size()) {{
+            runActionChain(pUi, pEvents, pChain, pNextIdx, pItem, pIndex, pAllow);
+        }}
+    }}
+
+    private static int parseHexRgba(String hex, int defRgba) {{
+        if (hex == null || !hex.startsWith("#")) return defRgba;
+        try {{
+            String s = hex.substring(1).trim();
+            if (s.length() == 6) {{
+                int rgb = Integer.parseInt(s, 16);
+                return (rgb << 8) | 0xFF;
+            }}
+            if (s.length() == 8) {{
+                long v = Long.parseLong(s, 16);
+                return (int) v;
+            }}
+        }} catch (Exception ignored) {{}}
+        return defRgba;
+    }}
+
+    private static void pngPutPixel(byte[] rgba, int w, int h, int x, int y, int col) {{
+        if (x < 0 || y < 0 || x >= w || y >= h) return;
+        int off = (y * w + x) * 4;
+        rgba[off] = (byte) ((col >>> 24) & 0xFF);
+        rgba[off + 1] = (byte) ((col >>> 16) & 0xFF);
+        rgba[off + 2] = (byte) ((col >>> 8) & 0xFF);
+        rgba[off + 3] = (byte) (col & 0xFF);
+    }}
+
+    private static void pngDrawLine(byte[] rgba, int w, int h, int x0, int y0, int x1, int y1, int col, int thick) {{
+        int dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
+        int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+        int err = dx - dy;
+        int r = Math.max(0, thick / 2);
+        while (true) {{
+            for (int oy = -r; oy <= r; oy++) {{
+                for (int ox = -r; ox <= r; ox++) {{
+                    pngPutPixel(rgba, w, h, x0 + ox, y0 + oy, col);
+                }}
+            }}
+            if (x0 == x1 && y0 == y1) break;
+            int e2 = 2 * err;
+            if (e2 > -dy) {{ err -= dy; x0 += sx; }}
+            if (e2 < dx) {{ err += dx; y0 += sy; }}
+        }}
+    }}
+
+    private static void pngWriteChunk(java.io.ByteArrayOutputStream out, String type, byte[] data) throws Exception {{
+        int len = data.length;
+        out.write((len >>> 24) & 0xFF); out.write((len >>> 16) & 0xFF);
+        out.write((len >>> 8) & 0xFF); out.write(len & 0xFF);
+        byte[] tb = type.getBytes(StandardCharsets.US_ASCII);
+        out.write(tb);
+        out.write(data);
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(tb);
+        crc.update(data);
+        long cv = crc.getValue();
+        out.write((int) ((cv >>> 24) & 0xFF)); out.write((int) ((cv >>> 16) & 0xFF));
+        out.write((int) ((cv >>> 8) & 0xFF)); out.write((int) (cv & 0xFF));
+    }}
+
+    private JSONArray aionCanvasToPng(String nodeId) {{
+        int w = 320, h = 160;
+        int bgCol = 0xFFFFFFFF;
+        JSONArray cmds = null;
+        JSONObject ui = nodeId != null ? nodeMap.get(nodeId) : null;
+        if (ui != null && "CANVAS".equals(ui.optString("widget"))) {{
+            JSONArray cArgs = ui.optJSONArray("args");
+            w = Math.max(1, Math.min(2048, (int) getUiFloat(cArgs, "w", 0, 320f)));
+            h = Math.max(1, Math.min(2048, (int) getUiFloat(cArgs, "h", 1, 160f)));
+            String bgArg = getUiString(cArgs, "bg", 2, "#FFFFFF");
+            String bindArg = getUiString(cArgs, "bind", 3, null);
+            bgCol = parseHexRgba(bgArg, bgCol);
+            if (bindArg != null && signals.get(bindArg) instanceof JSONArray) {{
+                cmds = (JSONArray) signals.get(bindArg);
+            }}
+        }}
+        byte[] rgba = new byte[w * h * 4];
+        for (int y = 0; y < h; y++) {{
+            for (int x = 0; x < w; x++) pngPutPixel(rgba, w, h, x, y, bgCol);
+        }}
+        if (cmds != null) {{
+            for (int i = 0; i < cmds.length(); i++) {{
+                JSONObject c = cmds.optJSONObject(i);
+                if (c == null) continue;
+                String op = c.optString("op", "");
+                if ("rect".equals(op)) {{
+                    int rx = (int) toNum(c.opt("x")), ry = (int) toNum(c.opt("y"));
+                    int rw = (int) toNum(c.opt("w")), rh = (int) toNum(c.opt("h"));
+                    int col = parseHexRgba(c.optString("fill", c.optString("stroke", "#0F172A")), 0x0F172AFF);
+                    for (int yy = ry; yy < ry + rh; yy++) {{
+                        for (int xx = rx; xx < rx + rw; xx++) pngPutPixel(rgba, w, h, xx, yy, col);
+                    }}
+                }} else if ("circle".equals(op)) {{
+                    int cx = (int) toNum(c.opt("cx")), cy = (int) toNum(c.opt("cy")), cr = (int) toNum(c.opt("r"));
+                    int col = parseHexRgba(c.optString("fill", c.optString("stroke", "#0F172A")), 0x0F172AFF);
+                    for (int yy = cy - cr; yy <= cy + cr; yy++) {{
+                        for (int xx = cx - cr; xx <= cx + cr; xx++) {{
+                            if ((xx - cx) * (xx - cx) + (yy - cy) * (yy - cy) <= cr * cr) pngPutPixel(rgba, w, h, xx, yy, col);
+                        }}
+                    }}
+                }} else if ("line".equals(op)) {{
+                    int x1 = (int) toNum(c.opt("x1")), y1 = (int) toNum(c.opt("y1"));
+                    int x2 = (int) toNum(c.opt("x2")), y2 = (int) toNum(c.opt("y2"));
+                    int sw = Math.max(1, (int) toNum(c.opt("sw")));
+                    int col = parseHexRgba(c.optString("stroke", "#0F172A"), 0x0F172AFF);
+                    pngDrawLine(rgba, w, h, x1, y1, x2, y2, col, sw);
+                }} else if ("path".equals(op)) {{
+                    JSONArray pts = c.optJSONArray("pts");
+                    int sw = Math.max(1, (int) toNum(c.opt("sw")));
+                    int col = parseHexRgba(c.optString("stroke", c.optString("fill", "#0F172A")), 0x0F172AFF);
+                    if (pts != null && pts.length() >= 2) {{
+                        for (int pi = 1; pi < pts.length(); pi++) {{
+                            JSONArray p0 = pts.optJSONArray(pi - 1);
+                            JSONArray p1 = pts.optJSONArray(pi);
+                            if (p0 != null && p1 != null && p0.length() >= 2 && p1.length() >= 2) {{
+                                pngDrawLine(rgba, w, h, (int) toNum(p0.opt(0)), (int) toNum(p0.opt(1)), (int) toNum(p1.opt(0)), (int) toNum(p1.opt(1)), col, sw);
+                            }}
+                        }}
+                    }}
+                }} else if ("pixel".equals(op)) {{
+                    int px = (int) toNum(c.opt("x")), py = (int) toNum(c.opt("y"));
+                    int sz = Math.max(1, (int) toNum(c.opt("size")));
+                    int col = parseHexRgba(c.optString("color", "#0F172A"), 0x0F172AFF);
+                    for (int yy = py; yy < py + sz; yy++) {{
+                        for (int xx = px; xx < px + sz; xx++) pngPutPixel(rgba, w, h, xx, yy, col);
+                    }}
+                }}
+            }}
+        }}
+        JSONArray out = new JSONArray();
+        try {{
+            java.io.ByteArrayOutputStream rawScan = new java.io.ByteArrayOutputStream(h * (1 + w * 4));
+            for (int y = 0; y < h; y++) {{
+                rawScan.write(0); // filter type None
+                rawScan.write(rgba, y * w * 4, w * 4);
+            }}
+            byte[] scanBytes = rawScan.toByteArray();
+            java.util.zip.Deflater def = new java.util.zip.Deflater();
+            def.setInput(scanBytes);
+            def.finish();
+            java.io.ByteArrayOutputStream zout = new java.io.ByteArrayOutputStream();
+            byte[] zbuf = new byte[4096];
+            while (!def.finished()) {{
+                int n = def.deflate(zbuf);
+                if (n > 0) zout.write(zbuf, 0, n);
+            }}
+            def.end();
+            java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+            png.write(new byte[] {{ (byte) 137, 80, 78, 71, 13, 10, 26, 10 }});
+            byte[] ihdr = new byte[] {{
+                (byte) ((w >>> 24) & 0xFF), (byte) ((w >>> 16) & 0xFF), (byte) ((w >>> 8) & 0xFF), (byte) (w & 0xFF),
+                (byte) ((h >>> 24) & 0xFF), (byte) ((h >>> 16) & 0xFF), (byte) ((h >>> 8) & 0xFF), (byte) (h & 0xFF),
+                8, 6, 0, 0, 0
+            }};
+            pngWriteChunk(png, "IHDR", ihdr);
+            pngWriteChunk(png, "IDAT", zout.toByteArray());
+            pngWriteChunk(png, "IEND", new byte[0]);
+            for (byte b : png.toByteArray()) out.put(b & 0xFF);
+        }} catch (Exception ignored) {{}}
+        return out;
+    }}
+
+    private byte[] buildMultipartBody(JSONObject obj, String boundary) {{
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        try {{
+            Iterator<String> it = obj.keys();
+            while (it.hasNext()) {{
+                String k = it.next();
+                Object v = obj.opt(k);
+                if (v == null || v == JSONObject.NULL) continue;
+                if (v instanceof JSONObject && ((JSONObject) v).has("bytes")) {{
+                    JSONObject fObj = (JSONObject) v;
+                    String fname = fObj.optString("name", k);
+                    String mime = fObj.optString("mime", "application/octet-stream");
+                    out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+                    out.write(("Content-Disposition: form-data; name=\"" + k + "\"; filename=\"" + fname + "\"\r\n").getBytes(StandardCharsets.UTF_8));
+                    out.write(("Content-Type: " + mime + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                    JSONArray barr = fObj.optJSONArray("bytes");
+                    if (barr != null) {{
+                        for (int i = 0; i < barr.length(); i++) {{
+                            Object el = barr.opt(i);
+                            out.write(el instanceof Number ? ((Number) el).intValue() & 0xFF : 0);
+                        }}
+                    }}
+                    out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+                }} else {{
+                    out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+                    out.write(("Content-Disposition: form-data; name=\"" + k + "\"\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                    out.write(String.valueOf(v).getBytes(StandardCharsets.UTF_8));
+                    out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+                }}
+            }}
+            out.write(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        }} catch (Exception ignored) {{}}
+        return out.toByteArray();
+    }}
+
+    private static void pbWriteVarint(java.io.ByteArrayOutputStream out, long v) {{
+        while ((v & ~0x7FL) != 0L) {{
+            out.write((int) ((v & 0x7FL) | 0x80L));
+            v >>>= 7;
+        }}
+        out.write((int) (v & 0x7FL));
+    }}
+
+    private static long[] pbReadVarint(byte[] buf, int pos) {{
+        long res = 0L;
+        int shift = 0;
+        while (pos < buf.length && shift < 64) {{
+            int b = buf[pos++] & 0xFF;
+            res |= ((long) (b & 0x7F)) << shift;
+            if ((b & 0x80) == 0) break;
+            shift += 7;
+        }}
+        return new long[] {{ res, pos }};
+    }}
+
+    private static Object pbUnwrapOpt(Object ty) {{
+        Object cur = ty;
+        while (cur instanceof JSONObject) {{
+            JSONObject o = (JSONObject) cur;
+            if (o.has("opt")) cur = o.opt("opt");
+            else if (o.has("Opt")) cur = o.opt("Opt");
+            else break;
+        }}
+        return cur;
+    }}
+
+    private static String pbPrim(Object ty) {{
+        Object u = pbUnwrapOpt(ty);
+        return (u instanceof String) ? ((String) u).toLowerCase() : "";
+    }}
+
+    private static String pbModelRef(Object ty) {{
+        Object u = pbUnwrapOpt(ty);
+        if (u instanceof JSONObject) {{
+            JSONObject o = (JSONObject) u;
+            if (o.has("model_ref")) return o.optString("model_ref", null);
+            if (o.has("ModelRef")) return o.optString("ModelRef", null);
+        }}
+        return null;
+    }}
+
+    private static Object pbListType(Object ty) {{
+        Object u = pbUnwrapOpt(ty);
+        if (u instanceof JSONObject) {{
+            JSONObject o = (JSONObject) u;
+            if (o.has("list")) return o.opt("list");
+            if (o.has("List")) return o.opt("List");
+        }}
+        return null;
+    }}
+
+    private static JSONArray pbMapType(Object ty) {{
+        Object u = pbUnwrapOpt(ty);
+        if (u instanceof JSONObject) {{
+            JSONObject o = (JSONObject) u;
+            JSONArray m = o.optJSONArray("map");
+            if (m == null) m = o.optJSONArray("Map");
+            if (m != null && m.length() == 2) return m;
+        }}
+        return null;
+    }}
+
+    private static int pbFieldTag(JSONObject f, int idx) {{
+        JSONArray cs = f != null ? f.optJSONArray("constraints") : null;
+        if (cs != null) {{
+            for (int i = 0; i < cs.length(); i++) {{
+                JSONObject c = cs.optJSONObject(i);
+                if (c != null && "tag".equals(c.optString("key"))) {{
+                    JSONObject val = c.optJSONObject("value");
+                    JSONObject kind = val != null ? val.optJSONObject("kind") : null;
+                    Object nObj = kind != null ? (kind.has("Int") ? kind.opt("Int") : kind.opt("value")) : null;
+                    if (nObj instanceof Number && ((Number) nObj).intValue() > 0) return ((Number) nObj).intValue();
+                }}
+            }}
+        }}
+        return idx + 1;
+    }}
+
+    private JSONArray pbResolveFields(Object typeRef) {{
+        if (typeRef instanceof JSONArray) return (JSONArray) typeRef;
+        if (typeRef instanceof JSONObject) {{
+            JSONObject o = (JSONObject) typeRef;
+            String ok = o.optString("out_kind", "");
+            if ("fields".equals(ok)) return o.optJSONArray("value");
+            if ("model_ref".equals(ok)) {{
+                JSONObject m = nodeMap.get(o.optString("value", ""));
+                return m != null ? m.optJSONArray("fields") : null;
+            }}
+        }}
+        if (typeRef instanceof String) {{
+            JSONObject m = nodeMap.get((String) typeRef);
+            return m != null ? m.optJSONArray("fields") : null;
+        }}
+        return null;
+    }}
+
+    private void pbEncodeField(java.io.ByteArrayOutputStream out, int tag, Object ty, Object val) {{
+        if (val == null || val == JSONObject.NULL) return;
+        String prim = pbPrim(ty);
+        String modelRef = pbModelRef(ty);
+        Object listTy = pbListType(ty);
+        JSONArray mapTy = pbMapType(ty);
+        try {{
+            if ("i32".equals(prim) || "i64".equals(prim) || "u64".equals(prim) || "bool".equals(prim)) {{
+                pbWriteVarint(out, (((long) tag) << 3) | 0L);
+                if ("bool".equals(prim)) {{
+                    pbWriteVarint(out, truthy(val) ? 1L : 0L);
+                }} else if (val instanceof Number) {{
+                    pbWriteVarint(out, ((Number) val).longValue());
+                }} else {{
+                    long parsed = 0L;
+                    try {{ parsed = Long.parseLong(String.valueOf(val).trim()); }} catch (Exception ignored) {{}}
+                    pbWriteVarint(out, parsed);
+                }}
+            }} else if ("f64".equals(prim)) {{
+                pbWriteVarint(out, (((long) tag) << 3) | 1L);
+                long bits = Double.doubleToRawLongBits(toNum(val));
+                for (int j = 0; j < 8; j++) out.write((int) ((bits >>> (j * 8)) & 0xFFL));
+            }} else if ("bytes".equals(prim)) {{
+                java.io.ByteArrayOutputStream raw = new java.io.ByteArrayOutputStream();
+                if (val instanceof JSONArray) {{
+                    JSONArray arr = (JSONArray) val;
+                    for (int i = 0; i < arr.length(); i++) {{
+                        Object el = arr.opt(i);
+                        raw.write(el instanceof Number ? ((Number) el).intValue() & 0xFF : 0);
+                    }}
+                }} else {{
+                    raw.write(String.valueOf(val).getBytes(StandardCharsets.UTF_8));
+                }}
+                byte[] b = raw.toByteArray();
+                pbWriteVarint(out, (((long) tag) << 3) | 2L);
+                pbWriteVarint(out, b.length);
+                out.write(b);
+            }} else if ("str".equals(prim) || "ts".equals(prim)) {{
+                byte[] b = String.valueOf(val).getBytes(StandardCharsets.UTF_8);
+                pbWriteVarint(out, (((long) tag) << 3) | 2L);
+                pbWriteVarint(out, b.length);
+                out.write(b);
+            }} else if (modelRef != null && val instanceof JSONObject) {{
+                byte[] sub = encodeProtoMessage((JSONObject) val, modelRef);
+                pbWriteVarint(out, (((long) tag) << 3) | 2L);
+                pbWriteVarint(out, sub.length);
+                out.write(sub);
+            }} else if (mapTy != null && val instanceof JSONObject) {{
+                Object kTy = mapTy.opt(0);
+                Object vTy = mapTy.opt(1);
+                JSONObject mObj = (JSONObject) val;
+                Iterator<String> it = mObj.keys();
+                while (it.hasNext()) {{
+                    String k = it.next();
+                    Object v = mObj.opt(k);
+                    java.io.ByteArrayOutputStream entry = new java.io.ByteArrayOutputStream();
+                    pbEncodeField(entry, 1, kTy, k);
+                    if (v != null && v != JSONObject.NULL) pbEncodeField(entry, 2, vTy, v);
+                    byte[] eb = entry.toByteArray();
+                    pbWriteVarint(out, (((long) tag) << 3) | 2L);
+                    pbWriteVarint(out, eb.length);
+                    out.write(eb);
+                }}
+            }} else if (listTy != null && val instanceof JSONArray) {{
+                JSONArray arr = (JSONArray) val;
+                for (int i = 0; i < arr.length(); i++) {{
+                    pbEncodeField(out, tag, listTy, arr.opt(i));
+                }}
+            }}
+        }} catch (Exception ignored) {{}}
+    }}
+
+    private byte[] encodeProtoMessage(JSONObject obj, Object fieldsRef) {{
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        JSONArray flds = pbResolveFields(fieldsRef);
+        if (flds == null || obj == null) return new byte[0];
+        for (int i = 0; i < flds.length(); i++) {{
+            JSONObject f = flds.optJSONObject(i);
+            if (f == null) continue;
+            String name = f.optString("name", "");
+            if (!obj.has(name)) continue;
+            pbEncodeField(out, pbFieldTag(f, i), f.opt("ty"), obj.opt(name));
+        }}
+        return out.toByteArray();
+    }}
+
+    private static Object pbDecodeVarintVal(Object ty, long raw) {{
+        String prim = pbPrim(ty);
+        if ("bool".equals(prim)) return raw != 0L;
+        if ("i64".equals(prim) || "u64".equals(prim) || "ts".equals(prim)) return Long.valueOf(raw);
+        return Integer.valueOf((int) raw);
+    }}
+
+    private JSONObject decodeProtoMessage(byte[] buf, Object fieldsRef) {{
+        JSONObject res = new JSONObject();
+        JSONArray flds = pbResolveFields(fieldsRef);
+        java.util.Map<Integer, JSONObject> byTag = new java.util.HashMap<>();
+        try {{
+            if (flds != null) {{
+                for (int i = 0; i < flds.length(); i++) {{
+                    JSONObject f = flds.optJSONObject(i);
+                    if (f == null) continue;
+                    byTag.put(pbFieldTag(f, i), f);
+                    String fname = f.optString("name", "");
+                    Object fty = f.opt("ty");
+                    if (pbListType(fty) != null) res.put(fname, new JSONArray());
+                    else if (pbMapType(fty) != null) res.put(fname, new JSONObject());
+                }}
+            }}
+            int pos = 0;
+            while (pos < buf.length) {{
+                long[] kr = pbReadVarint(buf, pos);
+                long key = kr[0];
+                pos = (int) kr[1];
+                int fieldNum = (int) (key >>> 3);
+                int wireType = (int) (key & 7L);
+                JSONObject f = byTag.get(fieldNum);
+                if (wireType == 0) {{
+                    long[] vr = pbReadVarint(buf, pos);
+                    long v = vr[0];
+                    pos = (int) vr[1];
+                    if (f != null) {{
+                        String fname = f.optString("name", "");
+                        Object fty = f.opt("ty");
+                        Object listTy = pbListType(fty);
+                        if (listTy != null) {{
+                            JSONArray arr = res.optJSONArray(fname);
+                            if (arr == null) {{ arr = new JSONArray(); res.put(fname, arr); }}
+                            arr.put(pbDecodeVarintVal(listTy, v));
+                        }} else {{
+                            res.put(fname, pbDecodeVarintVal(fty, v));
+                        }}
+                    }}
+                }} else if (wireType == 1) {{
+                    if (pos + 8 > buf.length) break;
+                    long bits = 0L;
+                    for (int j = 0; j < 8; j++) bits |= ((long) (buf[pos + j] & 0xFF)) << (j * 8);
+                    pos += 8;
+                    double dv = Double.longBitsToDouble(bits);
+                    if (f != null) {{
+                        String fname = f.optString("name", "");
+                        if (pbListType(f.opt("ty")) != null) {{
+                            JSONArray arr = res.optJSONArray(fname);
+                            if (arr == null) {{ arr = new JSONArray(); res.put(fname, arr); }}
+                            arr.put(dv);
+                        }} else {{
+                            res.put(fname, dv);
+                        }}
+                    }}
+                }} else if (wireType == 2) {{
+                    long[] lr = pbReadVarint(buf, pos);
+                    int len = (int) lr[0];
+                    pos = (int) lr[1];
+                    if (len < 0 || pos + len > buf.length) break;
+                    byte[] slice = java.util.Arrays.copyOfRange(buf, pos, pos + len);
+                    pos += len;
+                    if (f != null) {{
+                        String fname = f.optString("name", "");
+                        Object fty = f.opt("ty");
+                        JSONArray mapTy = pbMapType(fty);
+                        Object listTy = pbListType(fty);
+                        String modelRef = pbModelRef(fty);
+                        if (mapTy != null) {{
+                            JSONArray entryFlds = new JSONArray();
+                            JSONObject kf = new JSONObject(); kf.put("name", "key"); kf.put("ty", mapTy.opt(0));
+                            JSONObject vf = new JSONObject(); vf.put("name", "value"); vf.put("ty", mapTy.opt(1));
+                            entryFlds.put(kf); entryFlds.put(vf);
+                            JSONObject entry = decodeProtoMessage(slice, entryFlds);
+                            JSONObject mObj = res.optJSONObject(fname);
+                            if (mObj == null) {{ mObj = new JSONObject(); res.put(fname, mObj); }}
+                            mObj.put(entry.optString("key", ""), entry.opt("value"));
+                        }} else if (listTy != null) {{
+                            JSONArray arr = res.optJSONArray(fname);
+                            if (arr == null) {{ arr = new JSONArray(); res.put(fname, arr); }}
+                            String elModel = pbModelRef(listTy);
+                            if (elModel != null) arr.put(decodeProtoMessage(slice, elModel));
+                            else arr.put(new String(slice, StandardCharsets.UTF_8));
+                        }} else if (modelRef != null) {{
+                            res.put(fname, decodeProtoMessage(slice, modelRef));
+                        }} else if ("bytes".equals(pbPrim(fty))) {{
+                            JSONArray ba = new JSONArray();
+                            for (byte b : slice) ba.put(b & 0xFF);
+                            res.put(fname, ba);
+                        }} else {{
+                            res.put(fname, new String(slice, StandardCharsets.UTF_8));
+                        }}
+                    }}
+                }} else if (wireType == 5) {{
+                    if (pos + 4 > buf.length) break;
+                    int bits = (buf[pos] & 0xFF) | ((buf[pos + 1] & 0xFF) << 8)
+                        | ((buf[pos + 2] & 0xFF) << 16) | ((buf[pos + 3] & 0xFF) << 24);
+                    pos += 4;
+                    double fv = Float.intBitsToFloat(bits);
+                    if (f != null) res.put(f.optString("name", ""), fv);
+                }} else {{
+                    break;
+                }}
+            }}
+        }} catch (Exception ignored) {{}}
+        return res;
     }}
 
     private static String aionFmtDate(Object rawObj, Object fmtObj) {{

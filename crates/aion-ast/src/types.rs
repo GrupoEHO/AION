@@ -7,6 +7,8 @@ use crate::ast::{NodeId, NodePrefix};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AionType {
     I32,
+    I64,
+    U64,
     F64,
     Str,
     Bool,
@@ -41,6 +43,8 @@ impl AionType {
         }
         match s {
             "i32" => return Ok(Self::I32),
+            "i64" => return Ok(Self::I64),
+            "u64" => return Ok(Self::U64),
             "f64" => return Ok(Self::F64),
             "str" => return Ok(Self::Str),
             "bool" => return Ok(Self::Bool),
@@ -103,8 +107,19 @@ impl AionType {
             return false;
         }
         match (self, expected) {
-            (AionType::I32, AionType::F64) => true,
+            (AionType::I32, AionType::I64)
+            | (AionType::I32, AionType::U64)
+            | (AionType::I32, AionType::F64)
+            | (AionType::I64, AionType::F64)
+            | (AionType::U64, AionType::F64)
+            | (AionType::I64, AionType::Ts)
+            | (AionType::Ts, AionType::I64) => true,
             (AionType::List(a), AionType::List(b)) => a.is_assignable_to(b),
+            (AionType::List(a), AionType::Bytes)
+                if matches!(**a, AionType::Any | AionType::I32) =>
+            {
+                true
+            }
             (AionType::Map(k1, v1), AionType::Map(k2, v2)) => {
                 k1.is_assignable_to(k2) && v1.is_assignable_to(v2)
             }
@@ -155,6 +170,8 @@ impl fmt::Display for AionType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AionType::I32 => write!(f, "i32"),
+            AionType::I64 => write!(f, "i64"),
+            AionType::U64 => write!(f, "u64"),
             AionType::F64 => write!(f, "f64"),
             AionType::Str => write!(f, "str"),
             AionType::Bool => write!(f, "bool"),

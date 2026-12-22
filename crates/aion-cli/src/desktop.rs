@@ -101,6 +101,8 @@ pub struct DesktopBuildOptions {
     pub codegen_rust: bool,
     pub stub_path: Option<PathBuf>,
     pub ext_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub icon: Option<PathBuf>,
 }
 
 impl Default for DesktopBuildOptions {
@@ -126,6 +128,7 @@ impl Default for DesktopBuildOptions {
             codegen_rust: false,
             stub_path: None,
             ext_dir: None,
+            icon: None,
         }
     }
 }
@@ -1302,6 +1305,44 @@ pub fn build_desktop_app(
         .map(|e| e.dependencies_toml.as_str())
         .unwrap_or("");
     let merged_deps = merge_cargo_dependencies(&base_deps, extra_deps);
+    let mut win_icon_build_deps = String::new();
+    if resolved_platform == DesktopPlatform::Windows {
+        if let Some(ref icon_path) = opts.icon {
+            let resolved_icon = if icon_path.is_file() {
+                Some(icon_path.clone())
+            } else {
+                std::env::current_dir()
+                    .ok()
+                    .map(|c| c.join(icon_path))
+                    .filter(|p| p.is_file())
+            };
+            if let Some(src_icon) = resolved_icon {
+                let is_ico = src_icon
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("ico"));
+                if is_ico {
+                    let dst_ico = assets_dir.join("AppIcon.ico");
+                    let _ = fs::copy(&src_icon, &dst_ico);
+                    win_icon_build_deps.push_str(
+                        "\n[target.'cfg(windows)'.build-dependencies]\nwinresource = \"0.1\"\n",
+                    );
+                    let build_rs = r#"fn main() {
+    #[cfg(windows)]
+    {
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("assets/AppIcon.ico");
+        let _ = res.compile();
+    }
+}
+"#;
+                    fs::write(project_dir.join("build.rs"), build_rs)
+                        .map_err(|e| format!("failed to write build.rs: {e}"))?;
+                }
+            }
+        }
+    }
+
     let cargo_toml = format!(
         r#"[workspace]
 
@@ -1311,7 +1352,7 @@ version = "{semver}"
 edition = "2021"
 
 [dependencies]
-{merged_deps}
+{merged_deps}{win_icon_build_deps}
 [profile.release]
 opt-level = "s"
 lto = true
@@ -1409,6 +1450,19 @@ strip = true
     });"#
     };
 
+    let has_wasm_pkg = assets_dir.join("pkg/aion_web_wasm.js").is_file()
+        && assets_dir.join("pkg/aion_web_wasm_bg.wasm").is_file();
+    let wasm_consts = if has_wasm_pkg {
+        "const WASM_JS: &[u8] = include_bytes!(\"../assets/pkg/aion_web_wasm.js\");\nconst WASM_BG: &[u8] = include_bytes!(\"../assets/pkg/aion_web_wasm_bg.wasm\");\n"
+    } else {
+        ""
+    };
+    let wasm_routes = if has_wasm_pkg {
+        "                \"/pkg/aion_web_wasm.js\" => (\"application/javascript; charset=utf-8\", WASM_JS),\n                \"/pkg/aion_web_wasm_bg.wasm\" => (\"application/wasm\", WASM_BG),\n"
+    } else {
+        ""
+    };
+
     let main_rs = format!(
         r#"#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -1424,7 +1478,7 @@ const INDEX_HTML: &[u8] = include_bytes!("../assets/index.html");
 const BUNDLE_JSON: &[u8] = include_bytes!("../assets/aion_bundle.json");
 const VERSION_JSON: &[u8] = include_bytes!("../assets/version.json");
 const SCHEMA_PROTO: &[u8] = include_bytes!("../assets/schema.proto");
-
+{wasm_consts}
 #[cfg(target_os = "windows")]
 const APP_URL: &str = "http://aion.localhost/index.html";
 #[cfg(not(target_os = "windows"))]
@@ -1446,7 +1500,7 @@ fn main() -> wry::Result<()> {{
                 "/aion_bundle.json" => ("application/json; charset=utf-8", BUNDLE_JSON),
                 "/version.json" => ("application/json; charset=utf-8", VERSION_JSON),
                 "/schema.proto" => ("text/plain; charset=utf-8", SCHEMA_PROTO),
-                _ => ("text/html; charset=utf-8", INDEX_HTML),
+{wasm_routes}                _ => ("text/html; charset=utf-8", INDEX_HTML),
             }};
             Response::builder()
                 .status(200)
@@ -1574,7 +1628,7 @@ fn main() -> wry::Result<()> {{
                 final_bin.display()
             )
         })?;
-        let has_icon = bundle_macos_app_icon(&app_bundle, project_dir);
+        let has_icon = bundle_macos_app_icon(&app_bundle, project_dir, opts.icon.as_deref());
         let bundle_id = format!("dev.aion.{}", crate_name.replace('_', "-"));
         let plist = format_macos_info_plist(
             &exe_stem,
@@ -1714,7 +1768,11 @@ fn pack_png_entries_as_icns(entries: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
 /// packs a custom PNG icon (or the embedded AION default icon) into a standard
 /// PNG-backed `.icns` container (using `sips` on macOS for multi-resolution
 /// representations when available).
-fn bundle_macos_app_icon(app_bundle: &Path, project_dir: &Path) -> bool {
+fn bundle_macos_app_icon(
+    app_bundle: &Path,
+    project_dir: &Path,
+    explicit_icon: Option<&Path>,
+) -> bool {
     let resources_dir = app_bundle.join("Contents").join("Resources");
     if fs::create_dir_all(&resources_dir).is_err() {
         return false;
@@ -1732,21 +1790,51 @@ fn bundle_macos_app_icon(app_bundle: &Path, project_dir: &Path) -> bool {
         roots.push(cwd);
     }
 
-    let icns_candidates = [
-        "assets/icons/macos/AppIcon.icns",
-        "assets/icons/AppIcon.icns",
-        "AppIcon.icns",
-    ];
-    for root in &roots {
-        for rel in &icns_candidates {
-            let cand = root.join(rel);
-            if cand.is_file() && fs::copy(&cand, &icns_dst).is_ok() {
-                return true;
+    let mut explicit_png: Option<PathBuf> = None;
+    if let Some(icon_path) = explicit_icon {
+        let resolved = if icon_path.is_file() {
+            Some(icon_path.to_path_buf())
+        } else {
+            roots
+                .iter()
+                .map(|r| r.join(icon_path))
+                .find(|p| p.is_file())
+        };
+        if let Some(found) = resolved {
+            let ext = found
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if ext == "icns" {
+                if fs::copy(&found, &icns_dst).is_ok() {
+                    return true;
+                }
+            } else if ext == "png" {
+                explicit_png = Some(found);
+            }
+        }
+    }
+
+    if explicit_png.is_none() {
+        let icns_candidates = [
+            "assets/AppIcon.icns",
+            "assets/icons/macos/AppIcon.icns",
+            "assets/icons/AppIcon.icns",
+            "AppIcon.icns",
+        ];
+        for root in &roots {
+            for rel in &icns_candidates {
+                let cand = root.join(rel);
+                if cand.is_file() && fs::copy(&cand, &icns_dst).is_ok() {
+                    return true;
+                }
             }
         }
     }
 
     let png_candidates = [
+        "assets/AppIcon.png",
         "assets/icons/macos/AppIcon-1024.png",
         "assets/icons/AppIcon-1024.png",
         "assets/icons/icon-1024.png",
@@ -1754,13 +1842,15 @@ fn bundle_macos_app_icon(app_bundle: &Path, project_dir: &Path) -> bool {
         "assets/icons/icon-512.png",
         "assets/aion-icon.png",
     ];
-    let mut custom_png: Option<PathBuf> = None;
-    'search: for root in &roots {
-        for rel in &png_candidates {
-            let cand = root.join(rel);
-            if cand.is_file() {
-                custom_png = Some(cand);
-                break 'search;
+    let mut custom_png: Option<PathBuf> = explicit_png;
+    if custom_png.is_none() {
+        'search: for root in &roots {
+            for rel in &png_candidates {
+                let cand = root.join(rel);
+                if cand.is_file() {
+                    custom_png = Some(cand);
+                    break 'search;
+                }
             }
         }
     }
@@ -1861,7 +1951,7 @@ mod tests {
         let project_dir = tmp.join("build/desktop");
         fs::create_dir_all(&project_dir).unwrap();
 
-        let ok = bundle_macos_app_icon(&app_bundle, &project_dir);
+        let ok = bundle_macos_app_icon(&app_bundle, &project_dir, None);
         assert!(ok, "expected AppIcon.icns generation to succeed on macOS");
         let icns = app_bundle.join("Contents/Resources/AppIcon.icns");
         assert!(icns.is_file());
@@ -1870,6 +1960,74 @@ mod tests {
         assert_eq!(&bytes[0..4], b"icns");
         let declared_len = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
         assert_eq!(declared_len, bytes.len());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn desktop_icon_from_toml_copies_custom_icns() {
+        let meta = crate::web_build::ProjectMeta::parse_toml_str(
+            "[project]\nname = \"PROMG\"\nicon = \"assets/AppIcon.icns\"\n",
+        );
+        assert_eq!(meta.icon.as_deref(), Some("assets/AppIcon.icns"));
+
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_custom_icns_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let assets_dir = tmp.join("assets");
+        fs::create_dir_all(&assets_dir).unwrap();
+        let fake_icns = b"icns\x00\x00\x00\x10FAKEICON";
+        fs::write(assets_dir.join("AppIcon.icns"), fake_icns).unwrap();
+
+        let project_dir = tmp.join("build/desktop");
+        let app_bundle = project_dir.join("PROMG.app");
+        fs::create_dir_all(&project_dir).unwrap();
+
+        let ok = bundle_macos_app_icon(
+            &app_bundle,
+            &project_dir,
+            Some(Path::new("assets/AppIcon.icns")),
+        );
+        assert!(ok);
+        let copied = fs::read(app_bundle.join("Contents/Resources/AppIcon.icns")).unwrap();
+        assert_eq!(copied, fake_icns);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn desktop_main_rs_embeds_and_serves_wasm_assets_when_present() {
+        let src = r#"
+#N_root:ROOT[w:100%, h:100%, bg:#FFFFFF]{#N_txt}
+#N_txt:TXT[size:18, weight:600, color:#0F172A]{"Hola Desktop"}
+"#;
+        let prog = parse_program(src).unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_desktop_wasm_assets_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let pkg_dir = tmp.join("assets/pkg");
+        fs::create_dir_all(&pkg_dir).unwrap();
+        fs::write(pkg_dir.join("aion_web_wasm.js"), "export default function() {}").unwrap();
+        fs::write(pkg_dir.join("aion_web_wasm_bg.wasm"), b"\0asm\x01\0\0\0").unwrap();
+
+        let opts = DesktopBuildOptions {
+            app_name: "WasmDesk".to_string(),
+            out_dir: tmp.clone(),
+            codegen_rust: true,
+            generate_only: true,
+            ..Default::default()
+        };
+        let res = build_desktop_app(&prog, &opts).unwrap();
+        assert!(res.ok);
+        let main_rs = fs::read_to_string(tmp.join("src/main.rs")).unwrap();
+        assert!(main_rs.contains("include_bytes!(\"../assets/pkg/aion_web_wasm.js\")"));
+        assert!(main_rs.contains("include_bytes!(\"../assets/pkg/aion_web_wasm_bg.wasm\")"));
+        assert!(main_rs.contains("\"/pkg/aion_web_wasm.js\" => (\"application/javascript; charset=utf-8\", WASM_JS)"));
+        assert!(main_rs.contains("\"/pkg/aion_web_wasm_bg.wasm\" => (\"application/wasm\", WASM_BG)"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

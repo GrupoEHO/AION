@@ -1775,7 +1775,19 @@ public class JSONTokener {
         ),
         (
             "android/content/ClipData.java",
-            "package android.content;\npublic class ClipData { public static ClipData newPlainText(CharSequence l, CharSequence t) { return new ClipData(); } }\n",
+            "package android.content;\nimport android.net.Uri;\npublic class ClipData {\n  public static class Item { public Uri getUri() { return null; } }\n  public static ClipData newPlainText(CharSequence l, CharSequence t) { return new ClipData(); }\n  public int getItemCount() { return 0; }\n  public Item getItemAt(int i) { return new Item(); }\n}\n",
+        ),
+        (
+            "android/net/Uri.java",
+            "package android.net;\npublic class Uri { public String getLastPathSegment() { return \"file\"; } }\n",
+        ),
+        (
+            "android/content/Intent.java",
+            "package android.content;\nimport android.net.Uri;\npublic class Intent {\n  public static final String ACTION_OPEN_DOCUMENT = \"android.intent.action.OPEN_DOCUMENT\";\n  public static final String CATEGORY_OPENABLE = \"android.intent.category.OPENABLE\";\n  public static final String EXTRA_ALLOW_MULTIPLE = \"android.intent.extra.ALLOW_MULTIPLE\";\n  public Intent(String action) {}\n  public Intent addCategory(String c) { return this; }\n  public Intent setType(String t) { return this; }\n  public Intent putExtra(String k, boolean v) { return this; }\n  public Uri getData() { return null; }\n  public ClipData getClipData() { return null; }\n}\n",
+        ),
+        (
+            "android/content/ContentResolver.java",
+            "package android.content;\nimport android.net.Uri;\nimport java.io.*;\npublic class ContentResolver {\n  public InputStream openInputStream(Uri u) throws IOException { return new ByteArrayInputStream(new byte[0]); }\n  public String getType(Uri u) { return \"application/octet-stream\"; }\n}\n",
         ),
         (
             "android/content/ClipboardManager.java",
@@ -1787,7 +1799,7 @@ public class JSONTokener {
         ),
         (
             "android/content/Context.java",
-            "package android.content;\nimport android.content.res.AssetManager;\nimport android.content.res.Resources;\nimport java.io.File;\npublic class Context {\n  public static final int MODE_PRIVATE = 0;\n  public static final String CLIPBOARD_SERVICE = \"clipboard\";\n  public static final String VIBRATOR_SERVICE = \"vibrator\";\n  public static final String NOTIFICATION_SERVICE = \"notification\";\n  private final java.util.Map<String, String> prefsMap = new java.util.HashMap<>();\n  public SharedPreferences getSharedPreferences(String name, int mode) {\n    return new SharedPreferences() {\n      @Override public String getString(String k, String def) { return prefsMap.containsKey(k) ? prefsMap.get(k) : def; }\n      @Override public Editor edit() {\n        return new Editor() {\n          @Override public Editor putString(String k, String v) { prefsMap.put(k, v); return this; }\n          @Override public Editor clear() { prefsMap.clear(); return this; }\n          @Override public void apply() {}\n        };\n      }\n    };\n  }\n  public Object getSystemService(String name) {\n    if (NOTIFICATION_SERVICE.equals(name)) return new android.app.NotificationManager();\n    if (VIBRATOR_SERVICE.equals(name)) return new android.os.Vibrator();\n    if (CLIPBOARD_SERVICE.equals(name)) return new ClipboardManager();\n    return null;\n  }\n  public int checkSelfPermission(String p) { return android.content.pm.PackageManager.PERMISSION_GRANTED; }\n  public void requestPermissions(String[] p, int code) {}\n  public AssetManager getAssets() { return new AssetManager(); }\n  public Resources getResources() { return new Resources(); }\n  public File getDatabasePath(String name) { return new File(name); }\n}\n",
+            "package android.content;\nimport android.content.res.AssetManager;\nimport android.content.res.Resources;\nimport java.io.File;\npublic class Context {\n  public static final int MODE_PRIVATE = 0;\n  public static final String CLIPBOARD_SERVICE = \"clipboard\";\n  public static final String VIBRATOR_SERVICE = \"vibrator\";\n  public static final String NOTIFICATION_SERVICE = \"notification\";\n  private final java.util.Map<String, String> prefsMap = new java.util.HashMap<>();\n  public SharedPreferences getSharedPreferences(String name, int mode) {\n    return new SharedPreferences() {\n      @Override public String getString(String k, String def) { return prefsMap.containsKey(k) ? prefsMap.get(k) : def; }\n      @Override public Editor edit() {\n        return new Editor() {\n          @Override public Editor putString(String k, String v) { prefsMap.put(k, v); return this; }\n          @Override public Editor clear() { prefsMap.clear(); return this; }\n          @Override public void apply() {}\n        };\n      }\n    };\n  }\n  public Object getSystemService(String name) {\n    if (NOTIFICATION_SERVICE.equals(name)) return new android.app.NotificationManager();\n    if (VIBRATOR_SERVICE.equals(name)) return new android.os.Vibrator();\n    if (CLIPBOARD_SERVICE.equals(name)) return new ClipboardManager();\n    return null;\n  }\n  public int checkSelfPermission(String p) { return android.content.pm.PackageManager.PERMISSION_GRANTED; }\n  public void requestPermissions(String[] p, int code) {}\n  public AssetManager getAssets() { return new AssetManager(); }\n  public Resources getResources() { return new Resources(); }\n  public File getDatabasePath(String name) { return new File(name); }\n  public ContentResolver getContentResolver() { return new ContentResolver(); }\n}\n",
         ),
         (
             "android/content/res/AssetManager.java",
@@ -1807,7 +1819,7 @@ public class JSONTokener {
         ),
         (
             "android/app/Activity.java",
-            "package android.app;\nimport android.content.Context;\nimport android.os.Bundle;\nimport android.view.View;\npublic class Activity extends Context {\n  protected void onCreate(Bundle b) {}\n  protected void onDestroy() {}\n  public void setContentView(View v) {}\n  public <T extends View> T findViewById(int id) { return null; }\n  public void onRequestPermissionsResult(int req, String[] perms, int[] results) {}\n}\n",
+            "package android.app;\nimport android.content.Context;\nimport android.content.Intent;\nimport android.os.Bundle;\nimport android.view.View;\npublic class Activity extends Context {\n  public static final int RESULT_OK = -1;\n  protected void onCreate(Bundle b) {}\n  protected void onDestroy() {}\n  public void setContentView(View v) {}\n  public <T extends View> T findViewById(int id) { return null; }\n  public void onRequestPermissionsResult(int req, String[] perms, int[] results) {}\n  public void startActivityForResult(Intent i, int code) {}\n  protected void onActivityResult(int req, int res, Intent data) {}\n}\n",
         ),
         (
             "android/app/Notification.java",

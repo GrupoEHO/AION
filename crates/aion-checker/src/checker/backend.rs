@@ -216,6 +216,45 @@ impl<'a> Checker<'a> {
                                 );
                             }
                         }
+                        "multipart" => {
+                            if !matches!(prop.value, PropValue::Bool(_)) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!(
+                                            "endpoint `{}` `multipart` must be `true`/`false` (or `on`/`off`)",
+                                            node.id
+                                        ),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("true | false"),
+                                );
+                            }
+                        }
+                        "response" => {
+                            let valid = matches!(
+                                &prop.value,
+                                PropValue::Str(s) | PropValue::Ident(s)
+                                    if matches!(s.as_str(), "json" | "proto" | "blob" | "bytes" | "text")
+                            );
+                            if !valid {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!(
+                                            "endpoint `{}` `response` must be `json`, `proto`, `blob`, `bytes`, or `text`",
+                                            node.id
+                                        ),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("json | proto | blob | bytes | text"),
+                                );
+                            }
+                        }
                         other => {
                             self.diagnostics.push(
                                 Diagnostic::error(
@@ -228,7 +267,7 @@ impl<'a> Checker<'a> {
                                     prop.span,
                                 )
                                 .with_node_id(node.id.as_str())
-                                .with_expected("accept_status, headers, proto")
+                                .with_expected("accept_status, headers, proto, multipart, response")
                                 .with_found(other.to_string()),
                             );
                         }
@@ -518,6 +557,44 @@ impl<'a> Checker<'a> {
                                     );
                                 }
                             }
+                            "on_401" | "refresh" => match &prop.value {
+                                PropValue::Ident(act) if act.starts_with("#ACT") => {
+                                    let act_id = NodeId::new(act.clone());
+                                    if !self.actions.contains_key(&act_id) {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_UNKNOWN_NODE",
+                                                Phase::Checker,
+                                                format!(
+                                                    "remote server `{}` `{}` references undefined action `{act}`",
+                                                    node.id, prop.key
+                                                ),
+                                                prop.span,
+                                            )
+                                            .with_node_id(node.id.as_str())
+                                            .with_fix_hint(format!(
+                                                "Declare `{act} {{ ... }}` before referencing it in `{}:{act}`.",
+                                                prop.key
+                                            )),
+                                        );
+                                    }
+                                }
+                                _ => {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_PROP",
+                                            Phase::Checker,
+                                            format!(
+                                                "remote server `{}` `{}` must reference an `#ACT_*` action (e.g. `on_401:#ACT_refresh_token`)",
+                                                node.id, prop.key
+                                            ),
+                                            prop.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("#ACT_<id>"),
+                                    );
+                                }
+                            },
                             other => {
                                 self.diagnostics.push(
                                     Diagnostic::error(
@@ -527,7 +604,7 @@ impl<'a> Checker<'a> {
                                         prop.span,
                                     )
                                     .with_node_id(node.id.as_str())
-                                    .with_expected("url, auth, headers, proto")
+                                    .with_expected("url, auth, headers, proto, on_401, refresh")
                                     .with_found(other.to_string()),
                                 );
                             }

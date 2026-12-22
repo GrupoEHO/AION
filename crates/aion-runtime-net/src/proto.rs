@@ -42,8 +42,8 @@ impl ProtoSchema {
         descriptors.push(build_descriptor(
             "ErrorResponse",
             &[
-                ("status", &AionType::I32),
-                ("error", &AionType::Str),
+                ("status", &AionType::I32, Some(1)),
+                ("error", &AionType::Str, Some(2)),
             ],
             &model_names,
         ));
@@ -54,10 +54,10 @@ impl ProtoSchema {
         // `#M` models.
         for node in &program.nodes {
             if let NodeKind::Model(model) = &node.kind {
-                let pairs: Vec<(&str, &AionType)> = model
+                let pairs: Vec<(&str, &AionType, Option<u32>)> = model
                     .fields
                     .iter()
-                    .map(|f| (f.name.as_str(), &f.ty))
+                    .map(|f| (f.name.as_str(), &f.ty, f.proto_tag()))
                     .collect();
                 descriptors.push(build_descriptor(&model.name, &pairs, &model_names));
                 proto_text.push_str(&fields_to_proto_text(&model.name, &pairs, &model_names));
@@ -74,10 +74,10 @@ impl ProtoSchema {
 
                 if !api.input_fields.is_empty() {
                     let msg_name = format!("{base}In");
-                    let pairs: Vec<(&str, &AionType)> = api
+                    let pairs: Vec<(&str, &AionType, Option<u32>)> = api
                         .input_fields
                         .iter()
-                        .map(|f| (f.name.as_str(), &f.ty))
+                        .map(|f| (f.name.as_str(), &f.ty, f.proto_tag()))
                         .collect();
                     descriptors.push(build_descriptor(&msg_name, &pairs, &model_names));
                     proto_text.push_str(&fields_to_proto_text(&msg_name, &pairs, &model_names));
@@ -92,9 +92,9 @@ impl ProtoSchema {
                     }
                     Some(ApiOutput::Fields(fields)) => {
                         let msg_name = format!("{base}Out");
-                        let pairs: Vec<(&str, &AionType)> = fields
+                        let pairs: Vec<(&str, &AionType, Option<u32>)> = fields
                             .iter()
-                            .map(|f| (f.name.as_str(), &f.ty))
+                            .map(|f| (f.name.as_str(), &f.ty, f.proto_tag()))
                             .collect();
                         descriptors.push(build_descriptor(&msg_name, &pairs, &model_names));
                         proto_text
@@ -108,7 +108,7 @@ impl ProtoSchema {
                     }
                     Some(ApiOutput::Type(ty)) if *ty != AionType::Void => {
                         let msg_name = format!("{base}Out");
-                        let pairs = vec![("value", ty)];
+                        let pairs = vec![("value", ty, Some(1))];
                         descriptors.push(build_descriptor(&msg_name, &pairs, &model_names));
                         proto_text
                             .push_str(&fields_to_proto_text(&msg_name, &pairs, &model_names));
@@ -237,10 +237,10 @@ pub fn generate_proto3(program: &Program) -> String {
                 .collect();
             for node in &program.nodes {
                 if let NodeKind::Model(model) = &node.kind {
-                    let pairs: Vec<(&str, &AionType)> = model
+                    let pairs: Vec<(&str, &AionType, Option<u32>)> = model
                         .fields
                         .iter()
-                        .map(|f| (f.name.as_str(), &f.ty))
+                        .map(|f| (f.name.as_str(), &f.ty, f.proto_tag()))
                         .collect();
                     out.push_str(&fields_to_proto_text(&model.name, &pairs, &model_names));
                 }
@@ -252,21 +252,83 @@ pub fn generate_proto3(program: &Program) -> String {
 
 fn fields_to_proto_text(
     msg_name: &str,
-    fields: &[(&str, &AionType)],
+    fields: &[(&str, &AionType, Option<u32>)],
     model_names: &HashMap<NodeId, String>,
 ) -> String {
     let mut out = format!("message {msg_name} {{\n");
-    for (idx, (name, ty)) in fields.iter().enumerate() {
+    for (idx, (name, ty, tag)) in fields.iter().enumerate() {
         let proto_ty = aion_type_to_proto_text(ty, model_names);
-        out.push_str(&format!("  {proto_ty} {name} = {};\n", idx + 1));
+        let field_num = tag.unwrap_or((idx + 1) as u32);
+        out.push_str(&format!("  {proto_ty} {name} = {field_num};\n"));
     }
     out.push_str("}\n\n");
     out
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aion_ast::{Expr, ExprKind, FieldConstraint, FlatNode, ModelNode, Span};
+
+    #[test]
+    fn proto_schema_uses_explicit_tags_and_64bit_types() {
+        let mut users_count = FieldDef {
+            name: "users_count".to_string(),
+            ty: AionType::I32,
+            constraints: vec![FieldConstraint {
+                key: "tag".to_string(),
+                value: Expr {
+                    kind: ExprKind::Int(24),
+                    span: Span::default(),
+                },
+                span: Span::default(),
+            }],
+            span: Span::default(),
+        };
+        let _ = &mut users_count;
+        let prog = Program::new(vec![FlatNode {
+            id: NodeId::new("#M_Metric"),
+            span: Span::default(),
+            source_file: None,
+            kind: NodeKind::Model(ModelNode {
+                name: "Metric".to_string(),
+                fields: vec![
+                    users_count,
+                    FieldDef {
+                        name: "total_bytes".to_string(),
+                        ty: AionType::U64,
+                        constraints: vec![],
+                        span: Span::default(),
+                    },
+                    FieldDef {
+                        name: "delta".to_string(),
+                        ty: AionType::I64,
+                        constraints: vec![],
+                        span: Span::default(),
+                    },
+                    FieldDef {
+                        name: "by_currency".to_string(),
+                        ty: AionType::Map(Box::new(AionType::Str), Box::new(AionType::F64)),
+                        constraints: vec![],
+                        span: Span::default(),
+                    },
+                ],
+            }),
+        }]);
+
+        let schema = ProtoSchema::from_program(&prog).unwrap();
+        assert!(schema.proto_text.contains("int32 users_count = 24;"));
+        assert!(schema.proto_text.contains("uint64 total_bytes = 2;"));
+        assert!(schema.proto_text.contains("int64 delta = 3;"));
+        assert!(schema.proto_text.contains("map<string, double> by_currency = 4;"));
+    }
+}
+
 fn aion_type_to_proto_text(ty: &AionType, model_names: &HashMap<NodeId, String>) -> String {
     match ty {
         AionType::I32 => "int32".to_string(),
+        AionType::I64 => "int64".to_string(),
+        AionType::U64 => "uint64".to_string(),
         AionType::F64 => "double".to_string(),
         AionType::Str => "string".to_string(),
         AionType::Bool => "bool".to_string(),
@@ -290,14 +352,14 @@ fn aion_type_to_proto_text(ty: &AionType, model_names: &HashMap<NodeId, String>)
 
 fn build_descriptor(
     msg_name: &str,
-    fields: &[(&str, &AionType)],
+    fields: &[(&str, &AionType, Option<u32>)],
     model_names: &HashMap<NodeId, String>,
 ) -> DescriptorProto {
     let mut field_protos = Vec::with_capacity(fields.len());
     let mut nested_types = Vec::new();
 
-    for (idx, (name, ty)) in fields.iter().enumerate() {
-        let number = (idx + 1) as i32;
+    for (idx, (name, ty, tag)) in fields.iter().enumerate() {
+        let number = tag.unwrap_or((idx + 1) as u32) as i32;
         if let AionType::Map(k, v) = ty {
             let entry_name = format!("{}Entry", sanitize_pascal(name));
             let (k_type, k_tname) = scalar_or_msg_type(k, model_names);
@@ -377,6 +439,8 @@ fn scalar_or_msg_type(
 ) -> (field_descriptor_proto::Type, Option<String>) {
     match ty {
         AionType::I32 => (field_descriptor_proto::Type::Int32, None),
+        AionType::I64 => (field_descriptor_proto::Type::Int64, None),
+        AionType::U64 => (field_descriptor_proto::Type::Uint64, None),
         AionType::F64 => (field_descriptor_proto::Type::Double, None),
         AionType::Str => (field_descriptor_proto::Type::String, None),
         AionType::Bool => (field_descriptor_proto::Type::Bool, None),
@@ -470,6 +534,8 @@ fn kind_to_reflect(
         (Kind::Int64 | Kind::Sint64 | Kind::Sfixed64, ExtValue::I32(n)) => {
             Ok(ReflectValue::I64(*n as i64))
         }
+        (Kind::Uint64 | Kind::Fixed64, ExtValue::Ts(t)) => Ok(ReflectValue::U64(*t as u64)),
+        (Kind::Uint64 | Kind::Fixed64, ExtValue::I32(n)) => Ok(ReflectValue::U64(*n as u64)),
         (Kind::Double, ExtValue::F64(f)) => Ok(ReflectValue::F64(*f)),
         (Kind::Double, ExtValue::I32(n)) => Ok(ReflectValue::F64(*n as f64)),
         (Kind::Float, ExtValue::F64(f)) => Ok(ReflectValue::F32(*f as f32)),

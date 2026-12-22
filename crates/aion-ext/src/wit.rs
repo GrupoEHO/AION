@@ -77,6 +77,8 @@ fn aion_type_str_to_wit(raw: &str) -> String {
 fn aion_type_to_wit(ty: &AionType) -> String {
     match ty {
         AionType::I32 => "s32".to_string(),
+        AionType::I64 => "s64".to_string(),
+        AionType::U64 => "u64".to_string(),
         AionType::F64 => "f64".to_string(),
         AionType::Str => "string".to_string(),
         AionType::Bool => "bool".to_string(),

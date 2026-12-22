@@ -849,8 +849,27 @@ impl<'a> Checker<'a> {
 
     pub(super) fn check_field_defs(&mut self, node_id: &str, fields: &[FieldDef]) {
         let empty_locals: HashMap<String, AionType> = HashMap::new();
-        for f in fields {
+        let mut seen_tags: HashMap<u32, String> = HashMap::new();
+        for (idx, f) in fields.iter().enumerate() {
             self.check_type_ref_exists(node_id, &f.ty, f.span);
+            let effective_tag = f.effective_proto_tag(idx);
+            if let Some(prev_field) = seen_tags.insert(effective_tag, f.name.clone()) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E_DUPLICATE_PROTO_TAG",
+                        Phase::Checker,
+                        format!(
+                            "duplicate Protobuf field tag `{effective_tag}` on field `{}` (already used by `{prev_field}`) in `{node_id}`",
+                            f.name
+                        ),
+                        f.span,
+                    )
+                    .with_node_id(node_id)
+                    .with_expected("unique positive Protobuf field tag")
+                    .with_found(effective_tag.to_string())
+                    .with_fix_hint("Assign distinct `[tag:N]` or `@tag(N)` numbers to each field."),
+                );
+            }
             if f.constraints.is_empty() {
                 continue;
             }
@@ -866,7 +885,10 @@ impl<'a> Checker<'a> {
             for c in &f.constraints {
                 match c.key.as_str() {
                     "min" | "max" => {
-                        if !matches!(base_ty, AionType::I32 | AionType::F64 | AionType::Any) {
+                        if !matches!(
+                            base_ty,
+                            AionType::I32 | AionType::I64 | AionType::U64 | AionType::F64 | AionType::Any
+                        ) {
                             self.diagnostics.push(
                                 Diagnostic::error(
                                     "E_TYPE_MISMATCH",
@@ -1037,6 +1059,41 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
+                    "tag" => {
+                        if let ExprKind::Int(n) = c.value.kind {
+                            if n <= 0 || n > 536_870_911 || (19_000..=19_999).contains(&n) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROTO_TAG",
+                                        Phase::Checker,
+                                        format!(
+                                            "Protobuf field tag on `{}` must be in 1..=536870911 (excluding reserved 19000..=19999), found `{n}`",
+                                            f.name
+                                        ),
+                                        c.value.span,
+                                    )
+                                    .with_node_id(node_id)
+                                    .with_expected("1..=536870911 (not 19000..=19999)")
+                                    .with_found(n.to_string())
+                                    .with_fix_hint("Use a valid Protobuf field number (e.g. `@tag(24)` or `[tag:24]`)."),
+                                );
+                            }
+                        } else {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_TYPE_MISMATCH",
+                                    Phase::Checker,
+                                    format!(
+                                        "constraint `tag` on field `{}` expects a positive integer literal",
+                                        f.name
+                                    ),
+                                    c.value.span,
+                                )
+                                .with_node_id(node_id)
+                                .with_expected("i32 >= 1"),
+                            );
+                        }
+                    }
                     other => {
                         self.diagnostics.push(
                             Diagnostic::error(
@@ -1049,10 +1106,10 @@ impl<'a> Checker<'a> {
                                 c.span,
                             )
                             .with_node_id(node_id)
-                            .with_expected("min, max, min_len, max_len, pattern, default")
+                            .with_expected("min, max, min_len, max_len, pattern, default, tag")
                             .with_found(other.to_string())
                             .with_fix_hint(
-                                "Allowed field constraints: min, max, min_len, max_len, pattern, default.",
+                                "Allowed field constraints: min, max, min_len, max_len, pattern, default, tag.",
                             ),
                         );
                     }
@@ -1618,7 +1675,12 @@ impl<'a> Checker<'a> {
             if require_numeric
                 && !matches!(
                     fdef.ty,
-                    AionType::I32 | AionType::F64 | AionType::Any | AionType::Unknown
+                    AionType::I32
+                        | AionType::I64
+                        | AionType::U64
+                        | AionType::F64
+                        | AionType::Any
+                        | AionType::Unknown
                 )
             {
                 self.diagnostics.push(

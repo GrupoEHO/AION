@@ -19,6 +19,8 @@ pub struct WindowsBuildOptions {
     pub out_dir: PathBuf,
     pub debug: bool,
     pub generate_only: bool,
+    #[serde(default)]
+    pub icon: Option<PathBuf>,
 }
 
 fn default_embed_backend() -> bool {
@@ -39,6 +41,7 @@ impl Default for WindowsBuildOptions {
             out_dir: PathBuf::from("build/windows"),
             debug: false,
             generate_only: false,
+            icon: None,
         }
     }
 }
@@ -82,6 +85,7 @@ pub fn build_windows_exe(
         out_dir: opts.out_dir.clone(),
         debug: opts.debug,
         generate_only: opts.generate_only,
+        icon: opts.icon.clone(),
         ..Default::default()
     };
 

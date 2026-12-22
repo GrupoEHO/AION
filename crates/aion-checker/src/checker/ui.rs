@@ -713,7 +713,7 @@ impl<'a> Checker<'a> {
                                         .with_fix_hint("Use `grad_dir:row`, `grad_dir:col`, or `grad_dir:diag`."),
                                     );
                                 }
-                            } else if matches!(key.as_str(), "dir" | "dir_mobile" | "dir_desktop")
+                            } else if matches!(key.as_str(), "dir" | "dir_mobile" | "dir_tablet" | "dir_desktop")
                                 && matches!(ui.widget.as_str(), "FLEX" | "LIST")
                             {
                                 if let UiArg::Ident(s) | UiArg::Str(s) = value.as_ref() {
@@ -1064,7 +1064,7 @@ impl<'a> Checker<'a> {
                                         .with_expected("i32 | f64"),
                                     );
                                 }
-                            } else if matches!(key.as_str(), "cols" | "cols_mobile" | "cols_desktop") {
+                            } else if matches!(key.as_str(), "cols" | "cols_mobile" | "cols_tablet" | "cols_desktop") {
                                 if !matches!(value.as_ref(), UiArg::Int(n) if *n > 0) {
                                     self.diagnostics.push(
                                         Diagnostic::error(
@@ -2069,6 +2069,26 @@ impl<'a> Checker<'a> {
                         )
                         .with_node_id(node_id)
                         .with_expected("CLIPBOARD(text: str)"),
+                    );
+                }
+                for a in args {
+                    let _ = self.eval_expr(node_id, a, ui_locals, None);
+                }
+            }
+            "DOWNLOAD" => {
+                if args.is_empty() || args.len() > 3 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!(
+                                "`DOWNLOAD` expects 1 to 3 arguments `(data, filename?, mime?)`, found {}",
+                                args.len()
+                            ),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("DOWNLOAD(data, filename?, mime?)"),
                     );
                 }
                 for a in args {

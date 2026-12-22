@@ -186,14 +186,14 @@
   #N_page:FLEX[dir:col, justify:start, align:align, gap:gap, pad:pad, bg:bg, w:100%, max_w:max_w, scroll:true]{#SLOT}
 }
 
-#CMP_UiResponsiveRow(gap:i32 = 12, justify:str = space_between, align:str = stretch) {
-  #N_rrow:FLEX[dir:row, dir_mobile:col, dir_desktop:row, justify:justify, align:align, gap:gap, w:100%]{#SLOT}
+#CMP_UiResponsiveRow(gap:i32 = 12, justify:str = space_between, align:str = stretch, dir_tablet:str = row) {
+  #N_rrow:FLEX[dir:row, dir_mobile:col, dir_tablet:dir_tablet, dir_desktop:row, justify:justify, align:align, gap:gap, w:100%]{#SLOT}
 }
 
 // --- Desktop Workspace Components ---
 
-#CMP_UiSidebar(title:str = "", logo:any = "", footer:any = "", bg:str = #0F172A, color:str = #F8FAFC, border:str = #1E293B, w:i32 = 240, h:i32 = 520, pad:i32 = 14, gap:i32 = 8, justify:str = start) {
-  #N_side:FLEX[dir:col, justify:justify, align:stretch, gap:gap, pad:pad, bg:bg, border:border, r:12, w:100%, w_mobile:100%, w_desktop:w, h:h, scroll:true]{#N_top, #SLOT_footer}
+#CMP_UiSidebar(title:str = "", logo:any = "", footer:any = "", bg:str = #0F172A, color:str = #F8FAFC, border:str = #1E293B, w:i32 = 240, w_tablet:i32 = 200, h:i32 = 520, pad:i32 = 14, gap:i32 = 8, justify:str = start) {
+  #N_side:FLEX[dir:col, justify:justify, align:stretch, gap:gap, pad:pad, bg:bg, border:border, r:12, w:100%, w_mobile:100%, w_tablet:w_tablet, w_desktop:w, h:h, scroll:true]{#N_top, #SLOT_footer}
   #N_top:FLEX[dir:col, justify:start, align:stretch, gap:gap, w:100%]{#N_hdr, #SLOT}
   #N_hdr:FLEX[dir:row, justify:start, align:center, gap:10, w:100%, h:32]{#SLOT_logo, #N_title}
   #N_title:TXT[size:15, weight:700, color:color]{"{title}"}
@@ -226,10 +226,10 @@
   #N_body:FLEX[dir:col, justify:start, align:stretch, gap:8, visible:open, anim:fade, w:100%, h:0, grow:1, scroll:true]{#SLOT}
 }
 
-#CMP_UiKpiGrid(cols_mobile:i32 = 2, cols_desktop:i32 = 4, gap:i32 = 12) {
-  #N_grid:FLEX[dir:row, justify:start, align:stretch, gap:gap, cols_mobile:cols_mobile, cols_desktop:cols_desktop, w:100%]{#SLOT}
+#CMP_UiKpiGrid(cols_mobile:i32 = 2, cols_tablet:i32 = 3, cols_desktop:i32 = 4, gap:i32 = 12) {
+  #N_grid:FLEX[dir:row, justify:start, align:stretch, gap:gap, cols_mobile:cols_mobile, cols_tablet:cols_tablet, cols_desktop:cols_desktop, w:100%]{#SLOT}
 }
 
-#CMP_UiCardGrid(bind:any, cols_mobile:i32 = 2, cols_desktop:i32 = 4, gap:i32 = 12, h:i32 = 420) {
-  #N_grid:LIST[dir:col, gap:gap, bind:bind, cols_mobile:cols_mobile, cols_desktop:cols_desktop, w:100%, h:h]{#SLOT}
+#CMP_UiCardGrid(bind:any, cols_mobile:i32 = 2, cols_tablet:i32 = 3, cols_desktop:i32 = 4, gap:i32 = 12, h:i32 = 420) {
+  #N_grid:LIST[dir:col, gap:gap, bind:bind, cols_mobile:cols_mobile, cols_tablet:cols_tablet, cols_desktop:cols_desktop, w:100%, h:h]{#SLOT}
 }

@@ -404,6 +404,27 @@ pub struct FieldDef {
     pub span: Span,
 }
 
+impl FieldDef {
+    /// Returns the explicit Protobuf field tag declared via `[tag:N]` or `@tag(N)`, if any.
+    pub fn proto_tag(&self) -> Option<u32> {
+        self.constraints.iter().find_map(|c| {
+            if c.key == "tag" {
+                match &c.value.kind {
+                    ExprKind::Int(n) if *n > 0 && *n <= 536_870_911 => Some(*n as u32),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Returns the effective Protobuf field tag, falling back to `index + 1` when not explicitly set.
+    pub fn effective_proto_tag(&self, index: usize) -> u32 {
+        self.proto_tag().unwrap_or((index + 1) as u32)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HttpMethod {
     Get,

@@ -1306,6 +1306,14 @@ impl<'a> SimContext<'a> {
                     self.trace.push(format!("CLIPBOARD \"{text}\""));
                     Ok(())
                 }
+                "DOWNLOAD" => {
+                    let fname = args
+                        .get(1)
+                        .map(|e| self.signals.eval_expr(e, locals).to_string())
+                        .unwrap_or_else(|| "download".to_string());
+                    self.trace.push(format!("DOWNLOAD \"{fname}\""));
+                    Ok(())
+                }
                 "NOTIFY" => {
                     let raw_title = args
                         .first()

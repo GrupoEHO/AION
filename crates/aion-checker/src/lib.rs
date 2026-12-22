@@ -1996,4 +1996,70 @@ mod tests {
             col_diag.suggested_patch
         );
     }
+
+    #[test]
+    fn validates_erp_proto_tags_64bit_maps_multipart_blob_on401_file_picker_canvas_png_and_tablet() {
+        let reg = ExtRegistry::new();
+        let src = r#"
+#SRV_erp:REMOTE[url:"https://erp.example.com", auth:#S_token, proto:on, on_401:#ACT_refresh]
+
+#M_ErpSummary:ErpSummary{
+  id:str @tag(1),
+  users_count:i32 @tag(24),
+  total_bytes:u64[tag:30],
+  delta_cents:i64[tag:31],
+  totals:map<str, f64> @tag(40),
+  labels:map<str, str>
+}
+
+#API_summary:#SRV_erp.GET["/v1/summary"] OUT{#M_ErpSummary}
+#API_upload_csd:#SRV_erp.POST["/v1/csd", multipart:true] IN{cer:map<str, any>, key:map<str, any>} OUT{ok:bool}
+#API_download_pdf:#SRV_erp.GET["/v1/cfdi/:id/pdf", response:"blob"] IN{id:str} OUT{bytes}
+
+#S_token:str = "" @sensitive
+#S_summary:map<str, any> = {}
+#S_cer:map<str, any> = {}
+#S_files:list<map<str, any>> = []
+#S_pdf:bytes = []
+#S_cmds:list<map<str, any>> = []
+#S_sig_png:bytes = []
+
+#ACT_refresh {
+  #S_token = "refreshed"
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+#N_shell:FLEX[dir:row, dir_mobile:col, dir_tablet:row, dir_desktop:row, gap:12, w:100%, h:100%, scroll:true]{#N_side, #N_main}
+#N_side:FLEX[dir:col, gap:8, w:100%, w_mobile:100%, w_tablet:180, w_desktop:240, h:120]{#N_btn_pick, #N_btn_multi}
+#N_main:FLEX[dir:col, gap:12, cols_mobile:1, cols_tablet:2, cols_desktop:3, w_mobile:100%, w_tablet:0, w_desktop:0, grow:1, h:320, scroll:true]{#N_canvas, #N_btn_sign, #N_btn_pdf}
+#N_canvas:CANVAS[w:300, h:140, bg:#FFFFFF, bind:#S_cmds]
+#N_btn_pick:BTN[w:160, h:40, r:8, bg:#2563EB]{#N_lbl_pick} @tap->#S_cer = PICK_FILE(".cer,.key")
+#N_lbl_pick:TXT[size:14, weight:600, color:#FFFFFF]{"Elegir CSD"}
+#N_btn_multi:BTN[w:160, h:40, r:8, bg:#334155]{#N_lbl_multi} @tap->#S_files = PICK_FILES("image/*,.xml")
+#N_lbl_multi:TXT[size:14, weight:600, color:#FFFFFF]{"Elegir XMLs"}
+#N_btn_sign:BTN[w:160, h:40, r:8, bg:#059669]{#N_lbl_sign} @tap->{ #S_sig_png = CANVAS_TO_PNG(#N_canvas); DOWNLOAD(#S_sig_png, "firma.png", "image/png") }
+#N_lbl_sign:TXT[size:14, weight:600, color:#FFFFFF]{"Exportar Firma"}
+#N_btn_pdf:BTN[w:160, h:40, r:8, bg:#7C3AED]{#N_lbl_pdf} @tap->CALL(#API_download_pdf, {id:"123"})=>#S_pdf=res @tap->DOWNLOAD(#S_pdf, "factura.pdf", "application/pdf") @err->TOAST("Error PDF")
+#N_lbl_pdf:TXT[size:14, weight:600, color:#FFFFFF]{"Descargar PDF"}
+"#;
+        let prog = parse_program(src).expect("parse erp program");
+        let rep = check_program(&prog, &reg);
+        let errs: Vec<_> = rep
+            .diagnostics
+            .iter()
+            .filter(|d| matches!(d.severity, aion_ast::Severity::Error))
+            .collect();
+        assert!(errs.is_empty(), "expected 0 errors, got: {errs:?}");
+
+        // Duplicate Protobuf tag should emit E_DUPLICATE_PROTO_TAG.
+        let dup_src = r#"
+#M_Bad:Bad{a:i32 @tag(5), b:str[tag:5]}
+"#;
+        let rep_dup = check_program(&parse_program(dup_src).expect("parse"), &reg);
+        assert!(
+            rep_dup.diagnostics.iter().any(|d| d.code == "E_DUPLICATE_PROTO_TAG"),
+            "expected E_DUPLICATE_PROTO_TAG: {:?}",
+            rep_dup.diagnostics
+        );
+    }
 }

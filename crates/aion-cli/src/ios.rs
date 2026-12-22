@@ -1151,6 +1151,24 @@ import UIKit
 import AudioToolbox
 import UserNotifications
 import SQLite3
+#if canImport(UniformTypeIdentifiers)
+import UniformTypeIdentifiers
+#endif
+
+#if canImport(UIKit)
+final class AionDocumentPickerDelegate: NSObject, UIDocumentPickerDelegate {
+    private let onComplete: ([URL]) -> Void
+    init(onComplete: @escaping ([URL]) -> Void) {
+        self.onComplete = onComplete
+    }
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        onComplete(urls)
+    }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        onComplete([])
+    }
+}
+#endif
 
 final class AionNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     static let shared = AionNotificationDelegate()
@@ -1250,6 +1268,9 @@ final class AionStore: ObservableObject {
     var hasSqliteAliasesList: Bool = false
     var clientEnv: [String: String] = [:]
     var rootBgHex: String = "#F8FAFC"
+    #if canImport(UIKit)
+    private var activeDocPickerDelegate: AionDocumentPickerDelegate? = nil
+    #endif
 
     private static let interpRegex = try! NSRegularExpression(
         pattern: "\\{(#(?:S|C)[A-Za-z0-9_]*)(?:\\.([A-Za-z0-9_.]+))?\\}"
@@ -1512,6 +1533,407 @@ final class AionStore: ObservableObject {
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
             }
         }
+    }
+
+    func aionCanvasToPng(_ nodeId: String) -> [Int] {
+        #if canImport(UIKit)
+        var w: CGFloat = 320
+        var h: CGFloat = 160
+        var bgHex = "#FFFFFF"
+        var cmds: [[String: Any]] = []
+        if let ui = nodeMap[nodeId], (ui["widget"] as? String) == "CANVAS" {
+            let cArgs = (ui["args"] as? [[String: Any]]) ?? []
+            w = max(1, min(2048, uiFloat(cArgs, "w", 0, 320.0)))
+            h = max(1, min(2048, uiFloat(cArgs, "h", 1, 160.0)))
+            bgHex = uiString(cArgs, "bg", 2, "#FFFFFF")
+            if let bindSig = uiStringOpt(cArgs, "bind", 3),
+               let arr = signals[bindSig] as? [[String: Any]] {
+                cmds = arr
+            }
+        }
+        func uiColor(_ hex: String, fallback: UIColor = .black) -> UIColor {
+            let s = hex.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
+            guard s.count == 6, let val = UInt64(s, radix: 16) else { return fallback }
+            return UIColor(
+                red: CGFloat((val >> 16) & 0xFF) / 255.0,
+                green: CGFloat((val >> 8) & 0xFF) / 255.0,
+                blue: CGFloat(val & 0xFF) / 255.0,
+                alpha: 1.0
+            )
+        }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: w, height: h))
+        let img = renderer.image { ctx in
+            let cg = ctx.cgContext
+            uiColor(bgHex, fallback: .white).setFill()
+            cg.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            for c in cmds {
+                let op = c["op"] as? String ?? ""
+                if op == "rect" {
+                    let rx = CGFloat((c["x"] as? NSNumber)?.doubleValue ?? 0)
+                    let ry = CGFloat((c["y"] as? NSNumber)?.doubleValue ?? 0)
+                    let rw = CGFloat((c["w"] as? NSNumber)?.doubleValue ?? 0)
+                    let rh = CGFloat((c["h"] as? NSNumber)?.doubleValue ?? 0)
+                    let r = CGRect(x: rx, y: ry, width: rw, height: rh)
+                    if let fill = c["fill"] as? String { uiColor(fill).setFill(); cg.fill(r) }
+                    if let stroke = c["stroke"] as? String {
+                        uiColor(stroke).setStroke()
+                        cg.setLineWidth(CGFloat((c["sw"] as? NSNumber)?.doubleValue ?? 1))
+                        cg.stroke(r)
+                    }
+                } else if op == "circle" {
+                    let cx = CGFloat((c["cx"] as? NSNumber)?.doubleValue ?? 0)
+                    let cy = CGFloat((c["cy"] as? NSNumber)?.doubleValue ?? 0)
+                    let cr = CGFloat((c["r"] as? NSNumber)?.doubleValue ?? 0)
+                    let r = CGRect(x: cx - cr, y: cy - cr, width: cr * 2, height: cr * 2)
+                    if let fill = c["fill"] as? String { uiColor(fill).setFill(); cg.fillEllipse(in: r) }
+                    if let stroke = c["stroke"] as? String {
+                        uiColor(stroke).setStroke()
+                        cg.setLineWidth(CGFloat((c["sw"] as? NSNumber)?.doubleValue ?? 1))
+                        cg.strokeEllipse(in: r)
+                    }
+                } else if op == "line" {
+                    let x1 = CGFloat((c["x1"] as? NSNumber)?.doubleValue ?? 0)
+                    let y1 = CGFloat((c["y1"] as? NSNumber)?.doubleValue ?? 0)
+                    let x2 = CGFloat((c["x2"] as? NSNumber)?.doubleValue ?? 0)
+                    let y2 = CGFloat((c["y2"] as? NSNumber)?.doubleValue ?? 0)
+                    uiColor((c["stroke"] as? String) ?? "#0F172A").setStroke()
+                    cg.setLineWidth(CGFloat((c["sw"] as? NSNumber)?.doubleValue ?? 2))
+                    cg.setLineCap(.round)
+                    cg.move(to: CGPoint(x: x1, y: y1))
+                    cg.addLine(to: CGPoint(x: x2, y: y2))
+                    cg.strokePath()
+                } else if op == "path", let pts = c["pts"] as? [[Any]], pts.count >= 2 {
+                    cg.beginPath()
+                    for (pi, pt) in pts.enumerated() where pt.count >= 2 {
+                        let px = CGFloat((pt[0] as? NSNumber)?.doubleValue ?? 0)
+                        let py = CGFloat((pt[1] as? NSNumber)?.doubleValue ?? 0)
+                        if pi == 0 { cg.move(to: CGPoint(x: px, y: py)) } else { cg.addLine(to: CGPoint(x: px, y: py)) }
+                    }
+                    if (c["closed"] as? Bool) == true { cg.closePath() }
+                    if let fill = c["fill"] as? String { uiColor(fill).setFill(); cg.fillPath() }
+                    else {
+                        uiColor((c["stroke"] as? String) ?? "#0F172A").setStroke()
+                        cg.setLineWidth(CGFloat((c["sw"] as? NSNumber)?.doubleValue ?? 2))
+                        cg.setLineCap(.round)
+                        cg.setLineJoin(.round)
+                        cg.strokePath()
+                    }
+                } else if op == "pixel" {
+                    let px = CGFloat((c["x"] as? NSNumber)?.doubleValue ?? 0)
+                    let py = CGFloat((c["y"] as? NSNumber)?.doubleValue ?? 0)
+                    let sz = CGFloat((c["size"] as? NSNumber)?.doubleValue ?? 1)
+                    uiColor((c["color"] as? String) ?? "#0F172A").setFill()
+                    cg.fill(CGRect(x: px, y: py, width: sz, height: sz))
+                }
+            }
+        }
+        if let png = img.pngData() {
+            return png.map { Int($0) }
+        }
+        #endif
+        return [137, 80, 78, 71, 13, 10, 26, 10]
+    }
+
+    func aionSaveBlob(_ rawData: Any?, filename: String) {
+        var bytes = Data()
+        var outName = filename.isEmpty ? "download" : filename
+        if let dict = rawData as? [String: Any] {
+            if let n = dict["name"] as? String, !n.isEmpty, outName == "download" { outName = n }
+            if let arr = dict["bytes"] as? [Int] {
+                bytes = Data(arr.map { UInt8(truncatingIfNeeded: $0) })
+            } else if let arr = dict["bytes"] as? [NSNumber] {
+                bytes = Data(arr.map { $0.uint8Value })
+            }
+        } else if let arr = rawData as? [Int] {
+            bytes = Data(arr.map { UInt8(truncatingIfNeeded: $0) })
+        } else if let s = rawData as? String {
+            bytes = Data(s.utf8)
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(outName)
+        do {
+            try bytes.write(to: url)
+            showToast("Guardado: \(outName)")
+        } catch {
+            showToast("Error al guardar archivo")
+        }
+    }
+
+    private func buildMultipartBody(_ obj: [String: Any], boundary: String) -> Data {
+        var data = Data()
+        for (k, v) in obj {
+            if v is NSNull { continue }
+            if let fObj = v as? [String: Any], let barr = fObj["bytes"] {
+                let fname = (fObj["name"] as? String) ?? k
+                let mime = (fObj["mime"] as? String) ?? "application/octet-stream"
+                data.append(Data("--\(boundary)\r\n".utf8))
+                data.append(Data("Content-Disposition: form-data; name=\"\(k)\"; filename=\"\(fname)\"\r\n".utf8))
+                data.append(Data("Content-Type: \(mime)\r\n\r\n".utf8))
+                if let ints = barr as? [Int] {
+                    data.append(Data(ints.map { UInt8(truncatingIfNeeded: $0) }))
+                } else if let nums = barr as? [NSNumber] {
+                    data.append(Data(nums.map { $0.uint8Value }))
+                }
+                data.append(Data("\r\n".utf8))
+            } else {
+                data.append(Data("--\(boundary)\r\n".utf8))
+                data.append(Data("Content-Disposition: form-data; name=\"\(k)\"\r\n\r\n".utf8))
+                data.append(Data(stringifyValue(v).utf8))
+                data.append(Data("\r\n".utf8))
+            }
+        }
+        data.append(Data("--\(boundary)--\r\n".utf8))
+        return data
+    }
+
+    private func pbWriteVarint(_ out: inout Data, _ val: UInt64) {
+        var v = val
+        while v >= 0x80 {
+            out.append(UInt8((v & 0x7F) | 0x80))
+            v >>= 7
+        }
+        out.append(UInt8(v))
+    }
+
+    private func pbReadVarint(_ bytes: [UInt8], _ startPos: Int) -> (UInt64, Int) {
+        var res: UInt64 = 0
+        var shift: UInt64 = 0
+        var pos = startPos
+        while pos < bytes.count && shift < 64 {
+            let b = UInt64(bytes[pos])
+            pos += 1
+            res |= (b & 0x7F) << shift
+            if (b & 0x80) == 0 { break }
+            shift += 7
+        }
+        return (res, pos)
+    }
+
+    private func pbUnwrapOpt(_ ty: Any?) -> Any? {
+        var cur = ty
+        while let dict = cur as? [String: Any] {
+            if let inner = dict["opt"] ?? dict["Opt"] { cur = inner } else { break }
+        }
+        return cur
+    }
+
+    private func pbPrim(_ ty: Any?) -> String {
+        return (pbUnwrapOpt(ty) as? String)?.lowercased() ?? ""
+    }
+
+    private func pbModelRef(_ ty: Any?) -> String? {
+        if let dict = pbUnwrapOpt(ty) as? [String: Any] {
+            return (dict["model_ref"] as? String) ?? (dict["ModelRef"] as? String)
+        }
+        return nil
+    }
+
+    private func pbListType(_ ty: Any?) -> Any? {
+        if let dict = pbUnwrapOpt(ty) as? [String: Any] {
+            return dict["list"] ?? dict["List"]
+        }
+        return nil
+    }
+
+    private func pbMapType(_ ty: Any?) -> [Any]? {
+        if let dict = pbUnwrapOpt(ty) as? [String: Any],
+           let m = (dict["map"] as? [Any]) ?? (dict["Map"] as? [Any]),
+           m.count == 2 {
+            return m
+        }
+        return nil
+    }
+
+    private func pbFieldTag(_ f: [String: Any], _ idx: Int) -> Int {
+        if let cs = f["constraints"] as? [[String: Any]] {
+            for c in cs where (c["key"] as? String) == "tag" {
+                if let val = c["value"] as? [String: Any],
+                   let kind = val["kind"] as? [String: Any],
+                   let n = (kind["Int"] as? NSNumber)?.intValue ?? (kind["value"] as? NSNumber)?.intValue,
+                   n > 0 {
+                    return n
+                }
+            }
+        }
+        return idx + 1
+    }
+
+    private func pbResolveFields(_ typeRef: Any?) -> [[String: Any]] {
+        if let arr = typeRef as? [[String: Any]] { return arr }
+        if let dict = typeRef as? [String: Any] {
+            let ok = dict["out_kind"] as? String ?? ""
+            if ok == "fields", let arr = dict["value"] as? [[String: Any]] { return arr }
+            if ok == "model_ref", let mid = dict["value"] as? String,
+               let m = nodeMap[mid], let flds = m["fields"] as? [[String: Any]] { return flds }
+        }
+        if let mid = typeRef as? String, let m = nodeMap[mid], let flds = m["fields"] as? [[String: Any]] {
+            return flds
+        }
+        return []
+    }
+
+    private func pbEncodeField(_ out: inout Data, tag: Int, ty: Any?, val: Any) {
+        if val is NSNull { return }
+        let prim = pbPrim(ty)
+        if prim == "i32" || prim == "i64" || prim == "u64" || prim == "bool" {
+            pbWriteVarint(&out, (UInt64(tag) << 3) | 0)
+            if prim == "bool" {
+                pbWriteVarint(&out, truthy(val) ? 1 : 0)
+            } else if prim == "u64" {
+                let u = (val as? NSNumber)?.uint64Value ?? UInt64(stringifyValue(val)) ?? 0
+                pbWriteVarint(&out, u)
+            } else {
+                let i = (val as? NSNumber)?.int64Value ?? Int64(stringifyValue(val)) ?? 0
+                pbWriteVarint(&out, UInt64(bitPattern: i))
+            }
+        } else if prim == "f64" {
+            pbWriteVarint(&out, (UInt64(tag) << 3) | 1)
+            let d = (val as? NSNumber)?.doubleValue ?? Double(stringifyValue(val)) ?? 0.0
+            var bits = d.bitPattern.littleEndian
+            withUnsafeBytes(of: &bits) { out.append(contentsOf: $0) }
+        } else if prim == "bytes" {
+            var raw = Data()
+            if let ints = val as? [Int] { raw = Data(ints.map { UInt8(truncatingIfNeeded: $0) }) }
+            else if let nums = val as? [NSNumber] { raw = Data(nums.map { $0.uint8Value }) }
+            else { raw = Data(stringifyValue(val).utf8) }
+            pbWriteVarint(&out, (UInt64(tag) << 3) | 2)
+            pbWriteVarint(&out, UInt64(raw.count))
+            out.append(raw)
+        } else if prim == "str" || prim == "ts" {
+            let raw = Data(stringifyValue(val).utf8)
+            pbWriteVarint(&out, (UInt64(tag) << 3) | 2)
+            pbWriteVarint(&out, UInt64(raw.count))
+            out.append(raw)
+        } else if let modelRef = pbModelRef(ty), let subObj = val as? [String: Any] {
+            let sub = encodeProtoMessage(subObj, fieldsRef: modelRef)
+            pbWriteVarint(&out, (UInt64(tag) << 3) | 2)
+            pbWriteVarint(&out, UInt64(sub.count))
+            out.append(sub)
+        } else if let mapTy = pbMapType(ty), let mObj = val as? [String: Any] {
+            for (k, v) in mObj {
+                var entry = Data()
+                pbEncodeField(&entry, tag: 1, ty: mapTy[0], val: k)
+                pbEncodeField(&entry, tag: 2, ty: mapTy[1], val: v)
+                pbWriteVarint(&out, (UInt64(tag) << 3) | 2)
+                pbWriteVarint(&out, UInt64(entry.count))
+                out.append(entry)
+            }
+        } else if let listTy = pbListType(ty), let arr = val as? [Any] {
+            for el in arr {
+                pbEncodeField(&out, tag: tag, ty: listTy, val: el)
+            }
+        }
+    }
+
+    func encodeProtoMessage(_ obj: [String: Any], fieldsRef: Any?) -> Data {
+        var out = Data()
+        let flds = pbResolveFields(fieldsRef)
+        for (idx, f) in flds.enumerated() {
+            guard let name = f["name"] as? String, let val = obj[name] else { continue }
+            pbEncodeField(&out, tag: pbFieldTag(f, idx), ty: f["ty"], val: val)
+        }
+        return out
+    }
+
+    private func pbDecodeVarintVal(_ ty: Any?, _ raw: UInt64) -> Any {
+        let prim = pbPrim(ty)
+        if prim == "bool" { return raw != 0 }
+        if prim == "u64" { return NSNumber(value: raw) }
+        if prim == "i64" || prim == "ts" { return NSNumber(value: Int64(bitPattern: raw)) }
+        return Int(Int32(truncatingIfNeeded: Int64(bitPattern: raw)))
+    }
+
+    func decodeProtoMessage(_ data: Data, fieldsRef: Any?) -> [String: Any] {
+        let bytes = [UInt8](data)
+        let flds = pbResolveFields(fieldsRef)
+        var res: [String: Any] = [:]
+        var byTag: [Int: [String: Any]] = [:]
+        for (idx, f) in flds.enumerated() {
+            byTag[pbFieldTag(f, idx)] = f
+            if let fname = f["name"] as? String {
+                if pbListType(f["ty"]) != nil { res[fname] = [Any]() }
+                else if pbMapType(f["ty"]) != nil { res[fname] = [String: Any]() }
+            }
+        }
+        var pos = 0
+        while pos < bytes.count {
+            let (key, nextPos) = pbReadVarint(bytes, pos)
+            pos = nextPos
+            let fieldNum = Int(key >> 3)
+            let wireType = Int(key & 7)
+            let f = byTag[fieldNum]
+            if wireType == 0 {
+                let (v, np) = pbReadVarint(bytes, pos)
+                pos = np
+                if let f = f, let fname = f["name"] as? String {
+                    if let listTy = pbListType(f["ty"]) {
+                        var arr = (res[fname] as? [Any]) ?? []
+                        arr.append(pbDecodeVarintVal(listTy, v))
+                        res[fname] = arr
+                    } else {
+                        res[fname] = pbDecodeVarintVal(f["ty"], v)
+                    }
+                }
+            } else if wireType == 1 {
+                if pos + 8 > bytes.count { break }
+                var bits: UInt64 = 0
+                for j in 0..<8 { bits |= UInt64(bytes[pos + j]) << UInt64(j * 8) }
+                pos += 8
+                let dv = Double(bitPattern: bits)
+                if let f = f, let fname = f["name"] as? String {
+                    if pbListType(f["ty"]) != nil {
+                        var arr = (res[fname] as? [Any]) ?? []
+                        arr.append(dv)
+                        res[fname] = arr
+                    } else {
+                        res[fname] = dv
+                    }
+                }
+            } else if wireType == 2 {
+                let (len64, np) = pbReadVarint(bytes, pos)
+                let len = Int(len64)
+                pos = np
+                if len < 0 || pos + len > bytes.count { break }
+                let slice = Data(bytes[pos..<(pos + len)])
+                pos += len
+                if let f = f, let fname = f["name"] as? String {
+                    let fty = f["ty"]
+                    if let mapTy = pbMapType(fty) {
+                        let entryFlds: [[String: Any]] = [
+                            ["name": "key", "ty": mapTy[0]],
+                            ["name": "value", "ty": mapTy[1]]
+                        ]
+                        let entry = decodeProtoMessage(slice, fieldsRef: entryFlds)
+                        var mObj = (res[fname] as? [String: Any]) ?? [:]
+                        mObj[stringifyValue(entry["key"] ?? "")] = entry["value"] ?? ""
+                        res[fname] = mObj
+                    } else if let listTy = pbListType(fty) {
+                        var arr = (res[fname] as? [Any]) ?? []
+                        if let elModel = pbModelRef(listTy) {
+                            arr.append(decodeProtoMessage(slice, fieldsRef: elModel))
+                        } else {
+                            arr.append(String(data: slice, encoding: .utf8) ?? "")
+                        }
+                        res[fname] = arr
+                    } else if let modelRef = pbModelRef(fty) {
+                        res[fname] = decodeProtoMessage(slice, fieldsRef: modelRef)
+                    } else if pbPrim(fty) == "bytes" {
+                        res[fname] = slice.map { Int($0) }
+                    } else {
+                        res[fname] = String(data: slice, encoding: .utf8) ?? ""
+                    }
+                }
+            } else if wireType == 5 {
+                if pos + 4 > bytes.count { break }
+                let bits: UInt32 = UInt32(bytes[pos]) | (UInt32(bytes[pos + 1]) << 8)
+                    | (UInt32(bytes[pos + 2]) << 16) | (UInt32(bytes[pos + 3]) << 24)
+                pos += 4
+                let fv = Double(Float(bitPattern: bits))
+                if let f = f, let fname = f["name"] as? String { res[fname] = fv }
+            } else {
+                break
+            }
+        }
+        return res
     }
 
     func aionNotify(_ title: String, _ body: String) {
@@ -1951,6 +2373,13 @@ final class AionStore: ObservableObject {
                     idx += 1
                     continue
                 }
+                if name == "DOWNLOAD", let first = actArgs.first {
+                    let rawData = evalExpr(first, res: nil, item: item, index: index)
+                    let fname = actArgs.count > 1 ? stringifyValue(evalExpr(actArgs[1], res: nil, item: item, index: index)) : "download"
+                    aionSaveBlob(rawData, filename: fname)
+                    idx += 1
+                    continue
+                }
                 if name == "NOTIFY", actArgs.count >= 2 {
                     let t = resolveText(stringifyValue(evalExpr(actArgs[0], res: nil, item: item, index: index)), item: item)
                     let b = resolveText(stringifyValue(evalExpr(actArgs[1], res: nil, item: item, index: index)), item: item)
@@ -2057,6 +2486,79 @@ final class AionStore: ObservableObject {
             }
             if actKind == "set", let sigId = act["signal"] as? String {
                 let valExpr = act["value"] as? [String: Any]
+                if let vk = valExpr?["kind"] as? [String: Any],
+                   (vk["expr_kind"] as? String) == "call",
+                   let cv = vk["value"] as? [String: Any],
+                   let callee = cv["callee"] as? [String: Any],
+                   let ck = callee["kind"] as? [String: Any],
+                   let fn = ck["value"] as? String,
+                   (fn == "PICK_FILE" || fn == "PICK_FILES") {
+                    let isMulti = (fn == "PICK_FILES")
+                    let nextIdx = idx + 1
+                    #if canImport(UIKit)
+                    if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                       let rootVC = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController ?? scene.windows.first?.rootViewController {
+                        var topVC = rootVC
+                        while let p = topVC.presentedViewController { topVC = p }
+                        let picker: UIDocumentPickerViewController
+                        if #available(iOS 14.0, *) {
+                            #if canImport(UniformTypeIdentifiers)
+                            picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.item], asCopy: true)
+                            #else
+                            picker = UIDocumentPickerViewController(documentTypes: ["public.item"], in: .import)
+                            #endif
+                        } else {
+                            picker = UIDocumentPickerViewController(documentTypes: ["public.item"], in: .import)
+                        }
+                        picker.allowsMultipleSelection = isMulti
+                        let del = AionDocumentPickerDelegate { [weak self] urls in
+                            DispatchQueue.main.async {
+                                guard let self = self else { return }
+                                var picked: [[String: Any]] = []
+                                for u in urls {
+                                    let granted = u.startAccessingSecurityScopedResource()
+                                    defer { if granted { u.stopAccessingSecurityScopedResource() } }
+                                    if let d = try? Data(contentsOf: u) {
+                                        let ext = u.pathExtension.lowercased()
+                                        let mime: String
+                                        switch ext {
+                                        case "pdf": mime = "application/pdf"
+                                        case "xml": mime = "application/xml"
+                                        case "zip": mime = "application/zip"
+                                        case "csv": mime = "text/csv"
+                                        case "png": mime = "image/png"
+                                        case "jpg", "jpeg": mime = "image/jpeg"
+                                        default: mime = "application/octet-stream"
+                                        }
+                                        picked.append([
+                                            "name": u.lastPathComponent,
+                                            "mime": mime,
+                                            "bytes": d.map { Int($0) },
+                                            "size": d.count
+                                        ])
+                                    }
+                                }
+                                self.signals[sigId] = isMulti ? picked : (picked.first ?? NSNull())
+                                self.recomputeComputedSignals()
+                                self.savePersistedSignals()
+                                self.activeDocPickerDelegate = nil
+                                if nextIdx < mutChain.count {
+                                    self.runActionChain(ui: ui, events: events, chain: mutChain, startIdx: nextIdx, item: item, index: index, allowLoading: allowLoading)
+                                }
+                            }
+                        }
+                        self.activeDocPickerDelegate = del
+                        picker.delegate = del
+                        topVC.present(picker, animated: true)
+                        return
+                    }
+                    #endif
+                    signals[sigId] = isMulti ? [[String: Any]]() : ["name": "", "mime": "application/octet-stream", "bytes": [Int]()]
+                    recomputeComputedSignals()
+                    savePersistedSignals()
+                    idx += 1
+                    continue
+                }
                 if let extCall = extractExtMemberCall(valExpr), !isSqliteAlias(extCall.alias) {
                     let evArgs = extCall.args.map { evalExpr($0, res: nil, item: item, index: index) }
                     dispatchExtServiceCall(
@@ -2128,6 +2630,29 @@ final class AionStore: ObservableObject {
                 }
             }
             var acceptStatuses: Set<Int> = []
+            var apiProtoFlag = false
+            var apiProtoSet = false
+            var apiMultipart = false
+            var apiRespMode = ""
+            var srvProtoFlag = false
+            var srvOn401Act: String? = nil
+            var srvAuthProp: String? = nil
+            if let srvRef = apiNode["srv_ref"] as? String,
+               let srvNode = nodeMap[srvRef],
+               (srvNode["node_type"] as? String) == "srv",
+               (srvNode["protocol"] as? String)?.uppercased() == "REMOTE" {
+                srvAuthProp = getSrvProp(srvNode, "auth")
+                if let srvProps = srvNode["props"] as? [[String: Any]] {
+                    for p in srvProps {
+                        let pk = p["key"] as? String ?? ""
+                        if pk == "proto", let b = p["value"] as? Bool {
+                            srvProtoFlag = b
+                        } else if (pk == "on_401" || pk == "refresh"), let actStr = p["value"] as? String, actStr.hasPrefix("#ACT") {
+                            srvOn401Act = actStr
+                        }
+                    }
+                }
+            }
             if let apiProps = apiNode["props"] as? [[String: Any]] {
                 for p in apiProps {
                     let pk = p["key"] as? String ?? ""
@@ -2148,6 +2673,13 @@ final class AionStore: ObservableObject {
                                 acceptStatuses.insert(n)
                             }
                         }
+                    } else if pk == "proto", let b = p["value"] as? Bool {
+                        apiProtoSet = true
+                        apiProtoFlag = b
+                    } else if pk == "multipart", let b = p["value"] as? Bool {
+                        apiMultipart = b
+                    } else if pk == "response", let s = p["value"] as? String {
+                        apiRespMode = s.lowercased()
                     }
                 }
             }
@@ -2183,59 +2715,122 @@ final class AionStore: ObservableObject {
                 return
             }
 
-            var req = URLRequest(url: url)
-            req.httpMethod = method
-            req.timeoutInterval = 8
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
-            if let auth = authHeader {
-                req.setValue(auth, forHTTPHeaderField: "Authorization")
+            if !apiMultipart {
+                for (_, v) in remaining {
+                    if let d = v as? [String: Any], d["bytes"] != nil, d["name"] != nil {
+                        apiMultipart = true
+                        break
+                    }
+                }
             }
-            for (hk, hv) in extraHeaders {
-                req.setValue(hv, forHTTPHeaderField: hk)
+            let isMultipart = apiMultipart
+            let isProto = !isMultipart && (apiProtoSet ? apiProtoFlag : srvProtoFlag)
+            let mpBoundary = "----AionBoundary\(Int(Date().timeIntervalSince1970 * 1000))"
+            let reqBodyData: Data?
+            if method == "GET" || method == "DELETE" {
+                reqBodyData = nil
+            } else if isMultipart {
+                reqBodyData = buildMultipartBody(remaining, boundary: mpBoundary)
+            } else if isProto {
+                reqBodyData = encodeProtoMessage(remaining, fieldsRef: apiNode["input_fields"])
+            } else {
+                reqBodyData = try? JSONSerialization.data(withJSONObject: remaining)
             }
-            if method != "GET" && method != "DELETE",
-               let bodyData = try? JSONSerialization.data(withJSONObject: remaining) {
-                req.httpBody = bodyData
+
+            func makeRequest(auth: String?) -> URLRequest {
+                var r = URLRequest(url: url)
+                r.httpMethod = method
+                r.timeoutInterval = 8
+                if isMultipart {
+                    r.setValue("multipart/form-data; boundary=\(mpBoundary)", forHTTPHeaderField: "Content-Type")
+                    r.setValue("application/json", forHTTPHeaderField: "Accept")
+                } else if isProto {
+                    r.setValue("application/x-protobuf", forHTTPHeaderField: "Content-Type")
+                    r.setValue("application/x-protobuf", forHTTPHeaderField: "Accept")
+                } else {
+                    r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    r.setValue("application/json", forHTTPHeaderField: "Accept")
+                }
+                if let a = auth {
+                    r.setValue(a, forHTTPHeaderField: "Authorization")
+                }
+                for (hk, hv) in extraHeaders {
+                    r.setValue(hv, forHTTPHeaderField: hk)
+                }
+                r.httpBody = reqBodyData
+                return r
             }
 
             let bindDict = act["bind"] as? [String: Any]
             let nextIdx = idx + 1
-            URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
-                DispatchQueue.main.async {
-                    guard let self = self else { return }
-                    if let error = error {
-                        let prevErr = self.currentErrObj
-                        self.currentErrObj = ["status": 0, "body": [:], "message": error.localizedDescription]
-                        self.triggerErr(ui: ui, events: events, item: item, index: index, fallback: error.localizedDescription)
-                        self.currentErrObj = prevErr
-                        return
+            func performTask(auth: String?, retried401: Bool) {
+                let req = makeRequest(auth: auth)
+                URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        if let error = error {
+                            let prevErr = self.currentErrObj
+                            self.currentErrObj = ["status": 0, "body": [:], "message": error.localizedDescription]
+                            self.triggerErr(ui: ui, events: events, item: item, index: index, fallback: error.localizedDescription)
+                            self.currentErrObj = prevErr
+                            return
+                        }
+                        let httpResp = response as? HTTPURLResponse
+                        let status = httpResp?.statusCode ?? 500
+                        if status == 401 && !retried401, let on401 = srvOn401Act,
+                           let actNode = self.nodeMap[on401],
+                           (actNode["node_type"] as? String) == "action",
+                           let actList = actNode["actions"] as? [[String: Any]] {
+                            let expanded = actList.flatMap { self.expandActionList($0, depth: 0) }
+                            self.runActionChain(ui: ui, events: events, chain: expanded, startIdx: 0, item: item, index: index, allowLoading: false)
+                            var newAuth = auth
+                            if let ap = srvAuthProp, (ap.hasPrefix("#S") || ap.hasPrefix("#C")) {
+                                let tok = self.signalString(ap)
+                                if !tok.isEmpty { newAuth = "Bearer " + tok }
+                            }
+                            performTask(auth: newAuth, retried401: true)
+                            return
+                        }
+                        let ct = (httpResp?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                        let isBin = apiRespMode == "blob" || apiRespMode == "bytes"
+                            || ct.contains("application/pdf") || ct.contains("application/xml")
+                            || ct.contains("text/xml") || ct.contains("application/zip")
+                            || ct.contains("text/csv") || ct.contains("application/octet-stream")
+                            || ct.hasPrefix("image/")
+                        var parsedRes: Any = [:]
+                        if isProto && ct.contains("protobuf"), let data = data {
+                            parsedRes = self.decodeProtoMessage(data, fieldsRef: apiNode["output"])
+                        } else if status >= 200 && status < 300 && isBin, let data = data {
+                            parsedRes = [
+                                "bytes": data.map { Int($0) },
+                                "mime": ct.split(separator: ";").first.map(String.init) ?? "application/octet-stream",
+                                "name": "download"
+                            ]
+                        } else if let data = data, let json = try? JSONSerialization.jsonObject(with: data) {
+                            parsedRes = json
+                        }
+                        let isAccepted = (status >= 200 && status < 300) || acceptStatuses.contains(status)
+                        if !isAccepted {
+                            let prevErr = self.currentErrObj
+                            self.currentErrObj = ["status": status, "body": parsedRes, "message": "HTTP \(status)"]
+                            self.triggerErr(ui: ui, events: events, item: item, index: index, fallback: "HTTP \(status)")
+                            self.currentErrObj = prevErr
+                            return
+                        }
+                        if let bind = bindDict,
+                           let target = bind["signal"] as? String,
+                           let expr = bind["value"] as? [String: Any] {
+                            self.signals[target] = self.evalExpr(expr, res: parsedRes, item: item, index: index)
+                            self.recomputeComputedSignals()
+                            self.savePersistedSignals()
+                        }
+                        if nextIdx < chain.count {
+                            self.runActionChain(ui: ui, events: events, chain: chain, startIdx: nextIdx, item: item, index: index, allowLoading: allowLoading)
+                        }
                     }
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? 500
-                    var parsedRes: Any = [:]
-                    if let data = data, let json = try? JSONSerialization.jsonObject(with: data) {
-                        parsedRes = json
-                    }
-                    let isAccepted = (status >= 200 && status < 300) || acceptStatuses.contains(status)
-                    if !isAccepted {
-                        let prevErr = self.currentErrObj
-                        self.currentErrObj = ["status": status, "body": parsedRes, "message": "HTTP \(status)"]
-                        self.triggerErr(ui: ui, events: events, item: item, index: index, fallback: "HTTP \(status)")
-                        self.currentErrObj = prevErr
-                        return
-                    }
-                    if let bind = bindDict,
-                       let target = bind["signal"] as? String,
-                       let expr = bind["value"] as? [String: Any] {
-                        self.signals[target] = self.evalExpr(expr, res: parsedRes, item: item, index: index)
-                        self.recomputeComputedSignals()
-                        self.savePersistedSignals()
-                    }
-                    if nextIdx < chain.count {
-                        self.runActionChain(ui: ui, events: events, chain: chain, startIdx: nextIdx, item: item, index: index, allowLoading: allowLoading)
-                    }
-                }
-            }.resume()
+                }.resume()
+            }
+            performTask(auth: authHeader, retried401: false)
             return
         }
     }
@@ -2481,6 +3076,19 @@ final class AionStore: ObservableObject {
                     let lo = evArgs.count > 1 ? ((evArgs[1] as? NSNumber)?.doubleValue ?? Double("\(evArgs[1])") ?? 0) : 0
                     let hi = evArgs.count > 2 ? ((evArgs[2] as? NSNumber)?.doubleValue ?? Double("\(evArgs[2])") ?? lo) : lo
                     return min(max(v, min(lo, hi)), max(lo, hi))
+                }
+                if cn == "CANVAS_TO_PNG" {
+                    let rawArg = (rawArgs.first?["kind"] as? [String: Any])
+                    let targetId = ((rawArg?["expr_kind"] as? String) == "node_ref")
+                        ? (rawArg?["value"] as? String ?? "")
+                        : stringifyValue(evArgs.first ?? "")
+                    return aionCanvasToPng(targetId)
+                }
+                if cn == "PICK_FILE" {
+                    return ["name": "", "mime": "application/octet-stream", "bytes": [Int]()] as [String: Any]
+                }
+                if cn == "PICK_FILES" {
+                    return [[String: Any]]()
                 }
                 if cn == "MAP_GET" {
                     let key = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""

@@ -463,7 +463,7 @@ pub(super) fn canonical_ui_event_alias(event: &str) -> Option<&'static str> {
 pub(super) fn canonical_flex_prop_value_alias(key: &str, raw: &str) -> Option<&'static str> {
     let lc = raw.to_ascii_lowercase();
     match key {
-        "dir" | "dir_mobile" | "dir_desktop" => match lc.as_str() {
+        "dir" | "dir_mobile" | "dir_tablet" | "dir_desktop" => match lc.as_str() {
             "column" | "vertical" | "vert" => Some("col"),
             "horizontal" | "horiz" => Some("row"),
             _ => None,

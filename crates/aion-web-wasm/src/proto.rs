@@ -14,18 +14,27 @@ fn model_fields_map(program: &Program) -> HashMap<&str, &[FieldDef]> {
     map
 }
 
-/// Resolves the `OUT` schema of an `#API` node into a field list matching `ProtoSchema`.
+/// Resolves the `OUT` schema of an `#API` node into a `(name, ty, tag)` list matching `ProtoSchema`.
 fn resolve_api_output_fields<'a>(
     output: Option<&'a ApiOutput>,
     models: &HashMap<&str, &'a [FieldDef]>,
-) -> Vec<(&'a str, &'a AionType)> {
+) -> Vec<(&'a str, &'a AionType, u32)> {
     match output {
         Some(ApiOutput::ModelRef(id)) | Some(ApiOutput::Type(AionType::ModelRef(id))) => models
             .get(id.as_str())
-            .map(|flds| flds.iter().map(|f| (f.name.as_str(), &f.ty)).collect())
+            .map(|flds| {
+                flds.iter()
+                    .enumerate()
+                    .map(|(i, f)| (f.name.as_str(), &f.ty, f.effective_proto_tag(i)))
+                    .collect()
+            })
             .unwrap_or_default(),
-        Some(ApiOutput::Fields(flds)) => flds.iter().map(|f| (f.name.as_str(), &f.ty)).collect(),
-        Some(ApiOutput::Type(ty)) if *ty != AionType::Void => vec![("value", ty)],
+        Some(ApiOutput::Fields(flds)) => flds
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.name.as_str(), &f.ty, f.effective_proto_tag(i)))
+            .collect(),
+        Some(ApiOutput::Type(ty)) if *ty != AionType::Void => vec![("value", ty, 1)],
         _ => Vec::new(),
     }
 }
@@ -41,10 +50,11 @@ pub fn encode_api_input(program: &Program, api_id: &str, input: &Value) -> Resul
         return Err(format!("node {api_id} is not an #API node"));
     };
     let models = model_fields_map(program);
-    let fields: Vec<(&str, &AionType)> = api_node
+    let fields: Vec<(&str, &AionType, u32)> = api_node
         .input_fields
         .iter()
-        .map(|f| (f.name.as_str(), &f.ty))
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), &f.ty, f.effective_proto_tag(i)))
         .collect();
     let mut out = Vec::new();
     encode_message(&fields, input, &models, &mut out);
@@ -72,7 +82,11 @@ pub fn encode_model(program: &Program, model_id: &str, input: &Value) -> Result<
     let flds = models
         .get(model_id)
         .ok_or_else(|| format!("model node not found: {model_id}"))?;
-    let fields: Vec<(&str, &AionType)> = flds.iter().map(|f| (f.name.as_str(), &f.ty)).collect();
+    let fields: Vec<(&str, &AionType, u32)> = flds
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), &f.ty, f.effective_proto_tag(i)))
+        .collect();
     let mut out = Vec::new();
     encode_message(&fields, input, &models, &mut out);
     Ok(out)
@@ -84,12 +98,16 @@ pub fn decode_model(program: &Program, model_id: &str, bytes: &[u8]) -> Result<V
     let flds = models
         .get(model_id)
         .ok_or_else(|| format!("model node not found: {model_id}"))?;
-    let fields: Vec<(&str, &AionType)> = flds.iter().map(|f| (f.name.as_str(), &f.ty)).collect();
+    let fields: Vec<(&str, &AionType, u32)> = flds
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), &f.ty, f.effective_proto_tag(i)))
+        .collect();
     Ok(decode_message(&fields, bytes, &models))
 }
 
 fn encode_message(
-    fields: &[(&str, &AionType)],
+    fields: &[(&str, &AionType, u32)],
     value: &Value,
     models: &HashMap<&str, &[FieldDef]>,
     out: &mut Vec<u8>,
@@ -97,15 +115,14 @@ fn encode_message(
     let Some(obj) = value.as_object() else {
         return;
     };
-    for (idx, (name, ty)) in fields.iter().enumerate() {
-        let tag = (idx + 1) as u64;
+    for (name, ty, tag) in fields {
         let Some(val) = obj.get(*name) else {
             continue;
         };
         if val.is_null() {
             continue;
         }
-        encode_field(tag, ty, val, models, out);
+        encode_field(*tag as u64, ty, val, models, out);
     }
 }
 
@@ -131,14 +148,25 @@ fn encode_field(
                 }
             }
         }
-        AionType::I32 => {
+        AionType::I32 | AionType::I64 => {
             let n = val
                 .as_i64()
+                .or_else(|| val.as_u64().map(|u| u as i64))
                 .or_else(|| val.as_f64().map(|f| f as i64))
                 .or_else(|| val.as_str().and_then(|s| s.parse::<i64>().ok()))
                 .unwrap_or(0);
             write_varint(out, (tag << 3) | 0);
             write_varint(out, n as u64);
+        }
+        AionType::U64 => {
+            let n = val
+                .as_u64()
+                .or_else(|| val.as_i64().map(|i| i as u64))
+                .or_else(|| val.as_f64().map(|f| f as u64))
+                .or_else(|| val.as_str().and_then(|s| s.parse::<u64>().ok()))
+                .unwrap_or(0);
+            write_varint(out, (tag << 3) | 0);
+            write_varint(out, n);
         }
         AionType::Bool => {
             let b = val.as_bool().unwrap_or(false);
@@ -179,8 +207,11 @@ fn encode_field(
         }
         AionType::ModelRef(model_id) => {
             if let Some(sub_flds) = models.get(model_id.as_str()) {
-                let pairs: Vec<(&str, &AionType)> =
-                    sub_flds.iter().map(|f| (f.name.as_str(), &f.ty)).collect();
+                let pairs: Vec<(&str, &AionType, u32)> = sub_flds
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| (f.name.as_str(), &f.ty, f.effective_proto_tag(i)))
+                    .collect();
                 let mut sub = Vec::new();
                 encode_message(&pairs, val, models, &mut sub);
                 write_varint(out, (tag << 3) | 2);
@@ -188,7 +219,33 @@ fn encode_field(
                 out.extend_from_slice(&sub);
             }
         }
-        AionType::Map(_, _) | AionType::Void | AionType::Any | AionType::ExtType { .. } | AionType::Named(_) | AionType::Unknown => {
+        AionType::Map(k_ty, v_ty) => {
+            if let Some(obj) = val.as_object() {
+                for (k, v) in obj {
+                    let mut entry = Vec::new();
+                    let k_val = match unwrap_opt(k_ty) {
+                        AionType::I32 | AionType::I64 => k
+                            .parse::<i64>()
+                            .map(|n| Value::Number(n.into()))
+                            .unwrap_or_else(|_| Value::String(k.clone())),
+                        AionType::U64 => k
+                            .parse::<u64>()
+                            .map(|n| Value::Number(n.into()))
+                            .unwrap_or_else(|_| Value::String(k.clone())),
+                        AionType::Bool => Value::Bool(k == "true"),
+                        _ => Value::String(k.clone()),
+                    };
+                    encode_field(1, k_ty, &k_val, models, &mut entry);
+                    if !v.is_null() {
+                        encode_field(2, v_ty, v, models, &mut entry);
+                    }
+                    write_varint(out, (tag << 3) | 2);
+                    write_varint(out, entry.len() as u64);
+                    out.extend_from_slice(&entry);
+                }
+            }
+        }
+        AionType::Void | AionType::Any | AionType::ExtType { .. } | AionType::Named(_) | AionType::Unknown => {
             let s = match val {
                 Value::String(s) => s.clone(),
                 other => other.to_string(),
@@ -209,14 +266,22 @@ fn unwrap_opt(mut ty: &AionType) -> &AionType {
 }
 
 fn decode_message(
-    fields: &[(&str, &AionType)],
+    fields: &[(&str, &AionType, u32)],
     bytes: &[u8],
     models: &HashMap<&str, &[FieldDef]>,
 ) -> Value {
     let mut res = Map::new();
-    for (name, ty) in fields {
-        if matches!(unwrap_opt(ty), AionType::List(_)) {
-            res.insert((*name).to_string(), Value::Array(Vec::new()));
+    let mut by_tag: HashMap<u32, (&str, &AionType)> = HashMap::with_capacity(fields.len());
+    for (name, ty, tag) in fields {
+        by_tag.insert(*tag, (*name, *ty));
+        match unwrap_opt(ty) {
+            AionType::List(_) => {
+                res.insert((*name).to_string(), Value::Array(Vec::new()));
+            }
+            AionType::Map(_, _) => {
+                res.insert((*name).to_string(), Value::Object(Map::new()));
+            }
+            _ => {}
         }
     }
 
@@ -226,11 +291,9 @@ fn decode_message(
             break;
         };
         pos = next_pos;
-        let field_num = (key >> 3) as usize;
+        let field_num = (key >> 3) as u32;
         let wire_type = key & 7;
-        let field = field_num
-            .checked_sub(1)
-            .and_then(|idx| fields.get(idx).copied());
+        let field = by_tag.get(&field_num).copied();
 
         match wire_type {
             0 => {
@@ -286,6 +349,28 @@ fn decode_message(
                             let elem_val = decode_len_delimited(unwrap_opt(elem), slice, models);
                             push_list_value(&mut res, name, elem_val);
                         }
+                        AionType::Map(k_ty, v_ty) => {
+                            let entry_fields = [("key", k_ty.as_ref(), 1u32), ("value", v_ty.as_ref(), 2u32)];
+                            let entry_val = decode_message(&entry_fields, slice, models);
+                            if let Some(entry_obj) = entry_val.as_object() {
+                                let k_str = match entry_obj.get("key") {
+                                    Some(Value::String(s)) => s.clone(),
+                                    Some(other) => other.to_string(),
+                                    None => String::new(),
+                                };
+                                let v_val = entry_obj
+                                    .get("value")
+                                    .cloned()
+                                    .unwrap_or_else(|| default_proto_value(unwrap_opt(v_ty)));
+                                if let Some(Value::Object(m)) = res.get_mut(name) {
+                                    m.insert(k_str, v_val);
+                                } else {
+                                    let mut m = Map::new();
+                                    m.insert(k_str, v_val);
+                                    res.insert(name.to_string(), Value::Object(m));
+                                }
+                            }
+                        }
                         other => {
                             let val = decode_len_delimited(other, slice, models);
                             res.insert(name.to_string(), val);
@@ -319,9 +404,25 @@ fn decode_message(
     Value::Object(res)
 }
 
+fn default_proto_value(ty: &AionType) -> Value {
+    match ty {
+        AionType::I32 | AionType::I64 | AionType::U64 => Value::Number(0.into()),
+        AionType::F64 => serde_json::Number::from_f64(0.0)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        AionType::Bool => Value::Bool(false),
+        AionType::Str | AionType::Ts | AionType::EnumRef(_) => Value::String(String::new()),
+        AionType::List(_) | AionType::Bytes => Value::Array(Vec::new()),
+        AionType::Map(_, _) | AionType::ModelRef(_) => Value::Object(Map::new()),
+        _ => Value::Null,
+    }
+}
+
 fn decode_varint_value(ty: &AionType, v: u64) -> Value {
     match ty {
         AionType::Bool => Value::Bool(v != 0),
+        AionType::I64 | AionType::Ts => Value::Number((v as i64).into()),
+        AionType::U64 => Value::Number(v.into()),
         _ => Value::Number((v as i64 as i32).into()),
     }
 }
@@ -334,8 +435,11 @@ fn decode_len_delimited(
     match ty {
         AionType::ModelRef(model_id) => {
             if let Some(sub_flds) = models.get(model_id.as_str()) {
-                let pairs: Vec<(&str, &AionType)> =
-                    sub_flds.iter().map(|f| (f.name.as_str(), &f.ty)).collect();
+                let pairs: Vec<(&str, &AionType, u32)> = sub_flds
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| (f.name.as_str(), &f.ty, f.effective_proto_tag(i)))
+                    .collect();
                 decode_message(&pairs, slice, models)
             } else {
                 Value::Object(Map::new())
@@ -480,6 +584,77 @@ mod tests {
         });
         let encoded = encode_model(&prog, "#M_Dashboard", &payload).unwrap();
         let decoded = decode_api_output(&prog, "#API_dash", &encoded).unwrap();
+        assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn roundtrips_explicit_tags_maps_and_64bit_integers() {
+        let mut users_count = fld("users_count", AionType::I32);
+        users_count.constraints.push(aion_ast::FieldConstraint {
+            key: "tag".to_string(),
+            value: aion_ast::Expr {
+                kind: aion_ast::ExprKind::Int(24),
+                span: Span::default(),
+            },
+            span: Span::default(),
+        });
+        let mut big_signed = fld("big_signed", AionType::I64);
+        big_signed.constraints.push(aion_ast::FieldConstraint {
+            key: "tag".to_string(),
+            value: aion_ast::Expr {
+                kind: aion_ast::ExprKind::Int(30),
+                span: Span::default(),
+            },
+            span: Span::default(),
+        });
+        let mut big_unsigned = fld("big_unsigned", AionType::U64);
+        big_unsigned.constraints.push(aion_ast::FieldConstraint {
+            key: "tag".to_string(),
+            value: aion_ast::Expr {
+                kind: aion_ast::ExprKind::Int(31),
+                span: Span::default(),
+            },
+            span: Span::default(),
+        });
+        let mut totals = fld(
+            "totals",
+            AionType::Map(Box::new(AionType::Str), Box::new(AionType::F64)),
+        );
+        totals.constraints.push(aion_ast::FieldConstraint {
+            key: "tag".to_string(),
+            value: aion_ast::Expr {
+                kind: aion_ast::ExprKind::Int(40),
+                span: Span::default(),
+            },
+            span: Span::default(),
+        });
+        let labels = fld(
+            "labels",
+            AionType::Map(Box::new(AionType::Str), Box::new(AionType::Str)),
+        );
+
+        let prog = Program::new(vec![FlatNode {
+            id: NodeId::new("#M_ErpStats"),
+            span: Span::default(),
+            source_file: None,
+            kind: NodeKind::Model(ModelNode {
+                name: "ErpStats".to_string(),
+                fields: vec![users_count, big_signed, big_unsigned, totals, labels],
+            }),
+        }]);
+
+        let payload = json!({
+            "users_count": 42,
+            "big_signed": -9_000_000_000_123_i64,
+            "big_unsigned": 12_345_678_901_234_u64,
+            "totals": { "MXN": 1250.75, "USD": 89.5 },
+            "labels": { "env": "prod", "region": "mx" }
+        });
+
+        let encoded = encode_model(&prog, "#M_ErpStats", &payload).unwrap();
+        // Verify tag 24 (wire type 0 => (24 << 3) | 0 = 192 = 0xC0, 0x01) is present on the wire!
+        assert_eq!(&encoded[0..2], &[0xC0, 0x01]);
+        let decoded = decode_model(&prog, "#M_ErpStats", &encoded).unwrap();
         assert_eq!(decoded, payload);
     }
 }

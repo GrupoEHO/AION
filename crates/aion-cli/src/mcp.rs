@@ -453,6 +453,7 @@ fn tool_definitions() -> Value {
                     "app_name": { "type": "string", "default": "AION App" },
                     "version_name": { "type": "string", "default": "0.1.0" },
                     "build_number": { "type": "integer", "default": 1 },
+                    "icon": { "type": "string", "description": "Optional path to .icns, .png, or .ico app icon (overrides aion.toml icon)." },
                     "api_base_url": { "type": "string" },
                     "out_dir": { "type": "string", "default": "build/ios" },
                     "debug": { "type": "boolean", "default": false },
@@ -475,6 +476,7 @@ fn tool_definitions() -> Value {
                     "app_name": { "type": "string", "default": "AION App" },
                     "version_name": { "type": "string", "default": "0.1.0" },
                     "build_number": { "type": "integer", "default": 1 },
+                    "icon": { "type": "string", "description": "Optional path to .icns, .png, or .ico app icon (overrides aion.toml icon)." },
                     "width": { "type": "integer", "default": 1280 },
                     "height": { "type": "integer", "default": 820 },
                     "api_base_url": { "type": "string" },
@@ -498,6 +500,7 @@ fn tool_definitions() -> Value {
                     "app_name": { "type": "string", "default": "AION App" },
                     "version_name": { "type": "string", "default": "0.1.0" },
                     "build_number": { "type": "integer", "default": 1 },
+                    "icon": { "type": "string", "description": "Optional path to .icns, .png, or .ico app icon (overrides aion.toml icon)." },
                     "width": { "type": "integer", "default": 1280 },
                     "height": { "type": "integer", "default": 820 },
                     "min_width": { "type": "integer", "default": 420 },
@@ -1570,6 +1573,27 @@ fn call_tool(
                 return Ok((serde_json::to_value(report).unwrap(), true));
             }
             let mut opts = crate::desktop::DesktopBuildOptions::default();
+            if let Some(fp) = args.get("file_path").and_then(Value::as_str) {
+                if let Some(parent) = std::path::Path::new(fp).parent() {
+                    let meta = crate::web_build::ProjectMeta::load_from_dir(parent);
+                    if let Some(name) = meta.name {
+                        opts.app_name = name;
+                    }
+                    if let Some(ver) = meta.version {
+                        opts.version_name = ver;
+                    }
+                    if let Some(bn) = meta.build_number {
+                        opts.build_number = bn;
+                    }
+                    if let Some(icon) = meta.icon {
+                        let p = std::path::PathBuf::from(&icon);
+                        opts.icon = Some(if p.is_absolute() { p } else { parent.join(p) });
+                    }
+                }
+            }
+            if let Some(v) = args.get("icon").and_then(Value::as_str) {
+                opts.icon = Some(std::path::PathBuf::from(v));
+            }
             if let Some(v) = args.get("platform").and_then(Value::as_str) {
                 opts.platform = crate::desktop::DesktopPlatform::parse(v)?;
             }

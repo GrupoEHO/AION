@@ -829,6 +829,12 @@ fn main() {
                     if let Some(ref aion_v) = meta.aion_version {
                         opts.aion_version = aion_v.clone();
                     }
+                    if let Some(ref icon) = meta.icon {
+                        opts.icon = Some(PathBuf::from(icon));
+                    }
+                    if let Some(v) = find_flag(&args, "--icon") {
+                        opts.icon = Some(PathBuf::from(v));
+                    }
                     if let Some(v) = find_flag(&args, "--name") {
                         opts.app_name = v;
                     }
@@ -907,6 +913,12 @@ fn main() {
                     }
                     if let Some(ref aion_v) = meta.aion_version {
                         opts.aion_version = aion_v.clone();
+                    }
+                    if let Some(ref icon) = meta.icon {
+                        opts.icon = Some(PathBuf::from(icon));
+                    }
+                    if let Some(v) = find_flag(&args, "--icon") {
+                        opts.icon = Some(PathBuf::from(v));
                     }
                     if let Some(v) = find_flag(&args, "--name") {
                         opts.app_name = v;

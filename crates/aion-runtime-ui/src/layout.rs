@@ -23,6 +23,12 @@ impl Viewport {
         height: 844.0,
     };
 
+    pub const TABLET: Self = Self {
+        name: "tablet",
+        width: 834.0,
+        height: 1194.0,
+    };
+
     pub const DESKTOP: Self = Self {
         name: "desktop",
         width: 1440.0,
@@ -407,13 +413,18 @@ pub fn compute_layout(
     })
 }
 
-fn responsive_width(ui: &UiNode, pos_index: Option<usize>, viewport: Viewport) -> Option<Dimension> {
-    let vp_key = if viewport.width >= 900.0 {
-        "w_desktop"
+fn responsive_named<'a>(ui: &'a UiNode, mobile: &str, tablet: &str, desktop: &str, viewport: Viewport) -> Option<&'a UiArg> {
+    if viewport.width > 1100.0 {
+        ui.get_named(desktop)
+    } else if viewport.width >= 600.0 {
+        ui.get_named(tablet).or_else(|| ui.get_named(desktop))
     } else {
-        "w_mobile"
-    };
-    if let Some(d) = arg_as_dim(ui.get_named(vp_key)) {
+        ui.get_named(mobile)
+    }
+}
+
+fn responsive_width(ui: &UiNode, pos_index: Option<usize>, viewport: Viewport) -> Option<Dimension> {
+    if let Some(d) = arg_as_dim(responsive_named(ui, "w_mobile", "w_tablet", "w_desktop", viewport)) {
         return Some(d);
     }
     match pos_index {
@@ -460,7 +471,6 @@ fn ui_node_to_style(
     viewport: Viewport,
 ) -> (Style, bool) {
     let mut scrollable = false;
-    let is_desktop = viewport.width >= 900.0;
     let opt_grow = arg_as_f32(ui.get_named("grow")).unwrap_or(0.0);
     let opt_max_w = arg_as_dim(ui.get_named("max_w")).unwrap_or_else(auto);
     match ui.widget.as_str() {
@@ -487,8 +497,7 @@ fn ui_node_to_style(
         }
         "FLEX" => {
             // FLEX[dir(v|h|col|row), justify(c|s|e|sb|sa), align(c|s|e|st), gap, scroll?, pad?, pad_x?, pad_y?, bg?, r?, border?, w?, h?, w_mobile?, w_desktop?, dir_mobile?, dir_desktop?, wrap?, max_w?, grow?]
-            let dir_arg = ui
-                .get_named(if is_desktop { "dir_desktop" } else { "dir_mobile" })
+            let dir_arg = responsive_named(ui, "dir_mobile", "dir_tablet", "dir_desktop", viewport)
                 .or_else(|| ui.get_arg("dir", 0));
             let flex_direction = match arg_as_ident(dir_arg) {
                 Some("h") | Some("row") => FlexDirection::Row,
@@ -545,8 +554,7 @@ fn ui_node_to_style(
             } else {
                 Size::auto()
             };
-            let cols_arg = ui
-                .get_named(if is_desktop { "cols_desktop" } else { "cols_mobile" })
+            let cols_arg = responsive_named(ui, "cols_mobile", "cols_tablet", "cols_desktop", viewport)
                 .or_else(|| ui.get_named("cols"));
             let grid_cols = arg_as_f32(cols_arg)
                 .map(|n| n.round() as u16)
@@ -659,12 +667,8 @@ fn ui_node_to_style(
             let line_height = font_size * 1.25;
             let explicit_w = responsive_width(ui, None, viewport);
             let max_w_px = arg_as_f32(ui.get_named("max_w"));
-            let explicit_w_px = arg_as_f32(ui.get_named(if is_desktop {
-                "w_desktop"
-            } else {
-                "w_mobile"
-            }))
-            .or_else(|| arg_as_f32(ui.get_named("w")));
+            let explicit_w_px = arg_as_f32(responsive_named(ui, "w_mobile", "w_tablet", "w_desktop", viewport))
+                .or_else(|| arg_as_f32(ui.get_named("w")));
 
             let (width, est_height, shrink) = if is_wrap {
                 let bound_px = explicit_w_px
@@ -736,8 +740,7 @@ fn ui_node_to_style(
             let is_scrollable = !ui.has_flag("noscroll");
             let width = arg_as_dim(ui.get_named("w")).unwrap_or_else(|| percent(1.0_f32));
             let height = arg_as_dim(ui.get_named("h")).unwrap_or_else(auto);
-            let cols_arg = ui
-                .get_named(if is_desktop { "cols_desktop" } else { "cols_mobile" })
+            let cols_arg = responsive_named(ui, "cols_mobile", "cols_tablet", "cols_desktop", viewport)
                 .or_else(|| ui.get_named("cols"));
             let grid_cols = arg_as_f32(cols_arg)
                 .map(|n| n.round() as u16)

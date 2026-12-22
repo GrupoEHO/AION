@@ -20,6 +20,7 @@ pub struct ProjectMeta {
     pub aion_version: Option<String>,
     pub entry: Option<String>,
     pub app_id: Option<String>,
+    pub icon: Option<String>,
     pub client_env: BTreeMap<String, String>,
 }
 
@@ -52,6 +53,10 @@ impl ProjectMeta {
                     meta.client_env.insert(key.to_string(), val);
                     continue;
                 }
+                if section == "desktop" && key == "icon" {
+                    meta.icon = Some(val);
+                    continue;
+                }
                 if section != "project" {
                     continue;
                 }
@@ -75,6 +80,7 @@ impl ProjectMeta {
                     "aion_version" | "aion" => meta.aion_version = Some(val),
                     "entry" => meta.entry = Some(val),
                     "app_id" | "bundle_id" => meta.app_id = Some(val),
+                    "icon" => meta.icon = Some(val),
                     _ => {}
                 }
             }
@@ -721,15 +727,26 @@ pub(crate) fn client_ext_runtime_js() -> &'static str {
       if (window.__AION_DESKTOP_IPC__?.url) {
         return await invokeDesktopExt(alias, method, evArgs);
       }
+      if (moduleId === 'aion/desktop' && (method === 'open_file' || method === 'open_files')) {
+        return await aionPickFiles(evArgs[1], method === 'open_files');
+      }
       throw new Error('Client #EXT `' + moduleId + '` has no web runtime loaded');
     }
 
     function _pbWriteVarint(out, n) {
-      let v = BigInt.asUintN(64, BigInt(Math.trunc(Number(n) || 0)));
+      let raw;
+      if (typeof n === 'bigint') {
+        raw = n;
+      } else if (typeof n === 'string' && /^-?\d+$/.test(n.trim())) {
+        raw = BigInt(n.trim());
+      } else {
+        raw = BigInt(Math.trunc(Number(n) || 0));
+      }
+      let v = BigInt.asUintN(64, raw);
       while (v >= 0x80n) { out.push(Number((v & 0x7fn) | 0x80n)); v >>= 7n; }
       out.push(Number(v));
     }
-    function _pbReadVarint(buf, pos) {
+    function _pbReadVarintBigInt(buf, pos) {
       let res = 0n, shift = 0n;
       while (pos < buf.length) {
         const b = BigInt(buf[pos++]);
@@ -737,11 +754,49 @@ pub(crate) fn client_ext_runtime_js() -> &'static str {
         if ((b & 0x80n) === 0n) break;
         shift += 7n;
       }
-      return [Number(res), pos];
+      return [res, pos];
     }
-    function _pbPrim(ty) { return typeof ty === 'string' ? ty.toLowerCase() : ''; }
-    function _pbModelRef(ty) { return (ty && typeof ty === 'object') ? (ty.model_ref || ty.ModelRef || null) : null; }
-    function _pbListType(ty) { return (ty && typeof ty === 'object') ? (ty.list || ty.List || null) : null; }
+    function _pbReadVarint(buf, pos) {
+      const [res, next] = _pbReadVarintBigInt(buf, pos);
+      return [Number(res), next];
+    }
+    function _pbUnwrapOpt(ty) {
+      let cur = ty;
+      while (cur && typeof cur === 'object' && (cur.opt || cur.Opt)) cur = cur.opt || cur.Opt;
+      return cur;
+    }
+    function _pbPrim(ty) {
+      const t = _pbUnwrapOpt(ty);
+      return typeof t === 'string' ? t.toLowerCase() : '';
+    }
+    function _pbModelRef(ty) {
+      ty = _pbUnwrapOpt(ty);
+      return (ty && typeof ty === 'object') ? (ty.model_ref || ty.ModelRef || null) : null;
+    }
+    function _pbListType(ty) {
+      ty = _pbUnwrapOpt(ty);
+      return (ty && typeof ty === 'object') ? (ty.list || ty.List || null) : null;
+    }
+    function _pbMapType(ty) {
+      const t = _pbUnwrapOpt(ty);
+      if (t && typeof t === 'object') {
+        const m = t.map || t.Map;
+        if (Array.isArray(m) && m.length === 2) return m;
+      }
+      return null;
+    }
+    function _pbFieldTag(f, idx) {
+      if (f && Array.isArray(f.constraints)) {
+        for (const c of f.constraints) {
+          if (c && c.key === 'tag' && c.value) {
+            const k = c.value.kind || c.value;
+            const n = typeof k === 'number' ? k : (typeof k?.Int === 'number' ? k.Int : (typeof k?.int === 'number' ? k.int : null));
+            if (typeof n === 'number' && n > 0) return n;
+          }
+        }
+      }
+      return idx + 1;
+    }
     function _pbResolveFields(typeRef, nodeMap) {
       if (!typeRef) return [];
       if (Array.isArray(typeRef)) return typeRef;
@@ -750,94 +805,149 @@ pub(crate) fn client_ext_runtime_js() -> &'static str {
       if (typeof typeRef === 'string' && nodeMap?.[typeRef]?.fields) return nodeMap[typeRef].fields;
       return [];
     }
+    function _pbEncodeField(out, tag, ty, val, nodeMap, enc) {
+      if (val === undefined || val === null) return;
+      const u = _pbUnwrapOpt(ty);
+      const prim = _pbPrim(u);
+      const modelRef = _pbModelRef(u);
+      const listTy = _pbListType(u);
+      const mapTy = _pbMapType(u);
+      if (prim === 'i32' || prim === 'i64' || prim === 'u64' || prim === 'bool') {
+        _pbWriteVarint(out, (BigInt(tag) << 3n) | 0n);
+        _pbWriteVarint(out, prim === 'bool' ? (val ? 1n : 0n) : val);
+      } else if (prim === 'f64') {
+        _pbWriteVarint(out, (BigInt(tag) << 3n) | 1n);
+        const dv = new DataView(new ArrayBuffer(8));
+        dv.setFloat64(0, Number(val) || 0, true);
+        for (let j = 0; j < 8; j++) out.push(dv.getUint8(j));
+      } else if (prim === 'bytes') {
+        const bytes = val instanceof Uint8Array ? val : (Array.isArray(val) ? new Uint8Array(val) : enc.encode(String(val)));
+        _pbWriteVarint(out, (BigInt(tag) << 3n) | 2n);
+        _pbWriteVarint(out, bytes.length);
+        for (const b of bytes) out.push(b);
+      } else if (prim === 'str' || prim === 'ts') {
+        const bytes = enc.encode(String(val));
+        _pbWriteVarint(out, (BigInt(tag) << 3n) | 2n);
+        _pbWriteVarint(out, bytes.length);
+        for (const b of bytes) out.push(b);
+      } else if (modelRef) {
+        const sub = encodeProtoMessage(val, modelRef, nodeMap);
+        _pbWriteVarint(out, (BigInt(tag) << 3n) | 2n);
+        _pbWriteVarint(out, sub.length);
+        for (const b of sub) out.push(b);
+      } else if (mapTy && val && typeof val === 'object') {
+        const [kTy, vTy] = mapTy;
+        for (const [k, v] of Object.entries(val)) {
+          const entry = [];
+          _pbEncodeField(entry, 1, kTy, k, nodeMap, enc);
+          if (v !== undefined && v !== null) _pbEncodeField(entry, 2, vTy, v, nodeMap, enc);
+          _pbWriteVarint(out, (BigInt(tag) << 3n) | 2n);
+          _pbWriteVarint(out, entry.length);
+          for (const b of entry) out.push(b);
+        }
+      } else if (listTy && Array.isArray(val)) {
+        for (const el of val) {
+          _pbEncodeField(out, tag, listTy, el, nodeMap, enc);
+        }
+      }
+    }
     function encodeProtoMessage(obj, fields, nodeMap) {
       const out = [];
       const enc = new TextEncoder();
       const flds = _pbResolveFields(fields, nodeMap);
       for (let i = 0; i < flds.length; i++) {
         const f = flds[i];
-        const tag = i + 1;
+        const tag = _pbFieldTag(f, i);
         const val = obj ? obj[f.name] : undefined;
         if (val === undefined || val === null) continue;
-        const ty = f.ty;
-        const prim = _pbPrim(ty);
-        const modelRef = _pbModelRef(ty);
-        const listTy = _pbListType(ty);
-        if (prim === 'i32' || prim === 'bool') {
-          _pbWriteVarint(out, (tag << 3) | 0);
-          _pbWriteVarint(out, prim === 'bool' ? (val ? 1 : 0) : val);
-        } else if (prim === 'f64') {
-          _pbWriteVarint(out, (tag << 3) | 1);
-          const dv = new DataView(new ArrayBuffer(8));
-          dv.setFloat64(0, Number(val) || 0, true);
-          for (let j = 0; j < 8; j++) out.push(dv.getUint8(j));
-        } else if (prim === 'str' || prim === 'ts') {
-          const bytes = enc.encode(String(val));
-          _pbWriteVarint(out, (tag << 3) | 2);
-          _pbWriteVarint(out, bytes.length);
-          for (const b of bytes) out.push(b);
-        } else if (modelRef) {
-          const sub = encodeProtoMessage(val, modelRef, nodeMap);
-          _pbWriteVarint(out, (tag << 3) | 2);
-          _pbWriteVarint(out, sub.length);
-          for (const b of sub) out.push(b);
-        } else if (listTy && Array.isArray(val)) {
-          const elModelRef = _pbModelRef(listTy);
-          for (const el of val) {
-            if (elModelRef) {
-              const sub = encodeProtoMessage(el, elModelRef, nodeMap);
-              _pbWriteVarint(out, (tag << 3) | 2);
-              _pbWriteVarint(out, sub.length);
-              for (const b of sub) out.push(b);
-            } else {
-              const bytes = enc.encode(String(el));
-              _pbWriteVarint(out, (tag << 3) | 2);
-              _pbWriteVarint(out, bytes.length);
-              for (const b of bytes) out.push(b);
-            }
-          }
-        }
+        _pbEncodeField(out, tag, f.ty, val, nodeMap, enc);
       }
       return new Uint8Array(out);
+    }
+    function _pbDecodeVarintVal(ty, rawBigInt) {
+      const prim = _pbPrim(ty);
+      if (prim === 'bool') return rawBigInt !== 0n;
+      if (prim === 'i64' || prim === 'ts') {
+        const signed = BigInt.asIntN(64, rawBigInt);
+        return (signed >= -9007199254740991n && signed <= 9007199254740991n) ? Number(signed) : signed.toString();
+      }
+      if (prim === 'u64') {
+        return rawBigInt <= 9007199254740991n ? Number(rawBigInt) : rawBigInt.toString();
+      }
+      return Number(BigInt.asIntN(32, rawBigInt));
+    }
+    function _pbDefaultVal(ty) {
+      const prim = _pbPrim(ty);
+      if (prim === 'i32' || prim === 'i64' || prim === 'u64' || prim === 'f64') return 0;
+      if (prim === 'bool') return false;
+      if (prim === 'str' || prim === 'ts') return '';
+      if (prim === 'bytes' || _pbListType(ty)) return [];
+      if (_pbMapType(ty) || _pbModelRef(ty)) return {};
+      return null;
     }
     function decodeProtoMessage(u8, fields, nodeMap) {
       const dec = new TextDecoder();
       const flds = _pbResolveFields(fields, nodeMap);
       const res = {};
-      for (const f of flds) {
+      const byTag = {};
+      for (let i = 0; i < flds.length; i++) {
+        const f = flds[i];
+        byTag[_pbFieldTag(f, i)] = f;
         if (_pbListType(f.ty)) res[f.name] = [];
+        else if (_pbMapType(f.ty)) res[f.name] = {};
       }
       let pos = 0;
       while (pos < u8.length) {
-        let key;
-        [key, pos] = _pbReadVarint(u8, pos);
-        const fieldNum = key >>> 3;
-        const wireType = key & 7;
-        const f = flds[fieldNum - 1];
+        let keyBig;
+        [keyBig, pos] = _pbReadVarintBigInt(u8, pos);
+        const fieldNum = Number(keyBig >> 3n);
+        const wireType = Number(keyBig & 7n);
+        const f = byTag[fieldNum];
         if (wireType === 0) {
-          let v; [v, pos] = _pbReadVarint(u8, pos);
-          if (f) res[f.name] = (_pbPrim(f.ty) === 'bool') ? Boolean(v) : v;
+          let vBig; [vBig, pos] = _pbReadVarintBigInt(u8, pos);
+          if (f) {
+            const listTy = _pbListType(f.ty);
+            if (listTy) res[f.name].push(_pbDecodeVarintVal(listTy, vBig));
+            else res[f.name] = _pbDecodeVarintVal(f.ty, vBig);
+          }
         } else if (wireType === 1) {
           const dv = new DataView(u8.buffer, u8.byteOffset + pos, 8);
           const v = dv.getFloat64(0, true);
           pos += 8;
-          if (f) res[f.name] = v;
+          if (f) {
+            if (_pbListType(f.ty)) res[f.name].push(v);
+            else res[f.name] = v;
+          }
         } else if (wireType === 2) {
           let len; [len, pos] = _pbReadVarint(u8, pos);
           const slice = u8.subarray(pos, pos + len);
           pos += len;
           if (f) {
             const listTy = _pbListType(f.ty);
+            const mapTy = _pbMapType(f.ty);
             const modelRef = _pbModelRef(f.ty);
-            if (listTy) {
+            if (mapTy) {
+              const [kTy, vTy] = mapTy;
+              const entry = decodeProtoMessage(slice, [
+                { name: 'key', ty: kTy, constraints: [{ key: 'tag', value: { kind: { Int: 1 } } }] },
+                { name: 'value', ty: vTy, constraints: [{ key: 'tag', value: { kind: { Int: 2 } } }] },
+              ], nodeMap);
+              const k = entry.key !== undefined ? String(entry.key) : '';
+              const v = entry.value !== undefined ? entry.value : _pbDefaultVal(vTy);
+              res[f.name][k] = v;
+            } else if (listTy) {
               const elModelRef = _pbModelRef(listTy);
               if (elModelRef) {
                 res[f.name].push(decodeProtoMessage(slice, elModelRef, nodeMap));
+              } else if (_pbPrim(listTy) === 'bytes') {
+                res[f.name].push(Array.from(slice));
               } else {
                 res[f.name].push(dec.decode(slice));
               }
             } else if (modelRef) {
               res[f.name] = decodeProtoMessage(slice, modelRef, nodeMap);
+            } else if (_pbPrim(f.ty) === 'bytes') {
+              res[f.name] = Array.from(slice);
             } else {
               res[f.name] = dec.decode(slice);
             }
@@ -846,7 +956,10 @@ pub(crate) fn client_ext_runtime_js() -> &'static str {
           const dv = new DataView(u8.buffer, u8.byteOffset + pos, 4);
           const v = dv.getFloat32(0, true);
           pos += 4;
-          if (f) res[f.name] = v;
+          if (f) {
+            if (_pbListType(f.ty)) res[f.name].push(v);
+            else res[f.name] = v;
+          }
         } else {
           break;
         }
@@ -1199,14 +1312,50 @@ fn generate_wasm_index_html(
       return false;
     }}
 
+    function aionScreenSlug(id) {{
+      return String(id || '').replace(/^#N_?/, '');
+    }}
+    function aionResolveScreenFromHash(children) {{
+      try {{
+        const raw = decodeURIComponent(String(window.location.hash || '').replace(/^#\/?/, '')).split('?')[0].trim();
+        if (!raw) return null;
+        const firstSeg = raw.split('/')[0];
+        for (const cid of children) {{
+          if (cid === raw || cid === ('#' + raw) || aionScreenSlug(cid) === raw || aionScreenSlug(cid) === firstSeg) {{
+            return cid;
+          }}
+        }}
+      }} catch (_) {{}}
+      return null;
+    }}
+    let __aionHistoryBound = false;
     function initRouters() {{
       for (const n of bundle.program.nodes) {{
         const ui = n.kind;
         if (ui?.node_type === 'ui' && ui.widget === 'ROUTER') {{
           const children = ui.body?.body_kind === 'children' ? ui.body.value : [];
-          const initial = getUiArg(ui, 'initial', 0) || children[0];
+          const fromHash = aionResolveScreenFromHash(children);
+          const initial = fromHash || getUiArg(ui, 'initial', 0) || children[0];
           if (initial && !(n.id in activeScreens)) activeScreens[n.id] = initial;
         }}
+      }}
+      if (!__aionHistoryBound && typeof window !== 'undefined' && window.addEventListener) {{
+        __aionHistoryBound = true;
+        const syncFromUrl = () => {{
+          for (const n of bundle.program.nodes) {{
+            const ui = n.kind;
+            if (ui?.node_type === 'ui' && ui.widget === 'ROUTER') {{
+              const children = ui.body?.body_kind === 'children' ? ui.body.value : [];
+              const target = aionResolveScreenFromHash(children) || getUiArg(ui, 'initial', 0) || children[0];
+              if (target && activeScreens[n.id] !== target) {{
+                navigateTo(target, {{ skipPush: true }});
+                return;
+              }}
+            }}
+          }}
+        }};
+        window.addEventListener('popstate', syncFromUrl);
+        window.addEventListener('hashchange', syncFromUrl);
       }}
     }}
 
@@ -1234,13 +1383,21 @@ fn generate_wasm_index_html(
       return true;
     }}
 
-    function navigateTo(targetId) {{
+    function navigateTo(targetId, navOpts) {{
       for (const n of bundle.program.nodes) {{
         const ui = n.kind;
         if (ui?.node_type === 'ui' && ui.widget === 'ROUTER') {{
           const children = ui.body?.body_kind === 'children' ? ui.body.value : [];
           if (children.includes(targetId)) {{
             activeScreens[n.id] = targetId;
+            if (!navOpts?.skipPush && typeof window !== 'undefined' && window.history && window.history.pushState) {{
+              try {{
+                const nextHash = '#/' + aionScreenSlug(targetId);
+                if (window.location.hash !== nextHash) {{
+                  window.history.pushState({{ aionScreen: targetId }}, '', nextHash);
+                }}
+              }} catch (_) {{}}
+            }}
             renderStage();
             const screenUi = bundle.program.nodes.find(x => x.id === targetId)?.kind;
             if (screenUi) runNodeEvent(screenUi, 'init', null);
@@ -1307,6 +1464,123 @@ fn generate_wasm_index_html(
         document.execCommand('copy');
         document.body.removeChild(ta);
       }} catch (_) {{}}
+    }}
+    function aionToUint8Array(raw) {{
+      if (raw instanceof Uint8Array) return raw;
+      if (Array.isArray(raw)) return new Uint8Array(raw);
+      if (raw && typeof raw === 'object' && raw.bytes !== undefined) return aionToUint8Array(raw.bytes);
+      if (typeof raw === 'string') {{
+        if (raw.startsWith('data:')) {{
+          const idx = raw.indexOf(',');
+          const b64 = idx >= 0 ? raw.slice(idx + 1) : '';
+          const bin = atob(b64);
+          const u8 = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+          return u8;
+        }}
+        return new TextEncoder().encode(raw);
+      }}
+      return new Uint8Array(0);
+    }}
+    function aionDownloadBlob(data, filename, mime) {{
+      try {{
+        const u8 = aionToUint8Array(data);
+        const fname = String(filename || (data && typeof data === 'object' && data.name) || 'download');
+        const mimeType = String(mime || (data && typeof data === 'object' && data.mime) || 'application/octet-stream');
+        const blob = new Blob([u8], {{ type: mimeType }});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fname;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {{ try {{ URL.revokeObjectURL(url); a.remove(); }} catch (_) {{}} }}, 1500);
+      }} catch (e) {{
+        console.warn('AION DOWNLOAD failed:', e);
+      }}
+    }}
+    function aionBuildMultipartBody(obj) {{
+      const fd = new FormData();
+      const appendOne = (k, v) => {{
+        if (v === undefined || v === null) return;
+        if (v instanceof Blob) {{
+          fd.append(k, v, v.name || k);
+        }} else if (v instanceof Uint8Array) {{
+          fd.append(k, new Blob([v], {{ type: 'application/octet-stream' }}), k);
+        }} else if (typeof v === 'object' && ('bytes' in v)) {{
+          const u8 = aionToUint8Array(v.bytes);
+          const blob = new Blob([u8], {{ type: v.mime || 'application/octet-stream' }});
+          fd.append(k, blob, v.name || k);
+        }} else {{
+          fd.append(k, String(v));
+        }}
+      }};
+      for (const [k, v] of Object.entries(obj || {{}})) {{
+        if (Array.isArray(v) && v.length > 0 && v.every(x => x instanceof Blob || (x && typeof x === 'object' && 'bytes' in x))) {{
+          for (const item of v) appendOne(k, item);
+        }} else {{
+          appendOne(k, v);
+        }}
+      }}
+      return fd;
+    }}
+    function aionIsBinaryResponse(ct, apiNode) {{
+      const respProp = String((apiNode.props || []).find(p => p.key === 'response')?.value || '').toLowerCase();
+      if (respProp === 'blob' || respProp === 'bytes') return true;
+      if (apiNode.output && apiNode.output.out_kind === 'type' && String(apiNode.output.value || '').toLowerCase() === 'bytes') return true;
+      const mime = (ct || '').split(';')[0].trim().toLowerCase();
+      return mime === 'application/pdf' || mime === 'application/xml' || mime === 'text/xml'
+        || mime === 'application/zip' || mime === 'text/csv' || mime === 'application/octet-stream'
+        || mime.startsWith('image/');
+    }}
+    function aionFilenameFromDisposition(cd) {{
+      if (!cd) return '';
+      const m = /filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i.exec(cd);
+      return m ? decodeURIComponent(m[1].replace(/"/g, '').trim()) : '';
+    }}
+    function aionPickFiles(accept, multiple) {{
+      return new Promise((resolve) => {{
+        const inp = document.createElement('input');
+        inp.type = 'file';
+        if (accept) inp.accept = String(accept);
+        if (multiple) inp.multiple = true;
+        inp.style.display = 'none';
+        let settled = false;
+        const finish = (val) => {{
+          if (settled) return;
+          settled = true;
+          try {{ inp.remove(); }} catch (_) {{}}
+          resolve(val);
+        }};
+        inp.onchange = async () => {{
+          const files = Array.from(inp.files || []);
+          const out = [];
+          for (const f of files) {{
+            const ab = await f.arrayBuffer();
+            out.push({{
+              name: f.name,
+              mime: f.type || 'application/octet-stream',
+              bytes: Array.from(new Uint8Array(ab)),
+              size: f.size
+            }});
+          }}
+          finish(multiple ? out : (out[0] || null));
+        }};
+        inp.oncancel = () => finish(multiple ? [] : null);
+        document.body.appendChild(inp);
+        inp.click();
+      }});
+    }}
+    function aionCanvasToPng(nodeId) {{
+      try {{
+        const cvs = document.querySelector('canvas[data-aion-id="' + String(nodeId || '') + '"]');
+        if (!cvs) return [];
+        const dataUrl = cvs.toDataURL('image/png');
+        return Array.from(aionToUint8Array(dataUrl));
+      }} catch (_) {{
+        return [];
+      }}
     }}
     function aionSum(arr, field) {{
       if (!Array.isArray(arr)) return 0;
@@ -1522,6 +1796,11 @@ fn generate_wasm_index_html(
           const lo = Number(evArgs[1]) || 0;
           const hi = Number(evArgs[2]) || 0;
           return Math.min(Math.max(val, Math.min(lo, hi)), Math.max(lo, hi));
+        }}
+        if (cn === 'CANVAS_TO_PNG') {{
+          const rawArg = k.args?.[0]?.kind;
+          const targetId = rawArg?.expr_kind === 'node_ref' ? rawArg.value : String(evArgs[0] ?? '');
+          return aionCanvasToPng(targetId);
         }}
         if (cn === 'MAP_GET') {{
           const obj = evArgs[0];
@@ -1826,6 +2105,13 @@ fn generate_wasm_index_html(
             aionClipboard(txt);
             continue;
           }}
+          if (act.name === 'DOWNLOAD') {{
+            const evArg = (idx) => (typeof wasmApp !== 'undefined' && wasmApp)
+              ? evalExpr(act.args?.[idx], null, currentSignals(), itemCtx)
+              : evalExpr(act.args?.[idx], null, itemCtx);
+            aionDownloadBlob(evArg(0), act.args?.[1] ? evArg(1) : undefined, act.args?.[2] ? evArg(2) : undefined);
+            continue;
+          }}
           if (act.name === 'NOTIFY') {{
             aionNotify(
               resolveText(String(evalExpr(act.args?.[0], null, signals, itemCtx) ?? ''), signals, itemCtx),
@@ -1916,7 +2202,13 @@ fn generate_wasm_index_html(
         if (act.action_kind === 'set') {{
           const extCall = extractExtMemberCall(act.value);
           let nextVal;
-          if (extCall) {{
+          const setCallKind = act.value?.kind;
+          const setCallVal = setCallKind?.expr_kind === 'call' ? (setCallKind.value || setCallKind) : null;
+          if (setCallVal?.callee?.kind?.expr_kind === 'ident' && (setCallVal.callee.kind.value === 'PICK_FILE' || setCallVal.callee.kind.value === 'PICK_FILES')) {{
+            const isMulti = setCallVal.callee.kind.value === 'PICK_FILES';
+            const acc = setCallVal.args?.[0] ? evalExpr(setCallVal.args[0], null, signals, itemCtx) : undefined;
+            nextVal = await aionPickFiles(acc, isMulti);
+          }} else if (extCall) {{
             const evArgs = extCall.args.map(a => evalExpr(a, null, signals, itemCtx));
             try {{
               nextVal = await invokeClientExt(extCall.alias, extCall.method, evArgs);
@@ -1941,40 +2233,51 @@ fn generate_wasm_index_html(
           const payload = evalExpr(act.payload, null, signals, itemCtx) || {{}};
           const srvNode = bundle.program.nodes.find(n => n.id === apiNode.srv_ref)?.kind;
           const isRemote = srvNode?.node_type === 'srv' && String(srvNode.protocol || '').toUpperCase() === 'REMOTE';
-          const headers = {{ 'Content-Type': 'application/json', 'Accept': 'application/json' }};
           let base = (window.__AION_API_BASE_URL__ || bundle.apiBaseUrl || '').replace(/\/+$/, '');
           if (isRemote) {{
             const urlProp = (srvNode.props || []).find(p => p.key === 'url')?.value;
             if (urlProp) base = String(urlProp).replace(/\/+$/, '');
-            const authProp = (srvNode.props || []).find(p => p.key === 'auth')?.value;
-            if (typeof authProp === 'string' && authProp) {{
-              if (authProp.startsWith('#S') || authProp.startsWith('#C')) {{
-                const tok = sigVal(authProp);
-                if (tok) headers['Authorization'] = 'Bearer ' + String(tok);
-              }} else {{
-                const resolvedAuth = resolveText(authProp, currentSignals(), itemCtx);
-                if (resolvedAuth) headers['Authorization'] = resolvedAuth;
-              }}
-            }}
-            const applyHdrs = (propsList) => {{
-              const hMap = (propsList || []).find(p => p.key === 'headers')?.value;
-              if (hMap && typeof hMap === 'object' && !Array.isArray(hMap)) {{
-                const curSigs = currentSignals();
-                for (const [hk, hv] of Object.entries(hMap)) {{
-                  if (typeof hv === 'string' && (hv.startsWith('#S') || hv.startsWith('#C'))) {{
-                    const v = curSigs[hv];
-                    if (v !== undefined && v !== null && String(v) !== '') headers[hk] = String(v);
-                  }} else if (typeof hv === 'string') {{
-                    headers[hk] = resolveText(hv, curSigs, itemCtx);
-                  }} else if (hv !== undefined && hv !== null) {{
-                    headers[hk] = String(hv);
-                  }}
+          }}
+          const buildHeaders = (isProto, isMultipart) => {{
+            const headers = isMultipart
+              ? {{ 'Accept': 'application/json' }}
+              : {{ 'Content-Type': 'application/json', 'Accept': 'application/json' }};
+            if (isRemote) {{
+              const authProp = (srvNode.props || []).find(p => p.key === 'auth')?.value;
+              if (typeof authProp === 'string' && authProp) {{
+                if (authProp.startsWith('#S') || authProp.startsWith('#C')) {{
+                  const tok = sigVal(authProp);
+                  if (tok) headers['Authorization'] = 'Bearer ' + String(tok);
+                }} else {{
+                  const resolvedAuth = resolveText(authProp, currentSignals(), itemCtx);
+                  if (resolvedAuth) headers['Authorization'] = resolvedAuth;
                 }}
               }}
-            }};
-            applyHdrs(srvNode.props);
-            applyHdrs(apiNode.props);
-          }}
+              const applyHdrs = (propsList) => {{
+                const hMap = (propsList || []).find(p => p.key === 'headers')?.value;
+                if (hMap && typeof hMap === 'object' && !Array.isArray(hMap)) {{
+                  const curSigs = currentSignals();
+                  for (const [hk, hv] of Object.entries(hMap)) {{
+                    if (typeof hv === 'string' && (hv.startsWith('#S') || hv.startsWith('#C'))) {{
+                      const v = curSigs[hv];
+                      if (v !== undefined && v !== null && String(v) !== '') headers[hk] = String(v);
+                    }} else if (typeof hv === 'string') {{
+                      headers[hk] = resolveText(hv, curSigs, itemCtx);
+                    }} else if (hv !== undefined && hv !== null) {{
+                      headers[hk] = String(hv);
+                    }}
+                  }}
+                }}
+              }};
+              applyHdrs(srvNode.props);
+              applyHdrs(apiNode.props);
+            }}
+            if (isProto && !isMultipart) {{
+              headers['Content-Type'] = 'application/x-protobuf';
+              headers['Accept'] = 'application/x-protobuf';
+            }}
+            return headers;
+          }};
           const remaining = {{ ...payload }};
           let resolvedPath = String(apiNode.path || '');
           resolvedPath = resolvedPath.replace(/:([A-Za-z_][A-Za-z0-9_]*)|\{{([A-Za-z_][A-Za-z0-9_]*)\}}/g, (m, k1, k2) => {{
@@ -1997,35 +2300,58 @@ fn generate_wasm_index_html(
             if (qstr) finalUrl += (finalUrl.includes('?') ? '&' : '?') + qstr;
           }}
           try {{
-            const isProto = Boolean(
+            const isMultipart = Boolean((apiNode.props || []).find(p => p.key === 'multipart')?.value)
+              || Object.values(remaining).some(v => v instanceof Blob || (v && typeof v === 'object' && 'bytes' in v && 'name' in v));
+            const isProto = !isMultipart && Boolean(
               (apiNode.props || []).find(p => p.key === 'proto')?.value
               ?? (srvNode && srvNode.props || []).find(p => p.key === 'proto')?.value
             );
-            if (isProto) {{
-              headers['Content-Type'] = 'application/x-protobuf';
-              headers['Accept'] = 'application/x-protobuf';
-            }}
             const nodeMap = isProto
               ? Object.fromEntries(((bundle && bundle.program && bundle.program.nodes) || []).map(n => [n.id, n.kind]))
               : null;
-            const reqBody = (method === 'GET' || method === 'DELETE')
+            const makeReqBody = () => (method === 'GET' || method === 'DELETE')
               ? undefined
-              : (isProto
-                  ? (typeof wasmApp.encode_proto_in === 'function'
-                      ? wasmApp.encode_proto_in(act.api, JSON.stringify(remaining))
-                      : encodeProtoMessage(remaining, apiNode.input_fields, nodeMap))
-                  : JSON.stringify(remaining));
-            const resp = await fetch(finalUrl, {{
+              : (isMultipart
+                  ? aionBuildMultipartBody(remaining)
+                  : (isProto
+                      ? (typeof wasmApp.encode_proto_in === 'function'
+                          ? wasmApp.encode_proto_in(act.api, JSON.stringify(remaining))
+                          : encodeProtoMessage(remaining, apiNode.input_fields, nodeMap))
+                      : JSON.stringify(remaining)));
+            let resp = await fetch(finalUrl, {{
               method,
-              headers,
-              body: reqBody
+              headers: buildHeaders(isProto, isMultipart),
+              body: makeReqBody()
             }});
+            const on401Act = isRemote && ((srvNode.props || []).find(p => p.key === 'on_401' || p.key === 'refresh')?.value);
+            if (resp.status === 401 && typeof on401Act === 'string' && on401Act.startsWith('#ACT') && !itemCtx?.__aion401Retry) {{
+              await runNodeEvent(
+                {{ events: [{{ event: '__on_401', action: {{ action_kind: 'generic', name: 'RUN', args: [{{ kind: {{ value: on401Act }} }}] }} }}] }},
+                '__on_401',
+                {{ ...(itemCtx || {{}}), __aion401Retry: true }}
+              );
+              resp = await fetch(finalUrl, {{
+                method,
+                headers: buildHeaders(isProto, isMultipart),
+                body: makeReqBody()
+              }});
+            }}
             const ct = (resp.headers.get('content-type') || '').toLowerCase();
-            const data = (isProto && ct.includes('protobuf'))
-              ? (typeof wasmApp.decode_proto_out === 'function'
-                  ? JSON.parse(wasmApp.decode_proto_out(act.api, new Uint8Array(await resp.arrayBuffer())))
-                  : decodeProtoMessage(new Uint8Array(await resp.arrayBuffer()), apiNode.output, nodeMap))
-              : await resp.json().catch(() => ({{}}));
+            let data;
+            if (isProto && ct.includes('protobuf')) {{
+              data = typeof wasmApp.decode_proto_out === 'function'
+                ? JSON.parse(wasmApp.decode_proto_out(act.api, new Uint8Array(await resp.arrayBuffer())))
+                : decodeProtoMessage(new Uint8Array(await resp.arrayBuffer()), apiNode.output, nodeMap);
+            }} else if (resp.ok && aionIsBinaryResponse(ct, apiNode)) {{
+              const u8 = new Uint8Array(await resp.arrayBuffer());
+              data = {{
+                bytes: Array.from(u8),
+                mime: ct.split(';')[0].trim() || 'application/octet-stream',
+                name: aionFilenameFromDisposition(resp.headers.get('content-disposition')) || 'download'
+              }};
+            }} else {{
+              data = await resp.json().catch(() => ({{}}));
+            }}
             const acceptStatus = (apiNode.props || []).find(p => p.key === 'accept_status')?.value;
             const isAccepted = resp.ok || (Array.isArray(acceptStatus) && acceptStatus.includes(resp.status));
             if (!isAccepted) {{
@@ -2516,6 +2842,7 @@ fn generate_wasm_index_html(
           const cmds = Array.isArray(sigVal(cmdSig)) ? sigVal(cmdSig) : [];
           el = document.createElement('canvas');
           el.className = 'aion-node';
+          el.setAttribute('data-aion-id', id);
           const hasEvents = (ui.events || []).length > 0;
           el.style.pointerEvents = hasEvents ? 'auto' : 'none';
           el.style.cursor = hasEvents ? 'crosshair' : 'default';
@@ -3059,9 +3386,12 @@ fn generate_wasm_index_html(
             el.style.overflow = hasUiFlag(ui, 'noscroll') ? 'hidden' : 'auto';
             const listSig = getDynamicListSig(ui);
             if (listSig) {{
-              const isDesk = window.innerWidth >= 768;
+              const vw = window.innerWidth;
               const lDir = getUiArg(ui, 'dir', 0);
-              const lCols = getUiArg(ui, isDesk ? 'cols_desktop' : 'cols_mobile', null) ?? getUiArg(ui, 'cols', null);
+              const lCols = (vw > 1100
+                ? getUiArg(ui, 'cols_desktop', null)
+                : (vw >= 600 ? (getUiArg(ui, 'cols_tablet', null) ?? getUiArg(ui, 'cols_desktop', null)) : getUiArg(ui, 'cols_mobile', null)))
+                ?? getUiArg(ui, 'cols', null);
               const isGrid = Boolean(lCols && Number(lCols) > 0);
               const cols = isGrid ? Math.max(1, Number(lCols)) : 1;
               const isWrap = !isGrid && Boolean(getUiArg(ui, 'wrap', null));
@@ -3625,14 +3955,50 @@ fn generate_prod_index_html(
       return false;
     }}
 
+    function aionScreenSlug(id) {{
+      return String(id || '').replace(/^#N_?/, '');
+    }}
+    function aionResolveScreenFromHash(children) {{
+      try {{
+        const raw = decodeURIComponent(String(window.location.hash || '').replace(/^#\/?/, '')).split('?')[0].trim();
+        if (!raw) return null;
+        const firstSeg = raw.split('/')[0];
+        for (const cid of children) {{
+          if (cid === raw || cid === ('#' + raw) || aionScreenSlug(cid) === raw || aionScreenSlug(cid) === firstSeg) {{
+            return cid;
+          }}
+        }}
+      }} catch (_) {{}}
+      return null;
+    }}
+    let __aionHistoryBound = false;
     function initRouters() {{
       for (const n of bundle.program.nodes) {{
         const ui = n.kind;
         if (ui?.node_type === 'ui' && ui.widget === 'ROUTER') {{
           const children = ui.body?.body_kind === 'children' ? ui.body.value : [];
-          const initial = getUiArg(ui, 'initial', 0) || children[0];
+          const fromHash = aionResolveScreenFromHash(children);
+          const initial = fromHash || getUiArg(ui, 'initial', 0) || children[0];
           if (initial && !(n.id in activeScreens)) activeScreens[n.id] = initial;
         }}
+      }}
+      if (!__aionHistoryBound && typeof window !== 'undefined' && window.addEventListener) {{
+        __aionHistoryBound = true;
+        const syncFromUrl = () => {{
+          for (const n of bundle.program.nodes) {{
+            const ui = n.kind;
+            if (ui?.node_type === 'ui' && ui.widget === 'ROUTER') {{
+              const children = ui.body?.body_kind === 'children' ? ui.body.value : [];
+              const target = aionResolveScreenFromHash(children) || getUiArg(ui, 'initial', 0) || children[0];
+              if (target && activeScreens[n.id] !== target) {{
+                navigateTo(target, {{ skipPush: true }});
+                return;
+              }}
+            }}
+          }}
+        }};
+        window.addEventListener('popstate', syncFromUrl);
+        window.addEventListener('hashchange', syncFromUrl);
       }}
     }}
 
@@ -3660,13 +4026,21 @@ fn generate_prod_index_html(
       return true;
     }}
 
-    function navigateTo(targetId) {{
+    function navigateTo(targetId, navOpts) {{
       for (const n of bundle.program.nodes) {{
         const ui = n.kind;
         if (ui?.node_type === 'ui' && ui.widget === 'ROUTER') {{
           const children = ui.body?.body_kind === 'children' ? ui.body.value : [];
           if (children.includes(targetId)) {{
             activeScreens[n.id] = targetId;
+            if (!navOpts?.skipPush && typeof window !== 'undefined' && window.history && window.history.pushState) {{
+              try {{
+                const nextHash = '#/' + aionScreenSlug(targetId);
+                if (window.location.hash !== nextHash) {{
+                  window.history.pushState({{ aionScreen: targetId }}, '', nextHash);
+                }}
+              }} catch (_) {{}}
+            }}
             renderStage();
             const screenUi = bundle.program.nodes.find(x => x.id === targetId)?.kind;
             if (screenUi) runNodeEvent(screenUi, 'init', null);
@@ -3733,6 +4107,123 @@ fn generate_prod_index_html(
         document.execCommand('copy');
         document.body.removeChild(ta);
       }} catch (_) {{}}
+    }}
+    function aionToUint8Array(raw) {{
+      if (raw instanceof Uint8Array) return raw;
+      if (Array.isArray(raw)) return new Uint8Array(raw);
+      if (raw && typeof raw === 'object' && raw.bytes !== undefined) return aionToUint8Array(raw.bytes);
+      if (typeof raw === 'string') {{
+        if (raw.startsWith('data:')) {{
+          const idx = raw.indexOf(',');
+          const b64 = idx >= 0 ? raw.slice(idx + 1) : '';
+          const bin = atob(b64);
+          const u8 = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+          return u8;
+        }}
+        return new TextEncoder().encode(raw);
+      }}
+      return new Uint8Array(0);
+    }}
+    function aionDownloadBlob(data, filename, mime) {{
+      try {{
+        const u8 = aionToUint8Array(data);
+        const fname = String(filename || (data && typeof data === 'object' && data.name) || 'download');
+        const mimeType = String(mime || (data && typeof data === 'object' && data.mime) || 'application/octet-stream');
+        const blob = new Blob([u8], {{ type: mimeType }});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fname;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {{ try {{ URL.revokeObjectURL(url); a.remove(); }} catch (_) {{}} }}, 1500);
+      }} catch (e) {{
+        console.warn('AION DOWNLOAD failed:', e);
+      }}
+    }}
+    function aionBuildMultipartBody(obj) {{
+      const fd = new FormData();
+      const appendOne = (k, v) => {{
+        if (v === undefined || v === null) return;
+        if (v instanceof Blob) {{
+          fd.append(k, v, v.name || k);
+        }} else if (v instanceof Uint8Array) {{
+          fd.append(k, new Blob([v], {{ type: 'application/octet-stream' }}), k);
+        }} else if (typeof v === 'object' && ('bytes' in v)) {{
+          const u8 = aionToUint8Array(v.bytes);
+          const blob = new Blob([u8], {{ type: v.mime || 'application/octet-stream' }});
+          fd.append(k, blob, v.name || k);
+        }} else {{
+          fd.append(k, String(v));
+        }}
+      }};
+      for (const [k, v] of Object.entries(obj || {{}})) {{
+        if (Array.isArray(v) && v.length > 0 && v.every(x => x instanceof Blob || (x && typeof x === 'object' && 'bytes' in x))) {{
+          for (const item of v) appendOne(k, item);
+        }} else {{
+          appendOne(k, v);
+        }}
+      }}
+      return fd;
+    }}
+    function aionIsBinaryResponse(ct, apiNode) {{
+      const respProp = String((apiNode.props || []).find(p => p.key === 'response')?.value || '').toLowerCase();
+      if (respProp === 'blob' || respProp === 'bytes') return true;
+      if (apiNode.output && apiNode.output.out_kind === 'type' && String(apiNode.output.value || '').toLowerCase() === 'bytes') return true;
+      const mime = (ct || '').split(';')[0].trim().toLowerCase();
+      return mime === 'application/pdf' || mime === 'application/xml' || mime === 'text/xml'
+        || mime === 'application/zip' || mime === 'text/csv' || mime === 'application/octet-stream'
+        || mime.startsWith('image/');
+    }}
+    function aionFilenameFromDisposition(cd) {{
+      if (!cd) return '';
+      const m = /filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i.exec(cd);
+      return m ? decodeURIComponent(m[1].replace(/"/g, '').trim()) : '';
+    }}
+    function aionPickFiles(accept, multiple) {{
+      return new Promise((resolve) => {{
+        const inp = document.createElement('input');
+        inp.type = 'file';
+        if (accept) inp.accept = String(accept);
+        if (multiple) inp.multiple = true;
+        inp.style.display = 'none';
+        let settled = false;
+        const finish = (val) => {{
+          if (settled) return;
+          settled = true;
+          try {{ inp.remove(); }} catch (_) {{}}
+          resolve(val);
+        }};
+        inp.onchange = async () => {{
+          const files = Array.from(inp.files || []);
+          const out = [];
+          for (const f of files) {{
+            const ab = await f.arrayBuffer();
+            out.push({{
+              name: f.name,
+              mime: f.type || 'application/octet-stream',
+              bytes: Array.from(new Uint8Array(ab)),
+              size: f.size
+            }});
+          }}
+          finish(multiple ? out : (out[0] || null));
+        }};
+        inp.oncancel = () => finish(multiple ? [] : null);
+        document.body.appendChild(inp);
+        inp.click();
+      }});
+    }}
+    function aionCanvasToPng(nodeId) {{
+      try {{
+        const cvs = document.querySelector('canvas[data-aion-id="' + String(nodeId || '') + '"]');
+        if (!cvs) return [];
+        const dataUrl = cvs.toDataURL('image/png');
+        return Array.from(aionToUint8Array(dataUrl));
+      }} catch (_) {{
+        return [];
+      }}
     }}
     function aionSum(arr, field) {{
       if (!Array.isArray(arr)) return 0;
@@ -3959,6 +4450,11 @@ fn generate_prod_index_html(
           const lo = Number(evArgs[1]) || 0;
           const hi = Number(evArgs[2]) || 0;
           return Math.min(Math.max(val, Math.min(lo, hi)), Math.max(lo, hi));
+        }}
+        if (cn === 'CANVAS_TO_PNG') {{
+          const rawArg = k.args?.[0]?.kind;
+          const targetId = rawArg?.expr_kind === 'node_ref' ? rawArg.value : String(evArgs[0] ?? '');
+          return aionCanvasToPng(targetId);
         }}
         if (cn === 'MAP_GET') {{
           const obj = evArgs[0];
@@ -4277,6 +4773,13 @@ fn generate_prod_index_html(
             aionClipboard(txt);
             continue;
           }}
+          if (act.name === 'DOWNLOAD') {{
+            const evArg = (idx) => (typeof wasmApp !== 'undefined' && wasmApp)
+              ? evalExpr(act.args?.[idx], null, currentSignals(), itemCtx)
+              : evalExpr(act.args?.[idx], null, itemCtx);
+            aionDownloadBlob(evArg(0), act.args?.[1] ? evArg(1) : undefined, act.args?.[2] ? evArg(2) : undefined);
+            continue;
+          }}
           if (act.name === 'NOTIFY') {{
             aionNotify(
               resolveText(String(evalExpr(act.args?.[0], null, itemCtx) ?? ''), itemCtx),
@@ -4370,7 +4873,13 @@ fn generate_prod_index_html(
         if (act.action_kind === 'set') {{
           const extCall = extractExtMemberCall(act.value);
           let nextVal;
-          if (extCall) {{
+          const setCallKind = act.value?.kind;
+          const setCallVal = setCallKind?.expr_kind === 'call' ? (setCallKind.value || setCallKind) : null;
+          if (setCallVal?.callee?.kind?.expr_kind === 'ident' && (setCallVal.callee.kind.value === 'PICK_FILE' || setCallVal.callee.kind.value === 'PICK_FILES')) {{
+            const isMulti = setCallVal.callee.kind.value === 'PICK_FILES';
+            const acc = setCallVal.args?.[0] ? evalExpr(setCallVal.args[0], null, itemCtx) : undefined;
+            nextVal = await aionPickFiles(acc, isMulti);
+          }} else if (extCall) {{
             const evArgs = extCall.args.map(a => evalExpr(a, null, itemCtx));
             try {{
               nextVal = await invokeClientExt(extCall.alias, extCall.method, evArgs);
@@ -4396,39 +4905,50 @@ fn generate_prod_index_html(
           const payload = evalExpr(act.payload, null, itemCtx) || {{}};
           const srvNode = bundle.program.nodes.find(n => n.id === apiNode.srv_ref)?.kind;
           const isRemote = srvNode?.node_type === 'srv' && String(srvNode.protocol || '').toUpperCase() === 'REMOTE';
-          const headers = {{ 'Content-Type': 'application/json', 'Accept': 'application/json' }};
           let base = (window.__AION_API_BASE_URL__ || bundle.apiBaseUrl || '').replace(/\/+$/, '');
           if (isRemote) {{
             const urlProp = (srvNode.props || []).find(p => p.key === 'url')?.value;
             if (urlProp) base = String(urlProp).replace(/\/+$/, '');
-            const authProp = (srvNode.props || []).find(p => p.key === 'auth')?.value;
-            if (typeof authProp === 'string' && authProp) {{
-              if (authProp.startsWith('#S') || authProp.startsWith('#C')) {{
-                const tok = sigVal(authProp);
-                if (tok) headers['Authorization'] = 'Bearer ' + String(tok);
-              }} else {{
-                const resolvedAuth = resolveText(authProp, itemCtx);
-                if (resolvedAuth) headers['Authorization'] = resolvedAuth;
-              }}
-            }}
-            const applyHdrs = (propsList) => {{
-              const hMap = (propsList || []).find(p => p.key === 'headers')?.value;
-              if (hMap && typeof hMap === 'object' && !Array.isArray(hMap)) {{
-                for (const [hk, hv] of Object.entries(hMap)) {{
-                  if (typeof hv === 'string' && (hv.startsWith('#S') || hv.startsWith('#C'))) {{
-                    const v = signals[hv];
-                    if (v !== undefined && v !== null && String(v) !== '') headers[hk] = String(v);
-                  }} else if (typeof hv === 'string') {{
-                    headers[hk] = resolveText(hv, itemCtx);
-                  }} else if (hv !== undefined && hv !== null) {{
-                    headers[hk] = String(hv);
-                  }}
+          }}
+          const buildHeaders = (isProto, isMultipart) => {{
+            const headers = isMultipart
+              ? {{ 'Accept': 'application/json' }}
+              : {{ 'Content-Type': 'application/json', 'Accept': 'application/json' }};
+            if (isRemote) {{
+              const authProp = (srvNode.props || []).find(p => p.key === 'auth')?.value;
+              if (typeof authProp === 'string' && authProp) {{
+                if (authProp.startsWith('#S') || authProp.startsWith('#C')) {{
+                  const tok = sigVal(authProp);
+                  if (tok) headers['Authorization'] = 'Bearer ' + String(tok);
+                }} else {{
+                  const resolvedAuth = resolveText(authProp, itemCtx);
+                  if (resolvedAuth) headers['Authorization'] = resolvedAuth;
                 }}
               }}
-            }};
-            applyHdrs(srvNode.props);
-            applyHdrs(apiNode.props);
-          }}
+              const applyHdrs = (propsList) => {{
+                const hMap = (propsList || []).find(p => p.key === 'headers')?.value;
+                if (hMap && typeof hMap === 'object' && !Array.isArray(hMap)) {{
+                  for (const [hk, hv] of Object.entries(hMap)) {{
+                    if (typeof hv === 'string' && (hv.startsWith('#S') || hv.startsWith('#C'))) {{
+                      const v = signals[hv];
+                      if (v !== undefined && v !== null && String(v) !== '') headers[hk] = String(v);
+                    }} else if (typeof hv === 'string') {{
+                      headers[hk] = resolveText(hv, itemCtx);
+                    }} else if (hv !== undefined && hv !== null) {{
+                      headers[hk] = String(hv);
+                    }}
+                  }}
+                }}
+              }};
+              applyHdrs(srvNode.props);
+              applyHdrs(apiNode.props);
+            }}
+            if (isProto && !isMultipart) {{
+              headers['Content-Type'] = 'application/x-protobuf';
+              headers['Accept'] = 'application/x-protobuf';
+            }}
+            return headers;
+          }};
           const remaining = {{ ...payload }};
           let resolvedPath = String(apiNode.path || '');
           resolvedPath = resolvedPath.replace(/:([A-Za-z_][A-Za-z0-9_]*)|\{{([A-Za-z_][A-Za-z0-9_]*)\}}/g, (m, k1, k2) => {{
@@ -4451,29 +4971,52 @@ fn generate_prod_index_html(
             if (qstr) finalUrl += (finalUrl.includes('?') ? '&' : '?') + qstr;
           }}
           try {{
-            const isProto = Boolean(
+            const isMultipart = Boolean((apiNode.props || []).find(p => p.key === 'multipart')?.value)
+              || Object.values(remaining).some(v => v instanceof Blob || (v && typeof v === 'object' && 'bytes' in v && 'name' in v));
+            const isProto = !isMultipart && Boolean(
               (apiNode.props || []).find(p => p.key === 'proto')?.value
               ?? (srvNode && srvNode.props || []).find(p => p.key === 'proto')?.value
             );
-            if (isProto) {{
-              headers['Content-Type'] = 'application/x-protobuf';
-              headers['Accept'] = 'application/x-protobuf';
-            }}
             const nodeMap = isProto
               ? Object.fromEntries(((bundle && bundle.program && bundle.program.nodes) || []).map(n => [n.id, n.kind]))
               : null;
-            const reqBody = (method === 'GET' || method === 'DELETE')
+            const makeReqBody = () => (method === 'GET' || method === 'DELETE')
               ? undefined
-              : (isProto ? encodeProtoMessage(remaining, apiNode.input_fields, nodeMap) : JSON.stringify(remaining));
-            const resp = await fetch(finalUrl, {{
+              : (isMultipart
+                  ? aionBuildMultipartBody(remaining)
+                  : (isProto ? encodeProtoMessage(remaining, apiNode.input_fields, nodeMap) : JSON.stringify(remaining)));
+            let resp = await fetch(finalUrl, {{
               method,
-              headers,
-              body: reqBody
+              headers: buildHeaders(isProto, isMultipart),
+              body: makeReqBody()
             }});
+            const on401Act = isRemote && ((srvNode.props || []).find(p => p.key === 'on_401' || p.key === 'refresh')?.value);
+            if (resp.status === 401 && typeof on401Act === 'string' && on401Act.startsWith('#ACT') && !itemCtx?.__aion401Retry) {{
+              await runNodeEvent(
+                {{ events: [{{ event: '__on_401', action: {{ action_kind: 'generic', name: 'RUN', args: [{{ kind: {{ value: on401Act }} }}] }} }}] }},
+                '__on_401',
+                {{ ...(itemCtx || {{}}), __aion401Retry: true }}
+              );
+              resp = await fetch(finalUrl, {{
+                method,
+                headers: buildHeaders(isProto, isMultipart),
+                body: makeReqBody()
+              }});
+            }}
             const ct = (resp.headers.get('content-type') || '').toLowerCase();
-            const data = (isProto && ct.includes('protobuf'))
-              ? decodeProtoMessage(new Uint8Array(await resp.arrayBuffer()), apiNode.output, nodeMap)
-              : await resp.json().catch(() => ({{}}));
+            let data;
+            if (isProto && ct.includes('protobuf')) {{
+              data = decodeProtoMessage(new Uint8Array(await resp.arrayBuffer()), apiNode.output, nodeMap);
+            }} else if (resp.ok && aionIsBinaryResponse(ct, apiNode)) {{
+              const u8 = new Uint8Array(await resp.arrayBuffer());
+              data = {{
+                bytes: Array.from(u8),
+                mime: ct.split(';')[0].trim() || 'application/octet-stream',
+                name: aionFilenameFromDisposition(resp.headers.get('content-disposition')) || 'download'
+              }};
+            }} else {{
+              data = await resp.json().catch(() => ({{}}));
+            }}
             const acceptStatus = (apiNode.props || []).find(p => p.key === 'accept_status')?.value;
             const isAccepted = resp.ok || (Array.isArray(acceptStatus) && acceptStatus.includes(resp.status));
             if (!isAccepted) {{
@@ -4968,6 +5511,7 @@ fn generate_prod_index_html(
           const cmds = Array.isArray(sigVal(cmdSig)) ? sigVal(cmdSig) : [];
           el = document.createElement('canvas');
           el.className = 'aion-node';
+          el.setAttribute('data-aion-id', id);
           const hasEvents = (ui.events || []).length > 0;
           el.style.pointerEvents = hasEvents ? 'auto' : 'none';
           el.style.cursor = hasEvents ? 'crosshair' : 'default';
@@ -5511,9 +6055,12 @@ fn generate_prod_index_html(
             el.style.overflow = hasUiFlag(ui, 'noscroll') ? 'hidden' : 'auto';
             const listSig = getDynamicListSig(ui);
             if (listSig) {{
-              const isDesk = window.innerWidth >= 768;
+              const vw = window.innerWidth;
               const lDir = getUiArg(ui, 'dir', 0);
-              const lCols = getUiArg(ui, isDesk ? 'cols_desktop' : 'cols_mobile', null) ?? getUiArg(ui, 'cols', null);
+              const lCols = (vw > 1100
+                ? getUiArg(ui, 'cols_desktop', null)
+                : (vw >= 600 ? (getUiArg(ui, 'cols_tablet', null) ?? getUiArg(ui, 'cols_desktop', null)) : getUiArg(ui, 'cols_mobile', null)))
+                ?? getUiArg(ui, 'cols', null);
               const isGrid = Boolean(lCols && Number(lCols) > 0);
               const cols = isGrid ? Math.max(1, Number(lCols)) : 1;
               const isWrap = !isGrid && Boolean(getUiArg(ui, 'wrap', null));

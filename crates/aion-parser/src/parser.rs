@@ -63,6 +63,8 @@ fn type_parser() -> impl Parser<Token, AionType, Error = Simple<Token>> + Clone 
 
         let prim_or_named = select! { Token::Ident(s) if s != "list" && s != "map" && s != "opt" => s }.map(|s| match s.as_str() {
             "i32" => AionType::I32,
+            "i64" => AionType::I64,
+            "u64" => AionType::U64,
             "f64" => AionType::F64,
             "str" => AionType::Str,
             "bool" => AionType::Bool,
@@ -126,15 +128,39 @@ fn field_def_parser<'a>(
         .or_not()
         .map(|c| c.unwrap_or_default());
 
+    let at_tag = select! { Token::AtIdent(name) if name == "tag" => () }
+        .ignore_then(
+            select! { Token::Int(n) => n }
+                .delimited_by(just(Token::LParen), just(Token::RParen)),
+        )
+        .map_with_span(move |n, range| {
+            let sp = to_span(src, range);
+            FieldConstraint {
+                key: "tag".to_string(),
+                value: Expr {
+                    kind: ExprKind::Int(n),
+                    span: sp,
+                },
+                span: sp,
+            }
+        })
+        .or_not();
+
     ident_parser()
         .then_ignore(just(Token::Colon))
         .then(type_parser())
         .then(constraints)
-        .map_with_span(move |((name, ty), constraints), range| FieldDef {
-            name,
-            ty,
-            constraints,
-            span: to_span(src, range),
+        .then(at_tag)
+        .map_with_span(move |(((name, ty), mut constraints), tag_opt), range| {
+            if let Some(tag_c) = tag_opt {
+                constraints.push(tag_c);
+            }
+            FieldDef {
+                name,
+                ty,
+                constraints,
+                span: to_span(src, range),
+            }
         })
         .labelled("field definition")
 }
