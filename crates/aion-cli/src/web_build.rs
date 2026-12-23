@@ -2453,15 +2453,44 @@ fn generate_wasm_index_html(
         const span = document.createElement('span');
         span.style.fontSize = (getUiArg(ui, 'size', 0) ?? 14) + 'px';
         span.style.fontWeight = String(getUiArg(ui, 'weight', 1) ?? 400);
-        span.style.color = getUiArg(ui, 'color', 2) ?? '#0F172A';
+        span.style.color = resolveColor(getUiArg(ui, 'color', 2), '#0F172A');
         if (ui.body?.body_kind === 'text') span.textContent = resolveText(ui.body.value.template, signals, itemCtx);
         return span;
+      }}
+      if (ui.widget === 'ICON') {{
+        const size = getUiArg(ui, 'size', 0) ?? 24;
+        const color = resolveColor(getUiArg(ui, 'color', 1), '#0F172A');
+        const name = ui.body?.body_kind === 'text' ? resolveText(ui.body.value.template, signals, itemCtx).trim() : '';
+        const d = (bundle.icons && bundle.icons[name]) || '';
+        const el = document.createElement('span');
+        el.style.display = 'inline-flex';
+        el.style.alignItems = 'center';
+        el.style.justifyContent = 'center';
+        el.style.flexShrink = '0';
+        el.style.pointerEvents = 'none';
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('width', String(size));
+        svg.setAttribute('height', String(size));
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', color);
+        svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        if (d) {{
+          const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          p.setAttribute('d', d);
+          svg.appendChild(p);
+        }}
+        el.appendChild(svg);
+        return el;
       }}
       if (ui.widget === 'BTN') {{
         const btn = document.createElement('button');
         btn.className = 'aion-btn';
         btn.style.display = 'inline-flex';
         btn.style.alignItems = 'center';
+        btn.style.justifyContent = 'center';
         btn.style.width = (getUiArg(ui, 'w', 0) ?? 90) + 'px';
         btn.style.height = (getUiArg(ui, 'h', 1) ?? 32) + 'px';
         btn.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
@@ -2485,11 +2514,14 @@ fn generate_wasm_index_html(
       const pad = getUiArg(ui, 'pad', null);
       const padX = getUiArg(ui, 'pad_x', null) ?? pad;
       const padY = getUiArg(ui, 'pad_y', null) ?? pad;
-      div.style.padding = (padY !== undefined ? padY : 8) + 'px ' + (padX !== undefined ? padX : 10) + 'px';
-      div.style.background = getUiArg(ui, 'bg', null) ?? '#FFFFFF';
-      div.style.borderRadius = (getUiArg(ui, 'r', null) ?? 8) + 'px';
-      const bdr = getUiArg(ui, 'border', null);
-      if (bdr) applyBorderStyle(div, bdr); else div.style.border = '1px solid #E2E8F0';
+      div.style.padding = (padY !== undefined ? padY : 0) + 'px ' + (padX !== undefined ? padX : 0) + 'px';
+      const bg = resolveColor(getUiArg(ui, 'bg', null), null);
+      const bgEnd = resolveColor(getUiArg(ui, 'bg_end', null), null);
+      if (bg && bgEnd) applySurfaceBg(div, bg, bgEnd, getUiArg(ui, 'grad_dir', null));
+      else div.style.background = bg || 'transparent';
+      div.style.borderRadius = (getUiArg(ui, 'r', null) ?? 0) + 'px';
+      const bdr = resolveColor(getUiArg(ui, 'border', null), null);
+      if (bdr) applyBorderStyle(div, bdr, getUiArg(ui, 'border_w', null)); else div.style.border = 'none';
       applyShadowStyle(div, getUiArg(ui, 'shadow', null));
       const wArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'w')?.value?.value;
       if (wArg) {{
@@ -5118,15 +5150,44 @@ fn generate_prod_index_html(
         const span = document.createElement('span');
         span.style.fontSize = (getUiArg(ui, 'size', 0) ?? 14) + 'px';
         span.style.fontWeight = String(getUiArg(ui, 'weight', 1) ?? 400);
-        span.style.color = getUiArg(ui, 'color', 2) ?? '#0F172A';
+        span.style.color = resolveColor(getUiArg(ui, 'color', 2), '#0F172A');
         if (ui.body?.body_kind === 'text') span.textContent = resolveText(ui.body.value.template, itemCtx);
         return span;
+      }}
+      if (ui.widget === 'ICON') {{
+        const size = getUiArg(ui, 'size', 0) ?? 24;
+        const color = resolveColor(getUiArg(ui, 'color', 1), '#0F172A');
+        const name = ui.body?.body_kind === 'text' ? resolveText(ui.body.value.template, itemCtx).trim() : '';
+        const d = (bundle.icons && bundle.icons[name]) || '';
+        const el = document.createElement('span');
+        el.style.display = 'inline-flex';
+        el.style.alignItems = 'center';
+        el.style.justifyContent = 'center';
+        el.style.flexShrink = '0';
+        el.style.pointerEvents = 'none';
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('width', String(size));
+        svg.setAttribute('height', String(size));
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', color);
+        svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        if (d) {{
+          const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          p.setAttribute('d', d);
+          svg.appendChild(p);
+        }}
+        el.appendChild(svg);
+        return el;
       }}
       if (ui.widget === 'BTN') {{
         const btn = document.createElement('button');
         btn.className = 'aion-btn';
         btn.style.display = 'inline-flex';
         btn.style.alignItems = 'center';
+        btn.style.justifyContent = 'center';
         btn.style.width = (getUiArg(ui, 'w', 0) ?? 90) + 'px';
         btn.style.height = (getUiArg(ui, 'h', 1) ?? 32) + 'px';
         btn.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
@@ -5150,11 +5211,14 @@ fn generate_prod_index_html(
       const pad = getUiArg(ui, 'pad', null);
       const padX = getUiArg(ui, 'pad_x', null) ?? pad;
       const padY = getUiArg(ui, 'pad_y', null) ?? pad;
-      div.style.padding = (padY !== undefined ? padY : 8) + 'px ' + (padX !== undefined ? padX : 10) + 'px';
-      div.style.background = getUiArg(ui, 'bg', null) ?? '#FFFFFF';
-      div.style.borderRadius = (getUiArg(ui, 'r', null) ?? 8) + 'px';
-      const bdr = getUiArg(ui, 'border', null);
-      if (bdr) applyBorderStyle(div, bdr); else div.style.border = '1px solid #E2E8F0';
+      div.style.padding = (padY !== undefined ? padY : 0) + 'px ' + (padX !== undefined ? padX : 0) + 'px';
+      const bg = resolveColor(getUiArg(ui, 'bg', null), null);
+      const bgEnd = resolveColor(getUiArg(ui, 'bg_end', null), null);
+      if (bg && bgEnd) applySurfaceBg(div, bg, bgEnd, getUiArg(ui, 'grad_dir', null));
+      else div.style.background = bg || 'transparent';
+      div.style.borderRadius = (getUiArg(ui, 'r', null) ?? 0) + 'px';
+      const bdr = resolveColor(getUiArg(ui, 'border', null), null);
+      if (bdr) applyBorderStyle(div, bdr, getUiArg(ui, 'border_w', null)); else div.style.border = 'none';
       applyShadowStyle(div, getUiArg(ui, 'shadow', null));
       const wArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'w')?.value?.value;
       if (wArg) {{

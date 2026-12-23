@@ -301,4 +301,8 @@ See complete runnable examples in `examples/ui_kit_showcase.aion` and `examples/
 6. Run `aion_test` (for `#TEST:UI`/`#TEST:API`) and `aion_layout_tree` for both `mobile` and `desktop` viewports to confirm zero overflows.
 7. **Preload, navigate & visualize UI changes:** call `aion_preview` (`mode: "render"`, `platform: "web" | "android" | "ios"`, optional `viewport`, `theme`, `screen`, `seed`, `steps`, `assert`) to generate deterministic SVG previews with all 16 primitives, Taffy layout, `#THEME` tokens, and overflow overlays. Use `mode: "devices"` / `mode: "capture"` for live Chrome/`adb`/`simctl` PNG screenshots, and `mode: "command"` (or `aion web <file.aion>` with `?viewport=&screen=&seed=`) to preload and navigate running preview sessions.
 8. **Simulate logic changes:** if you modify `#S`, `#C`, `#ACT` or events, run `aion_sim` with `assert` before finishing. Apply every `suggested_patch` from diagnostics and repeat until 0 errors.
-9. **Final reply:** short summary of verified changes only; no long explanations.
+9. **Response Format (TEL — Technical English Language style, localized to user's language):** Always reply in the **user's language**, strictly using **TEL (Technical English Language)** format:
+   - Short, direct, unambiguous sentences; active voice; one fact per bullet or line.
+   - Zero filler, greetings, hedging, or long prose explanations.
+   - Use exact technical identifiers (`#ID`, file paths, CLI/MCP tool names, error codes, verified statuses).
+   - Report only verified changes, check/test results, and concrete next actions (if any).

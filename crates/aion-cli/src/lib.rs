@@ -3702,4 +3702,93 @@ CREATE TABLE IF NOT EXISTS notes (
             sql_res.source, sql_rep.diagnostics
         );
     }
+
+    #[test]
+    fn list_render_dynamic_node_supports_icon_theme_colors_transparent_flex_and_centered_btn() {
+        let src = r##"
+#M_Row:Row{id:str, title:str, icon:str}
+#S_dark:bool = true
+#S_rows:list<#M_Row> = []
+#S_selected:str = ""
+#THEME[mode:#S_dark]{
+  bg:#F8FAFC | #0F172A,
+  surface:#FFFFFF | #1E293B,
+  border:#E2E8F0 | #334155,
+  text:#0F172A | #F8FAFC,
+  primary:#2563EB | #60A5FA
+}
+#C_card_bg:str = #S_dark ? "#1E293B" : "#FFFFFF"
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:theme.bg]{#N_list}
+#N_list:LIST[dir:col, gap:10, bind:#S_rows]{#N_card}
+#N_card:FLEX[dir:row, justify:space_between, align:center, pad:12, r:10, bg:#C_card_bg, border:theme.border]{#N_left, #N_actions}
+#N_left:FLEX[dir:row, align:center, gap:8]{#N_ic_row, #N_title}
+#N_ic_row:ICON[size:18, color:theme.text]{"{item.icon}"}
+#N_title:TXT[size:14, weight:600, color:theme.text]{"{item.title}"}
+#N_actions:FLEX[dir:row, align:center, gap:6]{#N_btn_view, #N_btn_edit, #N_btn_del}
+#N_btn_view:BTN[w:32, h:32, r:6, bg:theme.surface, border:theme.border]{#N_ic_view} @tap->#S_selected=item.id
+#N_ic_view:ICON[size:16, color:theme.text]{"eye"}
+#N_btn_edit:BTN[w:32, h:32, r:6, bg:theme.primary]{#N_ic_edit} @tap->#S_selected=item.id
+#N_ic_edit:ICON[size:16, color:#FFFFFF]{"edit"}
+#N_btn_del:BTN[w:32, h:32, r:6, bg:#DC2626]{#N_ic_del} @tap->#S_selected=item.id
+#N_ic_del:ICON[size:16, color:#FFFFFF]{"delete"}
+"##;
+        let prog = parse_program(src).expect("dark list program must parse");
+        let reg = build_registry(None).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(
+            rep.ok,
+            "expected zero diagnostics for dark list with icons, got: {:?}",
+            rep.diagnostics
+        );
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "aion_list_dyn_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out_dir);
+        let res = crate::web_build::build_web_bundle(
+            &prog,
+            &crate::web_build::WebBuildOptions {
+                out_dir: out_dir.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(res.ok);
+        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        let dyn_start = html
+            .find("function renderDynamicNode(")
+            .expect("renderDynamicNode missing from bundle");
+        let dyn_slice = &html[dyn_start..html.len().min(dyn_start + 4500)];
+        assert!(
+            dyn_slice.contains("if (ui.widget === 'ICON')"),
+            "renderDynamicNode must handle ICON"
+        );
+        assert!(
+            dyn_slice.contains("span.style.color = resolveColor(getUiArg(ui, 'color', 2), '#0F172A');"),
+            "TXT in renderDynamicNode must use resolveColor"
+        );
+        assert!(
+            dyn_slice.contains("btn.style.justifyContent = 'center';"),
+            "BTN in renderDynamicNode must center horizontally"
+        );
+        assert!(
+            dyn_slice.contains("div.style.background = bg || 'transparent';"),
+            "FLEX in renderDynamicNode must default to transparent background"
+        );
+        assert!(
+            dyn_slice.contains("else div.style.border = 'none';"),
+            "FLEX in renderDynamicNode must default to border none"
+        );
+        assert!(
+            dyn_slice.contains("(padY !== undefined ? padY : 0) + 'px ' + (padX !== undefined ? padX : 0) + 'px'"),
+            "FLEX in renderDynamicNode must default padding to 0"
+        );
+        assert!(
+            !dyn_slice.contains("else div.style.border = '1px solid #E2E8F0';"),
+            "FLEX in renderDynamicNode must not force white-card border"
+        );
+        let _ = fs::remove_dir_all(&out_dir);
+    }
 }
