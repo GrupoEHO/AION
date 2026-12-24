@@ -882,13 +882,28 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         ident_parser().map(UiArg::Ident),
     ));
 
-    let named_ui_arg = ident_parser()
+    let visible_named_ui_arg = select! { Token::Ident(s) if s == "visible" => s }
+        .then_ignore(just(Token::Colon))
+        .then(expr_parser(src))
+        .map(|(key, expr)| {
+            let value = match &expr.kind {
+                ExprKind::Bool(b) => UiArg::Bool(*b),
+                ExprKind::NodeRef(id) => UiArg::NodeRef(id.clone()),
+                _ => UiArg::Expr(expr),
+            };
+            UiArg::Named {
+                key,
+                value: Box::new(value),
+            }
+        });
+
+    let named_ui_arg = visible_named_ui_arg.or(ident_parser()
         .then_ignore(just(Token::Colon))
         .then(ui_arg_val.clone())
         .map(|(key, value)| UiArg::Named {
             key,
             value: Box::new(value),
-        });
+        }));
 
     let ui_arg = named_ui_arg.or(ui_arg_val.clone());
 

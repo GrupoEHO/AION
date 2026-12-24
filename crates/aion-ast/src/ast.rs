@@ -639,6 +639,8 @@ pub enum UiArg {
     NodeRef(NodeId),
     /// Reference to a `#THEME` design token (e.g. `theme.primary`).
     ThemeToken(String),
+    /// General expression argument (e.g. `visible:item.uid != #S_uid && LOWER(item.email) != #S_email_norm`).
+    Expr(Expr),
     Named {
         key: String,
         value: Box<UiArg>,

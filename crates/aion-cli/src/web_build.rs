@@ -1022,7 +1022,7 @@ fn generate_wasm_index_html(
     .aion-btn {{ border: 0; cursor: pointer; justify-content: center; transition: transform 120ms ease, filter 140ms ease, box-shadow 150ms ease, background 150ms ease, opacity 150ms ease; user-select: none; -webkit-tap-highlight-color: transparent; }}
     .aion-btn:hover:not(:disabled) {{ filter: brightness(1.06); }}
     .aion-btn:active:not(:disabled) {{ transform: scale(0.98); filter: brightness(0.96); }}
-    .aion-btn:focus-visible {{ outline: 2px solid #2563EB; outline-offset: 2px; }}
+    .aion-btn:focus-visible {{ outline: 2px solid var(--aion-focus-ring, #2563EB); outline-offset: 2px; }}
     .aion-btn:disabled {{ opacity: 0.48; cursor: not-allowed; filter: grayscale(0.2); }}
     .aion-btn[data-hover-bg]:hover:not(:disabled) {{ background: var(--aion-hover-bg) !important; filter: none; }}
     .aion-btn[data-active-bg]:active:not(:disabled) {{ background: var(--aion-active-bg) !important; filter: none; }}
@@ -1065,6 +1065,26 @@ fn generate_wasm_index_html(
       return JSON.parse(wasmApp.signals_json());
     }}
 
+    function defaultValForSignal(sigId) {{
+      const ty = signalTypes[sigId];
+      if (ty === 'Str') return '';
+      if (ty === 'Bool') return false;
+      if (ty === 'I32' || ty === 'I64' || ty === 'U64' || ty === 'F64' || ty === 'Ts') return 0;
+      if (ty && typeof ty === 'object') {{
+        if ('Opt' in ty) return null;
+        if ('List' in ty) return [];
+        if ('Map' in ty || 'ModelRef' in ty || 'ExtType' in ty) return {{}};
+      }}
+      return null;
+    }}
+
+    function setSignalSafe(sigId, rawVal) {{
+      if (!wasmApp || !sigId) return null;
+      const safeVal = (rawVal === undefined || rawVal === null) ? defaultValForSignal(sigId) : rawVal;
+      const serialized = JSON.stringify(safeVal);
+      return wasmApp.set_signal(sigId, serialized === undefined ? 'null' : serialized);
+    }}
+
     function initPersisted() {{
       for (const n of bundle.program.nodes) {{
         if (n.kind?.node_type === 'signal') {{
@@ -1073,7 +1093,7 @@ fn generate_wasm_index_html(
             persistedSet.add(n.id);
             try {{
               const raw = localStorage.getItem(STORAGE_PREFIX + n.id);
-              if (raw !== null) wasmApp.set_signal(n.id, raw);
+              if (raw !== null && raw !== 'undefined') setSignalSafe(n.id, JSON.parse(raw));
             }} catch (_) {{}}
           }}
         }}
@@ -1232,6 +1252,10 @@ fn generate_wasm_index_html(
       if (hoverBg) {{ el.setAttribute('data-hover-bg', '1'); el.style.setProperty('--aion-hover-bg', hoverBg); }}
       const activeBg = resolveColor(getUiArg(ui, 'active_bg', null), null);
       if (activeBg) {{ el.setAttribute('data-active-bg', '1'); el.style.setProperty('--aion-active-bg', activeBg); }}
+      const focusRing = resolveColor(getUiArg(ui, 'focus_border', null), null)
+        || resolveThemeTokenColor('accent_dark')
+        || resolveThemeTokenColor('accent');
+      if (focusRing) el.style.setProperty('--aion-focus-ring', focusRing);
       const padX = getUiArg(ui, 'pad_x', null);
       const padY = getUiArg(ui, 'pad_y', null);
       if (padX !== undefined || padY !== undefined) {{
@@ -1251,6 +1275,20 @@ fn generate_wasm_index_html(
       else if (s === 'sm') el.style.boxShadow = '0 1px 3px rgba(15,23,42,.12), 0 1px 2px rgba(15,23,42,.06)';
       else if (s === 'md') el.style.boxShadow = '0 4px 12px rgba(15,23,42,.12), 0 2px 4px rgba(15,23,42,.08)';
       else if (s === 'lg') el.style.boxShadow = '0 12px 28px rgba(15,23,42,.18), 0 4px 10px rgba(15,23,42,.08)';
+    }}
+
+    function resolveThemeTokenColor(tokenName) {{
+      if (!tokenName) return null;
+      const dynVal = sigVal('#C___theme_' + tokenName);
+      if (typeof dynVal === 'string' && dynVal.trim()) return dynVal.trim();
+      const themeNode = (bundle?.program?.nodes || []).find(n => n.kind?.node_type === 'theme')?.kind;
+      if (!themeNode || !Array.isArray(themeNode.tokens)) return null;
+      const tok = themeNode.tokens.find(t => t.name === tokenName);
+      if (!tok) return null;
+      if (themeNode.mode_signal && tok.dark && truthy(sigVal(themeNode.mode_signal))) {{
+        return tok.dark;
+      }}
+      return tok.light || null;
     }}
 
     function resolveColor(val, fallback) {{
@@ -1359,17 +1397,29 @@ fn generate_wasm_index_html(
       }}
     }}
 
+    function evalUiVisible(ui, sigs, itemCtx) {{
+      if (!ui) return true;
+      const rawNamed = (ui.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'visible')?.value?.value;
+      if (!rawNamed) return true;
+      if (rawNamed.arg_kind === 'expr') {{
+        const curSigs = sigs || (typeof currentSignals === 'function' ? currentSignals() : signals);
+        return truthy(evalExpr.length >= 4 ? evalExpr(rawNamed.value, null, curSigs, itemCtx) : evalExpr(rawNamed.value, null, itemCtx));
+      }}
+      const v = rawNamed.value;
+      if (rawNamed.arg_kind === 'node_ref' || (typeof v === 'string' && (v.startsWith('#S') || v.startsWith('#C')))) {{
+        return truthy(sigs && (v in sigs) ? sigs[v] : sigVal(v));
+      }}
+      return truthy(v);
+    }}
+
     function isNodeVisible(id, nodeMap, parentMap) {{
       if (isInsideDynamicListTemplate(id, nodeMap, parentMap)) return false;
+      const curSigs = typeof currentSignals === 'function' ? currentSignals() : signals;
       let mc = id;
       while (mc) {{
         const mu = nodeMap[mc];
         if (mu?.widget === 'MODAL' && !truthy(sigVal(getUiArg(mu, 'open', 0)))) return false;
-        const visArg = getUiArg(mu, 'visible', null);
-        if (visArg !== undefined) {{
-          const visVal = (typeof visArg === 'string' && (visArg.startsWith('#S') || visArg.startsWith('#C'))) ? sigVal(visArg) : visArg;
-          if (!truthy(visVal)) return false;
-        }}
+        if (!evalUiVisible(mu, curSigs, null)) return false;
         mc = parentMap[mc];
       }}
       let cur = id;
@@ -2126,7 +2176,7 @@ fn generate_wasm_index_html(
             if (sigId && Array.isArray(signals[sigId]) && idx >= 0 && idx < signals[sigId].length) {{
               const cur = [...signals[sigId]];
               cur[idx] = val;
-              wasmApp.set_signal(sigId, JSON.stringify(cur));
+              setSignalSafe(sigId, cur);
               needsRender = true;
             }}
             continue;
@@ -2137,7 +2187,7 @@ fn generate_wasm_index_html(
             if (sigId) {{
               const cur = Array.isArray(signals[sigId]) ? [...signals[sigId]] : [];
               cur.push(elem);
-              wasmApp.set_signal(sigId, JSON.stringify(cur));
+              setSignalSafe(sigId, cur);
               needsRender = true;
             }}
             continue;
@@ -2149,7 +2199,7 @@ fn generate_wasm_index_html(
               const cur = [...signals[sigId]];
               if (typeof target === 'number') cur.splice(target, 1);
               else {{ const idx = cur.indexOf(target); if (idx >= 0) cur.splice(idx, 1); }}
-              wasmApp.set_signal(sigId, JSON.stringify(cur));
+              setSignalSafe(sigId, cur);
               needsRender = true;
             }}
             continue;
@@ -2169,7 +2219,7 @@ fn generate_wasm_index_html(
                 }}
                 return el;
               }});
-              wasmApp.set_signal(sigId, JSON.stringify(curList));
+              setSignalSafe(sigId, curList);
               needsRender = true;
             }}
             continue;
@@ -2180,7 +2230,7 @@ fn generate_wasm_index_html(
             const matchVal = evalExpr(act.args?.[2], null, signals, itemCtx);
             if (sigId && Array.isArray(signals[sigId])) {{
               const cur = signals[sigId].filter((el) => !(el && typeof el === 'object' && el[field] === matchVal));
-              wasmApp.set_signal(sigId, JSON.stringify(cur));
+              setSignalSafe(sigId, cur);
               needsRender = true;
             }}
             continue;
@@ -2219,7 +2269,7 @@ fn generate_wasm_index_html(
           }} else {{
             nextVal = evalExpr(act.value, null, signals, itemCtx);
           }}
-          wasmApp.set_signal(act.signal, JSON.stringify(nextVal));
+          setSignalSafe(act.signal, nextVal);
           needsRender = true;
           continue;
         }}
@@ -2362,7 +2412,7 @@ fn generate_wasm_index_html(
             }}
             if (act.bind) {{
               const nextVal = evalExpr(act.bind.value, data, currentSignals(), itemCtx);
-              wasmApp.set_signal(act.bind.signal, JSON.stringify(nextVal));
+              setSignalSafe(act.bind.signal, nextVal);
               needsRender = true;
             }}
           }} catch (err) {{
@@ -2449,6 +2499,7 @@ fn generate_wasm_index_html(
     function renderDynamicNode(tplId, nodeMap, signals, itemCtx) {{
       const ui = nodeMap[tplId];
       if (!ui || ui.node_type !== 'ui') return null;
+      if (!evalUiVisible(ui, signals, itemCtx)) return null;
       if (ui.widget === 'TXT') {{
         const span = document.createElement('span');
         span.style.fontSize = (getUiArg(ui, 'size', 0) ?? 14) + 'px';
@@ -2667,7 +2718,7 @@ fn generate_wasm_index_html(
           if (boundSig) {{
             inpEl.value = signals[boundSig] ?? '';
             inpEl.addEventListener('input', e => {{
-              wasmApp.set_signal(boundSig, JSON.stringify(coerceVal(boundSig, e.target.value)));
+              setSignalSafe(boundSig, coerceVal(boundSig, e.target.value));
               savePersisted();
               refreshTexts();
             }});
@@ -2757,7 +2808,7 @@ fn generate_wasm_index_html(
                   row.addEventListener('click', async () => {{
                     closePop();
                     if (boundSig) {{
-                      wasmApp.set_signal(boundSig, JSON.stringify(coerceVal(boundSig, o.value)));
+                      setSignalSafe(boundSig, coerceVal(boundSig, o.value));
                       savePersisted();
                     }}
                     await runNodeEvent(ui, 'change', null);
@@ -2791,7 +2842,7 @@ fn generate_wasm_index_html(
             }}
             el.addEventListener('change', async e => {{
               if (boundSig) {{
-                wasmApp.set_signal(boundSig, JSON.stringify(coerceVal(boundSig, e.target.value)));
+                setSignalSafe(boundSig, coerceVal(boundSig, e.target.value));
                 savePersisted();
               }}
               await runNodeEvent(ui, 'change', null);
@@ -2801,8 +2852,8 @@ fn generate_wasm_index_html(
           }}
         }} else if (ui.widget === 'SW' || ui.widget === 'SWITCH') {{
           const boundSig = getUiArg(ui, 'bind', 4);
-          const offBg = getUiArg(ui, 'off', 2) ?? '#CBD5E1';
-          const onBg = getUiArg(ui, 'on', 3) ?? '#2563EB';
+          const offBg = resolveColor(getUiArg(ui, 'off', 2), '#CBD5E1');
+          const onBg = resolveColor(getUiArg(ui, 'on', 3), '#2563EB');
           const isOn = boundSig ? truthy(sigVal(boundSig)) : false;
           el = document.createElement('button');
           el.className = 'aion-node';
@@ -2823,7 +2874,7 @@ fn generate_wasm_index_html(
           el.onclick = async () => {{
             if (boundSig) {{
               const nextB = !truthy(sigVal(boundSig));
-              if (typeof wasmApp !== 'undefined' && wasmApp) wasmApp.set_signal(boundSig, JSON.stringify(nextB));
+              if (typeof wasmApp !== 'undefined' && wasmApp) setSignalSafe(boundSig, nextB);
               else signals[boundSig] = nextB;
               savePersisted();
             }}
@@ -3705,7 +3756,7 @@ fn generate_prod_index_html(
     .aion-btn {{ border: 0; cursor: pointer; justify-content: center; transition: transform 120ms ease, filter 140ms ease, box-shadow 150ms ease, background 150ms ease, opacity 150ms ease; user-select: none; -webkit-tap-highlight-color: transparent; }}
     .aion-btn:hover:not(:disabled) {{ filter: brightness(1.06); }}
     .aion-btn:active:not(:disabled) {{ transform: scale(0.98); filter: brightness(0.96); }}
-    .aion-btn:focus-visible {{ outline: 2px solid #2563EB; outline-offset: 2px; }}
+    .aion-btn:focus-visible {{ outline: 2px solid var(--aion-focus-ring, #2563EB); outline-offset: 2px; }}
     .aion-btn:disabled {{ opacity: 0.48; cursor: not-allowed; filter: grayscale(0.2); }}
     .aion-btn[data-hover-bg]:hover:not(:disabled) {{ background: var(--aion-hover-bg) !important; filter: none; }}
     .aion-btn[data-active-bg]:active:not(:disabled) {{ background: var(--aion-active-bg) !important; filter: none; }}
@@ -3740,6 +3791,19 @@ fn generate_prod_index_html(
     let persistedSet = new Set();
     let activeScreens = {{}};
     const STORAGE_PREFIX = 'aion_state:' + (location.pathname || 'root') + ':';
+
+    function defaultValForSignal(sigId) {{
+      const ty = signalTypes[sigId];
+      if (ty === 'Str') return '';
+      if (ty === 'Bool') return false;
+      if (ty === 'I32' || ty === 'I64' || ty === 'U64' || ty === 'F64' || ty === 'Ts') return 0;
+      if (ty && typeof ty === 'object') {{
+        if ('Opt' in ty) return null;
+        if ('List' in ty) return [];
+        if ('Map' in ty || 'ModelRef' in ty || 'ExtType' in ty) return {{}};
+      }}
+      return null;
+    }}
 
     function initPersisted() {{
       for (const n of bundle.program.nodes) {{
@@ -3907,6 +3971,10 @@ fn generate_prod_index_html(
       if (hoverBg) {{ el.setAttribute('data-hover-bg', '1'); el.style.setProperty('--aion-hover-bg', hoverBg); }}
       const activeBg = resolveColor(getUiArg(ui, 'active_bg', null), null);
       if (activeBg) {{ el.setAttribute('data-active-bg', '1'); el.style.setProperty('--aion-active-bg', activeBg); }}
+      const focusRing = resolveColor(getUiArg(ui, 'focus_border', null), null)
+        || resolveThemeTokenColor('accent_dark')
+        || resolveThemeTokenColor('accent');
+      if (focusRing) el.style.setProperty('--aion-focus-ring', focusRing);
       const padX = getUiArg(ui, 'pad_x', null);
       const padY = getUiArg(ui, 'pad_y', null);
       if (padX !== undefined || padY !== undefined) {{
@@ -3926,6 +3994,20 @@ fn generate_prod_index_html(
       else if (s === 'sm') el.style.boxShadow = '0 1px 3px rgba(15,23,42,.12), 0 1px 2px rgba(15,23,42,.06)';
       else if (s === 'md') el.style.boxShadow = '0 4px 12px rgba(15,23,42,.12), 0 2px 4px rgba(15,23,42,.08)';
       else if (s === 'lg') el.style.boxShadow = '0 12px 28px rgba(15,23,42,.18), 0 4px 10px rgba(15,23,42,.08)';
+    }}
+
+    function resolveThemeTokenColor(tokenName) {{
+      if (!tokenName) return null;
+      const dynVal = sigVal('#C___theme_' + tokenName);
+      if (typeof dynVal === 'string' && dynVal.trim()) return dynVal.trim();
+      const themeNode = (bundle?.program?.nodes || []).find(n => n.kind?.node_type === 'theme')?.kind;
+      if (!themeNode || !Array.isArray(themeNode.tokens)) return null;
+      const tok = themeNode.tokens.find(t => t.name === tokenName);
+      if (!tok) return null;
+      if (themeNode.mode_signal && tok.dark && truthy(sigVal(themeNode.mode_signal))) {{
+        return tok.dark;
+      }}
+      return tok.light || null;
     }}
 
     function resolveColor(val, fallback) {{
@@ -4034,17 +4116,29 @@ fn generate_prod_index_html(
       }}
     }}
 
+    function evalUiVisible(ui, sigs, itemCtx) {{
+      if (!ui) return true;
+      const rawNamed = (ui.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'visible')?.value?.value;
+      if (!rawNamed) return true;
+      if (rawNamed.arg_kind === 'expr') {{
+        const curSigs = sigs || (typeof currentSignals === 'function' ? currentSignals() : signals);
+        return truthy(evalExpr.length >= 4 ? evalExpr(rawNamed.value, null, curSigs, itemCtx) : evalExpr(rawNamed.value, null, itemCtx));
+      }}
+      const v = rawNamed.value;
+      if (rawNamed.arg_kind === 'node_ref' || (typeof v === 'string' && (v.startsWith('#S') || v.startsWith('#C')))) {{
+        return truthy(sigs && (v in sigs) ? sigs[v] : sigVal(v));
+      }}
+      return truthy(v);
+    }}
+
     function isNodeVisible(id, nodeMap, parentMap) {{
       if (isInsideDynamicListTemplate(id, nodeMap, parentMap)) return false;
+      const curSigs = typeof currentSignals === 'function' ? currentSignals() : signals;
       let mc = id;
       while (mc) {{
         const mu = nodeMap[mc];
         if (mu?.widget === 'MODAL' && !truthy(sigVal(getUiArg(mu, 'open', 0)))) return false;
-        const visArg = getUiArg(mu, 'visible', null);
-        if (visArg !== undefined) {{
-          const visVal = (typeof visArg === 'string' && (visArg.startsWith('#S') || visArg.startsWith('#C'))) ? sigVal(visArg) : visArg;
-          if (!truthy(visVal)) return false;
-        }}
+        if (!evalUiVisible(mu, curSigs, null)) return false;
         mc = parentMap[mc];
       }}
       let cur = id;
@@ -5058,7 +5152,8 @@ fn generate_prod_index_html(
               throw httpErr;
             }}
             if (act.bind) {{
-              signals[act.bind.signal] = evalExpr(act.bind.value, data, itemCtx);
+              const nextVal = evalExpr(act.bind.value, data, itemCtx);
+              signals[act.bind.signal] = (nextVal === undefined || nextVal === null) ? defaultValForSignal(act.bind.signal) : nextVal;
               needsRender = true;
             }}
           }} catch (err) {{
@@ -5146,6 +5241,7 @@ fn generate_prod_index_html(
     function renderDynamicNode(tplId, nodeMap, itemCtx) {{
       const ui = nodeMap[tplId];
       if (!ui || ui.node_type !== 'ui') return null;
+      if (!evalUiVisible(ui, signals, itemCtx)) return null;
       if (ui.widget === 'TXT') {{
         const span = document.createElement('span');
         span.style.fontSize = (getUiArg(ui, 'size', 0) ?? 14) + 'px';
@@ -5502,8 +5598,8 @@ fn generate_prod_index_html(
           }}
         }} else if (ui.widget === 'SW' || ui.widget === 'SWITCH') {{
           const boundSig = getUiArg(ui, 'bind', 4);
-          const offBg = getUiArg(ui, 'off', 2) ?? '#CBD5E1';
-          const onBg = getUiArg(ui, 'on', 3) ?? '#2563EB';
+          const offBg = resolveColor(getUiArg(ui, 'off', 2), '#CBD5E1');
+          const onBg = resolveColor(getUiArg(ui, 'on', 3), '#2563EB');
           const isOn = boundSig ? truthy(sigVal(boundSig)) : false;
           el = document.createElement('button');
           el.className = 'aion-node';
@@ -5524,7 +5620,7 @@ fn generate_prod_index_html(
           el.onclick = async () => {{
             if (boundSig) {{
               const nextB = !truthy(sigVal(boundSig));
-              if (typeof wasmApp !== 'undefined' && wasmApp) wasmApp.set_signal(boundSig, JSON.stringify(nextB));
+              if (typeof wasmApp !== 'undefined' && wasmApp) setSignalSafe(boundSig, nextB);
               else signals[boundSig] = nextB;
               savePersisted();
             }}

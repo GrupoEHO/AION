@@ -270,6 +270,7 @@ fn ui_arg_to_string(arg: &UiArg) -> String {
         UiArg::Ident(s) => s.clone(),
         UiArg::NodeRef(id) => id.to_string(),
         UiArg::ThemeToken(tok) => format!("theme.{tok}"),
+        UiArg::Expr(e) => format!("{e:?}"),
         UiArg::Named { value, .. } => ui_arg_to_string(value),
     }
 }
@@ -289,6 +290,7 @@ fn ui_arg_to_expr(arg: &UiArg, span: Span) -> Expr {
             }),
             field: tok.clone(),
         },
+        UiArg::Expr(e) => return e.clone(),
         UiArg::Named { value, .. } => return ui_arg_to_expr(value, span),
     };
     Expr { kind, span }
@@ -327,6 +329,14 @@ fn subst_ui_arg(
             UiArg::Str(out)
         }
         UiArg::NodeRef(id) => UiArg::NodeRef(id_remap.get(id).cloned().unwrap_or_else(|| id.clone())),
+        UiArg::Expr(e) => {
+            if let ExprKind::Ident(name) = &e.kind {
+                if let Some(bound) = params.get(name) {
+                    return bound.clone();
+                }
+            }
+            UiArg::Expr(subst_expr(e, params, id_remap))
+        }
         other => other.clone(),
     }
 }
@@ -803,6 +813,9 @@ fn rewrite_ui_arg_theme(
         }
         UiArg::Named { value, .. } => {
             rewrite_ui_arg_theme(value, static_tokens, dynamic_tokens);
+        }
+        UiArg::Expr(e) => {
+            *e = rewrite_expr_theme(e, static_tokens, dynamic_tokens);
         }
         _ => {}
     }

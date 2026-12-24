@@ -741,7 +741,7 @@ impl<'a> SvgCtx<'a> {
             UiArg::Float(n) => Some(format!("{n}")),
             UiArg::Bool(b) => Some(format!("{b}")),
             UiArg::Percent(p) => Some(format!("{p}%")),
-            UiArg::Named { .. } => None,
+            UiArg::Expr(_) | UiArg::Named { .. } => None,
         }
     }
 

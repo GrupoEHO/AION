@@ -146,6 +146,71 @@ mod tests {
         assert_eq!(s1.y, 56.0);
     }
 
+    #[test]
+    fn nested_router_inside_flex_row_sizes_to_remaining_parent_width_without_overflow() {
+        let src = r##"
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+#N_shell:FLEX[dir_mobile:col, dir_desktop:row, justify:start, align:stretch, gap:0]{#N_sidebar, #N_router}
+#N_sidebar:FLEX[dir:col, justify:start, align:stretch, w_mobile:100%, w_desktop:240, h:100%, bg:#0F172A]{#N_sb_lbl}
+#N_sb_lbl:TXT[size:16, weight:700, color:#FFFFFF]{"ERP"}
+#N_router:ROUTER[initial:#N_scr1, grow:1]{#N_scr1, #N_scr2}
+#N_scr1:FLEX[dir:col, justify:start, align:stretch, pad:16, gap:12]{#N_t1}
+#N_t1:TXT[size:20, weight:700, color:#0F172A]{"Ventas"}
+#N_scr2:FLEX[dir:col, justify:start, align:stretch, pad:16, gap:12]{#N_t2}
+#N_t2:TXT[size:20, weight:700, color:#0F172A]{"Inventario"}
+"##;
+        let prog = parse_program(src).unwrap();
+        let desktop = compute_layout(&prog, Viewport::DESKTOP, None).unwrap();
+        assert!(
+            desktop.detect_overflows().is_empty(),
+            "unexpected desktop overflows: {:?}",
+            desktop.detect_overflows()
+        );
+        let sidebar = desktop.get(&NodeId::new("#N_sidebar")).unwrap();
+        let router = desktop.get(&NodeId::new("#N_router")).unwrap();
+        let scr1 = desktop.get(&NodeId::new("#N_scr1")).unwrap();
+        assert_eq!(sidebar.width, 240.0);
+        assert_eq!(router.x, 240.0);
+        assert_eq!(router.width, 1200.0);
+        assert_eq!(router.height, 900.0);
+        assert_eq!((scr1.x, scr1.y, scr1.width, scr1.height), (240.0, 0.0, 1200.0, 900.0));
+    }
+
+    #[test]
+    fn visible_false_collapses_height_in_taffy_for_accordions() {
+        let src = r##"
+#S_open:bool = true
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, justify:start, align:stretch, gap:10]{#N_acc, #N_below}
+#N_acc:FLEX[dir:col, justify:start, align:stretch, gap:4]{#N_hdr, #N_body}
+#N_hdr:FLEX[dir:row, h:40, bg:#FFFFFF]{#N_hdr_t}
+#N_hdr_t:TXT[size:14, weight:600, color:#0F172A]{"Seccion"}
+#N_body:FLEX[dir:col, h:120, bg:#F1F5F9, visible:#S_open]{#N_body_t}
+#N_body_t:TXT[size:14, weight:400, color:#334155]{"Contenido"}
+#N_below:FLEX[dir:row, h:40, bg:#FFFFFF]{#N_below_t}
+#N_below_t:TXT[size:14, weight:600, color:#0F172A]{"Debajo"}
+"##;
+        let prog = parse_program(src).unwrap();
+        let mut store = SignalStore::from_program(&prog);
+
+        let expanded = compute_layout(&prog, Viewport::DESKTOP, Some(&store)).unwrap();
+        let acc_open = expanded.get(&NodeId::new("#N_acc")).unwrap();
+        let body_open = expanded.get(&NodeId::new("#N_body")).unwrap();
+        let below_open = expanded.get(&NodeId::new("#N_below")).unwrap();
+        assert_eq!(body_open.height, 120.0);
+        assert_eq!(acc_open.height, 164.0); // 40 + 4 gap + 120
+        assert_eq!(below_open.y, 174.0); // 164 + 10 gap
+
+        store.set(&NodeId::new("#S_open"), SignalValue::Bool(false)).unwrap();
+        let collapsed = compute_layout(&prog, Viewport::DESKTOP, Some(&store)).unwrap();
+        let acc_closed = collapsed.get(&NodeId::new("#N_acc")).unwrap();
+        let body_closed = collapsed.get(&NodeId::new("#N_body")).unwrap();
+        let below_closed = collapsed.get(&NodeId::new("#N_below")).unwrap();
+        assert_eq!(body_closed.height, 0.0);
+        assert_eq!(acc_closed.height, 40.0); // body + gap collapsed
+        assert_eq!(below_closed.y, 50.0); // 40 + 10 gap
+    }
+
     #[cfg(feature = "gpu")]
     #[test]
     fn builds_gpu_display_list_and_shapes_text() {

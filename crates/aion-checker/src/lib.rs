@@ -2062,4 +2062,52 @@ mod tests {
             rep_dup.diagnostics
         );
     }
+
+    #[test]
+    fn nested_router_and_list_visible_expr_pass_checker() {
+        let reg = ExtRegistry::new();
+        let src = r##"
+#M_User:User{uid:str, email:str}
+#S_uid:str = "u1"
+#S_email_norm:str = "admin@erp.mx"
+#S_users:list<#M_User> = []
+#C_can_manage_users:bool = true
+#THEME{accent:#059669, accent_dark:#047857, border:#CBD5E1}
+
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+#N_shell:FLEX[dir_mobile:col, dir_desktop:row, justify:start, align:stretch, gap:0]{#N_sidebar, #N_router}
+#N_sidebar:FLEX[dir:col, w_mobile:100%, w_desktop:240, h:56, bg:#0F172A]{#N_sb_txt}
+#N_sb_txt:TXT[size:16, weight:700, color:#FFFFFF]{"ERP"}
+#N_router:ROUTER[initial:#N_scr_users, grow:1]{#N_scr_users}
+#N_scr_users:FLEX[dir:col, pad:16, gap:12]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#S_users]{#N_row}
+#N_row:FLEX[dir:row, justify:space_between, align:center, gap:8]{#N_row_email, #N_btn_del}
+#N_row_email:TXT[size:14, weight:500, color:#0F172A]{"{item.email}"}
+#N_btn_del:BTN[w:80, h:32, r:6, bg:#EF4444, focus_border:theme.accent_dark, visible:item.uid != #S_uid && LOWER(item.email) != #S_email_norm]{#N_lbl_del} @tap->TOAST("ok")
+#N_lbl_del:TXT[size:12, weight:600, color:#FFFFFF, visible:#C_can_manage_users]{"Eliminar"}
+"##;
+        let prog = parse_program(src).expect("parse program");
+        let rep = check_program(&prog, &reg);
+        let errs: Vec<_> = rep
+            .diagnostics
+            .iter()
+            .filter(|d| matches!(d.severity, aion_ast::Severity::Error))
+            .collect();
+        assert!(errs.is_empty(), "expected 0 errors, got: {errs:?}");
+
+        // Non-boolean visible expression must be rejected with E_TYPE_MISMATCH.
+        let bad_src = r##"
+#M_User:User{uid:str}
+#S_users:list<#M_User> = []
+#N_root:ROOT[w:100%, h:100%]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#S_users]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A, visible:item.uid]{"{item.uid}"}
+"##;
+        let bad_rep = check_program(&parse_program(bad_src).expect("parse bad"), &reg);
+        assert!(
+            bad_rep.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"),
+            "expected E_TYPE_MISMATCH for non-bool visible expr: {:?}",
+            bad_rep.diagnostics
+        );
+    }
 }

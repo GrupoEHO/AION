@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use aion_ast::{NodeId, NodeKind, Program, UiArg, UiBody, UiNode};
+use aion_ast::{Expr, ExprKind, NodeId, NodeKind, Program, UiArg, UiBody, UiNode};
 use serde::{Deserialize, Serialize};
 use taffy::prelude::*;
 use taffy::{Overflow, Point};
 
-use crate::signals::SignalStore;
+use crate::signals::{SignalStore, SignalValue};
 use crate::UiError;
 
 /// Standard target viewport dimensions.
@@ -260,10 +260,11 @@ pub fn compute_layout(
         }
 
         let (mut style, scrollable) = ui_node_to_style(ui, signals, viewport);
-        let parent_widget = parent_map
+        let parent_ui = parent_map
             .get(node_id)
             .and_then(|pid| ui_nodes.get(pid))
-            .map(|p| p.widget.as_str());
+            .copied();
+        let parent_widget = parent_ui.map(|p| p.widget.as_str());
         // Direct children of a ROUTER are overlaid full-size screens so all screens
         // are statically checked for overflow without stacking vertically.
         if parent_widget == Some("ROUTER") {
@@ -274,6 +275,47 @@ pub fn compute_layout(
                 top: length(0.0_f32),
                 bottom: length(0.0_f32),
             };
+        }
+        // ROUTER nested inside a FLEX (e.g. persistent sidebar + ROUTER in FLEX[dir:row]
+        // or top NAV + ROUTER in FLEX[dir:col]) must size along its parent's main axis
+        // using available remaining space instead of forcing width/height 100% of the viewport.
+        if ui.widget == "ROUTER" {
+            let explicit_w = responsive_width(ui, None, viewport);
+            let explicit_h = arg_as_dim(ui.get_named("h"));
+            let explicit_grow = arg_as_f32(ui.get_named("grow"));
+            let parent_is_row = parent_ui.map_or(false, |p| {
+                if p.widget == "NAV" {
+                    return true;
+                }
+                if p.widget != "FLEX" {
+                    return false;
+                }
+                let dir_arg = responsive_named(p, "dir_mobile", "dir_tablet", "dir_desktop", viewport)
+                    .or_else(|| p.get_arg("dir", 0));
+                matches!(arg_as_ident(dir_arg), Some("h") | Some("row"))
+            });
+            let parent_is_col = matches!(parent_widget, Some("ROOT"))
+                || (parent_widget == Some("FLEX") && !parent_is_row);
+
+            if parent_is_row {
+                let grow = explicit_grow.unwrap_or(if explicit_w.is_some() { 0.0 } else { 1.0 });
+                style.flex_grow = grow;
+                style.flex_shrink = if explicit_w.is_some() { 0.0 } else { 1.0 };
+                style.size.width = explicit_w.unwrap_or_else(auto);
+                if explicit_w.is_none() && grow > 0.0 {
+                    style.flex_basis = length(0.0_f32);
+                }
+                style.size.height = explicit_h.unwrap_or_else(|| percent(1.0_f32));
+            } else if parent_is_col {
+                let grow = explicit_grow.unwrap_or(if explicit_h.is_some() { 0.0 } else { 1.0 });
+                style.flex_grow = grow;
+                style.flex_shrink = if explicit_h.is_some() { 0.0 } else { 1.0 };
+                style.size.width = explicit_w.unwrap_or_else(|| percent(1.0_f32));
+                style.size.height = explicit_h.unwrap_or_else(auto);
+                if explicit_h.is_none() && grow > 0.0 {
+                    style.flex_basis = length(0.0_f32);
+                }
+            }
         }
         // Nested FLEX nodes without an explicit `h:` should size to content (`auto`)
         // instead of forcing `height: 100%`, which previously stretched every sibling
@@ -289,6 +331,11 @@ pub fn compute_layout(
                     style.flex_grow = 1.0;
                 }
             }
+        }
+        // Collapse height/width dynamically in Taffy when `visible` evaluates to `false`
+        // (enables real accordions and conditional sections without empty gaps).
+        if !is_ui_visible(ui, signals) {
+            style.display = Display::None;
         }
         scrollable_map.insert(node_id.clone(), scrollable);
 
@@ -812,13 +859,22 @@ fn ui_node_to_style(
             (style, false)
         }
         "ROUTER" => {
-            // ROUTER[initial:#N_initial_screen?]{#N_screen1, #N_screen2, ...}
+            // ROUTER[initial:#N_initial_screen?, grow?, w?, h?]{#N_screen1, #N_screen2, ...}
+            let width = responsive_width(ui, None, viewport).unwrap_or_else(|| percent(1.0_f32));
+            let height = arg_as_dim(ui.get_named("h")).unwrap_or_else(|| percent(1.0_f32));
+            let grow = arg_as_f32(ui.get_named("grow")).unwrap_or(1.0);
             let style = Style {
                 display: Display::Flex,
-                flex_grow: 1.0,
-                size: Size {
-                    width: percent(1.0_f32),
-                    height: percent(1.0_f32),
+                flex_grow: grow,
+                flex_shrink: 1.0,
+                min_size: Size {
+                    width: length(0.0_f32),
+                    height: length(0.0_f32),
+                },
+                size: Size { width, height },
+                max_size: Size {
+                    width: opt_max_w,
+                    height: auto(),
                 },
                 ..Default::default()
             };
@@ -990,5 +1046,67 @@ fn arg_as_ident(arg: Option<&UiArg>) -> Option<&str> {
     match arg {
         Some(UiArg::Ident(s)) => Some(s.as_str()),
         _ => None,
+    }
+}
+
+fn signal_is_truthy(val: &SignalValue) -> bool {
+    match val {
+        SignalValue::Bool(b) => *b,
+        SignalValue::I32(n) => *n != 0,
+        SignalValue::F64(f) => *f != 0.0,
+        SignalValue::Str(s) => !s.is_empty() && s != "false" && s != "0",
+        SignalValue::List(l) => !l.is_empty(),
+        SignalValue::Map(m) => !m.is_empty(),
+        SignalValue::Null => false,
+    }
+}
+
+fn expr_uses_item_or_index(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(s) => s == "item" || s == "index",
+        ExprKind::Member { object, .. } => expr_uses_item_or_index(object),
+        ExprKind::Call { callee, args } => {
+            expr_uses_item_or_index(callee) || args.iter().any(expr_uses_item_or_index)
+        }
+        ExprKind::Object(pairs) => pairs.iter().any(|(_, v)| expr_uses_item_or_index(v)),
+        ExprKind::List(items) => items.iter().any(expr_uses_item_or_index),
+        ExprKind::Binary { left, right, .. } => {
+            expr_uses_item_or_index(left) || expr_uses_item_or_index(right)
+        }
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_uses_item_or_index(cond)
+                || expr_uses_item_or_index(then_expr)
+                || expr_uses_item_or_index(else_expr)
+        }
+        ExprKind::Not(inner) => expr_uses_item_or_index(inner),
+        _ => false,
+    }
+}
+
+fn is_ui_visible(ui: &UiNode, signals: Option<&SignalStore>) -> bool {
+    match ui.get_named("visible") {
+        None => true,
+        Some(UiArg::Bool(b)) => *b,
+        Some(UiArg::NodeRef(sig_id)) => match signals.and_then(|s| s.get(sig_id)) {
+            Some(val) => signal_is_truthy(val),
+            None => true,
+        },
+        Some(UiArg::Expr(expr)) => {
+            if expr_uses_item_or_index(expr) {
+                return true;
+            }
+            match signals {
+                Some(store) => {
+                    let val = store.eval_expr(expr, &BTreeMap::new());
+                    signal_is_truthy(&val)
+                }
+                None => true,
+            }
+        }
+        _ => true,
     }
 }

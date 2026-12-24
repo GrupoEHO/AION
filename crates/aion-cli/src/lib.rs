@@ -3789,6 +3789,27 @@ CREATE TABLE IF NOT EXISTS notes (
             !dyn_slice.contains("else div.style.border = '1px solid #E2E8F0';"),
             "FLEX in renderDynamicNode must not force white-card border"
         );
+        assert!(
+            dyn_slice.contains("if (!evalUiVisible(ui, signals, itemCtx)) return null;"),
+            "renderDynamicNode must evaluate visible: at entry"
+        );
+        assert!(
+            html.contains(".aion-btn:focus-visible { outline: 2px solid var(--aion-focus-ring, #2563EB); outline-offset: 2px; }"),
+            "BTN :focus-visible must use --aion-focus-ring CSS variable"
+        );
+        assert!(
+            html.contains("el.style.setProperty('--aion-focus-ring', focusRing)"),
+            "applyBtnStyle must set --aion-focus-ring from focus_border or theme accent"
+        );
+        assert!(
+            html.contains("const offBg = resolveColor(getUiArg(ui, 'off', 2), '#CBD5E1');")
+                && html.contains("const onBg = resolveColor(getUiArg(ui, 'on', 3), '#2563EB');"),
+            "SW must pass off and on through resolveColor"
+        );
+        assert!(
+            html.contains("function defaultValForSignal(sigId)"),
+            "web runtime must include defaultValForSignal for Proto3 undefined safety"
+        );
         let _ = fs::remove_dir_all(&out_dir);
     }
 }

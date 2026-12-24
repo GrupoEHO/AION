@@ -385,6 +385,11 @@ fn format_ui_arg(a: &UiArg) -> String {
         UiArg::Str(s) => escape_str(s),
         UiArg::NodeRef(id) => id.to_string(),
         UiArg::ThemeToken(tok) => format!("theme.{tok}"),
+        UiArg::Expr(e) => {
+            let mut s = String::new();
+            format_expr(e, &mut s);
+            s
+        }
         UiArg::Named { key, value } => format!("{key}:{}", format_ui_arg(value)),
     }
 }

@@ -599,19 +599,44 @@ impl<'a> Checker<'a> {
                                             );
                                         }
                                     }
+                                    UiArg::Expr(expr) => {
+                                        let ty = self.eval_expr(node.id.as_str(), expr, &ui_locals, None);
+                                        if ty != AionType::Bool
+                                            && ty != AionType::Any
+                                            && ty != AionType::Unknown
+                                        {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E_TYPE_MISMATCH",
+                                                    Phase::Checker,
+                                                    format!(
+                                                        "UI node `{}` `visible` expression must evaluate to `bool`, found `{ty}`",
+                                                        node.id
+                                                    ),
+                                                    node.span,
+                                                )
+                                                .with_node_id(node.id.as_str())
+                                                .with_expected("bool")
+                                                .with_found(ty.to_string())
+                                                .with_fix_hint(
+                                                    "Use a boolean expression in `visible:` (e.g. `visible:item.uid != #S_uid`).",
+                                                ),
+                                            );
+                                        }
+                                    }
                                     _ => {
                                         self.diagnostics.push(
                                             Diagnostic::error(
                                                 "E_TYPE_MISMATCH",
                                                 Phase::Checker,
                                                 format!(
-                                                    "UI node `{}` `visible` must be `bool` or `#S_bool` / `#C_bool`",
+                                                    "UI node `{}` `visible` must be `bool`, `#S_bool` / `#C_bool`, or a `bool` expression",
                                                     node.id
                                                 ),
                                                 node.span,
                                             )
                                             .with_node_id(node.id.as_str())
-                                            .with_expected("bool | #S_<id>:bool | #C_<id>:bool"),
+                                            .with_expected("bool | #S_<id>:bool | #C_<id>:bool | <bool_expr>"),
                                         );
                                     }
                                 }

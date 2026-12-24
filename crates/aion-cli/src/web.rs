@@ -49,6 +49,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
     .aion-node { position: absolute; display: flex; align-items: center; }
     .aion-btn { border: 0; cursor: pointer; justify-content: center; transition: opacity .15s; }
     .aion-btn:hover { opacity: .9; }
+    .aion-btn:focus-visible { outline: 2px solid var(--aion-focus-ring, #2563EB); outline-offset: 2px; }
     .aion-inp { border: 1px solid #CBD5E1; padding: 0 12px; color: #0F172A; font-size: 14px; outline: none; }
     .aion-inp { transition: border-color .18s ease, box-shadow .18s ease; }
     .aion-inp:focus { border-color: var(--aion-focus-border, #2563EB) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--aion-focus-border, #2563EB) 22%, transparent); }
@@ -241,6 +242,20 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
       else if (s === 'lg') el.style.boxShadow = '0 12px 28px rgba(15,23,42,.18), 0 4px 10px rgba(15,23,42,.08)';
     }
 
+    function resolveThemeTokenColor(tokenName) {
+      if (!tokenName) return null;
+      const dynVal = signals['#C___theme_' + tokenName];
+      if (typeof dynVal === 'string' && dynVal.trim()) return dynVal.trim();
+      const themeNode = (bundle?.program?.nodes || []).find(n => n.kind?.node_type === 'theme')?.kind;
+      if (!themeNode || !Array.isArray(themeNode.tokens)) return null;
+      const tok = themeNode.tokens.find(t => t.name === tokenName);
+      if (!tok) return null;
+      if (themeNode.mode_signal && tok.dark && truthy(signals[themeNode.mode_signal])) {
+        return tok.dark;
+      }
+      return tok.light || null;
+    }
+
     function resolveColor(val, fallback) {
       if (typeof val === 'string' && (val.startsWith('#S') || val.startsWith('#C'))) {
         const resolved = signals[val];
@@ -296,17 +311,27 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
       return false;
     }
 
+    function evalUiVisible(ui, itemCtx) {
+      if (!ui) return true;
+      const rawNamed = (ui.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'visible')?.value?.value;
+      if (!rawNamed) return true;
+      if (rawNamed.arg_kind === 'expr') {
+        return truthy(evalExpr(rawNamed.value, null, itemCtx));
+      }
+      const v = rawNamed.value;
+      if (rawNamed.arg_kind === 'node_ref' || (typeof v === 'string' && (v.startsWith('#S') || v.startsWith('#C')))) {
+        return truthy(sigVal(v));
+      }
+      return truthy(v);
+    }
+
     function isNodeVisible(id, nodeMap, parentMap) {
       if (isInsideDynamicListTemplate(id, nodeMap, parentMap)) return false;
       let mc = id;
       while (mc) {
         const mu = nodeMap[mc];
         if (mu?.widget === 'MODAL' && !truthy(sigVal(getUiArg(mu, 'open', 0)))) return false;
-        const visArg = getUiArg(mu, 'visible', null);
-        if (visArg !== undefined) {
-          const visVal = (typeof visArg === 'string' && (visArg.startsWith('#S') || visArg.startsWith('#C'))) ? sigVal(visArg) : visArg;
-          if (!truthy(visVal)) return false;
-        }
+        if (!evalUiVisible(mu, null)) return false;
         mc = parentMap[mc];
       }
       let cur = id;
@@ -1025,6 +1050,7 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
     function renderDynamicNode(tplId, nodeMap, itemCtx) {
       const ui = nodeMap[tplId];
       if (!ui || ui.node_type !== 'ui') return null;
+      if (!evalUiVisible(ui, itemCtx)) return null;
       if (ui.widget === 'TXT') {
         const span = document.createElement('span');
         span.style.fontSize = (getUiArg(ui, 'size', 0) ?? 14) + 'px';
@@ -1180,6 +1206,10 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           el.style.background = bg;
           applyBorderStyle(el, getUiArg(ui, 'border', null));
           applyShadowStyle(el, getUiArg(ui, 'shadow', null));
+          const focusRing = resolveColor(getUiArg(ui, 'focus_border', null), null)
+            || resolveThemeTokenColor('accent_dark')
+            || resolveThemeTokenColor('accent');
+          if (focusRing) el.style.setProperty('--aion-focus-ring', focusRing);
           el.onclick = () => handleNodeClick(ui);
         } else if (ui.widget === 'INP') {
           const isMultiline = hasUiFlag(ui, 'multiline');
@@ -1356,8 +1386,8 @@ const WEB_SHELL_HTML: &str = r#"<!doctype html>
           }
         } else if (ui.widget === 'SW' || ui.widget === 'SWITCH') {
           const boundSig = getUiArg(ui, 'bind', 4);
-          const offBg = getUiArg(ui, 'off', 2) ?? '#CBD5E1';
-          const onBg = getUiArg(ui, 'on', 3) ?? '#2563EB';
+          const offBg = resolveColor(getUiArg(ui, 'off', 2), '#CBD5E1');
+          const onBg = resolveColor(getUiArg(ui, 'on', 3), '#2563EB');
           const isOn = boundSig ? truthy(signals[boundSig]) : false;
           el = document.createElement('button');
           el.className = 'aion-node';
