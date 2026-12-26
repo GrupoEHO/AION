@@ -68,10 +68,14 @@ pub struct RtBenchResult {
     pub hz: u64,
     pub deadline_us: u64,
     pub ticks: u64,
-    pub min_us: i64,
-    pub p50_us: i64,
-    pub p99_us: i64,
-    pub max_us: i64,
+    pub exec_min_us: i64,
+    pub exec_p50_us: i64,
+    pub exec_p99_us: i64,
+    pub exec_max_us: i64,
+    pub jitter_min_us: i64,
+    pub jitter_p50_us: i64,
+    pub jitter_p99_us: i64,
+    pub jitter_max_us: i64,
     pub overruns: i32,
 }
 
@@ -792,7 +796,8 @@ pub fn generate_rt_project(
             c_src.push_str("#include <sys/ioctl.h>\n");
             c_src.push_str("#include <linux/watchdog.h>\n");
             c_src.push_str("#endif\n");
-            c_src.push_str("#include \"aion_rt_ext.h\"\n\n");
+            c_src.push_str("#include \"aion_rt_ext.h\"\n");
+            c_src.push_str("#include \"aion_rt_shm.h\"\n\n");
             c_src.push_str("#if defined(__GNUC__) || defined(__clang__)\n");
             c_src.push_str("#define AION_UNUSED __attribute__((unused))\n");
             c_src.push_str("#else\n");
@@ -800,10 +805,13 @@ pub fn generate_rt_project(
             c_src.push_str("#endif\n\n");
             c_src.push_str("static volatile sig_atomic_t aion_rt_stop = 0;\n");
             c_src.push_str("static void aion_rt_handle_sig(int sig) { (void)sig; aion_rt_stop = 1; }\n\n");
+            c_src.push_str("static inline int64_t aion_rt_ts_to_us(const struct timespec *ts) {\n");
+            c_src.push_str("    return ((int64_t)ts->tv_sec * 1000000LL) + ((int64_t)ts->tv_nsec / 1000LL);\n");
+            c_src.push_str("}\n\n");
             c_src.push_str("static inline int64_t aion_rt_now_us(void) {\n");
             c_src.push_str("    struct timespec ts;\n");
             c_src.push_str("    clock_gettime(CLOCK_MONOTONIC, &ts);\n");
-            c_src.push_str("    return ((int64_t)ts.tv_sec * 1000000LL) + ((int64_t)ts.tv_nsec / 1000LL);\n");
+            c_src.push_str("    return aion_rt_ts_to_us(&ts);\n");
             c_src.push_str("}\n\n");
             c_src.push_str("AION_UNUSED static inline void aion_rt_add_us(struct timespec *ts, int64_t us) {\n");
             c_src.push_str("    ts->tv_nsec += (long)(us * 1000LL);\n");
@@ -830,6 +838,18 @@ pub fn generate_rt_project(
             c_src.push_str("    (void)fd;\n");
             c_src.push_str("#endif\n");
             c_src.push_str("}\n\n");
+            c_src.push_str("static void aion_wdt_close(int fd) {\n");
+            c_src.push_str("#ifdef __linux__\n");
+            c_src.push_str("    if (fd >= 0) {\n");
+            c_src.push_str("        /* Linux Watchdog Magic Close ('V') disarms cleanly on graceful shutdown */\n");
+            c_src.push_str("        ssize_t wr = write(fd, \"V\", 1);\n");
+            c_src.push_str("        (void)wr;\n");
+            c_src.push_str("        close(fd);\n");
+            c_src.push_str("    }\n");
+            c_src.push_str("#else\n");
+            c_src.push_str("    (void)fd;\n");
+            c_src.push_str("#endif\n");
+            c_src.push_str("}\n\n");
         }
         RtTarget::Zephyr => {
             c_src.push_str("#include <limits.h>\n");
@@ -839,6 +859,7 @@ pub fn generate_rt_project(
             c_src.push_str("#include <zephyr/kernel.h>\n");
             c_src.push_str("#include <zephyr/sys/printk.h>\n");
             c_src.push_str("#ifdef CONFIG_WATCHDOG\n");
+            c_src.push_str("#include <zephyr/device.h>\n");
             c_src.push_str("#include <zephyr/drivers/watchdog.h>\n");
             c_src.push_str("#endif\n");
             c_src.push_str("#include \"aion_rt_ext.h\"\n\n");
@@ -850,11 +871,26 @@ pub fn generate_rt_project(
             c_src.push_str("static inline int64_t aion_rt_now_us(void) {\n");
             c_src.push_str("    return (int64_t)k_cyc_to_us_floor64(k_cycle_get_64());\n");
             c_src.push_str("}\n\n");
+            c_src.push_str("#if defined(CONFIG_WATCHDOG) && DT_NODE_HAS_STATUS(DT_ALIAS(watchdog0), okay)\n");
+            c_src.push_str("static const struct device *const aion_wdt_dev = DEVICE_DT_GET(DT_ALIAS(watchdog0));\n");
+            c_src.push_str("static int aion_wdt_ch = -1;\n");
+            c_src.push_str("static void aion_zephyr_wdt_init(uint32_t timeout_ms) {\n");
+            c_src.push_str("    if (!device_is_ready(aion_wdt_dev)) return;\n");
+            c_src.push_str("    struct wdt_timeout_cfg wdt_cfg = {\n");
+            c_src.push_str("        .window = { .min = 0U, .max = timeout_ms },\n");
+            c_src.push_str("        .callback = NULL,\n");
+            c_src.push_str("        .flags = WDT_FLAG_RESET_SOC,\n");
+            c_src.push_str("    };\n");
+            c_src.push_str("    aion_wdt_ch = wdt_install_timeout(aion_wdt_dev, &wdt_cfg);\n");
+            c_src.push_str("    if (aion_wdt_ch >= 0) { (void)wdt_setup(aion_wdt_dev, WDT_OPT_PAUSE_HALTED_BY_DBG); }\n");
+            c_src.push_str("}\n");
             c_src.push_str("static inline void aion_zephyr_wdt_feed(void) {\n");
-            c_src.push_str("#ifdef CONFIG_WATCHDOG\n");
-            c_src.push_str("    /* Board-specific wdt_feed(wdt_dev, channel_id) hook */\n");
-            c_src.push_str("#endif\n");
-            c_src.push_str("}\n\n");
+            c_src.push_str("    if (aion_wdt_ch >= 0) { (void)wdt_feed(aion_wdt_dev, aion_wdt_ch); }\n");
+            c_src.push_str("}\n");
+            c_src.push_str("#else\n");
+            c_src.push_str("static void aion_zephyr_wdt_init(uint32_t timeout_ms) { (void)timeout_ms; }\n");
+            c_src.push_str("static inline void aion_zephyr_wdt_feed(void) {}\n");
+            c_src.push_str("#endif\n\n");
         }
     }
 
@@ -865,32 +901,91 @@ pub fn generate_rt_project(
     c_src.push_str("AION_UNUSED static inline double aion_rad(double deg) { return deg * (3.14159265358979323846 / 180.0); }\n");
     c_src.push_str("AION_UNUSED static inline double aion_deg(double rad) { return rad * (180.0 / 3.14159265358979323846); }\n\n");
 
-    // `#E_*` enums
+    // Generate `aion_rt_shm.h` (for `linux-rt`) with `#E_*`, `#M_*`, and lock-free SPSC Seqlock structs
+    let mut types_h = String::new();
     for (enum_id, e) in &enums {
         let ename = sanitize_c_ident(enum_id.trim_start_matches('#'));
         let prefix = ename.to_ascii_uppercase();
-        c_src.push_str("typedef enum {\n");
+        types_h.push_str("typedef enum {\n");
         for (idx, v) in e.variants.iter().enumerate() {
-            c_src.push_str(&format!(
+            types_h.push_str(&format!(
                 "    AION_ENUM_{prefix}_{} = {idx},\n",
                 sanitize_c_ident(v).to_ascii_uppercase()
             ));
         }
-        c_src.push_str(&format!("}} AionEnum_{ename};\n\n"));
+        types_h.push_str(&format!("}} AionEnum_{ename};\n\n"));
     }
-
-    // `#M_*` fixed-size structs
     for (_, m) in &models {
         let sname = sanitize_c_ident(&m.name);
-        c_src.push_str("typedef struct {\n");
+        types_h.push_str("typedef struct {\n");
         for f in &m.fields {
-            c_src.push_str(&format!(
+            types_h.push_str(&format!(
                 "    {} {};\n",
                 c_type(&f.ty, &models, &enums),
                 sanitize_c_ident(&f.name)
             ));
         }
-        c_src.push_str(&format!("}} Aion_{sname};\n\n"));
+        types_h.push_str(&format!("}} Aion_{sname};\n\n"));
+    }
+
+    let mut shm_h = String::new();
+    if opts.target == RtTarget::LinuxRt {
+        shm_h.push_str("/* Generated by AION (`aion build rt`) — Lock-Free SPSC Seqlock SHM Contract */\n");
+        shm_h.push_str("#ifndef AION_RT_SHM_H\n#define AION_RT_SHM_H\n\n");
+        shm_h.push_str("#include <stdbool.h>\n#include <stdint.h>\n\n");
+        shm_h.push_str(&types_h);
+        shm_h.push_str("/* Telemetry channel: strictly single-writer (RT job writes, HMI reads) */\n");
+        shm_h.push_str("typedef struct {\n");
+        shm_h.push_str("    uint32_t seq;\n");
+        shm_h.push_str("    int64_t tick;\n");
+        shm_h.push_str("    int32_t overruns;\n");
+        shm_h.push_str("    int64_t min_us;\n");
+        shm_h.push_str("    int64_t max_us;\n");
+        shm_h.push_str("    int64_t last_us;\n");
+        shm_h.push_str("    int64_t jitter_last_us;\n");
+        shm_h.push_str("    int64_t jitter_max_us;\n");
+        for (sig_id, sig) in &rt_signals {
+            let cname = sanitize_c_ident(sig_id.trim_start_matches('#'));
+            let cty = c_type(&sig.ty, &models, &enums);
+            shm_h.push_str(&format!("    {cty} {cname};\n"));
+        }
+        shm_h.push_str("} AionRtTelem;\n\n");
+        shm_h.push_str("/* Command channel: strictly single-writer (HMI writes setpoints, RT job polls lock-free) */\n");
+        shm_h.push_str("typedef struct {\n");
+        shm_h.push_str("    uint32_t cmd_seq;\n");
+        shm_h.push_str("    uint32_t cmd_version;\n");
+        for (sig_id, sig) in &rt_signals {
+            let cname = sanitize_c_ident(sig_id.trim_start_matches('#'));
+            let cty = c_type(&sig.ty, &models, &enums);
+            shm_h.push_str(&format!("    {cty} {cname};\n"));
+        }
+        shm_h.push_str("} AionRtCmd;\n\n");
+        shm_h.push_str("typedef struct {\n");
+        shm_h.push_str("    AionRtTelem telem;\n");
+        shm_h.push_str("    AionRtCmd cmd;\n");
+        shm_h.push_str("} AionRtSharedMem;\n\n");
+        shm_h.push_str("static inline void aion_rt_shm_read_telem(const AionRtSharedMem *shm, AionRtTelem *dst) {\n");
+        shm_h.push_str("    uint32_t s1, s2;\n");
+        shm_h.push_str("    do {\n");
+        shm_h.push_str("        s1 = __atomic_load_n(&shm->telem.seq, __ATOMIC_ACQUIRE);\n");
+        shm_h.push_str("        if (s1 & 1u) continue;\n");
+        shm_h.push_str("        *dst = shm->telem;\n");
+        shm_h.push_str("        s2 = __atomic_load_n(&shm->telem.seq, __ATOMIC_ACQUIRE);\n");
+        shm_h.push_str("    } while ((s1 & 1u) || s1 != s2);\n");
+        shm_h.push_str("}\n\n");
+        shm_h.push_str("static inline void aion_rt_shm_write_cmd(AionRtSharedMem *shm, const AionRtCmd *src) {\n");
+        shm_h.push_str("    uint32_t s = __atomic_load_n(&shm->cmd.cmd_seq, __ATOMIC_RELAXED);\n");
+        shm_h.push_str("    __atomic_store_n(&shm->cmd.cmd_seq, s + 1u, __ATOMIC_RELEASE);\n");
+        for (sig_id, _) in &rt_signals {
+            let cname = sanitize_c_ident(sig_id.trim_start_matches('#'));
+            shm_h.push_str(&format!("    shm->cmd.{cname} = src->{cname};\n"));
+        }
+        shm_h.push_str("    shm->cmd.cmd_version = src->cmd_version;\n");
+        shm_h.push_str("    __atomic_store_n(&shm->cmd.cmd_seq, s + 2u, __ATOMIC_RELEASE);\n");
+        shm_h.push_str("}\n\n");
+        shm_h.push_str("#endif /* AION_RT_SHM_H */\n");
+    } else {
+        c_src.push_str(&types_h);
     }
 
     // Persistent zero-heap `#S_*` RT state globals
@@ -904,57 +999,65 @@ pub fn generate_rt_project(
         c_src.push('\n');
     }
 
-    // Lock-free POSIX Seqlock Shared Memory (`AionRtSharedMem`) for HMI <-> RT telemetry & state
+    // Per-job SPSC Seqlock SHM slots + watchdog heartbeat table (`linux-rt`)
     if opts.target == RtTarget::LinuxRt {
-        c_src.push_str("typedef struct {\n");
-        c_src.push_str("    uint32_t seq;\n");
-        c_src.push_str("    int64_t tick;\n");
-        c_src.push_str("    int32_t overruns;\n");
-        c_src.push_str("    int64_t min_us;\n");
-        c_src.push_str("    int64_t max_us;\n");
-        c_src.push_str("    int64_t last_us;\n");
-        for (sig_id, sig) in &rt_signals {
-            let cname = sanitize_c_ident(sig_id.trim_start_matches('#'));
-            let cty = c_type(&sig.ty, &models, &enums);
-            c_src.push_str(&format!("    {cty} {cname};\n"));
-        }
-        c_src.push_str("} AionRtSharedMem;\n\n");
-        c_src.push_str("static AionRtSharedMem aion_rt_shm_fallback;\n");
-        c_src.push_str("static AionRtSharedMem *aion_rt_shm = &aion_rt_shm_fallback;\n\n");
-        c_src.push_str("static void aion_rt_shm_open(const char *shm_name) {\n");
+        let n_jobs = rt_jobs.len();
+        c_src.push_str(&format!("#define AION_RT_JOB_COUNT {n_jobs}\n"));
+        c_src.push_str("static AionRtSharedMem aion_rt_shm_fallback[AION_RT_JOB_COUNT];\n");
+        c_src.push_str("static AionRtSharedMem *aion_rt_shm[AION_RT_JOB_COUNT];\n");
+        c_src.push_str("static int64_t aion_job_heartbeat_us[AION_RT_JOB_COUNT];\n");
+        c_src.push_str("static int32_t aion_job_done[AION_RT_JOB_COUNT];\n");
+        let wdt_list: Vec<String> = rt_jobs
+            .iter()
+            .map(|(_, j)| format!("{}LL", parse_rt_cfg(j).watchdog_ms * 1000))
+            .collect();
+        c_src.push_str(&format!(
+            "static const int64_t aion_job_wdt_us[AION_RT_JOB_COUNT] = {{ {} }};\n\n",
+            wdt_list.join(", ")
+        ));
+        c_src.push_str("static void aion_rt_shm_open_slot(size_t slot, const char *shm_name) {\n");
+        c_src.push_str("    aion_rt_shm[slot] = &aion_rt_shm_fallback[slot];\n");
+        c_src.push_str("    memset(aion_rt_shm[slot], 0, sizeof(AionRtSharedMem));\n");
         c_src.push_str("    int fd = shm_open(shm_name, O_CREAT | O_RDWR, 0666);\n");
         c_src.push_str("    if (fd < 0) return;\n");
         c_src.push_str("    if (ftruncate(fd, (off_t)sizeof(AionRtSharedMem)) == 0) {\n");
         c_src.push_str("        void *ptr = mmap(NULL, sizeof(AionRtSharedMem), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);\n");
         c_src.push_str("        if (ptr != MAP_FAILED) {\n");
-        c_src.push_str("            aion_rt_shm = (AionRtSharedMem *)ptr;\n");
-        c_src.push_str("            memset(aion_rt_shm, 0, sizeof(AionRtSharedMem));\n");
+        c_src.push_str("            aion_rt_shm[slot] = (AionRtSharedMem *)ptr;\n");
+        c_src.push_str("            memset(aion_rt_shm[slot], 0, sizeof(AionRtSharedMem));\n");
         c_src.push_str("        }\n");
         c_src.push_str("    }\n");
         c_src.push_str("    close(fd);\n");
         c_src.push_str("}\n\n");
-        c_src.push_str("static inline void aion_rt_shm_publish(int64_t tick, int32_t overruns, int64_t min_us, int64_t max_us, int64_t last_us) {\n");
-        c_src.push_str("    uint32_t s = __atomic_load_n(&aion_rt_shm->seq, __ATOMIC_RELAXED);\n");
-        c_src.push_str("    __atomic_store_n(&aion_rt_shm->seq, s + 1u, __ATOMIC_RELEASE);\n");
-        c_src.push_str("    aion_rt_shm->tick = tick;\n");
-        c_src.push_str("    aion_rt_shm->overruns = overruns;\n");
-        c_src.push_str("    aion_rt_shm->min_us = min_us;\n");
-        c_src.push_str("    aion_rt_shm->max_us = max_us;\n");
-        c_src.push_str("    aion_rt_shm->last_us = last_us;\n");
+        c_src.push_str("static inline void aion_rt_shm_poll_cmd(size_t slot, uint32_t *last_ver) {\n");
+        c_src.push_str("    const AionRtSharedMem *shm = aion_rt_shm[slot];\n");
+        c_src.push_str("    uint32_t s1 = __atomic_load_n(&shm->cmd.cmd_seq, __ATOMIC_ACQUIRE);\n");
+        c_src.push_str("    if (s1 & 1u) return;\n");
+        c_src.push_str("    AionRtCmd snap = shm->cmd;\n");
+        c_src.push_str("    uint32_t s2 = __atomic_load_n(&shm->cmd.cmd_seq, __ATOMIC_ACQUIRE);\n");
+        c_src.push_str("    if (s1 != s2 || snap.cmd_version == *last_ver) return;\n");
+        c_src.push_str("    *last_ver = snap.cmd_version;\n");
         for (sig_id, _) in &rt_signals {
             let cname = sanitize_c_ident(sig_id.trim_start_matches('#'));
-            c_src.push_str(&format!("    aion_rt_shm->{cname} = {cname};\n"));
+            c_src.push_str(&format!("    {cname} = snap.{cname};\n"));
         }
-        c_src.push_str("    __atomic_store_n(&aion_rt_shm->seq, s + 2u, __ATOMIC_RELEASE);\n");
         c_src.push_str("}\n\n");
-        c_src.push_str("AION_UNUSED static inline void aion_rt_shm_read(AionRtSharedMem *dst) {\n");
-        c_src.push_str("    uint32_t s1, s2;\n");
-        c_src.push_str("    do {\n");
-        c_src.push_str("        s1 = __atomic_load_n(&aion_rt_shm->seq, __ATOMIC_ACQUIRE);\n");
-        c_src.push_str("        if (s1 & 1u) continue;\n");
-        c_src.push_str("        *dst = *aion_rt_shm;\n");
-        c_src.push_str("        s2 = __atomic_load_n(&aion_rt_shm->seq, __ATOMIC_ACQUIRE);\n");
-        c_src.push_str("    } while ((s1 & 1u) || s1 != s2);\n");
+        c_src.push_str("static inline void aion_rt_shm_publish(size_t slot, int64_t tick, int32_t overruns, int64_t min_us, int64_t max_us, int64_t last_us, int64_t jitter_last_us, int64_t jitter_max_us) {\n");
+        c_src.push_str("    AionRtSharedMem *shm = aion_rt_shm[slot];\n");
+        c_src.push_str("    uint32_t s = __atomic_load_n(&shm->telem.seq, __ATOMIC_RELAXED);\n");
+        c_src.push_str("    __atomic_store_n(&shm->telem.seq, s + 1u, __ATOMIC_RELEASE);\n");
+        c_src.push_str("    shm->telem.tick = tick;\n");
+        c_src.push_str("    shm->telem.overruns = overruns;\n");
+        c_src.push_str("    shm->telem.min_us = min_us;\n");
+        c_src.push_str("    shm->telem.max_us = max_us;\n");
+        c_src.push_str("    shm->telem.last_us = last_us;\n");
+        c_src.push_str("    shm->telem.jitter_last_us = jitter_last_us;\n");
+        c_src.push_str("    shm->telem.jitter_max_us = jitter_max_us;\n");
+        for (sig_id, _) in &rt_signals {
+            let cname = sanitize_c_ident(sig_id.trim_start_matches('#'));
+            c_src.push_str(&format!("    shm->telem.{cname} = {cname};\n"));
+        }
+        c_src.push_str("    __atomic_store_n(&shm->telem.seq, s + 2u, __ATOMIC_RELEASE);\n");
         c_src.push_str("}\n\n");
     }
 
@@ -1005,7 +1108,7 @@ pub fn generate_rt_project(
     }
 
     // `#JOB:RT` deterministic tasks
-    for (job_id, job) in &rt_jobs {
+    for (job_idx, (job_id, job)) in rt_jobs.iter().enumerate() {
         let task_fn = format!(
             "aion_rt_task_{}",
             sanitize_c_ident(job_id.trim_start_matches('#'))
@@ -1044,22 +1147,34 @@ pub fn generate_rt_project(
                 ));
                 c_src.push_str("    pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);\n");
                 c_src.push_str("#endif\n");
-                c_src.push_str(&format!("    int aion_wdt_fd = aion_wdt_open({});\n", cfg.watchdog_ms));
+                c_src.push_str("    uint32_t aion_cmd_ver = 0;\n");
                 c_src.push_str("    int64_t aion_rt_tick = 0;\n");
                 c_src.push_str("    int32_t aion_rt_overruns = 0;\n");
                 c_src.push_str("    int32_t aion_consecutive_misses = 0;\n");
                 c_src.push_str("    int64_t aion_min_us = INT64_MAX;\n");
                 c_src.push_str("    int64_t aion_max_us = 0;\n");
+                c_src.push_str("    int64_t aion_jitter_max_us = 0;\n");
                 c_src.push_str(&format!("    double aion_rt_dt_s = {period_s:.9};\n"));
-                c_src.push_str("    int64_t aion_prev_t0 = aion_rt_now_us();\n");
                 c_src.push_str("    struct timespec aion_next;\n");
                 c_src.push_str("    clock_gettime(CLOCK_MONOTONIC, &aion_next);\n");
+                c_src.push_str("    int64_t aion_expected_us = aion_rt_ts_to_us(&aion_next);\n");
+                c_src.push_str("    int64_t aion_prev_t0 = aion_expected_us;\n");
                 c_src.push_str("#ifdef AION_RT_BENCH_TICKS\n");
-                c_src.push_str("    static int64_t aion_bench_samples[AION_RT_BENCH_TICKS];\n");
+                c_src.push_str("    static int64_t aion_bench_exec[AION_RT_BENCH_TICKS];\n");
+                c_src.push_str("    static int64_t aion_bench_jitter[AION_RT_BENCH_TICKS];\n");
                 c_src.push_str("    int64_t aion_bench_n = 0;\n");
                 c_src.push_str("#endif\n");
                 c_src.push_str("    while (!aion_rt_stop) {\n");
                 c_src.push_str("        int64_t aion_t0 = aion_rt_now_us();\n");
+                c_src.push_str("        int64_t aion_jitter_us = (aion_rt_tick == 0) ? 0 : (aion_t0 - aion_expected_us);\n");
+                c_src.push_str("        if (aion_jitter_us < 0) aion_jitter_us = 0;\n");
+                c_src.push_str("        if (aion_jitter_us > aion_jitter_max_us) aion_jitter_max_us = aion_jitter_us;\n");
+                c_src.push_str(&format!(
+                    "        __atomic_store_n(&aion_job_heartbeat_us[{job_idx}], aion_t0, __ATOMIC_RELEASE);\n"
+                ));
+                c_src.push_str(&format!(
+                    "        aion_rt_shm_poll_cmd({job_idx}, &aion_cmd_ver);\n"
+                ));
                 c_src.push_str(&format!(
                     "        aion_rt_dt_s = (aion_rt_tick == 0) ? {period_s:.9} : ((double)(aion_t0 - aion_prev_t0) * 1e-6);\n"
                 ));
@@ -1078,7 +1193,11 @@ pub fn generate_rt_project(
                 );
                 c_src.push_str("        int64_t aion_elapsed_us = aion_rt_now_us() - aion_t0;\n");
                 c_src.push_str("#ifdef AION_RT_BENCH_TICKS\n");
-                c_src.push_str("        if (aion_bench_n < AION_RT_BENCH_TICKS) { aion_bench_samples[aion_bench_n++] = aion_elapsed_us; }\n");
+                c_src.push_str("        if (aion_bench_n < AION_RT_BENCH_TICKS) {\n");
+                c_src.push_str("            aion_bench_exec[aion_bench_n] = aion_elapsed_us;\n");
+                c_src.push_str("            aion_bench_jitter[aion_bench_n] = aion_jitter_us;\n");
+                c_src.push_str("            aion_bench_n++;\n");
+                c_src.push_str("        }\n");
                 c_src.push_str("#endif\n");
                 c_src.push_str("        if (aion_elapsed_us < aion_min_us) aion_min_us = aion_elapsed_us;\n");
                 c_src.push_str("        if (aion_elapsed_us > aion_max_us) aion_max_us = aion_elapsed_us;\n");
@@ -1099,39 +1218,47 @@ pub fn generate_rt_project(
                 c_src.push_str("            aion_consecutive_misses = 0;\n");
                 c_src.push_str("        }\n");
                 c_src.push_str("        aion_rt_tick++;\n");
-                c_src.push_str("        aion_rt_shm_publish(aion_rt_tick, aion_rt_overruns, aion_min_us, aion_max_us, aion_elapsed_us);\n");
-                c_src.push_str("        aion_wdt_feed(aion_wdt_fd);\n");
+                c_src.push_str(&format!(
+                    "        aion_rt_shm_publish({job_idx}, aion_rt_tick, aion_rt_overruns, aion_min_us, aion_max_us, aion_elapsed_us, aion_jitter_us, aion_jitter_max_us);\n"
+                ));
                 c_src.push_str("#ifdef AION_RT_BENCH_TICKS\n");
                 c_src.push_str("        if (aion_bench_n >= AION_RT_BENCH_TICKS) break;\n");
-                c_src.push_str("#else\n");
+                c_src.push_str("#endif\n");
                 c_src.push_str(&format!("        aion_rt_add_us(&aion_next, {period_us});\n"));
+                c_src.push_str(&format!("        aion_expected_us += (int64_t){period_us};\n"));
                 c_src.push_str("#ifdef __linux__\n");
                 c_src.push_str("        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &aion_next, NULL);\n");
                 c_src.push_str("#else\n");
-                c_src.push_str(&format!(
-                    "        if (aion_elapsed_us < (int64_t){period_us}) {{ struct timespec rem = {{ 0, (long)(({period_us} - aion_elapsed_us) * 1000LL) }}; nanosleep(&rem, NULL); }}\n"
-                ));
-                c_src.push_str("#endif\n");
+                c_src.push_str("        int64_t aion_sleep_us = aion_expected_us - aion_rt_now_us();\n");
+                c_src.push_str("        if (aion_sleep_us > 0) { struct timespec rem = { (time_t)(aion_sleep_us / 1000000LL), (long)((aion_sleep_us % 1000000LL) * 1000LL) }; nanosleep(&rem, NULL); }\n");
                 c_src.push_str("#endif\n");
                 c_src.push_str("    }\n");
                 c_src.push_str("#ifdef AION_RT_BENCH_TICKS\n");
                 c_src.push_str("    for (int64_t bi = 1; bi < aion_bench_n; bi++) {\n");
-                c_src.push_str("        int64_t key = aion_bench_samples[bi];\n");
-                c_src.push_str("        int64_t bj = bi - 1;\n");
-                c_src.push_str("        while (bj >= 0 && aion_bench_samples[bj] > key) { aion_bench_samples[bj + 1] = aion_bench_samples[bj]; bj--; }\n");
-                c_src.push_str("        aion_bench_samples[bj + 1] = key;\n");
+                c_src.push_str("        int64_t ke = aion_bench_exec[bi]; int64_t bj = bi - 1;\n");
+                c_src.push_str("        while (bj >= 0 && aion_bench_exec[bj] > ke) { aion_bench_exec[bj + 1] = aion_bench_exec[bj]; bj--; }\n");
+                c_src.push_str("        aion_bench_exec[bj + 1] = ke;\n");
+                c_src.push_str("        int64_t kj = aion_bench_jitter[bi]; bj = bi - 1;\n");
+                c_src.push_str("        while (bj >= 0 && aion_bench_jitter[bj] > kj) { aion_bench_jitter[bj + 1] = aion_bench_jitter[bj]; bj--; }\n");
+                c_src.push_str("        aion_bench_jitter[bj + 1] = kj;\n");
                 c_src.push_str("    }\n");
-                c_src.push_str("    int64_t bp50 = aion_bench_n > 0 ? aion_bench_samples[(aion_bench_n * 50) / 100] : 0;\n");
-                c_src.push_str("    int64_t bp99 = aion_bench_n > 0 ? aion_bench_samples[(aion_bench_n * 99) / 100] : 0;\n");
-                c_src.push_str("    int64_t bmin = aion_bench_n > 0 ? aion_bench_samples[0] : 0;\n");
-                c_src.push_str("    int64_t bmax = aion_bench_n > 0 ? aion_bench_samples[aion_bench_n - 1] : 0;\n");
+                c_src.push_str("    int64_t e_min = aion_bench_n > 0 ? aion_bench_exec[0] : 0;\n");
+                c_src.push_str("    int64_t e_p50 = aion_bench_n > 0 ? aion_bench_exec[(aion_bench_n * 50) / 100] : 0;\n");
+                c_src.push_str("    int64_t e_p99 = aion_bench_n > 0 ? aion_bench_exec[(aion_bench_n * 99) / 100] : 0;\n");
+                c_src.push_str("    int64_t e_max = aion_bench_n > 0 ? aion_bench_exec[aion_bench_n - 1] : 0;\n");
+                c_src.push_str("    int64_t j_min = aion_bench_n > 0 ? aion_bench_jitter[0] : 0;\n");
+                c_src.push_str("    int64_t j_p50 = aion_bench_n > 0 ? aion_bench_jitter[(aion_bench_n * 50) / 100] : 0;\n");
+                c_src.push_str("    int64_t j_p99 = aion_bench_n > 0 ? aion_bench_jitter[(aion_bench_n * 99) / 100] : 0;\n");
+                c_src.push_str("    int64_t j_max = aion_bench_n > 0 ? aion_bench_jitter[aion_bench_n - 1] : 0;\n");
                 c_src.push_str(&format!(
-                    "    printf(\"{{\\\"ok\\\":true,\\\"job_id\\\":\\\"{job_id}\\\",\\\"hz\\\":%llu,\\\"deadline_us\\\":%llu,\\\"ticks\\\":%lld,\\\"min_us\\\":%lld,\\\"p50_us\\\":%lld,\\\"p99_us\\\":%lld,\\\"max_us\\\":%lld,\\\"overruns\\\":%d}}\\n\", (unsigned long long){}ULL, (unsigned long long){}ULL, (long long)aion_bench_n, (long long)bmin, (long long)bp50, (long long)bp99, (long long)bmax, (int)aion_rt_overruns);\n",
+                    "    printf(\"{{\\\"ok\\\":true,\\\"job_id\\\":\\\"{job_id}\\\",\\\"hz\\\":%llu,\\\"deadline_us\\\":%llu,\\\"ticks\\\":%lld,\\\"exec_min_us\\\":%lld,\\\"exec_p50_us\\\":%lld,\\\"exec_p99_us\\\":%lld,\\\"exec_max_us\\\":%lld,\\\"jitter_min_us\\\":%lld,\\\"jitter_p50_us\\\":%lld,\\\"jitter_p99_us\\\":%lld,\\\"jitter_max_us\\\":%lld,\\\"overruns\\\":%d}}\\n\", (unsigned long long){}ULL, (unsigned long long){}ULL, (long long)aion_bench_n, (long long)e_min, (long long)e_p50, (long long)e_p99, (long long)e_max, (long long)j_min, (long long)j_p50, (long long)j_p99, (long long)j_max, (int)aion_rt_overruns);\n",
                     cfg.hz, cfg.deadline_us
                 ));
                 c_src.push_str("    fflush(stdout);\n");
                 c_src.push_str("#endif\n");
-                c_src.push_str("    if (aion_wdt_fd >= 0) close(aion_wdt_fd);\n");
+                c_src.push_str(&format!(
+                    "    __atomic_store_n(&aion_job_done[{job_idx}], 1, __ATOMIC_RELEASE);\n"
+                ));
                 c_src.push_str("    return NULL;\n}\n\n");
             }
             RtTarget::Zephyr => {
@@ -1194,12 +1321,30 @@ pub fn generate_rt_project(
     }
 
     // Entry point (`main`)
+    let min_wdt_ms: u64 = rt_jobs
+        .iter()
+        .map(|(_, j)| parse_rt_cfg(j).watchdog_ms)
+        .min()
+        .unwrap_or(10);
     match opts.target {
         RtTarget::LinuxRt => {
             c_src.push_str("int main(void) {\n");
             c_src.push_str("    signal(SIGINT, aion_rt_handle_sig);\n");
             c_src.push_str("    signal(SIGTERM, aion_rt_handle_sig);\n");
-            c_src.push_str(&format!("    aion_rt_shm_open(\"/aion_rt_{proj_name}\");\n"));
+            c_src.push_str("    int64_t aion_boot_us = aion_rt_now_us();\n");
+            for (idx, (job_id, _)) in rt_jobs.iter().enumerate() {
+                let jname = sanitize_c_ident(job_id.trim_start_matches('#'));
+                c_src.push_str(&format!(
+                    "    aion_rt_shm_open_slot({idx}, \"/aion_rt_{proj_name}_{jname}\");\n"
+                ));
+                c_src.push_str(&format!(
+                    "    __atomic_store_n(&aion_job_heartbeat_us[{idx}], aion_boot_us, __ATOMIC_RELEASE);\n"
+                ));
+                c_src.push_str(&format!(
+                    "    __atomic_store_n(&aion_job_done[{idx}], 0, __ATOMIC_RELEASE);\n"
+                ));
+            }
+            c_src.push_str(&format!("    int aion_wdt_fd = aion_wdt_open({min_wdt_ms});\n"));
             c_src.push_str("#ifdef __linux__\n");
             c_src.push_str("    mlockall(MCL_CURRENT | MCL_FUTURE);\n");
             c_src.push_str("#endif\n");
@@ -1213,13 +1358,31 @@ pub fn generate_rt_project(
                     "    pthread_create(&threads[{idx}], NULL, {task_fn}, NULL);\n"
                 ));
             }
+            c_src.push_str("    while (!aion_rt_stop) {\n");
+            c_src.push_str("        bool all_done = true;\n");
+            c_src.push_str("        bool all_healthy = true;\n");
+            c_src.push_str("        int64_t now_us = aion_rt_now_us();\n");
+            c_src.push_str("        for (int i = 0; i < AION_RT_JOB_COUNT; i++) {\n");
+            c_src.push_str("            if (!__atomic_load_n(&aion_job_done[i], __ATOMIC_ACQUIRE)) {\n");
+            c_src.push_str("                all_done = false;\n");
+            c_src.push_str("                int64_t beat = __atomic_load_n(&aion_job_heartbeat_us[i], __ATOMIC_ACQUIRE);\n");
+            c_src.push_str("                if ((now_us - beat) > aion_job_wdt_us[i]) { all_healthy = false; }\n");
+            c_src.push_str("            }\n");
+            c_src.push_str("        }\n");
+            c_src.push_str("        if (all_done) break;\n");
+            c_src.push_str("        if (all_healthy) { aion_wdt_feed(aion_wdt_fd); }\n");
+            c_src.push_str("        struct timespec sup_slp = { 0, 5000000L };\n");
+            c_src.push_str("        nanosleep(&sup_slp, NULL);\n");
+            c_src.push_str("    }\n");
             for idx in 0..rt_jobs.len() {
                 c_src.push_str(&format!("    pthread_join(threads[{idx}], NULL);\n"));
             }
+            c_src.push_str("    aion_wdt_close(aion_wdt_fd);\n");
             c_src.push_str("    return 0;\n}\n");
         }
         RtTarget::Zephyr => {
             c_src.push_str("int main(void) {\n");
+            c_src.push_str(&format!("    aion_zephyr_wdt_init({min_wdt_ms}U);\n"));
             for (job_id, job) in &rt_jobs {
                 let task_fn = format!(
                     "aion_rt_task_{}",
@@ -1243,6 +1406,7 @@ pub fn generate_rt_project(
         RtTarget::LinuxRt => {
             let main_c_path = opts.out_dir.join("aion_rt_main.c");
             let ext_h_path = opts.out_dir.join("aion_rt_ext.h");
+            let shm_h_path = opts.out_dir.join("aion_rt_shm.h");
             let cmake = format!(
                 "cmake_minimum_required(VERSION 3.16)\nproject({proj_name} C)\nset(CMAKE_C_STANDARD 99)\nadd_executable({proj_name} aion_rt_main.c)\ntarget_compile_options({proj_name} PRIVATE -O2 -Wall -Wextra)\ntarget_link_libraries({proj_name} PRIVATE m pthread)\n"
             );
@@ -1250,6 +1414,8 @@ pub fn generate_rt_project(
                 .map_err(|e| format!("failed to write CMakeLists.txt: {e}"))?;
             fs::write(&ext_h_path, &ext_h)
                 .map_err(|e| format!("failed to write aion_rt_ext.h: {e}"))?;
+            fs::write(&shm_h_path, &shm_h)
+                .map_err(|e| format!("failed to write aion_rt_shm.h: {e}"))?;
             fs::write(&main_c_path, &c_src)
                 .map_err(|e| format!("failed to write aion_rt_main.c: {e}"))?;
             (main_c_path, ext_h_path)
@@ -1817,12 +1983,17 @@ mod tests {
         };
         let res = generate_rt_project(&prog, &opts).expect("generate scara rt");
         let c_code = fs::read_to_string(&res.main_c).unwrap();
+        let shm_code = fs::read_to_string(out_dir.join("aion_rt_shm.h")).unwrap();
         assert!(c_code.contains("static Aion_PidState S_pid_q1 ="));
-        assert!(c_code.contains("typedef struct {\n    uint32_t seq;"));
+        assert!(shm_code.contains("typedef struct {\n    uint32_t seq;"));
+        assert!(shm_code.contains("AionRtCmd"));
+        assert!(shm_code.contains("aion_rt_shm_write_cmd"));
+        assert!(c_code.contains("aion_rt_shm_poll_cmd("));
         assert!(c_code.contains("aion_rt_shm_publish("));
-        assert!(c_code.contains("__atomic_store_n(&aion_rt_shm->seq"));
+        assert!(c_code.contains("__atomic_store_n(&shm->telem.seq"));
         assert!(c_code.contains("if (aion_consecutive_misses >= 3)"));
         assert!(c_code.contains("aion_wdt_feed(aion_wdt_fd)"));
+        assert!(c_code.contains("write(fd, \"V\", 1)"));
 
         if let Ok(status) = Command::new("cc")
             .current_dir(&out_dir)
@@ -1992,7 +2163,7 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&out_dir);
 
-        // 4. Native jitter benchmark (`aion rt bench`) on SCARA example
+        // 4. Native jitter benchmark (`aion rt bench`) on SCARA example (50 real 1kHz ticks = ~50ms)
         let scara_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
@@ -2001,9 +2172,90 @@ mod tests {
             .join("examples/scara_teach_pendant.aion");
         let scara_src = fs::read_to_string(&scara_path).expect("read scara");
         let scara_prog = aion_parser::parse_program_with_stdlib(&scara_src).expect("parse scara");
-        let bench = run_rt_bench(&scara_prog, 200).expect("run_rt_bench");
+        let bench = run_rt_bench(&scara_prog, 50).expect("run_rt_bench");
         assert_eq!(bench.len(), 1);
-        assert_eq!(bench[0].ticks, 200);
-        assert!(bench[0].min_us <= bench[0].p50_us && bench[0].p50_us <= bench[0].p99_us && bench[0].p99_us <= bench[0].max_us);
+        assert_eq!(bench[0].ticks, 50);
+        assert!(
+            bench[0].exec_min_us <= bench[0].exec_p50_us
+                && bench[0].exec_p50_us <= bench[0].exec_p99_us
+                && bench[0].exec_p99_us <= bench[0].exec_max_us
+        );
+        assert!(
+            bench[0].jitter_min_us <= bench[0].jitter_p50_us
+                && bench[0].jitter_p50_us <= bench[0].jitter_p99_us
+                && bench[0].jitter_p99_us <= bench[0].jitter_max_us
+        );
+    }
+
+    #[test]
+    fn hito_18_multi_job_spsc_shm_magic_close_and_zephyr_wdt() {
+        let multi_src = r#"
+#S_target:f64 = 1.0
+#FN_estop(code:i32) -> void { let x = code }
+#JOB_fast:RT[hz:1000, deadline_us:500, watchdog_ms:5, core:1, priority:85, on_fault:#FN_estop] {
+  let y = #S_target * 2.0
+}
+#JOB_slow:RT[hz:200, deadline_us:2000, watchdog_ms:20, core:2, priority:60, on_fault:#FN_estop] {
+  let z = #S_target + 1.0
+}
+"#;
+        let prog = aion_parser::parse_program(multi_src).expect("parse multi rt");
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+
+        // Linux-RT: two distinct per-job SPSC SHM slots, single-owner watchdog, -Wall -Wextra -Werror
+        let linux_dir = std::env::temp_dir().join(format!("aion_h18_linux_{uniq}"));
+        let res_l = generate_rt_project(
+            &prog,
+            &RtBuildOptions {
+                app_name: "dual_ctrl".to_string(),
+                target: RtTarget::LinuxRt,
+                out_dir: linux_dir.clone(),
+                generate_only: true,
+            },
+        )
+        .expect("generate dual linux-rt");
+        let c_l = fs::read_to_string(&res_l.main_c).unwrap();
+        assert!(c_l.contains("#define AION_RT_JOB_COUNT 2"));
+        assert!(c_l.contains("/aion_rt_dual_ctrl_JOB_fast"));
+        assert!(c_l.contains("/aion_rt_dual_ctrl_JOB_slow"));
+        assert!(c_l.contains("aion_wdt_open(5)"));
+        assert!(c_l.contains("aion_wdt_close(aion_wdt_fd)"));
+        if let Ok(status) = Command::new("cc")
+            .current_dir(&linux_dir)
+            .args([
+                "-std=c99",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-DAION_RT_EXT_STUBS",
+                "-fsyntax-only",
+                "aion_rt_main.c",
+            ])
+            .status()
+        {
+            assert!(status.success(), "dual-job linux-rt failed -Wall -Wextra -Werror");
+        }
+        let _ = fs::remove_dir_all(&linux_dir);
+
+        // Zephyr: real wdt_install_timeout / wdt_setup / wdt_feed calls
+        let z_dir = std::env::temp_dir().join(format!("aion_h18_zephyr_{uniq}"));
+        let res_z = generate_rt_project(
+            &prog,
+            &RtBuildOptions {
+                app_name: "dual_ctrl".to_string(),
+                target: RtTarget::Zephyr,
+                out_dir: z_dir.clone(),
+                generate_only: true,
+            },
+        )
+        .expect("generate dual zephyr");
+        let c_z = fs::read_to_string(&res_z.main_c).unwrap();
+        assert!(c_z.contains("wdt_install_timeout(aion_wdt_dev"));
+        assert!(c_z.contains("wdt_setup(aion_wdt_dev"));
+        assert!(c_z.contains("wdt_feed(aion_wdt_dev, aion_wdt_ch)"));
+        let _ = fs::remove_dir_all(&z_dir);
     }
 }

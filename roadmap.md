@@ -214,6 +214,14 @@
 ---
 
 ## Hito 17: Refactoring Arquitectónico y Ergonomía del Compilador `[COMPLETADO]`
-- [x] **17.1 Modularización de archivos monolíticos:** Extracción de plantillas embebidas a `crates/aion-cli/src/templates/` (`web_shell.html`, `MainActivity.java.tmpl`, `AionApp.swift`) vía `include_str!`, reduciendo `web.rs` (3,391 → 522 líneas), `android.rs` (5,780 → 1,060 líneas) e `ios.rs` (4,906 → 1,246 líneas).
-- [x] **17.2 Extracción compartida de generadores y templates:** Nuevo módulo `crates/aion-cli/src/codegen_util.rs` unificando `extract_srv_port`, `sanitize_c_ident`, `xml_escape` y `copy_dir_recursive` entre `web.rs`, `android.rs`, `ios.rs`, `rt_build.rs` y `esp32.rs`.
+- [x] **17.1 Extracción de plantillas embebidas:** Extracción de plantillas a `crates/aion-cli/src/templates/` (`web_shell.html`, `MainActivity.java.tmpl`, `AionApp.swift`) vía `include_str!`, reduciendo `web.rs` (3,391 → 522 líneas), `android.rs` (5,780 → 1,060 líneas) e `ios.rs` (4,906 → 1,246 líneas). *(Nota: la lógica Rust monolítica de `web_build.rs`, `server_build.rs` y `lib.rs` queda planificada para Hito 19).*
+- [x] **17.2 Extracción compartida de generadores y templates:** Nuevo módulo `crates/aion-cli/src/codegen_util.rs` unificando `extract_srv_port`, `sanitize_c_ident`, `xml_escape` y `copy_dir_recursive` entre `web.rs`, `android.rs`, `ios.rs` y `rt_build.rs`.
 - [x] **17.3 Benchmarks de regresión continua:** Workflow GitHub Actions `.github/workflows/ci.yml` ejecutando `cargo test --workspace`, verificación de ejemplos, compilación RT C99 (`-Wall -Wextra -Werror`) y `aion rt bench`.
+
+---
+
+## Hito 18: Honestidad RT — Seqlock SPSC Bidireccional, Jitter Real y Watchdog Seguro `[COMPLETADO]`
+- [x] **18.1 Seqlock SPSC por job + canal bidireccional HMI ↔ RT:** Un segmento POSIX SHM independiente por `#JOB:RT` (`/aion_rt_<proj>_<job>`) garantizando un único escritor por seqlock (`telem` escrito solo por RT, `cmd` escrito solo por HMI y leído *lock-free* al inicio de cada tick RT), con header público `aion_rt_shm.h`.
+- [x] **18.2 Jitter real de despertar en `aion rt bench`:** Ejecutar el ciclo real con `clock_nanosleep` / `nanosleep` y medir por separado tiempo de cómputo (`exec_min/p50/p99/max_us`) y latencia real de despertar del planificador (`jitter_min/p50/p99/max_us`).
+- [x] **18.3 Watchdog seguro (dueño único + Magic Close `'V'` + Zephyr real):** Apertura única de `/dev/watchdog` en `main()` supervisando heartbeats atómicos de todos los `#JOB:RT`, cierre seguro escribiendo `'V'` (Magic Close) en `SIGINT`/`SIGTERM`, e implementación real de `wdt_install_timeout`/`wdt_setup`/`wdt_feed` en Zephyr.
+- [x] **18.4 Verificación local de todos los comandos de CI:** Probar localmente cada comando de `.github/workflows/ci.yml` contra el binario real compilado.
