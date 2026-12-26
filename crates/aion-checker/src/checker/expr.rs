@@ -2129,7 +2129,7 @@ impl<'a> Checker<'a> {
         };
 
         if ext_node.module_id == "aion/sqlite"
-            && matches!(method, "exec" | "query" | "query_one")
+            && matches!(method, "exec" | "query" | "query_one" | "query_page")
         {
             if let Some(sql_arg) = args.first() {
                 match &sql_arg.kind {

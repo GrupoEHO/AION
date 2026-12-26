@@ -1,0 +1,78 @@
+{
+  "abi": 1,
+  "id": "aion/ble",
+  "ver": "1.0.0",
+  "caps": ["hw"],
+  "types": {
+    "BleDevice": {
+      "id": "str",
+      "name": "str",
+      "rssi": "i32"
+    }
+  },
+  "errs": [
+    "permission_denied",
+    "ble_unavailable",
+    "connect_failed",
+    "io_error"
+  ],
+  "fns": {
+    "scan": {
+      "args": [{ "n": "timeout_ms", "t": "i32", "opt": true }],
+      "ret": "list<@BleDevice>",
+      "async": true,
+      "scope": ["client"],
+      "errs": ["permission_denied", "ble_unavailable"]
+    },
+    "connect": {
+      "args": [{ "n": "device_id", "t": "str" }],
+      "ret": "bool",
+      "async": true,
+      "scope": ["client"],
+      "errs": ["connect_failed"]
+    },
+    "read": {
+      "args": [
+        { "n": "device_id", "t": "str" },
+        { "n": "service_uuid", "t": "str" },
+        { "n": "char_uuid", "t": "str" }
+      ],
+      "ret": "bytes",
+      "async": true,
+      "scope": ["client"],
+      "errs": ["io_error"]
+    },
+    "write": {
+      "args": [
+        { "n": "device_id", "t": "str" },
+        { "n": "service_uuid", "t": "str" },
+        { "n": "char_uuid", "t": "str" },
+        { "n": "data", "t": "bytes" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "scope": ["client"],
+      "errs": ["io_error"]
+    },
+    "disconnect": {
+      "args": [{ "n": "device_id", "t": "str" }],
+      "ret": "void",
+      "async": false,
+      "scope": ["client"],
+      "errs": []
+    }
+  },
+  "android": {
+    "min_sdk": 24,
+    "permissions": [
+      "android.permission.BLUETOOTH_SCAN",
+      "android.permission.BLUETOOTH_CONNECT"
+    ]
+  },
+  "ios": {
+    "frameworks": ["CoreBluetooth"],
+    "info_plist": {
+      "NSBluetoothAlwaysUsageDescription": "Required to discover and connect to Bluetooth devices."
+    }
+  }
+}

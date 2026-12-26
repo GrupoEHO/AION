@@ -1,0 +1,94 @@
+{
+  "abi": 1,
+  "id": "aion/postgres",
+  "ver": "1.0.0",
+  "caps": ["net"],
+  "types": {
+    "PageResult": {
+      "rows": "list<any>",
+      "total": "i32",
+      "page": "i32",
+      "page_size": "i32",
+      "total_pages": "i32",
+      "has_more": "bool"
+    }
+  },
+  "errs": [
+    "not_connected",
+    "connect_failed",
+    "sql_error",
+    "not_found"
+  ],
+  "fns": {
+    "connect": {
+      "args": [{ "n": "dsn", "t": "str" }],
+      "ret": "void",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["connect_failed"]
+    },
+    "exec": {
+      "args": [
+        { "n": "sql", "t": "str" },
+        { "n": "params", "t": "list<any>" }
+      ],
+      "ret": "i32",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "sql_error"]
+    },
+    "query": {
+      "args": [
+        { "n": "sql", "t": "str" },
+        { "n": "params", "t": "list<any>" }
+      ],
+      "ret": "list<any>",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "sql_error"]
+    },
+    "query_one": {
+      "args": [
+        { "n": "sql", "t": "str" },
+        { "n": "params", "t": "list<any>" }
+      ],
+      "ret": "any",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "sql_error", "not_found"]
+    },
+    "query_page": {
+      "args": [
+        { "n": "sql", "t": "str" },
+        { "n": "params", "t": "list<any>" },
+        { "n": "page", "t": "i32" },
+        { "n": "page_size", "t": "i32" }
+      ],
+      "ret": "@PageResult",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "sql_error"]
+    },
+    "tx_begin": {
+      "args": [],
+      "ret": "void",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "sql_error"]
+    },
+    "tx_commit": {
+      "args": [],
+      "ret": "void",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "sql_error"]
+    },
+    "tx_rollback": {
+      "args": [],
+      "ret": "void",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "sql_error"]
+    }
+  }
+}

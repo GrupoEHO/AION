@@ -1056,13 +1056,94 @@ fn generate_wasm_index_html(
     const APP_VERSION = "{full_version}";
     let bundle = null;
     let wasmApp = null;
+    let signalsCache = {{}};
+    let actionMap = {{}};
     let signalTypes = {{}};
     let persistedSet = new Set();
+    let dirtyPersistedSet = new Set();
+    let persistTimer = null;
+    const selOptionsCache = new Map();
     let activeScreens = {{}};
     const STORAGE_PREFIX = 'aion_state:' + (location.pathname || 'root') + ':';
 
     function currentSignals() {{
-      return JSON.parse(wasmApp.signals_json());
+      return signalsCache;
+    }}
+
+    function initRuntimeCaches() {{
+      signalsCache = wasmApp ? JSON.parse(wasmApp.signals_json()) : {{}};
+      actionMap = {{}};
+      for (const n of (bundle?.program?.nodes || [])) {{
+        if (n.kind?.node_type === 'action') actionMap[n.id] = n;
+      }}
+    }}
+
+    function collectActiveComputedIds() {{
+      if (!bundle?.program?.nodes) return [];
+      const nodeMap = {{}};
+      const parents = {{}};
+      for (const n of bundle.program.nodes) {{
+        nodeMap[n.id] = n.kind;
+        if (n.kind?.node_type === 'ui') {{
+          if (n.kind.body?.body_kind === 'children') {{
+            for (const c of n.kind.body.value) parents[c] = n.id;
+          }}
+          for (const a of (n.kind.args || [])) {{
+            if (a?.arg_kind === 'named' && (a.value?.key === 'swipe_start' || a.value?.key === 'swipe_end') && a.value?.value?.arg_kind === 'node_ref') {{
+              parents[a.value.value.value] = n.id;
+            }}
+          }}
+        }}
+      }}
+      const active = new Set();
+      const scanStr = (s) => {{
+        if (typeof s !== 'string') return;
+        const re = /#(C[A-Za-z0-9_]*)/g;
+        let m;
+        while ((m = re.exec(s)) !== null) {{
+          if (!m[0].startsWith('#CFG') && !m[0].startsWith('#CMP')) active.add(m[0]);
+        }}
+      }};
+      const scanExpr = (e) => {{
+        if (!e || typeof e !== 'object') return;
+        if (e.expr_kind === 'node_ref' && typeof e.value === 'string' && e.value.startsWith('#C') && !e.value.startsWith('#CFG') && !e.value.startsWith('#CMP')) {{
+          active.add(e.value);
+        }}
+        for (const v of Object.values(e)) {{
+          if (Array.isArray(v)) v.forEach(scanExpr);
+          else if (v && typeof v === 'object') scanExpr(v);
+        }}
+      }};
+      for (const n of bundle.program.nodes) {{
+        if (n.kind?.node_type !== 'ui') continue;
+        if (!isNodeInActiveRoute(n.id, parents, nodeMap)) continue;
+        if (n.kind.body?.body_kind === 'text') scanStr(n.kind.body.value.template);
+        if (n.kind.body?.body_kind === 'options') (n.kind.body.value || []).forEach(scanStr);
+        for (const a of (n.kind.args || [])) {{
+          const v = a?.arg_kind === 'named' ? a.value?.value : a;
+          if (!v) continue;
+          if (v.arg_kind === 'node_ref' && typeof v.value === 'string' && v.value.startsWith('#C') && !v.value.startsWith('#CFG') && !v.value.startsWith('#CMP')) {{
+            active.add(v.value);
+          }} else if (v.arg_kind === 'str') {{
+            scanStr(v.value);
+          }} else if (v.arg_kind === 'expr') {{
+            scanExpr(v.value?.kind || v.value);
+          }}
+        }}
+      }}
+      return Array.from(active);
+    }}
+
+    function syncActiveComputed() {{
+      if (!wasmApp || typeof wasmApp.set_active_computed !== 'function') return;
+      const hasRouter = (bundle?.program?.nodes || []).some(n => n.kind?.node_type === 'ui' && n.kind.widget === 'ROUTER');
+      if (!hasRouter) return;
+      try {{
+        const ids = collectActiveComputedIds();
+        const raw = wasmApp.set_active_computed(JSON.stringify(ids));
+        const res = JSON.parse(raw);
+        if (res && res.delta) Object.assign(signalsCache, res.delta);
+      }} catch (_) {{}}
     }}
 
     function defaultValForSignal(sigId) {{
@@ -1078,11 +1159,79 @@ fn generate_wasm_index_html(
       return null;
     }}
 
+    function markDirtyPersist(sigId) {{
+      if (sigId && persistedSet.has(sigId)) dirtyPersistedSet.add(sigId);
+    }}
+
+    function aionIdbPut(key, val) {{
+      try {{
+        if (typeof indexedDB === 'undefined') return;
+        const req = indexedDB.open('aion_persist_db', 1);
+        req.onupgradeneeded = () => {{
+          const db = req.result;
+          if (!db.objectStoreNames.contains('signals')) db.createObjectStore('signals');
+        }};
+        req.onsuccess = () => {{
+          try {{
+            const tx = req.result.transaction('signals', 'readwrite');
+            tx.objectStore('signals').put(val, key);
+          }} catch (_) {{}}
+        }};
+      }} catch (_) {{}}
+    }}
+
+    function flushPersisted() {{
+      if (persistTimer) {{
+        clearTimeout(persistTimer);
+        persistTimer = null;
+      }}
+      if (dirtyPersistedSet.size === 0) return;
+      const sigs = currentSignals();
+      for (const id of dirtyPersistedSet) {{
+        const key = STORAGE_PREFIX + id;
+        try {{
+          const raw = JSON.stringify(sigs[id]);
+          if (raw && raw.length > 262144) {{
+            aionIdbPut(key, sigs[id]);
+            try {{ localStorage.removeItem(key); }} catch (_) {{}}
+          }} else {{
+            localStorage.setItem(key, raw);
+          }}
+        }} catch (_) {{
+          aionIdbPut(key, sigs[id]);
+        }}
+      }}
+      dirtyPersistedSet.clear();
+    }}
+
+    function scheduleSavePersisted() {{
+      if (dirtyPersistedSet.size === 0 || persistTimer) return;
+      persistTimer = setTimeout(() => {{
+        persistTimer = null;
+        flushPersisted();
+      }}, 150);
+    }}
+
     function setSignalSafe(sigId, rawVal) {{
       if (!wasmApp || !sigId) return null;
       const safeVal = (rawVal === undefined || rawVal === null) ? defaultValForSignal(sigId) : rawVal;
+      signalsCache[sigId] = safeVal;
+      markDirtyPersist(sigId);
       const serialized = JSON.stringify(safeVal);
-      return wasmApp.set_signal(sigId, serialized === undefined ? 'null' : serialized);
+      if (typeof wasmApp.set_signal_delta === 'function') {{
+        const raw = wasmApp.set_signal_delta(sigId, serialized === undefined ? 'null' : serialized);
+        try {{
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.delta) Object.assign(signalsCache, parsed.delta);
+        }} catch (_) {{}}
+        return raw;
+      }}
+      const raw = wasmApp.set_signal(sigId, serialized === undefined ? 'null' : serialized);
+      try {{
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.signals) signalsCache = parsed.signals;
+      }} catch (_) {{}}
+      return raw;
     }}
 
     function initPersisted() {{
@@ -1101,10 +1250,16 @@ fn generate_wasm_index_html(
     }}
 
     function savePersisted() {{
-      const sigs = currentSignals();
-      for (const id of persistedSet) {{
-        try {{ localStorage.setItem(STORAGE_PREFIX + id, JSON.stringify(sigs[id])); }} catch (_) {{}}
-      }}
+      scheduleSavePersisted();
+    }}
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {{
+      window.addEventListener('pagehide', flushPersisted);
+    }}
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {{
+      document.addEventListener('visibilitychange', () => {{
+        if (document.visibilityState === 'hidden') flushPersisted();
+      }});
     }}
 
     function coerceVal(sigId, rawVal) {{
@@ -1127,9 +1282,15 @@ fn generate_wasm_index_html(
     function extractSelectOptions(ui, signals) {{
       const optSig = getUiArg(ui, 'options', null);
       if (optSig && Array.isArray(signals[optSig])) {{
+        const srcArr = signals[optSig];
         const valField = getUiArg(ui, 'value_field', null);
         const lblField = getUiArg(ui, 'label_field', null);
-        return signals[optSig].map(entry => {{
+        const cacheKey = `${{optSig}}|${{valField || ''}}|${{lblField || ''}}`;
+        const cached = selOptionsCache.get(cacheKey);
+        if (cached && cached.ref === srcArr && cached.len === srcArr.length) {{
+          return cached.opts;
+        }}
+        const opts = srcArr.map(entry => {{
           if (entry && typeof entry === 'object') {{
             const vf = valField || ('id' in entry ? 'id' : ('value' in entry ? 'value' : Object.keys(entry)[0]));
             const lf = lblField || ('name' in entry ? 'name' : ('label' in entry ? 'label' : vf));
@@ -1141,6 +1302,8 @@ fn generate_wasm_index_html(
           const bar = s.indexOf('|');
           return bar >= 0 ? {{ value: s.slice(0, bar), label: s.slice(bar + 1) }} : {{ value: s, label: s }};
         }});
+        selOptionsCache.set(cacheKey, {{ ref: srcArr, len: srcArr.length, opts }});
+        return opts;
       }}
       let raw = [];
       if (ui.body?.body_kind === 'options') raw = ui.body.value || [];
@@ -1353,6 +1516,25 @@ fn generate_wasm_index_html(
     function aionScreenSlug(id) {{
       return String(id || '').replace(/^#N_?/, '');
     }}
+    function aionApplyHashQueryParams() {{
+      try {{
+        const hash = String(window.location.hash || '');
+        const qIdx = hash.indexOf('?');
+        if (qIdx < 0) return;
+        const qs = new URLSearchParams(hash.slice(qIdx + 1));
+        for (const [k, v] of qs.entries()) {{
+          const sigId = k.startsWith('#') ? k : ('#S_' + k);
+          if (!(sigId in signalTypes)) continue;
+          const coerced = coerceVal(sigId, v);
+          if (typeof setSignalSafe === 'function' && typeof wasmApp !== 'undefined' && wasmApp) {{
+            setSignalSafe(sigId, coerced);
+          }} else {{
+            signals[sigId] = coerced;
+            if (typeof markComputedDirty === 'function') markComputedDirty(sigId);
+          }}
+        }}
+      }} catch (_) {{}}
+    }}
     function aionResolveScreenFromHash(children) {{
       try {{
         const raw = decodeURIComponent(String(window.location.hash || '').replace(/^#\/?/, '')).split('?')[0].trim();
@@ -1360,6 +1542,7 @@ fn generate_wasm_index_html(
         const firstSeg = raw.split('/')[0];
         for (const cid of children) {{
           if (cid === raw || cid === ('#' + raw) || aionScreenSlug(cid) === raw || aionScreenSlug(cid) === firstSeg) {{
+            aionApplyHashQueryParams();
             return cid;
           }}
         }}
@@ -1440,6 +1623,7 @@ fn generate_wasm_index_html(
           const children = ui.body?.body_kind === 'children' ? ui.body.value : [];
           if (children.includes(targetId)) {{
             activeScreens[n.id] = targetId;
+            if (typeof syncActiveComputed === 'function') syncActiveComputed();
             if (!navOpts?.skipPush && typeof window !== 'undefined' && window.history && window.history.pushState) {{
               try {{
                 const nextHash = '#/' + aionScreenSlug(targetId);
@@ -1775,18 +1959,87 @@ fn generate_wasm_index_html(
       window._toastTimer = setTimeout(() => el.style.display = 'none', 3000);
     }}
 
-    function resolveText(tpl, signals, itemCtx) {{
-      let out = wasmApp.resolve_text(tpl);
-      if (itemCtx && itemCtx.item !== undefined) {{
-        if (itemCtx.item && typeof itemCtx.item === 'object') {{
-          for (const [fk, fv] of Object.entries(itemCtx.item)) {{
-            out = out.replaceAll('{{item.' + fk + '}}', String(fv ?? ''));
-          }}
-        }} else {{
-          out = out.replaceAll('{{item}}', String(itemCtx.item ?? ''));
-        }}
+    function splitTplArgs(s) {{
+      const out = [];
+      let cur = '', quote = null, depth = 0;
+      for (let i = 0; i < s.length; i++) {{
+        const ch = s[i];
+        if (quote) {{ cur += ch; if (ch === quote) quote = null; continue; }}
+        if (ch === '"' || ch === "'") {{ quote = ch; cur += ch; continue; }}
+        if (ch === '(') {{ depth++; cur += ch; continue; }}
+        if (ch === ')') {{ depth = Math.max(0, depth - 1); cur += ch; continue; }}
+        if (ch === ',' && depth === 0) {{ out.push(cur.trim()); cur = ''; continue; }}
+        cur += ch;
       }}
+      if (cur.trim()) out.push(cur.trim());
       return out;
+    }}
+
+    function evalTplVal(expr, signals, itemCtx) {{
+      const qIdx = expr.indexOf('??');
+      if (qIdx !== -1) {{
+        const lhs = evalTplVal(expr.slice(0, qIdx).trim(), signals, itemCtx);
+        if (lhs === undefined || lhs === null) return evalTplVal(expr.slice(qIdx + 2).trim(), signals, itemCtx);
+        return lhs;
+      }}
+      if ((expr.startsWith('"') && expr.endsWith('"')) || (expr.startsWith("'") && expr.endsWith("'"))) return expr.slice(1, -1);
+      if (expr === 'true') return true;
+      if (expr === 'false') return false;
+      if (expr === 'null') return null;
+      if (/^-?\d+(\.\d+)?$/.test(expr)) return Number(expr);
+      if (expr === 'index') return itemCtx?.index;
+      if (expr === 'item') return itemCtx?.item;
+      if (expr.startsWith('item.')) {{
+        if (!itemCtx || itemCtx.item === undefined) return undefined;
+        let cur = itemCtx.item;
+        for (const p of expr.slice(5).split('.')) {{
+          if (cur && typeof cur === 'object' && p in cur) cur = cur[p];
+          else return null;
+        }}
+        return cur;
+      }}
+      if (expr.startsWith('#')) {{
+        const dot = expr.indexOf('.');
+        const sigId = dot === -1 ? expr : expr.slice(0, dot);
+        if (!signals || !(sigId in signals)) return undefined;
+        let cur = signals[sigId];
+        if (dot !== -1) {{
+          for (const p of expr.slice(dot + 1).split('.')) {{
+            if (cur && typeof cur === 'object' && p in cur) cur = cur[p];
+            else return null;
+          }}
+        }}
+        return cur;
+      }}
+      if (itemCtx?.locals && Object.prototype.hasOwnProperty.call(itemCtx.locals, expr)) return itemCtx.locals[expr];
+      return undefined;
+    }}
+
+    function resolveText(tpl, signals, itemCtx) {{
+      const sigs = signals || currentSignals();
+      return String(tpl ?? '').replace(/\{{([^{{}}]+)\}}/g, (m, raw) => {{
+        const expr = raw.trim();
+        const fnMatch = /^([A-Z_][A-Z0-9_]*)\((.*)\)$/.exec(expr);
+        if (fnMatch) {{
+          const fn = fnMatch[1];
+          const args = splitTplArgs(fnMatch[2]).map(a => evalTplVal(a, sigs, itemCtx));
+          if (fn === 'FMT_MONEY') return aionFmtMoney(args[0] ?? 0, args[1]);
+          if (fn === 'FMT_TIME') return aionFmtTime(args[0] ?? 0);
+          if (fn === 'FMT_DATE') return aionFmtDate(args[0] ?? '', args[1]);
+          if (fn === 'ROUND') {{ const n = Number(args[0] ?? 0) || 0, d = Math.max(0, Math.trunc(Number(args[1] ?? 0) || 0)), f = Math.pow(10, d); return String(Math.round(n * f) / f); }}
+          if (fn === 'ABS') return String(Math.abs(Number(args[0] ?? 0) || 0));
+          if (fn === 'FLOOR') return String(Math.floor(Number(args[0] ?? 0) || 0));
+          if (fn === 'CEIL') return String(Math.ceil(Number(args[0] ?? 0) || 0));
+          if (fn === 'UPPER') return String(args[0] ?? '').toUpperCase();
+          if (fn === 'LOWER') return String(args[0] ?? '').toLowerCase();
+          if (fn === 'TRIM') return String(args[0] ?? '').trim();
+          if (fn === 'TO_STR') return String(args[0] ?? '');
+        }}
+        const val = evalTplVal(expr, sigs, itemCtx);
+        if (val === undefined) return m;
+        if (val === null) return '';
+        return (typeof val === 'object') ? JSON.stringify(val) : String(val);
+      }});
     }}
 
     function evalExpr(expr, resObj, signals, itemCtx) {{
@@ -1794,8 +2047,12 @@ fn generate_wasm_index_html(
       const k = expr.kind.expr_kind;
       const v = expr.kind.value;
       if (k === 'int' || k === 'float' || k === 'str' || k === 'bool') return v;
-      if (k === 'node_ref') return signals[v];
+      if (k === 'node_ref') {{
+        if (typeof ensureComputedFresh === 'function') ensureComputedFresh(v);
+        return signals[v];
+      }}
       if (k === 'ident') {{
+        if (itemCtx?.locals && Object.prototype.hasOwnProperty.call(itemCtx.locals, v)) return itemCtx.locals[v];
         if (v === 'res') return resObj;
         if (v === 'item') return itemCtx?.item;
         if (v === 'index') return itemCtx?.index;
@@ -1818,7 +2075,8 @@ fn generate_wasm_index_html(
       if (k === 'list') return (v || []).map(x => evalExpr(x, resObj, signals, itemCtx));
       if (k === 'call') {{
         const cn = v.callee?.kind?.value;
-        const evArgs = (v.args || []).map(a => (typeof wasmApp !== 'undefined' && wasmApp) ? evalExpr(a, resObj, currentSignals(), itemCtx) : evalExpr(a, resObj, itemCtx));
+        const evArgs = (v.args || []).map(a => evalExpr(a, resObj, signals, itemCtx));
+        if (cn === 'LIST_PUSH') return [...(Array.isArray(evArgs[0]) ? evArgs[0] : []), evArgs[1]];
         if (cn === 'UID') return 'id' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
         if (cn === 'NOW') return Date.now();
         if (cn === 'FMT_TIME') return aionFmtTime(evArgs[0]);
@@ -2107,24 +2365,9 @@ fn generate_wasm_index_html(
     function refreshTexts() {{
       const sigs = currentSignals();
       for (const el of document.querySelectorAll('[data-template]')) {{
-        el.textContent = resolveText(el.dataset.template, sigs, null);
+        const nextText = resolveText(el.dataset.template, sigs, null);
+        if (el.textContent !== nextText) el.textContent = nextText;
       }}
-    }}
-
-    function expandActionList(act, depth) {{
-      if (!act || (depth || 0) > 8) return [];
-      if (act.action_kind === 'block') {{
-        return (act.actions || []).flatMap(a => expandActionList(a, (depth || 0) + 1));
-      }}
-      if (act.action_kind === 'generic' && act.name === 'RUN') {{
-        const actId = act.args?.[0]?.kind?.value;
-        const actNode = (bundle?.program?.nodes || []).find(n => n.id === actId && n.kind?.node_type === 'action');
-        if (actNode) {{
-          return (actNode.kind.actions || []).flatMap(a => expandActionList(a, (depth || 0) + 1));
-        }}
-        return [];
-      }}
-      return [act];
     }}
 
 {client_ext_js}
@@ -2132,42 +2375,103 @@ fn generate_wasm_index_html(
     async function runNodeEvent(ui, evName, itemCtx) {{
       const handlers = (ui.events || []).filter(e => e.event === evName);
       if (!handlers.length) return;
-      let needsRender = false;
+      const state = {{ needsRender: false, aborted: false }};
 
-      for (const handler of handlers) {{
+      async function execActionList(actions, ctx, depth) {{
+        for (const inner of (actions || [])) {{
+          await execAction(inner, ctx, depth);
+          if (state.aborted) return;
+        }}
+      }}
+
+      async function execAction(act, ctx, depth) {{
+        if (!act || depth > 16 || state.aborted) return;
+        const signals = currentSignals();
+        if (act.action_kind === 'block') {{
+          const childCtx = {{ ...(ctx || {{}}), locals: {{ ...(ctx?.locals || {{}}) }} }};
+          await execActionList(act.actions, childCtx, depth + 1);
+          return;
+        }}
+        if (act.action_kind === 'let' || act.action_kind === 'assign_local') {{
+          if (!ctx.locals) ctx.locals = {{}};
+          ctx.locals[act.name] = evalExpr(act.value, null, signals, ctx);
+          return;
+        }}
+        if (act.action_kind === 'for') {{
+          const list = evalExpr(act.iter, null, signals, ctx);
+          if (Array.isArray(list)) {{
+            if (!ctx.locals) ctx.locals = {{}};
+            const hadItem = Object.prototype.hasOwnProperty.call(ctx.locals, act.item);
+            const prevItem = ctx.locals[act.item];
+            const hasIdx = Boolean(act.index);
+            const hadIdx = hasIdx && Object.prototype.hasOwnProperty.call(ctx.locals, act.index);
+            const prevIdx = hasIdx ? ctx.locals[act.index] : undefined;
+            for (let i = 0; i < list.length; i++) {{
+              ctx.locals[act.item] = list[i];
+              if (hasIdx) ctx.locals[act.index] = i;
+              await execActionList(act.actions, ctx, depth + 1);
+              if (state.aborted) break;
+            }}
+            if (hadItem) ctx.locals[act.item] = prevItem; else delete ctx.locals[act.item];
+            if (hasIdx) {{ if (hadIdx) ctx.locals[act.index] = prevIdx; else delete ctx.locals[act.index]; }}
+          }}
+          return;
+        }}
+        if (act.action_kind === 'if') {{
+          if (truthy(evalExpr(act.cond, null, signals, ctx))) {{
+            await execActionList(act.then_actions, ctx, depth + 1);
+          }} else if (act.else_actions) {{
+            await execActionList(act.else_actions, ctx, depth + 1);
+          }}
+          return;
+        }}
+        if (act.action_kind === 'generic' && act.name === 'RUN') {{
+          const actId = act.args?.[0]?.kind?.value;
+          const actNode = actionMap[actId] || (bundle?.program?.nodes || []).find(n => n.id === actId && n.kind?.node_type === 'action');
+          if (actNode) {{
+            const params = actNode.kind.params || [];
+            const callLocals = {{ ...(ctx?.locals || {{}}) }};
+            for (let pi = 0; pi < params.length; pi++) {{
+              const argExpr = act.args?.[pi + 1];
+              callLocals[params[pi].name] = argExpr ? evalExpr(argExpr, null, signals, ctx) : null;
+            }}
+            const callCtx = {{ ...(ctx || {{}}), locals: callLocals }};
+            await execActionList(actNode.kind.actions, callCtx, depth + 1);
+          }}
+          return;
+        }}
+        await execSingleAction(act, ctx);
+      }}
+
+      async function execSingleAction(act, itemCtx) {{
         let signals = currentSignals();
-        if (handler.guard && !truthy(evalExpr(handler.guard, null, signals, itemCtx))) continue;
-        for (const act of expandActionList(handler.action, 0)) {{
-          signals = currentSignals();
         if (act.action_kind === 'generic') {{
           if (act.name === 'NAV') {{
             const target = act.args?.[0]?.kind?.value;
             if (target) {{
-              savePersisted();
+              flushPersisted();
               navigateTo(target);
-              needsRender = false;
+              state.needsRender = false;
             }}
-            continue;
+            return;
           }}
-          if (act.name === 'BEEP') {{ aionBeep(); continue; }}
+          if (act.name === 'BEEP') {{ aionBeep(); return; }}
           if (act.name === 'CLIPBOARD') {{
-            const txt = (typeof wasmApp !== 'undefined' && wasmApp) ? evalExpr(act.args?.[0], null, currentSignals(), itemCtx) : evalExpr(act.args?.[0], null, itemCtx);
+            const txt = evalExpr(act.args?.[0], null, signals, itemCtx);
             aionClipboard(txt);
-            continue;
+            return;
           }}
           if (act.name === 'DOWNLOAD') {{
-            const evArg = (idx) => (typeof wasmApp !== 'undefined' && wasmApp)
-              ? evalExpr(act.args?.[idx], null, currentSignals(), itemCtx)
-              : evalExpr(act.args?.[idx], null, itemCtx);
+            const evArg = (idx) => evalExpr(act.args?.[idx], null, signals, itemCtx);
             aionDownloadBlob(evArg(0), act.args?.[1] ? evArg(1) : undefined, act.args?.[2] ? evArg(2) : undefined);
-            continue;
+            return;
           }}
           if (act.name === 'NOTIFY') {{
             aionNotify(
               resolveText(String(evalExpr(act.args?.[0], null, signals, itemCtx) ?? ''), signals, itemCtx),
               resolveText(String(evalExpr(act.args?.[1], null, signals, itemCtx) ?? ''), signals, itemCtx)
             );
-            continue;
+            return;
           }}
           if (act.name === 'SETAT') {{
             const sigId = act.args?.[0]?.kind?.value;
@@ -2177,9 +2481,9 @@ fn generate_wasm_index_html(
               const cur = [...signals[sigId]];
               cur[idx] = val;
               setSignalSafe(sigId, cur);
-              needsRender = true;
+              state.needsRender = true;
             }}
-            continue;
+            return;
           }}
           if (act.name === 'PUSH') {{
             const sigId = act.args?.[0]?.kind?.value;
@@ -2188,9 +2492,9 @@ fn generate_wasm_index_html(
               const cur = Array.isArray(signals[sigId]) ? [...signals[sigId]] : [];
               cur.push(elem);
               setSignalSafe(sigId, cur);
-              needsRender = true;
+              state.needsRender = true;
             }}
-            continue;
+            return;
           }}
           if (act.name === 'REMOVE') {{
             const sigId = act.args?.[0]?.kind?.value;
@@ -2200,9 +2504,9 @@ fn generate_wasm_index_html(
               if (typeof target === 'number') cur.splice(target, 1);
               else {{ const idx = cur.indexOf(target); if (idx >= 0) cur.splice(idx, 1); }}
               setSignalSafe(sigId, cur);
-              needsRender = true;
+              state.needsRender = true;
             }}
-            continue;
+            return;
           }}
           if (act.name === 'UPDATE_WHERE') {{
             const sigId = act.args?.[0]?.kind?.value;
@@ -2220,9 +2524,9 @@ fn generate_wasm_index_html(
                 return el;
               }});
               setSignalSafe(sigId, curList);
-              needsRender = true;
+              state.needsRender = true;
             }}
-            continue;
+            return;
           }}
           if (act.name === 'REMOVE_WHERE') {{
             const sigId = act.args?.[0]?.kind?.value;
@@ -2231,9 +2535,9 @@ fn generate_wasm_index_html(
             if (sigId && Array.isArray(signals[sigId])) {{
               const cur = signals[sigId].filter((el) => !(el && typeof el === 'object' && el[field] === matchVal));
               setSignalSafe(sigId, cur);
-              needsRender = true;
+              state.needsRender = true;
             }}
-            continue;
+            return;
           }}
           if (act.name && act.name.includes('.')) {{
             const dotIdx = act.name.indexOf('.');
@@ -2244,9 +2548,9 @@ fn generate_wasm_index_html(
               await invokeClientExt(alias, method, evArgs);
             }} catch (err) {{
               await triggerErrHandler(ui, evName, err, itemCtx);
-              break;
+              state.aborted = true;
             }}
-            continue;
+            return;
           }}
         }}
         if (act.action_kind === 'set') {{
@@ -2264,22 +2568,23 @@ fn generate_wasm_index_html(
               nextVal = await invokeClientExt(extCall.alias, extCall.method, evArgs);
             }} catch (err) {{
               await triggerErrHandler(ui, evName, err, itemCtx);
-              break;
+              state.aborted = true;
+              return;
             }}
           }} else {{
             nextVal = evalExpr(act.value, null, signals, itemCtx);
           }}
           setSignalSafe(act.signal, nextVal);
-          needsRender = true;
-          continue;
+          state.needsRender = true;
+          return;
         }}
         if (act.action_kind === 'toast') {{
           showToast(resolveText(String(evalExpr(act.message, null, signals, itemCtx) ?? ''), signals, itemCtx));
-          continue;
+          return;
         }}
         if (act.action_kind === 'call') {{
           const apiNode = bundle.program.nodes.find(n => n.id === act.api)?.kind;
-          if (!apiNode) continue;
+          if (!apiNode) return;
           const payload = evalExpr(act.payload, null, signals, itemCtx) || {{}};
           const srvNode = bundle.program.nodes.find(n => n.id === apiNode.srv_ref)?.kind;
           const isRemote = srvNode?.node_type === 'srv' && String(srvNode.protocol || '').toUpperCase() === 'REMOTE';
@@ -2413,17 +2718,24 @@ fn generate_wasm_index_html(
             if (act.bind) {{
               const nextVal = evalExpr(act.bind.value, data, currentSignals(), itemCtx);
               setSignalSafe(act.bind.signal, nextVal);
-              needsRender = true;
+              state.needsRender = true;
             }}
           }} catch (err) {{
             await triggerErrHandler(ui, evName, err, itemCtx);
-            break;
+            state.aborted = true;
           }}
-        }}
         }}
       }}
 
-      if (needsRender) {{
+      for (const handler of handlers) {{
+        const signals = currentSignals();
+        if (handler.guard && !truthy(evalExpr(handler.guard, null, signals, itemCtx))) continue;
+        state.aborted = false;
+        const rootCtx = {{ ...(itemCtx || {{}}), locals: {{ ...(itemCtx?.locals || {{}}) }} }};
+        await execAction(handler.action, rootCtx, 0);
+      }}
+
+      if (state.needsRender) {{
         savePersisted();
         renderStage();
       }}
@@ -2505,6 +2817,29 @@ fn generate_wasm_index_html(
         span.style.fontSize = (getUiArg(ui, 'size', 0) ?? 14) + 'px';
         span.style.fontWeight = String(getUiArg(ui, 'weight', 1) ?? 400);
         span.style.color = resolveColor(getUiArg(ui, 'color', 2), '#0F172A');
+        const wArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'w')?.value?.value;
+        if (wArg) {{
+          span.style.display = 'inline-block';
+          span.style.boxSizing = 'border-box';
+          span.style.flexShrink = '0';
+          if (wArg.arg_kind === 'percent') span.style.width = wArg.value + '%';
+          else if (typeof wArg.value === 'number') span.style.width = wArg.value + 'px';
+        }}
+        const maxWArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'max_w')?.value?.value;
+        if (maxWArg && typeof maxWArg.value === 'number') {{
+          span.style.maxWidth = maxWArg.value + 'px';
+        }}
+        const alignArg = getUiArg(ui, 'align', null);
+        if (alignArg === 'center' || alignArg === 'right' || alignArg === 'left') span.style.textAlign = alignArg;
+        if (getUiArg(ui, 'ellipsis', null) === true) {{
+          span.style.overflow = 'hidden';
+          span.style.textOverflow = 'ellipsis';
+          span.style.whiteSpace = 'nowrap';
+          if (!span.style.display) span.style.display = 'block';
+        }} else if (getUiArg(ui, 'wrap', null) === true) {{
+          span.style.whiteSpace = 'normal';
+          span.style.wordBreak = 'break-word';
+        }}
         if (ui.body?.body_kind === 'text') span.textContent = resolveText(ui.body.value.template, signals, itemCtx);
         return span;
       }}
@@ -2644,6 +2979,14 @@ fn generate_wasm_index_html(
       const layout = JSON.parse(wasmApp.compute_layout_json(w, h));
       const signals = currentSignals();
 
+      const prevActive = document.activeElement;
+      const focusSnapshot = (prevActive && prevActive.dataset && prevActive.dataset.aionId)
+        ? {{
+            id: prevActive.dataset.aionId,
+            start: typeof prevActive.selectionStart === 'number' ? prevActive.selectionStart : null,
+            end: typeof prevActive.selectionEnd === 'number' ? prevActive.selectionEnd : null
+          }}
+        : null;
       stage.style.width = layout.viewport.width + 'px';
       stage.style.height = layout.viewport.height + 'px';
       stage.innerHTML = '';
@@ -2716,11 +3059,26 @@ fn generate_wasm_index_html(
           if (floatLabel) inpEl.placeholder = ' ';
           else if (ui.body?.body_kind === 'text') inpEl.placeholder = ui.body.value.template;
           if (boundSig) {{
+            inpEl.dataset.aionId = id;
             inpEl.value = signals[boundSig] ?? '';
+            const debounceMs = Math.max(0, Number(getUiArg(ui, 'debounce_ms', null) ?? 0) || 0);
+            let inpTimer = null;
             inpEl.addEventListener('input', e => {{
-              setSignalSafe(boundSig, coerceVal(boundSig, e.target.value));
-              savePersisted();
-              refreshTexts();
+              const val = e.target.value;
+              const applyInput = () => {{
+                setSignalSafe(boundSig, coerceVal(boundSig, val));
+                savePersisted();
+                refreshTexts();
+              }};
+              if (debounceMs > 0) {{
+                if (inpTimer) clearTimeout(inpTimer);
+                inpTimer = setTimeout(() => {{
+                  inpTimer = null;
+                  applyInput();
+                }}, debounceMs);
+              }} else {{
+                applyInput();
+              }}
             }});
           }}
           if (floatLabel) {{
@@ -2857,6 +3215,8 @@ fn generate_wasm_index_html(
           const isOn = boundSig ? truthy(sigVal(boundSig)) : false;
           el = document.createElement('button');
           el.className = 'aion-node';
+          el.setAttribute('role', 'switch');
+          el.setAttribute('aria-checked', String(isOn));
           el.style.border = '0';
           el.style.cursor = 'pointer';
           el.style.padding = '3px';
@@ -2875,7 +3235,11 @@ fn generate_wasm_index_html(
             if (boundSig) {{
               const nextB = !truthy(sigVal(boundSig));
               if (typeof wasmApp !== 'undefined' && wasmApp) setSignalSafe(boundSig, nextB);
-              else signals[boundSig] = nextB;
+              else {{
+                signals[boundSig] = nextB;
+                if (typeof markComputedDirty === 'function') markComputedDirty(boundSig);
+                if (typeof markDirtyPersist === 'function') markDirtyPersist(boundSig);
+              }}
               savePersisted();
             }}
             await runNodeEvent(ui, 'change', null);
@@ -3429,7 +3793,27 @@ fn generate_wasm_index_html(
           const isScrollFlex = ui.widget === 'FLEX' && hasUiFlag(ui, 'scroll');
           const isStaticScrollList = ui.widget === 'LIST' && !hasUiFlag(ui, 'noscroll') && !getDynamicListSig(ui);
           el.style.pointerEvents = (ui.widget === 'LIST' || ui.widget === 'MODAL' || isScrollFlex) ? 'auto' : 'none';
+          if (ui.widget === 'NAV') {{
+            el.setAttribute('role', 'navigation');
+          }}
           if (ui.widget === 'MODAL') {{
+            el.setAttribute('role', 'dialog');
+            el.setAttribute('aria-modal', 'true');
+            el.tabIndex = -1;
+            el.addEventListener('keydown', (e) => {{
+              if (e.key !== 'Tab') return;
+              const focusables = el.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])');
+              if (!focusables.length) return;
+              const first = focusables[0];
+              const last = focusables[focusables.length - 1];
+              if (e.shiftKey && document.activeElement === first) {{
+                e.preventDefault();
+                last.focus();
+              }} else if (!e.shiftKey && document.activeElement === last) {{
+                e.preventDefault();
+                first.focus();
+              }}
+            }});
             el.style.background = 'rgba(15,23,42,.55)';
             el.style.backdropFilter = 'blur(3px)';
             el.style.webkitBackdropFilter = 'blur(3px)';
@@ -3492,10 +3876,21 @@ fn generate_wasm_index_html(
                 const tplNode = nodeMap[tplId];
                 const tplUi = tplNode?.kind?.ui;
                 const tplBox = layout.boxes[tplId];
-                const rawItemSize = isRow
+                let rawItemSize = isRow
                   ? Number(getUiArg(tplUi, 'w', null) ?? tplBox?.width ?? 0)
                   : Number(getUiArg(tplUi, 'h', null) ?? tplBox?.height ?? 0);
                 const listVp = isRow ? box.width : box.height;
+                if (rawItemSize <= 0 && listVp > 0 && items.length > 50 && !hasUiFlag(ui, 'noscroll') && !isWrap) {{
+                  const probe = renderDynamicNode(tplId, nodeMap, signals, {{ item: items[0], index: 0 }});
+                  if (probe) {{
+                    probe.style.visibility = 'hidden';
+                    probe.style.position = 'absolute';
+                    probe.style.pointerEvents = 'none';
+                    el.appendChild(probe);
+                    rawItemSize = isRow ? probe.offsetWidth : probe.offsetHeight;
+                    probe.remove();
+                  }}
+                }}
                 const stride = rawItemSize > 0 ? (rawItemSize + gapPx) : 0;
                 const totalRows = Math.ceil(items.length / cols);
                 const overscan = 3;
@@ -3560,25 +3955,62 @@ fn generate_wasm_index_html(
                   window.__aionListScroll = window.__aionListScroll || {{}};
                   const savedScroll = Math.min(window.__aionListScroll[id] || 0, Math.max(0, totalExtent - listVp));
                   let lastFirst = -1, lastLast = -1, rafId = 0;
+                  const rowCache = new Map();
+                  const buildRowEl = (index) => {{
+                    const item = items[index];
+                    const rowEl = renderDynamicNode(tplId, nodeMap, signals, {{ item, index }});
+                    if (!rowEl) return null;
+                    if (rowEl) rowEl.dataset.aionIdx = String(index);
+                    if (isSnap) rowEl.style.scrollSnapAlign = 'start';
+                    return swipeable
+                      ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, signals, {{ item, index }})
+                      : rowEl;
+                  }};
                   const renderWindow = (scrollPos) => {{
                     const firstRow = Math.max(0, Math.floor(scrollPos / stride) - overscan);
                     const lastRow = Math.min(totalRows - 1, Math.ceil((scrollPos + listVp) / stride) + overscan);
                     if (firstRow === lastFirst && lastRow === lastLast) return;
+                    const prevStart = lastFirst >= 0 ? lastFirst * cols : -1;
+                    const prevEnd = lastLast >= 0 ? Math.min(items.length - 1, (lastLast + 1) * cols - 1) : -1;
                     lastFirst = firstRow;
                     lastLast = lastRow;
                     if (isRow) winEl.style.left = (firstRow * stride) + 'px';
                     else winEl.style.top = (firstRow * stride) + 'px';
-                    winEl.innerHTML = '';
                     const startIdx = firstRow * cols;
                     const endIdx = Math.min(items.length - 1, (lastRow + 1) * cols - 1);
-                    for (let index = startIdx; index <= endIdx; index++) {{
-                      const item = items[index];
-                      const rowEl = renderDynamicNode(tplId, nodeMap, signals, {{ item, index }});
-                      if (!rowEl) continue;
-                      if (isSnap) rowEl.style.scrollSnapAlign = 'start';
-                      winEl.appendChild(swipeable
-                        ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, signals, {{ item, index }})
-                        : rowEl);
+                    if (prevStart < 0 || startIdx > prevEnd || endIdx < prevStart) {{
+                      rowCache.clear();
+                      const frag = document.createDocumentFragment();
+                      for (let index = startIdx; index <= endIdx; index++) {{
+                        const node = buildRowEl(index);
+                        if (node) {{ rowCache.set(index, node); frag.appendChild(node); }}
+                      }}
+                      winEl.replaceChildren(frag);
+                      return;
+                    }}
+                    for (let index = prevStart; index < startIdx; index++) {{
+                      const node = rowCache.get(index);
+                      if (node) {{ node.remove(); rowCache.delete(index); }}
+                    }}
+                    for (let index = endIdx + 1; index <= prevEnd; index++) {{
+                      const node = rowCache.get(index);
+                      if (node) {{ node.remove(); rowCache.delete(index); }}
+                    }}
+                    if (startIdx < prevStart) {{
+                      const preFrag = document.createDocumentFragment();
+                      for (let index = startIdx; index < prevStart; index++) {{
+                        const node = buildRowEl(index);
+                        if (node) {{ rowCache.set(index, node); preFrag.appendChild(node); }}
+                      }}
+                      winEl.insertBefore(preFrag, winEl.firstChild);
+                    }}
+                    if (endIdx > prevEnd) {{
+                      const postFrag = document.createDocumentFragment();
+                      for (let index = prevEnd + 1; index <= endIdx; index++) {{
+                        const node = buildRowEl(index);
+                        if (node) {{ rowCache.set(index, node); postFrag.appendChild(node); }}
+                      }}
+                      winEl.appendChild(postFrag);
                     }}
                   }};
                   renderWindow(savedScroll);
@@ -3604,6 +4036,7 @@ fn generate_wasm_index_html(
                   items.forEach((item, index) => {{
                     const rowEl = renderDynamicNode(tplId, nodeMap, signals, {{ item, index }});
                     if (!rowEl) return;
+                    rowEl.dataset.aionIdx = String(index);
                     rowEl.style.contentVisibility = 'auto';
                     if (isSnap) rowEl.style.scrollSnapAlign = 'start';
                     el.appendChild(swipeable
@@ -3613,6 +4046,60 @@ fn generate_wasm_index_html(
                   if (hasEndReached) {{
                     el.addEventListener('scroll', checkEndReached, {{ passive: true }});
                   }}
+                }}
+                if (items.length > 0) {{
+                  el.setAttribute('role', 'listbox');
+                  el.tabIndex = 0;
+                  el.dataset.aionId = id;
+                  el.style.outline = 'none';
+                  window.__aionListActive = window.__aionListActive || {{}};
+                  const highlightActive = (idx) => {{
+                    const container = el.dataset.virtual === 'true' ? el.querySelector('div > div') : el;
+                    if (!container) return;
+                    for (const ch of container.children) {{
+                      const match = ch.dataset && Number(ch.dataset.aionIdx) === idx;
+                      ch.style.outline = match ? '2px solid var(--aion-focus-ring, #2563EB)' : '';
+                      ch.style.outlineOffset = match ? '-2px' : '';
+                      if (match) ch.setAttribute('aria-selected', 'true');
+                      else ch.removeAttribute('aria-selected');
+                    }}
+                  }};
+                  if (typeof window.__aionListActive[id] === 'number') {{
+                    highlightActive(Math.min(items.length - 1, Math.max(0, window.__aionListActive[id])));
+                  }}
+                  el.addEventListener('keydown', (e) => {{
+                    if (e.target && e.target !== el && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+                    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter'].includes(e.key)) return;
+                    const step = isGrid ? cols : 1;
+                    let cur = typeof window.__aionListActive[id] === 'number' ? window.__aionListActive[id] : -1;
+                    if (e.key === 'ArrowDown') cur = Math.min(items.length - 1, cur + step);
+                    else if (e.key === 'ArrowUp') cur = Math.max(0, cur <= 0 ? 0 : cur - step);
+                    else if (e.key === 'Home') cur = 0;
+                    else if (e.key === 'End') cur = items.length - 1;
+                    else if (e.key === 'Enter' && cur >= 0 && cur < items.length) {{
+                      const tplNodeObj = nodeMap[tplId];
+                      if (tplNodeObj && (tplNodeObj.events || []).some(ev => ev.event === 'tap')) {{
+                        e.preventDefault();
+                        runNodeEvent(tplNodeObj, 'tap', {{ item: items[cur], index: cur }});
+                      }}
+                      return;
+                    }}
+                    e.preventDefault();
+                    window.__aionListActive[id] = cur;
+                    if (stride > 0) {{
+                      const rowIdx = Math.floor(cur / cols);
+                      const rowPos = rowIdx * stride;
+                      const pos = isRow ? el.scrollLeft : el.scrollTop;
+                      const vpSize = isRow ? el.clientWidth : el.clientHeight;
+                      if (rowPos < pos) {{
+                        if (isRow) el.scrollLeft = rowPos; else el.scrollTop = rowPos;
+                      }} else if (rowPos + stride > pos + vpSize) {{
+                        const target = Math.max(0, rowPos + stride - vpSize);
+                        if (isRow) el.scrollLeft = target; else el.scrollTop = target;
+                      }}
+                    }}
+                    highlightActive(cur);
+                  }});
                 }}
               }}
             }} else if (isStaticScrollList) {{
@@ -3647,6 +4134,15 @@ fn generate_wasm_index_html(
         }}
         elMap[id] = el;
       }}
+      if (focusSnapshot) {{
+        const restoreEl = stage.querySelector('[data-aion-id="' + focusSnapshot.id + '"]');
+        if (restoreEl && typeof restoreEl.focus === 'function') {{
+          restoreEl.focus({{ preventScroll: true }});
+          if (focusSnapshot.start !== null && typeof restoreEl.setSelectionRange === 'function') {{
+            try {{ restoreEl.setSelectionRange(focusSnapshot.start, focusSnapshot.end ?? focusSnapshot.start); }} catch (_) {{}}
+          }}
+        }}
+      }}
     }}
 
     async function checkForNewVersion() {{
@@ -3671,8 +4167,10 @@ fn generate_wasm_index_html(
       const raw = await resp.text();
       bundle = JSON.parse(raw);
       wasmApp = new AionWasmApp(raw);
+      initRuntimeCaches();
       initPersisted();
       renderStage();
+      syncActiveComputed();
       const inactiveScreens = new Set();
       for (const n of bundle.program.nodes) {{
         if (n.kind?.node_type === 'ui' && n.kind.widget === 'ROUTER' && n.kind.body?.body_kind === 'children') {{
@@ -3789,6 +4287,9 @@ fn generate_prod_index_html(
     let signals = {{}};
     let signalTypes = {{}};
     let persistedSet = new Set();
+    let dirtyPersistedSet = new Set();
+    let persistTimer = null;
+    const selOptionsCache = new Map();
     let activeScreens = {{}};
     const STORAGE_PREFIX = 'aion_state:' + (location.pathname || 'root') + ':';
 
@@ -3820,10 +4321,69 @@ fn generate_prod_index_html(
       }}
     }}
 
-    function savePersisted() {{
-      for (const id of persistedSet) {{
-        try {{ localStorage.setItem(STORAGE_PREFIX + id, JSON.stringify(signals[id])); }} catch (_) {{}}
+    function markDirtyPersist(sigId) {{
+      if (sigId && persistedSet.has(sigId)) dirtyPersistedSet.add(sigId);
+    }}
+
+    function aionIdbPut(key, val) {{
+      try {{
+        if (typeof indexedDB === 'undefined') return;
+        const req = indexedDB.open('aion_persist_db', 1);
+        req.onupgradeneeded = () => {{
+          const db = req.result;
+          if (!db.objectStoreNames.contains('signals')) db.createObjectStore('signals');
+        }};
+        req.onsuccess = () => {{
+          try {{
+            const tx = req.result.transaction('signals', 'readwrite');
+            tx.objectStore('signals').put(val, key);
+          }} catch (_) {{}}
+        }};
+      }} catch (_) {{}}
+    }}
+
+    function flushPersisted() {{
+      if (persistTimer) {{
+        clearTimeout(persistTimer);
+        persistTimer = null;
       }}
+      if (dirtyPersistedSet.size === 0) return;
+      for (const id of dirtyPersistedSet) {{
+        const key = STORAGE_PREFIX + id;
+        try {{
+          const raw = JSON.stringify(signals[id]);
+          if (raw && raw.length > 262144) {{
+            aionIdbPut(key, signals[id]);
+            try {{ localStorage.removeItem(key); }} catch (_) {{}}
+          }} else {{
+            localStorage.setItem(key, raw);
+          }}
+        }} catch (_) {{
+          aionIdbPut(key, signals[id]);
+        }}
+      }}
+      dirtyPersistedSet.clear();
+    }}
+
+    function scheduleSavePersisted() {{
+      if (dirtyPersistedSet.size === 0 || persistTimer) return;
+      persistTimer = setTimeout(() => {{
+        persistTimer = null;
+        flushPersisted();
+      }}, 150);
+    }}
+
+    function savePersisted() {{
+      scheduleSavePersisted();
+    }}
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {{
+      window.addEventListener('pagehide', flushPersisted);
+    }}
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {{
+      document.addEventListener('visibilitychange', () => {{
+        if (document.visibilityState === 'hidden') flushPersisted();
+      }});
     }}
 
     function coerceVal(sigId, rawVal) {{
@@ -3846,9 +4406,15 @@ fn generate_prod_index_html(
     function extractSelectOptions(ui) {{
       const optSig = getUiArg(ui, 'options', null);
       if (optSig && Array.isArray(signals[optSig])) {{
+        const srcArr = signals[optSig];
         const valField = getUiArg(ui, 'value_field', null);
         const lblField = getUiArg(ui, 'label_field', null);
-        return signals[optSig].map(entry => {{
+        const cacheKey = `${{optSig}}|${{valField || ''}}|${{lblField || ''}}`;
+        const cached = selOptionsCache.get(cacheKey);
+        if (cached && cached.ref === srcArr && cached.len === srcArr.length) {{
+          return cached.opts;
+        }}
+        const opts = srcArr.map(entry => {{
           if (entry && typeof entry === 'object') {{
             const vf = valField || ('id' in entry ? 'id' : ('value' in entry ? 'value' : Object.keys(entry)[0]));
             const lf = lblField || ('name' in entry ? 'name' : ('label' in entry ? 'label' : vf));
@@ -3860,6 +4426,8 @@ fn generate_prod_index_html(
           const bar = s.indexOf('|');
           return bar >= 0 ? {{ value: s.slice(0, bar), label: s.slice(bar + 1) }} : {{ value: s, label: s }};
         }});
+        selOptionsCache.set(cacheKey, {{ ref: srcArr, len: srcArr.length, opts }});
+        return opts;
       }}
       let raw = [];
       if (ui.body?.body_kind === 'options') raw = ui.body.value || [];
@@ -4072,6 +4640,25 @@ fn generate_prod_index_html(
     function aionScreenSlug(id) {{
       return String(id || '').replace(/^#N_?/, '');
     }}
+    function aionApplyHashQueryParams() {{
+      try {{
+        const hash = String(window.location.hash || '');
+        const qIdx = hash.indexOf('?');
+        if (qIdx < 0) return;
+        const qs = new URLSearchParams(hash.slice(qIdx + 1));
+        for (const [k, v] of qs.entries()) {{
+          const sigId = k.startsWith('#') ? k : ('#S_' + k);
+          if (!(sigId in signalTypes)) continue;
+          const coerced = coerceVal(sigId, v);
+          if (typeof setSignalSafe === 'function' && typeof wasmApp !== 'undefined' && wasmApp) {{
+            setSignalSafe(sigId, coerced);
+          }} else {{
+            signals[sigId] = coerced;
+            if (typeof markComputedDirty === 'function') markComputedDirty(sigId);
+          }}
+        }}
+      }} catch (_) {{}}
+    }}
     function aionResolveScreenFromHash(children) {{
       try {{
         const raw = decodeURIComponent(String(window.location.hash || '').replace(/^#\/?/, '')).split('?')[0].trim();
@@ -4079,6 +4666,7 @@ fn generate_prod_index_html(
         const firstSeg = raw.split('/')[0];
         for (const cid of children) {{
           if (cid === raw || cid === ('#' + raw) || aionScreenSlug(cid) === raw || aionScreenSlug(cid) === firstSeg) {{
+            aionApplyHashQueryParams();
             return cid;
           }}
         }}
@@ -4159,6 +4747,7 @@ fn generate_prod_index_html(
           const children = ui.body?.body_kind === 'children' ? ui.body.value : [];
           if (children.includes(targetId)) {{
             activeScreens[n.id] = targetId;
+            if (typeof syncActiveComputed === 'function') syncActiveComputed();
             if (!navOpts?.skipPush && typeof window !== 'undefined' && window.history && window.history.pushState) {{
               try {{
                 const nextHash = '#/' + aionScreenSlug(targetId);
@@ -4494,29 +5083,89 @@ fn generate_prod_index_html(
       window._toastTimer = setTimeout(() => el.style.display = 'none', 3000);
     }}
 
-    function resolveText(tpl, itemCtx) {{
-      let out = String(tpl ?? '');
-      out = out.replace(/\{{(#(?:S|C)[A-Za-z0-9_]*)(?:\.([A-Za-z0-9_.]+))?\}}/g, (m, sigId, path) => {{
-        if (!(sigId in signals)) return m;
-        let cur = signals[sigId];
-        if (path) {{
-          for (const part of path.split('.')) {{
-            if (cur && typeof cur === 'object' && part in cur) cur = cur[part];
-            else return '';
-          }}
-        }}
-        return (typeof cur === 'object' && cur !== null) ? JSON.stringify(cur) : String(cur ?? '');
-      }});
-      if (itemCtx && itemCtx.item !== undefined) {{
-        if (itemCtx.item && typeof itemCtx.item === 'object') {{
-          for (const [fk, fv] of Object.entries(itemCtx.item)) {{
-            out = out.replaceAll('{{item.' + fk + '}}', String(fv ?? ''));
-          }}
-        }} else {{
-          out = out.replaceAll('{{item}}', String(itemCtx.item ?? ''));
-        }}
+    function splitTplArgs(s) {{
+      const out = [];
+      let cur = '', quote = null, depth = 0;
+      for (let i = 0; i < s.length; i++) {{
+        const ch = s[i];
+        if (quote) {{ cur += ch; if (ch === quote) quote = null; continue; }}
+        if (ch === '"' || ch === "'") {{ quote = ch; cur += ch; continue; }}
+        if (ch === '(') {{ depth++; cur += ch; continue; }}
+        if (ch === ')') {{ depth = Math.max(0, depth - 1); cur += ch; continue; }}
+        if (ch === ',' && depth === 0) {{ out.push(cur.trim()); cur = ''; continue; }}
+        cur += ch;
       }}
+      if (cur.trim()) out.push(cur.trim());
       return out;
+    }}
+
+    function evalTplVal(expr, itemCtx) {{
+      const qIdx = expr.indexOf('??');
+      if (qIdx !== -1) {{
+        const lhs = evalTplVal(expr.slice(0, qIdx).trim(), itemCtx);
+        if (lhs === undefined || lhs === null) return evalTplVal(expr.slice(qIdx + 2).trim(), itemCtx);
+        return lhs;
+      }}
+      if ((expr.startsWith('"') && expr.endsWith('"')) || (expr.startsWith("'") && expr.endsWith("'"))) return expr.slice(1, -1);
+      if (expr === 'true') return true;
+      if (expr === 'false') return false;
+      if (expr === 'null') return null;
+      if (/^-?\d+(\.\d+)?$/.test(expr)) return Number(expr);
+      if (expr === 'index') return itemCtx?.index;
+      if (expr === 'item') return itemCtx?.item;
+      if (expr.startsWith('item.')) {{
+        if (!itemCtx || itemCtx.item === undefined) return undefined;
+        let cur = itemCtx.item;
+        for (const p of expr.slice(5).split('.')) {{
+          if (cur && typeof cur === 'object' && p in cur) cur = cur[p];
+          else return null;
+        }}
+        return cur;
+      }}
+      if (expr.startsWith('#')) {{
+        const dot = expr.indexOf('.');
+        const sigId = dot === -1 ? expr : expr.slice(0, dot);
+        if (!(sigId in signals)) return undefined;
+        let cur = signals[sigId];
+        if (dot !== -1) {{
+          for (const p of expr.slice(dot + 1).split('.')) {{
+            if (cur && typeof cur === 'object' && p in cur) cur = cur[p];
+            else return null;
+          }}
+        }}
+        return cur;
+      }}
+      if (itemCtx?.locals && Object.prototype.hasOwnProperty.call(itemCtx.locals, expr)) return itemCtx.locals[expr];
+      return undefined;
+    }}
+
+    function resolveText(tpl, itemCtx) {{
+      if (typeof computedGraph !== 'undefined' && computedGraph.dirty.size > 0 && String(tpl ?? '').includes('#C')) {{
+        recomputeComputedSignals();
+      }}
+      return String(tpl ?? '').replace(/\{{([^{{}}]+)\}}/g, (m, raw) => {{
+        const expr = raw.trim();
+        const fnMatch = /^([A-Z_][A-Z0-9_]*)\((.*)\)$/.exec(expr);
+        if (fnMatch) {{
+          const fn = fnMatch[1];
+          const args = splitTplArgs(fnMatch[2]).map(a => evalTplVal(a, itemCtx));
+          if (fn === 'FMT_MONEY') return aionFmtMoney(args[0] ?? 0, args[1]);
+          if (fn === 'FMT_TIME') return aionFmtTime(args[0] ?? 0);
+          if (fn === 'FMT_DATE') return aionFmtDate(args[0] ?? '', args[1]);
+          if (fn === 'ROUND') {{ const n = Number(args[0] ?? 0) || 0, d = Math.max(0, Math.trunc(Number(args[1] ?? 0) || 0)), f = Math.pow(10, d); return String(Math.round(n * f) / f); }}
+          if (fn === 'ABS') return String(Math.abs(Number(args[0] ?? 0) || 0));
+          if (fn === 'FLOOR') return String(Math.floor(Number(args[0] ?? 0) || 0));
+          if (fn === 'CEIL') return String(Math.ceil(Number(args[0] ?? 0) || 0));
+          if (fn === 'UPPER') return String(args[0] ?? '').toUpperCase();
+          if (fn === 'LOWER') return String(args[0] ?? '').toLowerCase();
+          if (fn === 'TRIM') return String(args[0] ?? '').trim();
+          if (fn === 'TO_STR') return String(args[0] ?? '');
+        }}
+        const val = evalTplVal(expr, itemCtx);
+        if (val === undefined) return m;
+        if (val === null) return '';
+        return (typeof val === 'object') ? JSON.stringify(val) : String(val);
+      }});
     }}
 
     function evalExpr(expr, resObj, itemCtx) {{
@@ -4524,8 +5173,12 @@ fn generate_prod_index_html(
       const k = expr.kind.expr_kind;
       const v = expr.kind.value;
       if (k === 'int' || k === 'float' || k === 'str' || k === 'bool') return v;
-      if (k === 'node_ref') return signals[v];
+      if (k === 'node_ref') {{
+        if (typeof ensureComputedFresh === 'function') ensureComputedFresh(v);
+        return signals[v];
+      }}
       if (k === 'ident') {{
+        if (itemCtx?.locals && Object.prototype.hasOwnProperty.call(itemCtx.locals, v)) return itemCtx.locals[v];
         if (v === 'res') return resObj;
         if (v === 'item') return itemCtx?.item;
         if (v === 'index') return itemCtx?.index;
@@ -4548,7 +5201,8 @@ fn generate_prod_index_html(
       if (k === 'list') return (v || []).map(x => evalExpr(x, resObj, itemCtx));
       if (k === 'call') {{
         const cn = v.callee?.kind?.value;
-        const evArgs = (v.args || []).map(a => (typeof wasmApp !== 'undefined' && wasmApp) ? evalExpr(a, resObj, currentSignals(), itemCtx) : evalExpr(a, resObj, itemCtx));
+        const evArgs = (v.args || []).map(a => evalExpr(a, resObj, itemCtx));
+        if (cn === 'LIST_PUSH') return [...(Array.isArray(evArgs[0]) ? evArgs[0] : []), evArgs[1]];
         if (cn === 'UID') return 'id' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
         if (cn === 'NOW') return Date.now();
         if (cn === 'FMT_TIME') return aionFmtTime(evArgs[0]);
@@ -4834,42 +5488,141 @@ fn generate_prod_index_html(
       return null;
     }}
 
-    function recomputeComputedSignals() {{
-      if (!bundle?.program?.nodes) return;
-      const computed = bundle.program.nodes.filter(n => n.kind?.node_type === 'computed');
-      for (let pass = 0; pass < Math.min(computed.length + 1, 8); pass++) {{
-        let changed = false;
-        for (const n of computed) {{
-          const next = evalExpr(n.kind.expr, null, null);
-          if (signals[n.id] !== next) {{
-            signals[n.id] = next;
-            changed = true;
+    const computedGraph = {{
+      programRef: null,
+      byId: new Map(),
+      revDeps: new Map(),
+      topo: [],
+      dirty: new Set(),
+      initialized: false
+    }};
+
+    function ensureComputedGraph() {{
+      const prog = bundle?.program;
+      if (!prog || !Array.isArray(prog.nodes)) return false;
+      if (computedGraph.programRef === prog) return true;
+      computedGraph.programRef = prog;
+      computedGraph.byId.clear();
+      computedGraph.revDeps.clear();
+      computedGraph.topo = [];
+      computedGraph.dirty.clear();
+      computedGraph.initialized = false;
+
+      const depsById = new Map();
+      const inDegree = new Map();
+      const scanDeps = (val, out) => {{
+        if (!val || typeof val !== 'object') return;
+        if (val.expr_kind === 'node_ref' && typeof val.value === 'string' && /^#[SC]/.test(val.value) && !val.value.startsWith('#CFG') && !val.value.startsWith('#CMP')) {{
+          out.add(val.value);
+        }} else if (val.expr_kind === 'str' && typeof val.value === 'string' && val.value.includes('#')) {{
+          const re = /#([SC][A-Za-z0-9_]*)/g;
+          let m;
+          while ((m = re.exec(val.value)) !== null) {{
+            if (!m[0].startsWith('#CFG') && !m[0].startsWith('#CMP')) out.add(m[0]);
           }}
         }}
-        if (!changed) break;
+        if (Array.isArray(val)) {{
+          for (const el of val) scanDeps(el, out);
+        }} else {{
+          for (const v of Object.values(val)) {{
+            if (v && typeof v === 'object') scanDeps(v, out);
+          }}
+        }}
+      }};
+
+      for (const n of prog.nodes) {{
+        if (n.kind?.node_type === 'computed') {{
+          computedGraph.byId.set(n.id, n);
+          inDegree.set(n.id, 0);
+        }}
+      }}
+      for (const [cid, n] of computedGraph.byId.entries()) {{
+        const deps = new Set();
+        scanDeps(n.kind.expr, deps);
+        deps.delete(cid);
+        depsById.set(cid, deps);
+        for (const d of deps) {{
+          if (!computedGraph.revDeps.has(d)) computedGraph.revDeps.set(d, new Set());
+          computedGraph.revDeps.get(d).add(cid);
+          if (computedGraph.byId.has(d)) {{
+            inDegree.set(cid, (inDegree.get(cid) || 0) + 1);
+          }}
+        }}
+      }}
+
+      const queue = [];
+      for (const [cid, deg] of inDegree.entries()) {{
+        if (deg === 0) queue.push(cid);
+      }}
+      while (queue.length > 0) {{
+        const cur = queue.shift();
+        computedGraph.topo.push(cur);
+        const dependents = computedGraph.revDeps.get(cur);
+        if (!dependents) continue;
+        for (const dep of dependents) {{
+          if (!computedGraph.byId.has(dep)) continue;
+          const nextDeg = (inDegree.get(dep) || 1) - 1;
+          inDegree.set(dep, nextDeg);
+          if (nextDeg === 0) queue.push(dep);
+        }}
+      }}
+      if (computedGraph.topo.length < computedGraph.byId.size) {{
+        for (const cid of computedGraph.byId.keys()) {{
+          if (!computedGraph.topo.includes(cid)) computedGraph.topo.push(cid);
+        }}
+      }}
+      for (const cid of computedGraph.topo) computedGraph.dirty.add(cid);
+      return true;
+    }}
+
+    function markComputedDirty(sigId) {{
+      if (!sigId || !ensureComputedGraph()) return;
+      const stack = [sigId];
+      const seen = new Set();
+      while (stack.length > 0) {{
+        const cur = stack.pop();
+        const dependents = computedGraph.revDeps.get(cur);
+        if (!dependents) continue;
+        for (const cid of dependents) {{
+          if (seen.has(cid)) continue;
+          seen.add(cid);
+          computedGraph.dirty.add(cid);
+          stack.push(cid);
+        }}
       }}
     }}
 
-    function expandActionList(act, depth) {{
-      if (!act || (depth || 0) > 8) return [];
-      if (act.action_kind === 'block') {{
-        return (act.actions || []).flatMap(a => expandActionList(a, (depth || 0) + 1));
+    function ensureComputedFresh(sigId) {{
+      if (computedGraph.dirty.has(sigId)) {{
+        recomputeComputedSignals();
       }}
-      if (act.action_kind === 'generic' && act.name === 'RUN') {{
-        const actId = act.args?.[0]?.kind?.value;
-        const actNode = (bundle?.program?.nodes || []).find(n => n.id === actId && n.kind?.node_type === 'action');
-        if (actNode) {{
-          return (actNode.kind.actions || []).flatMap(a => expandActionList(a, (depth || 0) + 1));
-        }}
-        return [];
+    }}
+
+    function recomputeComputedSignals() {{
+      const dirtyRoots = arguments[0];
+      if (!ensureComputedGraph()) return;
+      if (dirtyRoots) {{
+        if (Array.isArray(dirtyRoots)) dirtyRoots.forEach(markComputedDirty);
+        else markComputedDirty(dirtyRoots);
       }}
-      return [act];
+      if (computedGraph.initialized && computedGraph.dirty.size === 0) return;
+      const toEval = computedGraph.dirty;
+      for (const cid of computedGraph.topo) {{
+        if (computedGraph.initialized && !toEval.has(cid)) continue;
+        const n = computedGraph.byId.get(cid);
+        if (!n) continue;
+        signals[cid] = evalExpr(n.kind.expr, null, null);
+        toEval.delete(cid);
+      }}
+      toEval.clear();
+      computedGraph.initialized = true;
     }}
 
     function updateSignalsUI() {{
       recomputeComputedSignals();
       for (const el of document.querySelectorAll('[data-template]')) {{
-        el.textContent = resolveText(el.dataset.template, null);
+        const nextText = resolveText(el.dataset.template, null);
+        if (el.textContent !== nextText) el.textContent = nextText;
       }}
     }}
 
@@ -4878,40 +5631,101 @@ fn generate_prod_index_html(
     async function runNodeEvent(ui, evName, itemCtx) {{
       const handlers = (ui.events || []).filter(e => e.event === evName);
       if (!handlers.length) return;
-      let needsRender = false;
+      const state = {{ needsRender: false, aborted: false }};
 
-      for (const handler of handlers) {{
-        if (handler.guard && !truthy(evalExpr(handler.guard, null, itemCtx))) continue;
-        for (const act of expandActionList(handler.action, 0)) {{
+      async function execActionList(actions, ctx, depth) {{
+        for (const inner of (actions || [])) {{
+          await execAction(inner, ctx, depth);
+          if (state.aborted) return;
+        }}
+      }}
+
+      async function execAction(act, ctx, depth) {{
+        if (!act || depth > 16 || state.aborted) return;
+        if (act.action_kind === 'block') {{
+          const childCtx = {{ ...(ctx || {{}}), locals: {{ ...(ctx?.locals || {{}}) }} }};
+          await execActionList(act.actions, childCtx, depth + 1);
+          return;
+        }}
+        if (act.action_kind === 'let' || act.action_kind === 'assign_local') {{
+          if (!ctx.locals) ctx.locals = {{}};
+          ctx.locals[act.name] = evalExpr(act.value, null, ctx);
+          return;
+        }}
+        if (act.action_kind === 'for') {{
+          const list = evalExpr(act.iter, null, ctx);
+          if (Array.isArray(list)) {{
+            if (!ctx.locals) ctx.locals = {{}};
+            const hadItem = Object.prototype.hasOwnProperty.call(ctx.locals, act.item);
+            const prevItem = ctx.locals[act.item];
+            const hasIdx = Boolean(act.index);
+            const hadIdx = hasIdx && Object.prototype.hasOwnProperty.call(ctx.locals, act.index);
+            const prevIdx = hasIdx ? ctx.locals[act.index] : undefined;
+            for (let i = 0; i < list.length; i++) {{
+              ctx.locals[act.item] = list[i];
+              if (hasIdx) ctx.locals[act.index] = i;
+              await execActionList(act.actions, ctx, depth + 1);
+              if (state.aborted) break;
+            }}
+            if (hadItem) ctx.locals[act.item] = prevItem; else delete ctx.locals[act.item];
+            if (hasIdx) {{ if (hadIdx) ctx.locals[act.index] = prevIdx; else delete ctx.locals[act.index]; }}
+          }}
+          return;
+        }}
+        if (act.action_kind === 'if') {{
+          if (truthy(evalExpr(act.cond, null, ctx))) {{
+            await execActionList(act.then_actions, ctx, depth + 1);
+          }} else if (act.else_actions) {{
+            await execActionList(act.else_actions, ctx, depth + 1);
+          }}
+          return;
+        }}
+        if (act.action_kind === 'generic' && act.name === 'RUN') {{
+          const actId = act.args?.[0]?.kind?.value;
+          const actNode = (bundle?.program?.nodes || []).find(n => n.id === actId && n.kind?.node_type === 'action');
+          if (actNode) {{
+            const params = actNode.kind.params || [];
+            const callLocals = {{ ...(ctx?.locals || {{}}) }};
+            for (let pi = 0; pi < params.length; pi++) {{
+              const argExpr = act.args?.[pi + 1];
+              callLocals[params[pi].name] = argExpr ? evalExpr(argExpr, null, ctx) : null;
+            }}
+            const callCtx = {{ ...(ctx || {{}}), locals: callLocals }};
+            await execActionList(actNode.kind.actions, callCtx, depth + 1);
+          }}
+          return;
+        }}
+        await execSingleAction(act, ctx);
+      }}
+
+      async function execSingleAction(act, itemCtx) {{
         if (act.action_kind === 'generic') {{
           if (act.name === 'NAV') {{
             const target = act.args?.[0]?.kind?.value;
             if (target) {{
-              savePersisted();
+              flushPersisted();
               navigateTo(target);
-              needsRender = false;
+              state.needsRender = false;
             }}
-            continue;
+            return;
           }}
-          if (act.name === 'BEEP') {{ aionBeep(); continue; }}
+          if (act.name === 'BEEP') {{ aionBeep(); return; }}
           if (act.name === 'CLIPBOARD') {{
-            const txt = (typeof wasmApp !== 'undefined' && wasmApp) ? evalExpr(act.args?.[0], null, currentSignals(), itemCtx) : evalExpr(act.args?.[0], null, itemCtx);
+            const txt = evalExpr(act.args?.[0], null, itemCtx);
             aionClipboard(txt);
-            continue;
+            return;
           }}
           if (act.name === 'DOWNLOAD') {{
-            const evArg = (idx) => (typeof wasmApp !== 'undefined' && wasmApp)
-              ? evalExpr(act.args?.[idx], null, currentSignals(), itemCtx)
-              : evalExpr(act.args?.[idx], null, itemCtx);
+            const evArg = (idx) => evalExpr(act.args?.[idx], null, itemCtx);
             aionDownloadBlob(evArg(0), act.args?.[1] ? evArg(1) : undefined, act.args?.[2] ? evArg(2) : undefined);
-            continue;
+            return;
           }}
           if (act.name === 'NOTIFY') {{
             aionNotify(
               resolveText(String(evalExpr(act.args?.[0], null, itemCtx) ?? ''), itemCtx),
               resolveText(String(evalExpr(act.args?.[1], null, itemCtx) ?? ''), itemCtx)
             );
-            continue;
+            return;
           }}
           if (act.name === 'SETAT') {{
             const sigId = act.args?.[0]?.kind?.value;
@@ -4921,10 +5735,11 @@ fn generate_prod_index_html(
               const cur = [...signals[sigId]];
               cur[idx] = val;
               signals[sigId] = cur;
-              recomputeComputedSignals();
-              needsRender = true;
+              markComputedDirty(sigId);
+              markDirtyPersist(sigId);
+              state.needsRender = true;
             }}
-            continue;
+            return;
           }}
           if (act.name === 'PUSH') {{
             const sigId = act.args?.[0]?.kind?.value;
@@ -4933,10 +5748,11 @@ fn generate_prod_index_html(
               const cur = Array.isArray(signals[sigId]) ? [...signals[sigId]] : [];
               cur.push(elem);
               signals[sigId] = cur;
-              recomputeComputedSignals();
-              needsRender = true;
+              markComputedDirty(sigId);
+              markDirtyPersist(sigId);
+              state.needsRender = true;
             }}
-            continue;
+            return;
           }}
           if (act.name === 'REMOVE') {{
             const sigId = act.args?.[0]?.kind?.value;
@@ -4946,10 +5762,11 @@ fn generate_prod_index_html(
               if (typeof target === 'number') cur.splice(target, 1);
               else {{ const idx = cur.indexOf(target); if (idx >= 0) cur.splice(idx, 1); }}
               signals[sigId] = cur;
-              recomputeComputedSignals();
-              needsRender = true;
+              markComputedDirty(sigId);
+              markDirtyPersist(sigId);
+              state.needsRender = true;
             }}
-            continue;
+            return;
           }}
           if (act.name === 'UPDATE_WHERE') {{
             const sigId = act.args?.[0]?.kind?.value;
@@ -4966,10 +5783,11 @@ fn generate_prod_index_html(
                 }}
                 return el;
               }});
-              recomputeComputedSignals();
-              needsRender = true;
+              markComputedDirty(sigId);
+              markDirtyPersist(sigId);
+              state.needsRender = true;
             }}
-            continue;
+            return;
           }}
           if (act.name === 'REMOVE_WHERE') {{
             const sigId = act.args?.[0]?.kind?.value;
@@ -4977,10 +5795,11 @@ fn generate_prod_index_html(
             const matchVal = evalExpr(act.args?.[2], null, itemCtx);
             if (sigId && Array.isArray(signals[sigId])) {{
               signals[sigId] = signals[sigId].filter((el) => !(el && typeof el === 'object' && el[field] === matchVal));
-              recomputeComputedSignals();
-              needsRender = true;
+              markComputedDirty(sigId);
+              markDirtyPersist(sigId);
+              state.needsRender = true;
             }}
-            continue;
+            return;
           }}
           if (act.name && act.name.includes('.')) {{
             const dotIdx = act.name.indexOf('.');
@@ -4991,9 +5810,9 @@ fn generate_prod_index_html(
               await invokeClientExt(alias, method, evArgs);
             }} catch (err) {{
               await triggerErrHandler(ui, evName, err, itemCtx);
-              break;
+              state.aborted = true;
             }}
-            continue;
+            return;
           }}
         }}
         if (act.action_kind === 'set') {{
@@ -5011,23 +5830,25 @@ fn generate_prod_index_html(
               nextVal = await invokeClientExt(extCall.alias, extCall.method, evArgs);
             }} catch (err) {{
               await triggerErrHandler(ui, evName, err, itemCtx);
-              break;
+              state.aborted = true;
+              return;
             }}
           }} else {{
             nextVal = evalExpr(act.value, null, itemCtx);
           }}
           signals[act.signal] = coerceVal(act.signal, nextVal);
-          recomputeComputedSignals();
-          needsRender = true;
-          continue;
+          markComputedDirty(act.signal);
+          markDirtyPersist(act.signal);
+          state.needsRender = true;
+          return;
         }}
         if (act.action_kind === 'toast') {{
           showToast(resolveText(String(evalExpr(act.message, null, itemCtx) ?? ''), itemCtx));
-          continue;
+          return;
         }}
         if (act.action_kind === 'call') {{
           const apiNode = bundle.program.nodes.find(n => n.id === act.api)?.kind;
-          if (!apiNode) continue;
+          if (!apiNode) return;
           const payload = evalExpr(act.payload, null, itemCtx) || {{}};
           const srvNode = bundle.program.nodes.find(n => n.id === apiNode.srv_ref)?.kind;
           const isRemote = srvNode?.node_type === 'srv' && String(srvNode.protocol || '').toUpperCase() === 'REMOTE';
@@ -5154,17 +5975,25 @@ fn generate_prod_index_html(
             if (act.bind) {{
               const nextVal = evalExpr(act.bind.value, data, itemCtx);
               signals[act.bind.signal] = (nextVal === undefined || nextVal === null) ? defaultValForSignal(act.bind.signal) : nextVal;
-              needsRender = true;
+              markComputedDirty(act.bind.signal);
+              markDirtyPersist(act.bind.signal);
+              state.needsRender = true;
             }}
           }} catch (err) {{
             await triggerErrHandler(ui, evName, err, itemCtx);
-            break;
+            state.aborted = true;
           }}
-        }}
         }}
       }}
 
-      if (needsRender) {{
+      for (const handler of handlers) {{
+        if (handler.guard && !truthy(evalExpr(handler.guard, null, itemCtx))) continue;
+        state.aborted = false;
+        const rootCtx = {{ ...(itemCtx || {{}}), locals: {{ ...(itemCtx?.locals || {{}}) }} }};
+        await execAction(handler.action, rootCtx, 0);
+      }}
+
+      if (state.needsRender) {{
         recomputeComputedSignals();
         savePersisted();
         renderStage();
@@ -5247,6 +6076,29 @@ fn generate_prod_index_html(
         span.style.fontSize = (getUiArg(ui, 'size', 0) ?? 14) + 'px';
         span.style.fontWeight = String(getUiArg(ui, 'weight', 1) ?? 400);
         span.style.color = resolveColor(getUiArg(ui, 'color', 2), '#0F172A');
+        const wArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'w')?.value?.value;
+        if (wArg) {{
+          span.style.display = 'inline-block';
+          span.style.boxSizing = 'border-box';
+          span.style.flexShrink = '0';
+          if (wArg.arg_kind === 'percent') span.style.width = wArg.value + '%';
+          else if (typeof wArg.value === 'number') span.style.width = wArg.value + 'px';
+        }}
+        const maxWArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'max_w')?.value?.value;
+        if (maxWArg && typeof maxWArg.value === 'number') {{
+          span.style.maxWidth = maxWArg.value + 'px';
+        }}
+        const alignArg = getUiArg(ui, 'align', null);
+        if (alignArg === 'center' || alignArg === 'right' || alignArg === 'left') span.style.textAlign = alignArg;
+        if (getUiArg(ui, 'ellipsis', null) === true) {{
+          span.style.overflow = 'hidden';
+          span.style.textOverflow = 'ellipsis';
+          span.style.whiteSpace = 'nowrap';
+          if (!span.style.display) span.style.display = 'block';
+        }} else if (getUiArg(ui, 'wrap', null) === true) {{
+          span.style.whiteSpace = 'normal';
+          span.style.wordBreak = 'break-word';
+        }}
         if (ui.body?.body_kind === 'text') span.textContent = resolveText(ui.body.value.template, itemCtx);
         return span;
       }}
@@ -5388,6 +6240,14 @@ fn generate_prod_index_html(
       const vp = layout.viewport;
       const sx = vw / vp.width;
       const sy = vh / vp.height;
+      const prevActive = document.activeElement;
+      const focusSnapshot = (prevActive && prevActive.dataset && prevActive.dataset.aionId)
+        ? {{
+            id: prevActive.dataset.aionId,
+            start: typeof prevActive.selectionStart === 'number' ? prevActive.selectionStart : null,
+            end: typeof prevActive.selectionEnd === 'number' ? prevActive.selectionEnd : null
+          }}
+        : null;
       stage.style.width = vw + 'px';
       stage.style.height = vh + 'px';
       stage.innerHTML = '';
@@ -5460,11 +6320,28 @@ fn generate_prod_index_html(
           if (floatLabel) inpEl.placeholder = ' ';
           else if (ui.body?.body_kind === 'text') inpEl.placeholder = ui.body.value.template;
           if (boundSig) {{
+            inpEl.dataset.aionId = id;
             inpEl.value = signals[boundSig] ?? '';
+            const debounceMs = Math.max(0, Number(getUiArg(ui, 'debounce_ms', null) ?? 0) || 0);
+            let inpTimer = null;
             inpEl.addEventListener('input', e => {{
-              signals[boundSig] = coerceVal(boundSig, e.target.value);
-              savePersisted();
-              updateSignalsUI();
+              const val = e.target.value;
+              const applyInput = () => {{
+                signals[boundSig] = coerceVal(boundSig, val);
+                markComputedDirty(boundSig);
+                markDirtyPersist(boundSig);
+                savePersisted();
+                updateSignalsUI();
+              }};
+              if (debounceMs > 0) {{
+                if (inpTimer) clearTimeout(inpTimer);
+                inpTimer = setTimeout(() => {{
+                  inpTimer = null;
+                  applyInput();
+                }}, debounceMs);
+              }} else {{
+                applyInput();
+              }}
             }});
           }}
           if (floatLabel) {{
@@ -5553,6 +6430,8 @@ fn generate_prod_index_html(
                     closePop();
                     if (boundSig) {{
                       signals[boundSig] = coerceVal(boundSig, o.value);
+                      markComputedDirty(boundSig);
+                      markDirtyPersist(boundSig);
                       recomputeComputedSignals();
                       savePersisted();
                     }}
@@ -5588,6 +6467,8 @@ fn generate_prod_index_html(
             el.addEventListener('change', async e => {{
               if (boundSig) {{
                 signals[boundSig] = coerceVal(boundSig, e.target.value);
+                markComputedDirty(boundSig);
+                markDirtyPersist(boundSig);
                 recomputeComputedSignals();
                 savePersisted();
               }}
@@ -5603,6 +6484,8 @@ fn generate_prod_index_html(
           const isOn = boundSig ? truthy(sigVal(boundSig)) : false;
           el = document.createElement('button');
           el.className = 'aion-node';
+          el.setAttribute('role', 'switch');
+          el.setAttribute('aria-checked', String(isOn));
           el.style.border = '0';
           el.style.cursor = 'pointer';
           el.style.padding = '3px';
@@ -5621,7 +6504,11 @@ fn generate_prod_index_html(
             if (boundSig) {{
               const nextB = !truthy(sigVal(boundSig));
               if (typeof wasmApp !== 'undefined' && wasmApp) setSignalSafe(boundSig, nextB);
-              else signals[boundSig] = nextB;
+              else {{
+                signals[boundSig] = nextB;
+                if (typeof markComputedDirty === 'function') markComputedDirty(boundSig);
+                if (typeof markDirtyPersist === 'function') markDirtyPersist(boundSig);
+              }}
               savePersisted();
             }}
             await runNodeEvent(ui, 'change', null);
@@ -6175,7 +7062,27 @@ fn generate_prod_index_html(
           const isScrollFlex = ui.widget === 'FLEX' && hasUiFlag(ui, 'scroll');
           const isStaticScrollList = ui.widget === 'LIST' && !hasUiFlag(ui, 'noscroll') && !getDynamicListSig(ui);
           el.style.pointerEvents = (ui.widget === 'LIST' || ui.widget === 'MODAL' || isScrollFlex) ? 'auto' : 'none';
+          if (ui.widget === 'NAV') {{
+            el.setAttribute('role', 'navigation');
+          }}
           if (ui.widget === 'MODAL') {{
+            el.setAttribute('role', 'dialog');
+            el.setAttribute('aria-modal', 'true');
+            el.tabIndex = -1;
+            el.addEventListener('keydown', (e) => {{
+              if (e.key !== 'Tab') return;
+              const focusables = el.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])');
+              if (!focusables.length) return;
+              const first = focusables[0];
+              const last = focusables[focusables.length - 1];
+              if (e.shiftKey && document.activeElement === first) {{
+                e.preventDefault();
+                last.focus();
+              }} else if (!e.shiftKey && document.activeElement === last) {{
+                e.preventDefault();
+                first.focus();
+              }}
+            }});
             el.style.background = 'rgba(15,23,42,.55)';
             el.style.backdropFilter = 'blur(3px)';
             el.style.webkitBackdropFilter = 'blur(3px)';
@@ -6238,10 +7145,21 @@ fn generate_prod_index_html(
                 const tplNode = nodeMap[tplId];
                 const tplUi = tplNode?.kind?.ui;
                 const tplBox = layout.boxes[tplId];
-                const rawItemSize = isRow
+                let rawItemSize = isRow
                   ? Number(getUiArg(tplUi, 'w', null) ?? tplBox?.width ?? 0)
                   : Number(getUiArg(tplUi, 'h', null) ?? tplBox?.height ?? 0);
                 const listVp = isRow ? (box.width * sx) : Math.max(box.height, box.height * sy);
+                if (rawItemSize <= 0 && listVp > 0 && items.length > 50 && !hasUiFlag(ui, 'noscroll') && !isWrap) {{
+                  const probe = renderDynamicNode(tplId, nodeMap, {{ item: items[0], index: 0 }});
+                  if (probe) {{
+                    probe.style.visibility = 'hidden';
+                    probe.style.position = 'absolute';
+                    probe.style.pointerEvents = 'none';
+                    el.appendChild(probe);
+                    rawItemSize = isRow ? probe.offsetWidth : probe.offsetHeight;
+                    probe.remove();
+                  }}
+                }}
                 const stride = rawItemSize > 0 ? (rawItemSize + gapPx) : 0;
                 const totalRows = Math.ceil(items.length / cols);
                 const overscan = 3;
@@ -6306,25 +7224,62 @@ fn generate_prod_index_html(
                   window.__aionListScroll = window.__aionListScroll || {{}};
                   const savedScroll = Math.min(window.__aionListScroll[id] || 0, Math.max(0, totalExtent - listVp));
                   let lastFirst = -1, lastLast = -1, rafId = 0;
+                  const rowCache = new Map();
+                  const buildRowEl = (index) => {{
+                    const item = items[index];
+                    const rowEl = renderDynamicNode(tplId, nodeMap, {{ item, index }});
+                    if (!rowEl) return null;
+                    if (rowEl) rowEl.dataset.aionIdx = String(index);
+                    if (isSnap) rowEl.style.scrollSnapAlign = 'start';
+                    return swipeable
+                      ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, {{ item, index }})
+                      : rowEl;
+                  }};
                   const renderWindow = (scrollPos) => {{
                     const firstRow = Math.max(0, Math.floor(scrollPos / stride) - overscan);
                     const lastRow = Math.min(totalRows - 1, Math.ceil((scrollPos + listVp) / stride) + overscan);
                     if (firstRow === lastFirst && lastRow === lastLast) return;
+                    const prevStart = lastFirst >= 0 ? lastFirst * cols : -1;
+                    const prevEnd = lastLast >= 0 ? Math.min(items.length - 1, (lastLast + 1) * cols - 1) : -1;
                     lastFirst = firstRow;
                     lastLast = lastRow;
                     if (isRow) winEl.style.left = (firstRow * stride) + 'px';
                     else winEl.style.top = (firstRow * stride) + 'px';
-                    winEl.innerHTML = '';
                     const startIdx = firstRow * cols;
                     const endIdx = Math.min(items.length - 1, (lastRow + 1) * cols - 1);
-                    for (let index = startIdx; index <= endIdx; index++) {{
-                      const item = items[index];
-                      const rowEl = renderDynamicNode(tplId, nodeMap, {{ item, index }});
-                      if (!rowEl) continue;
-                      if (isSnap) rowEl.style.scrollSnapAlign = 'start';
-                      winEl.appendChild(swipeable
-                        ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, {{ item, index }})
-                        : rowEl);
+                    if (prevStart < 0 || startIdx > prevEnd || endIdx < prevStart) {{
+                      rowCache.clear();
+                      const frag = document.createDocumentFragment();
+                      for (let index = startIdx; index <= endIdx; index++) {{
+                        const node = buildRowEl(index);
+                        if (node) {{ rowCache.set(index, node); frag.appendChild(node); }}
+                      }}
+                      winEl.replaceChildren(frag);
+                      return;
+                    }}
+                    for (let index = prevStart; index < startIdx; index++) {{
+                      const node = rowCache.get(index);
+                      if (node) {{ node.remove(); rowCache.delete(index); }}
+                    }}
+                    for (let index = endIdx + 1; index <= prevEnd; index++) {{
+                      const node = rowCache.get(index);
+                      if (node) {{ node.remove(); rowCache.delete(index); }}
+                    }}
+                    if (startIdx < prevStart) {{
+                      const preFrag = document.createDocumentFragment();
+                      for (let index = startIdx; index < prevStart; index++) {{
+                        const node = buildRowEl(index);
+                        if (node) {{ rowCache.set(index, node); preFrag.appendChild(node); }}
+                      }}
+                      winEl.insertBefore(preFrag, winEl.firstChild);
+                    }}
+                    if (endIdx > prevEnd) {{
+                      const postFrag = document.createDocumentFragment();
+                      for (let index = prevEnd + 1; index <= endIdx; index++) {{
+                        const node = buildRowEl(index);
+                        if (node) {{ rowCache.set(index, node); postFrag.appendChild(node); }}
+                      }}
+                      winEl.appendChild(postFrag);
                     }}
                   }};
                   renderWindow(savedScroll);
@@ -6350,6 +7305,7 @@ fn generate_prod_index_html(
                   items.forEach((item, index) => {{
                     const rowEl = renderDynamicNode(tplId, nodeMap, {{ item, index }});
                     if (!rowEl) return;
+                    rowEl.dataset.aionIdx = String(index);
                     rowEl.style.contentVisibility = 'auto';
                     if (isSnap) rowEl.style.scrollSnapAlign = 'start';
                     el.appendChild(swipeable
@@ -6359,6 +7315,60 @@ fn generate_prod_index_html(
                   if (hasEndReached) {{
                     el.addEventListener('scroll', checkEndReached, {{ passive: true }});
                   }}
+                }}
+                if (items.length > 0) {{
+                  el.setAttribute('role', 'listbox');
+                  el.tabIndex = 0;
+                  el.dataset.aionId = id;
+                  el.style.outline = 'none';
+                  window.__aionListActive = window.__aionListActive || {{}};
+                  const highlightActive = (idx) => {{
+                    const container = el.dataset.virtual === 'true' ? el.querySelector('div > div') : el;
+                    if (!container) return;
+                    for (const ch of container.children) {{
+                      const match = ch.dataset && Number(ch.dataset.aionIdx) === idx;
+                      ch.style.outline = match ? '2px solid var(--aion-focus-ring, #2563EB)' : '';
+                      ch.style.outlineOffset = match ? '-2px' : '';
+                      if (match) ch.setAttribute('aria-selected', 'true');
+                      else ch.removeAttribute('aria-selected');
+                    }}
+                  }};
+                  if (typeof window.__aionListActive[id] === 'number') {{
+                    highlightActive(Math.min(items.length - 1, Math.max(0, window.__aionListActive[id])));
+                  }}
+                  el.addEventListener('keydown', (e) => {{
+                    if (e.target && e.target !== el && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+                    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter'].includes(e.key)) return;
+                    const step = isGrid ? cols : 1;
+                    let cur = typeof window.__aionListActive[id] === 'number' ? window.__aionListActive[id] : -1;
+                    if (e.key === 'ArrowDown') cur = Math.min(items.length - 1, cur + step);
+                    else if (e.key === 'ArrowUp') cur = Math.max(0, cur <= 0 ? 0 : cur - step);
+                    else if (e.key === 'Home') cur = 0;
+                    else if (e.key === 'End') cur = items.length - 1;
+                    else if (e.key === 'Enter' && cur >= 0 && cur < items.length) {{
+                      const tplNodeObj = nodeMap[tplId];
+                      if (tplNodeObj && (tplNodeObj.events || []).some(ev => ev.event === 'tap')) {{
+                        e.preventDefault();
+                        runNodeEvent(tplNodeObj, 'tap', {{ item: items[cur], index: cur }});
+                      }}
+                      return;
+                    }}
+                    e.preventDefault();
+                    window.__aionListActive[id] = cur;
+                    if (stride > 0) {{
+                      const rowIdx = Math.floor(cur / cols);
+                      const rowPos = rowIdx * stride;
+                      const pos = isRow ? el.scrollLeft : el.scrollTop;
+                      const vpSize = isRow ? el.clientWidth : el.clientHeight;
+                      if (rowPos < pos) {{
+                        if (isRow) el.scrollLeft = rowPos; else el.scrollTop = rowPos;
+                      }} else if (rowPos + stride > pos + vpSize) {{
+                        const target = Math.max(0, rowPos + stride - vpSize);
+                        if (isRow) el.scrollLeft = target; else el.scrollTop = target;
+                      }}
+                    }}
+                    highlightActive(cur);
+                  }});
                 }}
               }}
             }} else if (isStaticScrollList) {{
@@ -6397,6 +7407,15 @@ fn generate_prod_index_html(
         elMap[id] = el;
       }}
       updateSignalsUI();
+      if (focusSnapshot) {{
+        const restoreEl = stage.querySelector('[data-aion-id="' + focusSnapshot.id + '"]');
+        if (restoreEl && typeof restoreEl.focus === 'function') {{
+          restoreEl.focus({{ preventScroll: true }});
+          if (focusSnapshot.start !== null && typeof restoreEl.setSelectionRange === 'function') {{
+            try {{ restoreEl.setSelectionRange(focusSnapshot.start, focusSnapshot.end ?? focusSnapshot.start); }} catch (_) {{}}
+          }}
+        }}
+      }}
     }}
 
     const APP_VERSION = "{full_version}";
@@ -6483,10 +7502,51 @@ fn apply_pwa_assets(out_dir: &Path, app_name: &str, mut html: String) -> String 
         copy_dir_files(pwa_src, out_dir);
     }
 
-    let has_manifest = out_dir.join("manifest.webmanifest").is_file();
-    let has_sw = out_dir.join("sw.js").is_file();
+    let mut has_manifest = out_dir.join("manifest.webmanifest").is_file();
+    let mut has_sw = out_dir.join("sw.js").is_file();
     let has_fav = out_dir.join("favicon.ico").is_file();
     let has_icons = out_dir.join("icons").is_dir();
+
+    if !has_manifest {
+        let manifest_json = format!(
+            "{{\n  \"name\": \"{}\",\n  \"short_name\": \"{}\",\n  \"start_url\": \"/\",\n  \"display\": \"standalone\",\n  \"theme_color\": \"#1B365D\",\n  \"background_color\": \"#F8FAFC\"\n}}\n",
+            app_name.replace('"', "\\\""),
+            app_name.chars().take(12).collect::<String>().replace('"', "\\\"")
+        );
+        if fs::write(out_dir.join("manifest.webmanifest"), manifest_json).is_ok() {
+            has_manifest = true;
+        }
+    }
+    if !has_sw {
+        let sw_js = r#"const AION_CACHE = 'aion-static-v1';
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(AION_CACHE).then((c) => c.addAll(['/'])).catch(() => {}));
+  self.skipWaiting();
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil(self.clients.claim());
+});
+self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET') return;
+  const url = new URL(e.request.url);
+  if (url.pathname.startsWith('/v1/') || url.pathname.startsWith('/__aion/')) return;
+  if (/\.(wasm|js|css|png|jpg|jpeg|svg|ico|woff2?)$/i.test(url.pathname)) {
+    e.respondWith(
+      caches.match(e.request).then((hit) => hit || fetch(e.request).then((res) => {
+        const clone = res.clone();
+        caches.open(AION_CACHE).then((c) => c.put(e.request, clone)).catch(() => {});
+        return res;
+      }))
+    );
+    return;
+  }
+  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+});
+"#;
+        if fs::write(out_dir.join("sw.js"), sw_js).is_ok() {
+            has_sw = true;
+        }
+    }
 
     if has_manifest || has_fav || has_icons {
         let mut head_tags = String::new();

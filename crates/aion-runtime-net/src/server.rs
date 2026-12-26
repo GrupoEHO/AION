@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Component, Path as StdPath, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -305,6 +305,59 @@ fn scan_route_needs_in_expr(expr: &Expr, ctx_ident: &str, needs: &mut RouteNeeds
     }
 }
 
+struct ServerMetrics {
+    started_at: Instant,
+    requests_total: AtomicU64,
+    requests_2xx: AtomicU64,
+    requests_4xx: AtomicU64,
+    requests_5xx: AtomicU64,
+    duration_us_total: AtomicU64,
+    trace_seq: AtomicU64,
+}
+
+impl ServerMetrics {
+    fn new() -> Self {
+        Self {
+            started_at: Instant::now(),
+            requests_total: AtomicU64::new(0),
+            requests_2xx: AtomicU64::new(0),
+            requests_4xx: AtomicU64::new(0),
+            requests_5xx: AtomicU64::new(0),
+            duration_us_total: AtomicU64::new(0),
+            trace_seq: AtomicU64::new(1),
+        }
+    }
+
+    fn next_trace_id(&self) -> String {
+        let seq = self.trace_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        format!("{nanos:016x}{seq:016x}")
+    }
+
+    fn record(&self, status: u16, elapsed: Duration) {
+        self.requests_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.duration_us_total.fetch_add(
+            elapsed.as_micros().min(u64::MAX as u128) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        match status {
+            200..=299 => {
+                self.requests_2xx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            400..=499 => {
+                self.requests_4xx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            500..=599 => {
+                self.requests_5xx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+}
+
 #[derive(Clone)]
 struct AppState {
     index: Arc<ProgramIndex>,
@@ -315,6 +368,7 @@ struct AppState {
     apis: Arc<HashMap<NodeId, ApiNode>>,
     route_needs: Arc<HashMap<NodeId, RouteNeeds>>,
     never_cancelled: Arc<AtomicBool>,
+    metrics: Arc<ServerMetrics>,
     mode: ServerMode,
     timeout_ms: u64,
     cors_policy: Option<CorsPolicy>,
@@ -509,6 +563,7 @@ pub fn build_router(
         apis: Arc::new(apis),
         route_needs: Arc::clone(&route_needs_arc),
         never_cancelled: Arc::new(AtomicBool::new(false)),
+        metrics: Arc::new(ServerMetrics::new()),
         mode,
         timeout_ms: sec.timeout_ms,
         cors_policy: sec.cors_policy,
@@ -517,7 +572,11 @@ pub fn build_router(
         embedded_web,
     };
 
-    let mut router = Router::new().route("/__aion/schema.proto", get(serve_proto_schema));
+    let mut router = Router::new()
+        .route("/__aion/schema.proto", get(serve_proto_schema))
+        .route("/healthz", get(serve_healthz))
+        .route("/readyz", get(serve_healthz))
+        .route("/metrics", get(serve_metrics));
 
     for (api_id, method, path) in routes {
         let axum_path = normalize_axum_path(&path);
@@ -934,6 +993,92 @@ async fn serve_proto_schema(State(state): State<AppState>) -> Response {
         .into_response()
 }
 
+async fn serve_healthz(State(state): State<AppState>) -> Response {
+    let uptime = state.metrics.started_at.elapsed().as_secs();
+    let body = serde_json::json!({
+        "ok": true,
+        "status": "healthy",
+        "uptime_secs": uptime,
+        "routes": state.apis.len(),
+    })
+    .to_string();
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, HeaderValue::from_static(JSON_MIME))],
+        body,
+    )
+        .into_response()
+}
+
+async fn serve_metrics(State(state): State<AppState>) -> Response {
+    let m = &state.metrics;
+    let total = m.requests_total.load(std::sync::atomic::Ordering::Relaxed);
+    let r2 = m.requests_2xx.load(std::sync::atomic::Ordering::Relaxed);
+    let r4 = m.requests_4xx.load(std::sync::atomic::Ordering::Relaxed);
+    let r5 = m.requests_5xx.load(std::sync::atomic::Ordering::Relaxed);
+    let dur_us = m.duration_us_total.load(std::sync::atomic::Ordering::Relaxed);
+    let uptime = m.started_at.elapsed().as_secs();
+    let body = format!(
+        "# HELP aion_http_requests_total Total HTTP requests handled by AION.\n\
+# TYPE aion_http_requests_total counter\n\
+aion_http_requests_total {total}\n\
+# HELP aion_http_requests_status_total HTTP requests by status class.\n\
+# TYPE aion_http_requests_status_total counter\n\
+aion_http_requests_status_total{{class=\"2xx\"}} {r2}\n\
+aion_http_requests_status_total{{class=\"4xx\"}} {r4}\n\
+aion_http_requests_status_total{{class=\"5xx\"}} {r5}\n\
+# HELP aion_http_request_duration_microseconds_total Cumulative request duration in microseconds.\n\
+# TYPE aion_http_request_duration_microseconds_total counter\n\
+aion_http_request_duration_microseconds_total {dur_us}\n\
+# HELP aion_process_uptime_seconds Server uptime in seconds.\n\
+# TYPE aion_process_uptime_seconds gauge\n\
+aion_process_uptime_seconds {uptime}\n"
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
+        body,
+    )
+        .into_response()
+}
+
+fn encode_sse_response(val: &ExtValue, trace_id: &str) -> Response {
+    let json_bytes = ext_value_to_json_bytes(val);
+    let json_val: serde_json::Value =
+        serde_json::from_slice(&json_bytes).unwrap_or(serde_json::Value::Null);
+    let mut body = String::new();
+    match json_val {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                let s = serde_json::to_string(&item).unwrap_or_else(|_| "null".to_string());
+                body.push_str("data: ");
+                body.push_str(&s);
+                body.push_str("\n\n");
+            }
+        }
+        other => {
+            let s = serde_json::to_string(&other).unwrap_or_else(|_| "null".to_string());
+            body.push_str("data: ");
+            body.push_str(&s);
+            body.push_str("\n\n");
+        }
+    }
+    body.push_str("event: done\ndata: {}\n\n");
+    let mut resp = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8")),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+        ],
+        body,
+    )
+        .into_response();
+    if let Ok(hv) = HeaderValue::from_str(trace_id) {
+        resp.headers_mut().insert(header::HeaderName::from_static("x-trace-id"), hv);
+    }
+    resp
+}
+
 fn static_not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
@@ -1163,6 +1308,16 @@ async fn handle_api_request(
         })
         .unwrap_or(false);
 
+    let req_started = Instant::now();
+    let trace_id = headers
+        .get("x-trace-id")
+        .or_else(|| headers.get("traceparent"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .map(str::to_string)
+        .unwrap_or_else(|| state.metrics.next_trace_id());
+
     let mut ctx = RequestContext::for_http_request(
         &headers,
         params,
@@ -1173,6 +1328,8 @@ async fn handle_api_request(
         is_multipart,
         Arc::clone(&state.never_cancelled),
     );
+    ctx.vars
+        .insert("trace_id".to_string(), ExtValue::Str(trace_id.clone()));
 
     // 1. Run `#MW` middleware pipeline.
     for mw_id in &api.middlewares {
@@ -1251,7 +1408,10 @@ async fn handle_api_request(
     }
 
     // 3. Evaluate `#API` body.
-    match eval_api_indexed(
+    let is_sse = api.props.iter().any(|p| {
+        p.key == "stream" && matches!(p.value, PropValue::Bool(true))
+    });
+    let mut resp = match eval_api_indexed(
         &state.index,
         &state.registry,
         &state.config,
@@ -1260,10 +1420,18 @@ async fn handle_api_request(
         &input_map,
     ) {
         Ok(EvalOutcome::Ret(val)) => {
-            encode_success_response(&state.schema, &api_id, wants_proto, &val)
+            if is_sse {
+                encode_sse_response(&val, &trace_id)
+            } else {
+                encode_success_response(&state.schema, &api_id, wants_proto, &val)
+            }
         }
         Ok(EvalOutcome::Next) => {
-            encode_success_response(&state.schema, &api_id, wants_proto, &ExtValue::Void)
+            if is_sse {
+                encode_sse_response(&ExtValue::Void, &trace_id)
+            } else {
+                encode_success_response(&state.schema, &api_id, wants_proto, &ExtValue::Void)
+            }
         }
         Ok(EvalOutcome::Err { status, message }) => {
             let code =
@@ -1276,7 +1444,12 @@ async fn handle_api_request(
             StatusCode::INTERNAL_SERVER_ERROR,
             &err.to_string(),
         ),
+    };
+    if let Ok(hv) = HeaderValue::from_str(&trace_id) {
+        resp.headers_mut().insert(header::HeaderName::from_static("x-trace-id"), hv);
     }
+    state.metrics.record(resp.status().as_u16(), req_started.elapsed());
+    resp
 }
 
 fn eval_const_default_expr(expr: &aion_ast::Expr) -> ExtValue {
@@ -1731,5 +1904,80 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn serves_healthz_metrics_trace_id_and_sse_stream() {
+        use axum::body::Body;
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let src = r#"
+#SRV_main:HTTP[port:8080, mode:prod]
+#API_events:#SRV_main.GET["/v1/events", stream:true] OUT{list<str>} {
+  ["evt1", "evt2"] -> RET
+}
+#API_ping:#SRV_main.GET["/v1/ping"] OUT{trace:str} {
+  {trace: ctx.get("trace_id")} -> RET
+}
+"#;
+        let prog = aion_parser::parse_program(src).unwrap();
+        let router = build_router(prog, Arc::new(ExtRegistry::new()), RuntimeConfig::new()).unwrap();
+
+        let hz = router
+            .clone()
+            .oneshot(Request::builder().uri("/healthz").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(hz.status(), StatusCode::OK);
+        let hz_body = hz.into_body().collect().await.unwrap().to_bytes();
+        let hz_json: serde_json::Value = serde_json::from_slice(&hz_body).unwrap();
+        assert_eq!(hz_json["ok"], true);
+        assert_eq!(hz_json["status"], "healthy");
+
+        let ping = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/ping")
+                    .header("x-trace-id", "tr-abc-123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ping.status(), StatusCode::OK);
+        assert_eq!(
+            ping.headers().get("x-trace-id").and_then(|v| v.to_str().ok()),
+            Some("tr-abc-123")
+        );
+        let ping_body = ping.into_body().collect().await.unwrap().to_bytes();
+        let ping_json: serde_json::Value = serde_json::from_slice(&ping_body).unwrap();
+        assert_eq!(ping_json["trace"], "tr-abc-123");
+
+        let sse = router
+            .clone()
+            .oneshot(Request::builder().uri("/v1/events").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(sse.status(), StatusCode::OK);
+        assert_eq!(
+            sse.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("text/event-stream; charset=utf-8")
+        );
+        let sse_text = String::from_utf8(sse.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(sse_text.contains("data: \"evt1\"\n\n"));
+        assert!(sse_text.contains("data: \"evt2\"\n\n"));
+        assert!(sse_text.contains("event: done\ndata: {}\n\n"));
+
+        let metrics = router
+            .oneshot(Request::builder().uri("/metrics").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(metrics.status(), StatusCode::OK);
+        let metrics_text =
+            String::from_utf8(metrics.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(metrics_text.contains("aion_http_requests_total 2"));
+        assert!(metrics_text.contains("aion_http_requests_status_total{class=\"2xx\"} 2"));
     }
 }

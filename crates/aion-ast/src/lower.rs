@@ -490,6 +490,49 @@ fn subst_event_action(
                 .map(|a| subst_event_action(a, params, id_remap))
                 .collect(),
         },
+        EventAction::For {
+            item,
+            index,
+            iter,
+            actions,
+        } => EventAction::For {
+            item: item.clone(),
+            index: index.clone(),
+            iter: subst_expr(iter, params, id_remap),
+            actions: actions
+                .iter()
+                .map(|a| subst_event_action(a, params, id_remap))
+                .collect(),
+        },
+        EventAction::Let {
+            name,
+            mutable,
+            value,
+        } => EventAction::Let {
+            name: name.clone(),
+            mutable: *mutable,
+            value: subst_expr(value, params, id_remap),
+        },
+        EventAction::AssignLocal { name, value } => EventAction::AssignLocal {
+            name: name.clone(),
+            value: subst_expr(value, params, id_remap),
+        },
+        EventAction::If {
+            cond,
+            then_actions,
+            else_actions,
+        } => EventAction::If {
+            cond: subst_expr(cond, params, id_remap),
+            then_actions: then_actions
+                .iter()
+                .map(|a| subst_event_action(a, params, id_remap))
+                .collect(),
+            else_actions: else_actions.as_ref().map(|ea| {
+                ea.iter()
+                    .map(|a| subst_event_action(a, params, id_remap))
+                    .collect()
+            }),
+        },
     }
 }
 
@@ -605,6 +648,36 @@ fn inline_param_action(
                 .map(|a| inline_param_action(a, param_actions, depth + 1))
                 .collect(),
         },
+        EventAction::For {
+            item,
+            index,
+            iter,
+            actions,
+        } => EventAction::For {
+            item: item.clone(),
+            index: index.clone(),
+            iter: iter.clone(),
+            actions: actions
+                .iter()
+                .map(|a| inline_param_action(a, param_actions, depth + 1))
+                .collect(),
+        },
+        EventAction::If {
+            cond,
+            then_actions,
+            else_actions,
+        } => EventAction::If {
+            cond: cond.clone(),
+            then_actions: then_actions
+                .iter()
+                .map(|a| inline_param_action(a, param_actions, depth + 1))
+                .collect(),
+            else_actions: else_actions.as_ref().map(|ea| {
+                ea.iter()
+                    .map(|a| inline_param_action(a, param_actions, depth + 1))
+                    .collect()
+            }),
+        },
         EventAction::Generic { name, args } if name == "RUN" && args.len() > 1 => {
             if let Some(Expr {
                 kind: ExprKind::NodeRef(act_id),
@@ -660,6 +733,56 @@ fn subst_action_exprs(action: &EventAction, env: &HashMap<String, Expr>) -> Even
                 .iter()
                 .map(|a| subst_action_exprs(a, env))
                 .collect(),
+        },
+        EventAction::For {
+            item,
+            index,
+            iter,
+            actions,
+        } => {
+            let mut inner_env = env.clone();
+            inner_env.remove(item);
+            if let Some(idx) = index {
+                inner_env.remove(idx);
+            }
+            EventAction::For {
+                item: item.clone(),
+                index: index.clone(),
+                iter: subst_expr_locals(iter, env),
+                actions: actions
+                    .iter()
+                    .map(|a| subst_action_exprs(a, &inner_env))
+                    .collect(),
+            }
+        }
+        EventAction::Let {
+            name,
+            mutable,
+            value,
+        } => EventAction::Let {
+            name: name.clone(),
+            mutable: *mutable,
+            value: subst_expr_locals(value, env),
+        },
+        EventAction::AssignLocal { name, value } => EventAction::AssignLocal {
+            name: name.clone(),
+            value: subst_expr_locals(value, env),
+        },
+        EventAction::If {
+            cond,
+            then_actions,
+            else_actions,
+        } => EventAction::If {
+            cond: subst_expr_locals(cond, env),
+            then_actions: then_actions
+                .iter()
+                .map(|a| subst_action_exprs(a, env))
+                .collect(),
+            else_actions: else_actions.as_ref().map(|ea| {
+                ea.iter()
+                    .map(|a| subst_action_exprs(a, env))
+                    .collect()
+            }),
         },
     }
 }
@@ -855,6 +978,49 @@ fn rewrite_action_theme(
                 .iter()
                 .map(|a| rewrite_action_theme(a, static_tokens, dynamic_tokens))
                 .collect(),
+        },
+        EventAction::For {
+            item,
+            index,
+            iter,
+            actions,
+        } => EventAction::For {
+            item: item.clone(),
+            index: index.clone(),
+            iter: rewrite_expr_theme(iter, static_tokens, dynamic_tokens),
+            actions: actions
+                .iter()
+                .map(|a| rewrite_action_theme(a, static_tokens, dynamic_tokens))
+                .collect(),
+        },
+        EventAction::Let {
+            name,
+            mutable,
+            value,
+        } => EventAction::Let {
+            name: name.clone(),
+            mutable: *mutable,
+            value: rewrite_expr_theme(value, static_tokens, dynamic_tokens),
+        },
+        EventAction::AssignLocal { name, value } => EventAction::AssignLocal {
+            name: name.clone(),
+            value: rewrite_expr_theme(value, static_tokens, dynamic_tokens),
+        },
+        EventAction::If {
+            cond,
+            then_actions,
+            else_actions,
+        } => EventAction::If {
+            cond: rewrite_expr_theme(cond, static_tokens, dynamic_tokens),
+            then_actions: then_actions
+                .iter()
+                .map(|a| rewrite_action_theme(a, static_tokens, dynamic_tokens))
+                .collect(),
+            else_actions: else_actions.as_ref().map(|ea| {
+                ea.iter()
+                    .map(|a| rewrite_action_theme(a, static_tokens, dynamic_tokens))
+                    .collect()
+            }),
         },
     }
 }

@@ -993,7 +993,67 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             EventAction::Generic { name, args }
         });
 
-    let single_action = choice((call_action, toast_action, set_action, generic_action));
+    let single_action = recursive(|single_action| {
+        let action_block = single_action
+            .clone()
+            .then_ignore(just(Token::Semi).or_not())
+            .repeated()
+            .delimited_by(just(Token::LBrace), just(Token::RBrace));
+
+        let let_action = just(Token::Let)
+            .ignore_then(select! { Token::Ident(s) if s == "mut" => true }.or_not())
+            .then(ident_parser())
+            .then_ignore(just(Token::Eq))
+            .then(expr_parser(src))
+            .map(|((mutable, name), value)| EventAction::Let {
+                name,
+                mutable: mutable.unwrap_or(false),
+                value,
+            });
+
+        let for_action = select! { Token::Ident(s) if s == "for" => () }
+            .ignore_then(ident_parser())
+            .then(just(Token::Comma).ignore_then(ident_parser()).or_not())
+            .then_ignore(select! { Token::Ident(s) if s == "in" => () })
+            .then(expr_parser(src))
+            .then(action_block.clone())
+            .map(|(((item, index), iter), actions)| EventAction::For {
+                item,
+                index,
+                iter,
+                actions,
+            });
+
+        let if_action = select! { Token::Ident(s) if s == "if" => () }
+            .ignore_then(expr_parser(src))
+            .then(action_block.clone())
+            .then(
+                select! { Token::Ident(s) if s == "else" => () }
+                    .ignore_then(action_block)
+                    .or_not(),
+            )
+            .map(|((cond, then_actions), else_actions)| EventAction::If {
+                cond,
+                then_actions,
+                else_actions,
+            });
+
+        let assign_local_action = ident_parser()
+            .then_ignore(just(Token::Eq))
+            .then(expr_parser(src))
+            .map(|(name, value)| EventAction::AssignLocal { name, value });
+
+        choice((
+            let_action,
+            for_action,
+            if_action,
+            call_action.clone(),
+            toast_action.clone(),
+            set_action.clone(),
+            assign_local_action,
+            generic_action.clone(),
+        ))
+    });
 
     let block_action = single_action
         .clone()

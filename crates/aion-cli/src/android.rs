@@ -1053,6 +1053,7 @@ fn generate_manifest(app_name: &str, plugins: &AndroidPluginBundle, is_dark: boo
         android:theme="{theme}">
         <activity
             android:name=".MainActivity"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -1170,6 +1171,7 @@ public class MainActivity extends Activity {{
     private final Map<String, JSONObject> nodeMap = new HashMap<>();
     private final Map<String, String> parentMap = new HashMap<>();
     private final Map<String, String> activeScreens = new HashMap<>();
+    private final java.util.Deque<String> navHistory = new java.util.ArrayDeque<>();
     private final Map<String, View> viewMap = new HashMap<>();
     private final List<TextBinding> textBindings = new ArrayList<>();
     private final List<Runnable> styleUpdaters = new ArrayList<>();
@@ -2892,6 +2894,8 @@ public class MainActivity extends Activity {{
                     if (ch != null) {{
                         for (int i = 0; i < ch.length(); i++) {{
                             if (targetId.equals(ch.optString(i))) {{
+                                String prev = activeScreens.get(e.getKey());
+                                if (prev != null && !prev.equals(targetId)) navHistory.push(prev);
                                 activeScreens.put(e.getKey(), targetId);
                                 applyRouterVisibility();
                                 JSONObject screenUi = nodeMap.get(targetId);
@@ -2936,6 +2940,11 @@ public class MainActivity extends Activity {{
         }}
         if ("generic".equals(actKind) && "RUN".equals(act.optString("name"))) {{
             JSONArray gArgs = act.optJSONArray("args");
+            if (gArgs != null && gArgs.length() > 1) {{
+                // Keep parameterized RUN intact for dynamic local-frame execution in runActionChain.
+                out.add(act);
+                return;
+            }}
             JSONObject first = (gArgs != null && gArgs.length() > 0) ? gArgs.optJSONObject(0) : null;
             JSONObject fk = first != null ? first.optJSONObject("kind") : null;
             String actId = fk != null ? fk.optString("value", null) : null;
@@ -2985,6 +2994,71 @@ public class MainActivity extends Activity {{
             JSONObject act = chain.get(idx);
             if (act == null) continue;
             String actKind = act.optString("action_kind");
+            if ("__pop_frame".equals(actKind)) {{
+                if (!localFrames.isEmpty()) localFrames.remove(localFrames.size() - 1);
+                continue;
+            }}
+            if ("__set_frame".equals(actKind)) {{
+                Map<String, Object> frame = new HashMap<>();
+                JSONArray keys = act.optJSONArray("keys");
+                JSONArray vals = act.optJSONArray("vals");
+                if (keys != null && vals != null) {{
+                    for (int ki = 0; ki < keys.length() && ki < vals.length(); ki++) {{
+                        frame.put(keys.optString(ki), vals.opt(ki));
+                    }}
+                }}
+                localFrames.add(frame);
+                continue;
+            }}
+            if ("let".equals(actKind) || "assign_local".equals(actKind)) {{
+                String lName = act.optString("name", "");
+                Object lVal = evalExpr(act.optJSONObject("value"), null, itemCtx, indexCtx);
+                if (localFrames.isEmpty()) localFrames.add(new HashMap<>());
+                localFrames.get(localFrames.size() - 1).put(lName, lVal);
+                continue;
+            }}
+            if ("if".equals(actKind)) {{
+                boolean cond = truthy(evalExpr(act.optJSONObject("cond"), null, itemCtx, indexCtx));
+                JSONArray branch = cond ? act.optJSONArray("then_actions") : act.optJSONArray("else_actions");
+                if (branch != null) {{
+                    List<JSONObject> expanded = new ArrayList<>();
+                    for (int bi = 0; bi < branch.length(); bi++) {{
+                        expandActionList(branch.optJSONObject(bi), 0, expanded);
+                    }}
+                    if (!expanded.isEmpty()) chain.addAll(idx + 1, expanded);
+                }}
+                continue;
+            }}
+            if ("for".equals(actKind)) {{
+                Object iterObj = evalExpr(act.optJSONObject("iter"), null, itemCtx, indexCtx);
+                JSONArray body = act.optJSONArray("actions");
+                String itemVar = act.optString("item", "item");
+                String idxVar = act.optString("index", "");
+                if (iterObj instanceof JSONArray && body != null) {{
+                    JSONArray arr = (JSONArray) iterObj;
+                    List<JSONObject> expanded = new ArrayList<>();
+                    for (int fi = 0; fi < arr.length(); fi++) {{
+                        try {{
+                            JSONObject pushF = new JSONObject();
+                            pushF.put("action_kind", "__set_frame");
+                            JSONArray ks = new JSONArray(); ks.put(itemVar);
+                            JSONArray vs = new JSONArray(); vs.put(arr.opt(fi));
+                            if (!idxVar.isEmpty()) {{ ks.put(idxVar); vs.put(fi); }}
+                            pushF.put("keys", ks);
+                            pushF.put("vals", vs);
+                            expanded.add(pushF);
+                            for (int bi = 0; bi < body.length(); bi++) {{
+                                expandActionList(body.optJSONObject(bi), 0, expanded);
+                            }}
+                            JSONObject popF = new JSONObject();
+                            popF.put("action_kind", "__pop_frame");
+                            expanded.add(popF);
+                        }} catch (Exception ignored) {{}}
+                    }}
+                    if (!expanded.isEmpty()) chain.addAll(idx + 1, expanded);
+                }}
+                continue;
+            }}
             if ("__guarded_handler".equals(actKind)) {{
                 JSONObject guardExpr = act.optJSONObject("guard");
                 if (guardExpr == null || truthy(evalExpr(guardExpr, null, itemCtx, indexCtx))) {{
@@ -3010,6 +3084,41 @@ public class MainActivity extends Activity {{
                     JSONArray evalArgs = evalExtArgArray(gArgs, itemCtx, indexCtx);
                     dispatchExtServiceCall(ui, events, chain, idx, null, alias, method, evalArgs, itemCtx, indexCtx, allowLoading);
                     return;
+                }}
+                if ("RUN".equals(gName) && gArgs != null && gArgs.length() > 0) {{
+                    JSONObject first = gArgs.optJSONObject(0);
+                    JSONObject fk = first != null ? first.optJSONObject("kind") : null;
+                    String actId = fk != null ? fk.optString("value", null) : null;
+                    JSONObject actNode = actId != null ? nodeMap.get(actId) : null;
+                    if (actNode != null && "action".equals(actNode.optString("node_type"))) {{
+                        JSONArray params = actNode.optJSONArray("params");
+                        Map<String, Object> callFrame = new HashMap<>();
+                        if (params != null) {{
+                            for (int pi = 0; pi < params.length(); pi++) {{
+                                JSONObject pObj = params.optJSONObject(pi);
+                                String pName = pObj != null ? pObj.optString("name", "") : "";
+                                Object argVal = (pi + 1 < gArgs.length())
+                                    ? evalExpr(gArgs.optJSONObject(pi + 1), null, itemCtx, indexCtx)
+                                    : null;
+                                if (!pName.isEmpty()) callFrame.put(pName, argVal);
+                            }}
+                        }}
+                        localFrames.add(callFrame);
+                        JSONArray acts = actNode.optJSONArray("actions");
+                        List<JSONObject> expanded = new ArrayList<>();
+                        if (acts != null) {{
+                            for (int ai = 0; ai < acts.length(); ai++) {{
+                                expandActionList(acts.optJSONObject(ai), 0, expanded);
+                            }}
+                        }}
+                        try {{
+                            JSONObject popF = new JSONObject();
+                            popF.put("action_kind", "__pop_frame");
+                            expanded.add(popF);
+                        }} catch (Exception ignored) {{}}
+                        if (!expanded.isEmpty()) chain.addAll(idx + 1, expanded);
+                    }}
+                    continue;
                 }}
                 if ("NAV".equals(gName) && gArgs != null && gArgs.length() > 0) {{
                     JSONObject first = gArgs.optJSONObject(0);
@@ -3893,6 +4002,7 @@ public class MainActivity extends Activity {{
     }}
 
     private Object currentUpdateItem = null;
+    private final List<Map<String, Object>> localFrames = new ArrayList<>();
     private Object currentErrObj = null;
 
     private Object evalExpr(JSONObject expr, Object resObj, Object itemCtx, int indexCtx) {{
@@ -3908,6 +4018,9 @@ public class MainActivity extends Activity {{
         }}
         if ("ident".equals(k)) {{
             String idName = kind.optString("value");
+            for (int fi = localFrames.size() - 1; fi >= 0; fi--) {{
+                if (localFrames.get(fi).containsKey(idName)) return localFrames.get(fi).get(idName);
+            }}
             if ("res".equals(idName)) return resObj;
             if ("item".equals(idName)) return itemCtx;
             if ("index".equals(idName)) return indexCtx;
@@ -5163,6 +5276,54 @@ public class MainActivity extends Activity {{
                 mainHandler.postDelayed(r, ms);
             }}
         }}
+    }}
+
+    private void handleDeepLink(android.net.Uri uri) {{
+        if (uri == null) return;
+        String raw = uri.getLastPathSegment();
+        if (raw == null || raw.trim().isEmpty()) raw = uri.getHost();
+        if (raw == null || raw.trim().isEmpty()) return;
+        String slug = raw.trim();
+        String target = slug.startsWith("#N") ? slug : ("#N_" + slug);
+        if (nodeMap.containsKey(target)) {{
+            navigateTo(target);
+        }} else if (nodeMap.containsKey("#N" + slug)) {{
+            navigateTo("#N" + slug);
+        }}
+    }}
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {{
+        super.onNewIntent(intent);
+        if (intent != null && intent.getData() != null) {{
+            handleDeepLink(intent.getData());
+        }}
+    }}
+
+    @Override
+    public void onBackPressed() {{
+        if (!navHistory.isEmpty()) {{
+            String prev = navHistory.pop();
+            for (Map.Entry<String, JSONObject> e : nodeMap.entrySet()) {{
+                JSONObject ui = e.getValue();
+                if ("ui".equals(ui.optString("node_type")) && "ROUTER".equals(ui.optString("widget"))) {{
+                    JSONObject body = ui.optJSONObject("body");
+                    if (body != null && "children".equals(body.optString("body_kind"))) {{
+                        JSONArray ch = body.optJSONArray("value");
+                        if (ch != null) {{
+                            for (int i = 0; i < ch.length(); i++) {{
+                                if (prev.equals(ch.optString(i))) {{
+                                    activeScreens.put(e.getKey(), prev);
+                                    applyRouterVisibility();
+                                    return;
+                                }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+        super.onBackPressed();
     }}
 
     @Override

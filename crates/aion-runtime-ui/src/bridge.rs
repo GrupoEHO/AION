@@ -325,6 +325,93 @@ impl UiRuntime {
         self.run_local_action_with_locals(action, res, &empty)
     }
 
+    fn run_local_action_list(
+        &mut self,
+        actions: &[EventAction],
+        res: Option<&ExtValue>,
+        locals: &mut BTreeMap<String, SignalValue>,
+    ) -> Result<(), UiError> {
+        for inner in actions {
+            match inner {
+                EventAction::Let { name, value, .. } | EventAction::AssignLocal { name, value } => {
+                    let val = eval_ui_expr_with_locals(value, &self.signals, res, locals);
+                    locals.insert(name.clone(), ext_to_signal_value(&val));
+                }
+                EventAction::For {
+                    item,
+                    index,
+                    iter,
+                    actions: body,
+                } => {
+                    self.run_local_for(item, index.as_deref(), iter, body, res, locals)?;
+                }
+                EventAction::If {
+                    cond,
+                    then_actions,
+                    else_actions,
+                } => {
+                    let cond_val = eval_ui_expr_with_locals(cond, &self.signals, res, locals);
+                    if ext_to_signal_value(&cond_val).is_truthy() {
+                        self.run_local_action_list(then_actions, res, locals)?;
+                    } else if let Some(ea) = else_actions {
+                        self.run_local_action_list(ea, res, locals)?;
+                    }
+                }
+                _ => {
+                    self.run_local_action_with_locals(inner, res, locals)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn run_local_for(
+        &mut self,
+        item: &str,
+        index: Option<&str>,
+        iter: &Expr,
+        body: &[EventAction],
+        res: Option<&ExtValue>,
+        locals: &mut BTreeMap<String, SignalValue>,
+    ) -> Result<(), UiError> {
+        let iter_val = ext_to_signal_value(&eval_ui_expr_with_locals(
+            iter,
+            &self.signals,
+            res,
+            locals,
+        ));
+        if let SignalValue::List(items) = iter_val {
+            let prev_item = locals.get(item).cloned();
+            let prev_idx = index.and_then(|i| locals.get(i).cloned());
+            for (idx, elem) in items.into_iter().enumerate() {
+                locals.insert(item.to_string(), elem);
+                if let Some(idx_name) = index {
+                    locals.insert(idx_name.to_string(), SignalValue::I32(idx as i32));
+                }
+                self.run_local_action_list(body, res, locals)?;
+            }
+            match prev_item {
+                Some(v) => {
+                    locals.insert(item.to_string(), v);
+                }
+                None => {
+                    locals.remove(item);
+                }
+            }
+            if let Some(idx_name) = index {
+                match prev_idx {
+                    Some(v) => {
+                        locals.insert(idx_name.to_string(), v);
+                    }
+                    None => {
+                        locals.remove(idx_name);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn run_local_action_with_locals(
         &mut self,
         action: &EventAction,
@@ -352,8 +439,31 @@ impl UiRuntime {
                 Ok(())
             }
             EventAction::Block { actions } => {
-                for inner in actions {
-                    self.run_local_action_with_locals(inner, res, extra_locals)?;
+                let mut scoped = extra_locals.clone();
+                self.run_local_action_list(actions, res, &mut scoped)?;
+                Ok(())
+            }
+            EventAction::For {
+                item,
+                index,
+                iter,
+                actions,
+            } => {
+                let mut scoped = extra_locals.clone();
+                self.run_local_for(item, index.as_deref(), iter, actions, res, &mut scoped)
+            }
+            EventAction::Let { .. } | EventAction::AssignLocal { .. } => Ok(()),
+            EventAction::If {
+                cond,
+                then_actions,
+                else_actions,
+            } => {
+                let mut scoped = extra_locals.clone();
+                let cond_val = eval_ui_expr_with_locals(cond, &self.signals, res, &scoped);
+                if ext_to_signal_value(&cond_val).is_truthy() {
+                    self.run_local_action_list(then_actions, res, &mut scoped)?;
+                } else if let Some(ea) = else_actions {
+                    self.run_local_action_list(ea, res, &mut scoped)?;
                 }
                 Ok(())
             }
@@ -390,9 +500,7 @@ impl UiRuntime {
                             );
                             scoped.insert(param.name.clone(), ext_to_signal_value(&val));
                         }
-                        for inner in &actions {
-                            self.run_local_action_with_locals(inner, res, &scoped)?;
-                        }
+                        self.run_local_action_list(&actions, res, &mut scoped)?;
                     }
                 }
                 Ok(())
@@ -406,7 +514,7 @@ impl UiRuntime {
                     Some(item_expr),
                 ) = (args.first(), args.get(1))
                 {
-                    let val = self.signals.eval_expr(item_expr, &BTreeMap::new());
+                    let val = self.signals.eval_expr(item_expr, extra_locals);
                     let mut list = match self.signals.get(sig_id) {
                         Some(SignalValue::List(l)) => l.clone(),
                         _ => Vec::new(),

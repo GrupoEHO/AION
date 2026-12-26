@@ -1,0 +1,81 @@
+{
+  "abi": 1,
+  "id": "aion/s3",
+  "ver": "1.0.0",
+  "caps": ["net"],
+  "types": {},
+  "errs": [
+    "not_configured",
+    "upload_failed",
+    "download_failed",
+    "not_found"
+  ],
+  "fns": {
+    "configure": {
+      "args": [
+        { "n": "endpoint", "t": "str" },
+        { "n": "bucket", "t": "str" },
+        { "n": "region", "t": "str" },
+        { "n": "access_key", "t": "str" },
+        { "n": "secret_key", "t": "str" }
+      ],
+      "ret": "void",
+      "async": false,
+      "scope": ["server"],
+      "errs": []
+    },
+    "put_bytes": {
+      "args": [
+        { "n": "key", "t": "str" },
+        { "n": "data", "t": "bytes" },
+        { "n": "content_type", "t": "str", "opt": true }
+      ],
+      "ret": "str",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_configured", "upload_failed"]
+    },
+    "get_bytes": {
+      "args": [{ "n": "key", "t": "str" }],
+      "ret": "bytes",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_configured", "not_found", "download_failed"]
+    },
+    "delete": {
+      "args": [{ "n": "key", "t": "str" }],
+      "ret": "bool",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_configured", "upload_failed"]
+    },
+    "list_keys": {
+      "args": [{ "n": "prefix", "t": "str", "opt": true }],
+      "ret": "list<str>",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_configured", "download_failed"]
+    },
+    "presign_get": {
+      "args": [
+        { "n": "key", "t": "str" },
+        { "n": "ttl_secs", "t": "i32", "opt": true }
+      ],
+      "ret": "str",
+      "async": false,
+      "scope": ["server"],
+      "errs": ["not_configured"]
+    },
+    "presign_put": {
+      "args": [
+        { "n": "key", "t": "str" },
+        { "n": "content_type", "t": "str", "opt": true },
+        { "n": "ttl_secs", "t": "i32", "opt": true }
+      ],
+      "ret": "str",
+      "async": false,
+      "scope": ["server"],
+      "errs": ["not_configured"]
+    }
+  }
+}

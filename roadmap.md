@@ -137,3 +137,62 @@
 - [x] **9.5 Corte de Versión `v0.2.0`:**
   - Actualizar la versión del toolchain de `0.1.0` → `0.2.0` en `Cargo.toml`, `crates/aion-desktop-stub/Cargo.toml`, `crates/aion-embedded-stub/Cargo.toml` y `.github/workflows/release-stubs.yml` (manteniendo `"0.1.0"` como versión inicial por defecto de proyectos de usuario nuevos).
   - Verificar `cargo test --workspace` y `aion conformance`, etiquetar `v0.2.0` y publicar los stubs precompilados `AIONBIN1` correspondientes en GitHub Releases.
+
+---
+
+## HITO 10: Motor UI de Alto Rendimiento (Web + Desktop 10k+ filas a 60 FPS) [COMPLETADO]
+**Objetivo:** Eliminar la lentitud en Web y Desktop al manejar miles de cotizaciones o registros dinámicos mediante reactividad topológica, persistencia incremental, actualización quirúrgica de DOM/texto y reciclaje de filas en `LIST` virtualizada.
+
+- [x] **10.1 Grafo topológico reactivo (`dirtySet`) para `#C_*`:**
+  - Precalcular dependencias `#S_*` / `#C_*` → `#C_*` y orden topológico sin ciclos en JS (y mantener paridad con `aion-web-wasm`).
+  - Recomputar únicamente el cono sucio una sola vez por lote de mutación (eliminando el bucle de hasta 8 pasadas cuando `#C_*` devuelve arrays/objetos nuevos como `FILTER`/`FILTER_CONTAINS`/`SORT_BY`).
+- [x] **10.2 Persistencia incremental y asíncrona (`dirtyPersistSet` + debounce):**
+  - Serializar en `localStorage` únicamente las señales `@persist` modificadas, con debounce de `150ms` y `flush` síncrono en `visibilitychange`/`pagehide`/`NAV`.
+- [x] **10.3 `LIST` virtualizada con reciclaje de DOM (*Row Pooling*) y medición automática:**
+  - Reutilizar nodos DOM por índice al hacer scroll (`DocumentFragment` + `rowCache` en lugar de `winEl.innerHTML = ''`).
+  - Medir altura/ancho real de la fila si el template no declara `h`/`w` explícito en listas largas (`> 50` filas).
+  - Corregir `#CMP_UiDataTable` en `stdlib/ui.aion` (`#N_tbl` sin `scroll:true`, `#N_body` con `h:0, grow:1`) para que los `LIST` hijos reciban altura acotada y virtualicen automáticamente.
+  - Agregar advertencia estática `W_UNVIRTUALIZED_DYNAMIC_LIST` en `aion-checker` cuando un `LIST[bind:#S_*]` quede dentro de un contenedor padre con scroll sin altura fija (corregido también en `examples/task_tracker_v02.aion`).
+- [x] **10.4 Renderizado incremental, foco preservado y `INP` con `debounce_ms`:**
+  - Preservar el control con foco y la posición del cursor (`selectionStart`/`selectionEnd`) al re-renderizar, diffing de `textContent` en `[data-template]` y truncado de arrays grandes en el inspector `signals-view` de `aion web`.
+  - Soportar `debounce_ms` opcional en `INP` (registrado en `aion_spec` y `SKILL.md`) para filtros de texto sobre miles de filas.
+  - Cachear las opciones de `SEL` (`selOptionsCache`) para evitar reconstruir `<option>` innecesariamente.
+- [x] **10.5 Verificación y benchmark de rendimiento:**
+  - Tests automatizados en `aion-checker` (`W_UNVIRTUALIZED_DYNAMIC_LIST`), `aion-cli` (`UiDataTable`, `computedGraph`, `markDirtyPersist`, `flushPersisted`, `rowCache`, `selOptionsCache`, `focusSnapshot`, `debounce_ms`), suite `conformance` (13/13 en `sim`/`web`/`android`/`ios`) y benchmark JavaScriptCore con `10,000` cotizaciones.
+
+---
+
+## HITO 11: Desktop Profesional y Operación Empresarial [COMPLETADO]
+- [x] **11.1 `aion/sqlite@1.0` paginado/indexado por IPC concurrente sin bloquear WebView:**
+  - `query_page(sql, params, page, page_size) -> { rows, total, page, page_size, total_pages, has_more }` en `manifests/aion-sqlite-1.0.0.json`, `plugins/aion-ext-sqlite`, `aion-checker` (`E_DYNAMIC_SQL`), `desktop.rs` y `aion_sim`.
+  - PRAGMAs automáticos (`WAL`, `synchronous=NORMAL`, `cache_size=-16000`, `temp_store=MEMORY`, `busy_timeout=5s`) y despacho IPC multi-hilo en `start_desktop_ipc`.
+- [x] **11.2 Ampliación de `aion/desktop@1.0` (llavero SO e impresión nativa):**
+  - `secret_set`, `secret_get`, `secret_del` (macOS Keychain `security`, Linux `secret-tool`, Windows DPAPI sin shell).
+  - `list_printers` y `print_pdf` (validación estricta de ruta otorgada por diálogo) + mocks en `aion_sim` (`desktop_mocks.secrets`, `desktop_mocks.printers`, `desktop_printed_count`).
+- [x] **11.3 Navegación por teclado en `LIST`/`UiDataTable`:**
+  - `role="listbox"`, `tabIndex=0`, `ArrowDown`/`ArrowUp`/`Home`/`End`/`Enter` sincronizado con virtualización `rowCache` en Web y Desktop.
+- [x] **11.4 Empaquetado nativo, instaladores, *drag & drop*, multi-ventana y `aion/updater@1.0`:**
+  - Flags `--installer`, `--sign-identity`, `--bundle-id` en `aion build desktop` (macOS `.app` + `codesign` + `.dmg` vía `hdiutil`, Linux `.desktop` + `DEBIAN/control` + `dpkg-deb`, Windows Inno Setup `.iss` + `iscc` / `signtool`).
+  - `WindowEvent::DroppedFile` en `desktop.rs` (concediendo la ruta en `granted_paths` y emitiendo `aion:file-drop`), `desk.open_window(title, route, w?, h?)` multi-ventana y manifiesto `manifests/aion-updater-1.0.0.json` + entrada `aion/updater` en `ext-registry.json`.
+
+---
+
+## HITO 12: Backend de Producción, SQL de Servidor y Streaming [COMPLETADO]
+- [x] **12.1 Plugins `#EXT` SQL y Cloud:** manifiestos `manifests/aion-postgres-1.0.0.json`, `manifests/aion-redis-1.0.0.json` y `manifests/aion-s3-1.0.0.json` registrados en `ext-registry.json` (`scope: ["server"]`).
+- [x] **12.2 Migraciones SQL deterministas desde `#M` (`aion migrate`):** `crates/aion-cli/src/migrate.rs` soporta `--dialect sqlite|postgres`, `--from <old.aion>` (diff aditivo `ALTER TABLE ... ADD COLUMN`) y `--out <file.sql>`.
+- [x] **12.3 Streaming SSE (`stream:true`):** soporte `text/event-stream` en `#API` dentro de `aion-runtime-net` emitiendo eventos `data:` + `event: done`.
+- [x] **12.4 Observabilidad:** endpoints nativos `/healthz`, `/readyz`, `/metrics` (Prometheus `text/plain; version=0.0.4`) con contadores `AtomicU64` lock-free y propagación `x-trace-id` / `traceparent` + `ctx.get("trace_id")`.
+
+---
+
+## HITO 13: Web de Escala, Rutas Tipadas, PWA y Accesibilidad [COMPLETADO]
+- [x] **13.1 Enrutamiento URL hash + query params en `ROUTER`:** `aionApplyHashQueryParams()` sincroniza `#/<slug>?campo=valor` hacia señales `#S_*` tipadas en carga inicial, `popstate` y `hashchange`.
+- [x] **13.2 PWA Offline-First e `IndexedDB`:** `apply_pwa_assets` auto-genera `manifest.webmanifest` y `sw.js` (cache-first para estáticos, network-first para HTML); `@persist` grande (>256 KB o `QuotaExceededError`) se guarda de forma asíncrona en `IndexedDB` (`aion_persist_db`).
+- [x] **13.3 Accesibilidad (a11y) ARIA y *focus trap*:** `MODAL` (`role="dialog"`, `aria-modal="true"`, trap de `Tab`/`Shift+Tab`), `NAV` (`role="navigation"`), `SW` (`role="switch"`, `aria-checked`) y `LIST` (`role="listbox"`, `aria-selected`, flechas/`Enter`).
+
+---
+
+## HITO 14: Paridad Móvil (Android + iOS) y Hardware Nativo [COMPLETADO]
+- [x] **14.1 Paridad iOS en manifiestos existentes:** agregados bloques `ios` (`AVFoundation` / `Vision` + `NSCameraUsageDescription`) en `manifests/aion-camera-1.0.0.json` y `manifests/aion-barcode-1.0.0.json`, con `targets: ["android", "ios"]` en `ext-registry.json`.
+- [x] **14.2 Nuevos manifiestos `aion/device@1.0` y `aion/ble@1.0` (Android + iOS):** GPS (`get_location`), almacenamiento cifrado (`secure_set`/`secure_get`/`secure_del`), *Share Sheet* (`share`), háptico (`haptic`), `app_info` y Bluetooth LE (`scan`, `connect`, `read`, `write`, `disconnect`) con permisos `AndroidManifest.xml` e `Info.plist`.
+- [x] **14.3 UX nativa móvil (`IME`, *Deep Links* y pila *Back*):** `android:windowSoftInputMode="adjustResize"`, `navHistory` + `onBackPressed()` y `handleDeepLink(Uri)` / `onNewIntent` en `android.rs`; `navHistory` + `goBack()`, `handleDeepLink(_ url: URL)` y `.onOpenURL` en `ios.rs`.

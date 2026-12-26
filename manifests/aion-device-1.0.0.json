@@ -1,0 +1,96 @@
+{
+  "abi": 1,
+  "id": "aion/device",
+  "ver": "1.0.0",
+  "caps": ["ui"],
+  "types": {
+    "GeoPoint": {
+      "lat": "f64",
+      "lng": "f64",
+      "accuracy_m": "f64",
+      "ts": "i64"
+    },
+    "AppInfo": {
+      "name": "str",
+      "version": "str",
+      "platform": "str"
+    }
+  },
+  "errs": [
+    "permission_denied",
+    "location_unavailable",
+    "storage_error",
+    "share_failed"
+  ],
+  "fns": {
+    "get_location": {
+      "args": [],
+      "ret": "@GeoPoint",
+      "async": true,
+      "scope": ["client"],
+      "errs": ["permission_denied", "location_unavailable"]
+    },
+    "secure_set": {
+      "args": [
+        { "n": "key", "t": "str" },
+        { "n": "value", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["storage_error"]
+    },
+    "secure_get": {
+      "args": [{ "n": "key", "t": "str" }],
+      "ret": "str",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["storage_error"]
+    },
+    "secure_del": {
+      "args": [{ "n": "key", "t": "str" }],
+      "ret": "bool",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["storage_error"]
+    },
+    "share": {
+      "args": [
+        { "n": "text", "t": "str" },
+        { "n": "title", "t": "str", "opt": true }
+      ],
+      "ret": "bool",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["share_failed"]
+    },
+    "haptic": {
+      "args": [{ "n": "style", "t": "str", "opt": true }],
+      "ret": "void",
+      "async": false,
+      "scope": ["client"],
+      "errs": []
+    },
+    "app_info": {
+      "args": [],
+      "ret": "@AppInfo",
+      "async": false,
+      "scope": ["client"],
+      "errs": []
+    }
+  },
+  "android": {
+    "min_sdk": 24,
+    "permissions": [
+      "android.permission.ACCESS_FINE_LOCATION",
+      "android.permission.ACCESS_COARSE_LOCATION",
+      "android.permission.VIBRATE"
+    ]
+  },
+  "ios": {
+    "frameworks": ["CoreLocation", "Security"],
+    "info_plist": {
+      "NSLocationWhenInUseUsageDescription": "Required to access your current location."
+    }
+  }
+}

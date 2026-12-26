@@ -1,0 +1,93 @@
+{
+  "abi": 1,
+  "id": "aion/redis",
+  "ver": "1.0.0",
+  "caps": ["net"],
+  "types": {},
+  "errs": [
+    "not_connected",
+    "connect_failed",
+    "redis_error"
+  ],
+  "fns": {
+    "connect": {
+      "args": [{ "n": "url", "t": "str" }],
+      "ret": "void",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["connect_failed"]
+    },
+    "get": {
+      "args": [{ "n": "key", "t": "str" }],
+      "ret": "str",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "redis_error"]
+    },
+    "set": {
+      "args": [
+        { "n": "key", "t": "str" },
+        { "n": "value", "t": "str" },
+        { "n": "ttl_secs", "t": "i32", "opt": true }
+      ],
+      "ret": "bool",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "redis_error"]
+    },
+    "del": {
+      "args": [{ "n": "key", "t": "str" }],
+      "ret": "i32",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "redis_error"]
+    },
+    "incr": {
+      "args": [
+        { "n": "key", "t": "str" },
+        { "n": "delta", "t": "i32", "opt": true }
+      ],
+      "ret": "i64",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "redis_error"]
+    },
+    "expire": {
+      "args": [
+        { "n": "key", "t": "str" },
+        { "n": "ttl_secs", "t": "i32" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "redis_error"]
+    },
+    "publish": {
+      "args": [
+        { "n": "channel", "t": "str" },
+        { "n": "message", "t": "str" }
+      ],
+      "ret": "i64",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "redis_error"]
+    },
+    "lpush": {
+      "args": [
+        { "n": "queue", "t": "str" },
+        { "n": "payload", "t": "str" }
+      ],
+      "ret": "i64",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "redis_error"]
+    },
+    "rpop": {
+      "args": [{ "n": "queue", "t": "str" }],
+      "ret": "str",
+      "async": true,
+      "scope": ["server"],
+      "errs": ["not_connected", "redis_error"]
+    }
+  }
+}

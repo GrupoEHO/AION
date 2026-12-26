@@ -972,6 +972,9 @@ fn main() {
                     opts.offline = args.iter().any(|a| a == "--offline");
                     opts.codegen_rust = args.iter().any(|a| a == "--codegen-rust");
                     opts.generate_only = args.iter().any(|a| a == "--generate-only");
+                    opts.installer = args.iter().any(|a| a == "--installer");
+                    opts.sign_identity = find_flag(&args, "--sign-identity");
+                    opts.bundle_id = find_flag(&args, "--bundle-id").or_else(|| meta.app_id.clone());
 
                     match build_desktop_app(&prog, &opts) {
                         Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
@@ -1567,6 +1570,46 @@ fn main() {
                     eprintln!("Unknown `aion ext` subcommand `{other}`. Expected: catalog | list | install | sync | checkout | build | new | unlink | export-repo | remove | inspect");
                     process::exit(2);
                 }
+            }
+        }
+        "migrate" => {
+            if args.len() < 3 {
+                eprintln!("Usage: aion migrate <file.aion> [--dialect sqlite|postgres] [--from <old.aion>] [--out <file.sql>]");
+                process::exit(2);
+            }
+            let input_path = PathBuf::from(&args[2]);
+            let dialect = find_flag(&args, "--dialect")
+                .map(|d| aion_cli::migrate::SqlDialect::parse(&d))
+                .transpose()
+                .unwrap_or_else(|e| {
+                    eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                    process::exit(2);
+                })
+                .unwrap_or(aion_cli::migrate::SqlDialect::Sqlite);
+            let prog = aion_parser::parse_file_with_includes(&input_path).unwrap_or_else(|e| {
+                eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&format!("{e:?}")).unwrap());
+                process::exit(1);
+            });
+            let prev = find_flag(&args, "--from").map(|fp| {
+                aion_parser::parse_file_with_includes(&PathBuf::from(fp)).unwrap_or_else(|e| {
+                    eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&format!("{e:?}")).unwrap());
+                    process::exit(1);
+                })
+            });
+            let plan = aion_cli::migrate::generate_sql_migration(&prog, dialect, prev.as_ref());
+            if let Some(op) = find_flag(&args, "--out").map(PathBuf::from) {
+                if let Some(parent) = op.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                }
+                if let Err(e) = fs::write(&op, &plan.sql) {
+                    eprintln!("failed to write `{}`: {e}", op.display());
+                    process::exit(1);
+                }
+                println!("{}", serde_json::to_string_pretty(&plan).unwrap());
+            } else {
+                print!("{}", plan.sql);
             }
         }
         "import" => {

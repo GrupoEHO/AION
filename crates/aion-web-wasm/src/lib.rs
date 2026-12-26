@@ -59,6 +59,51 @@ impl AionWasmApp {
         Ok(out.to_string())
     }
 
+    /// Mutates a `#S` signal inside WASM memory and returns ONLY the changed signals delta:
+    /// `{ dirtied: [...], delta: { "#S_x": ..., "#C_dep": ... } }`.
+    /// Avoids serializing untouched large list signals across JS↔WASM on every interaction.
+    pub fn set_signal_delta(
+        &mut self,
+        signal_id: &str,
+        value_json: &str,
+    ) -> Result<String, JsValue> {
+        let jv: serde_json::Value = serde_json::from_str(value_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid signal value JSON: {e}")))?;
+        let sig_val = json_to_signal_value(&jv);
+        let (dirtied, changed_ids) = self
+            .signals
+            .set_with_delta(&NodeId::new(signal_id), sig_val)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+
+        let dirtied_strs: Vec<&str> = dirtied.iter().map(|id| id.as_str()).collect();
+        let delta = self.signals_subset_map(&changed_ids);
+        let out = json!({
+            "dirtied": dirtied_strs,
+            "delta": delta,
+        });
+        Ok(out.to_string())
+    }
+
+    /// Reads a single `#S` or `#C` signal value as JSON without serializing the entire store.
+    pub fn get_signal(&self, signal_id: &str) -> String {
+        match self.signals.get(&NodeId::new(signal_id)) {
+            Some(v) => serde_json::to_string(v).unwrap_or_else(|_| "null".to_string()),
+            None => "null".to_string(),
+        }
+    }
+
+    /// Restricts eager `#C_*` recomputation to the computed signals referenced by active screens.
+    /// Pass `"null"` to re-enable eager recomputation of all `#C_*` signals.
+    /// Returns JSON `{ delta: { ... } }` for any newly-active stale `#C_*` signals flushed.
+    pub fn set_active_computed(&mut self, computed_ids_json: &str) -> Result<String, JsValue> {
+        let parsed: Option<Vec<String>> = serde_json::from_str(computed_ids_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid active computed JSON: {e}")))?;
+        let active = parsed.map(|ids| ids.into_iter().map(NodeId::new).collect());
+        let changed = self.signals.set_active_computed(active);
+        let delta = self.signals_subset_map(&changed);
+        Ok(json!({ "delta": delta }).to_string())
+    }
+
     /// Resolves `{#S0}` template interpolations using current WASM signal values.
     pub fn resolve_text(&self, template: &str) -> String {
         self.signals.resolve_text(template)
@@ -99,6 +144,19 @@ impl AionWasmApp {
                         serde_json::to_value(v).unwrap_or(serde_json::Value::Null),
                     );
                 }
+            }
+        }
+        map
+    }
+
+    fn signals_subset_map(&self, ids: &[NodeId]) -> serde_json::Map<String, serde_json::Value> {
+        let mut map = serde_json::Map::new();
+        for id in ids {
+            if let Some(v) = self.signals.get(id) {
+                map.insert(
+                    id.as_str().to_string(),
+                    serde_json::to_value(v).unwrap_or(serde_json::Value::Null),
+                );
             }
         }
         map
@@ -250,5 +308,23 @@ mod tests {
             serde_json::from_str(&app.set_signal("#S_a", "25").unwrap()).unwrap();
         assert_eq!(updated["signals"]["#S_a"], 25);
         assert_eq!(updated["signals"]["#C_double"], 50);
+
+        // Delta update returns only changed signals, not untouched signals.
+        assert_eq!(app.get_signal("#C_double"), "50");
+        let delta: serde_json::Value =
+            serde_json::from_str(&app.set_signal_delta("#S_a", "30").unwrap()).unwrap();
+        assert_eq!(delta["delta"]["#S_a"], 30);
+        assert_eq!(delta["delta"]["#C_double"], 60);
+
+        // Inactive computed signal is deferred until activated.
+        app.set_active_computed("[]").unwrap();
+        let deferred: serde_json::Value =
+            serde_json::from_str(&app.set_signal_delta("#S_a", "40").unwrap()).unwrap();
+        assert_eq!(deferred["delta"]["#S_a"], 40);
+        assert!(deferred["delta"].get("#C_double").is_none());
+
+        let flushed: serde_json::Value =
+            serde_json::from_str(&app.set_active_computed("[\"#C_double\"]").unwrap()).unwrap();
+        assert_eq!(flushed["delta"]["#C_double"], 80);
     }
 }

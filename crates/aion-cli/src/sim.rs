@@ -145,6 +145,8 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
                 "desktop_fullscreen" => json!(ctx.desktop.fullscreen),
                 "desktop_always_on_top" => json!(ctx.desktop.always_on_top),
                 "desktop_quit" => json!(ctx.desktop.quit_requested),
+                "desktop_printed_count" => json!(ctx.desktop.printed_jobs.len()),
+                "desktop_windows_count" => json!(ctx.desktop.opened_windows.len()),
                 "rt_ticks" => json!(ctx.rt_ticks),
                 "rt_faults" => json!(ctx.rt_faults),
                 "rt_time_us" => json!(ctx.rt_time_us),
@@ -152,6 +154,12 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
                     if let Some(fs_path) = sig_name.strip_prefix("fs:") {
                         ctx.vfs
                             .get(fs_path)
+                            .map(|s| Value::String(s.clone()))
+                            .unwrap_or(Value::Null)
+                    } else if let Some(sec_key) = sig_name.strip_prefix("desktop_secret:") {
+                        ctx.desktop
+                            .secrets
+                            .get(sec_key)
                             .map(|s| Value::String(s.clone()))
                             .unwrap_or(Value::Null)
                     } else {
@@ -224,6 +232,10 @@ struct SimDesktopState {
     save_file_queue: VecDeque<String>,
     pick_dir_queue: VecDeque<String>,
     confirm_queue: VecDeque<bool>,
+    secrets: BTreeMap<String, String>,
+    printers: Vec<String>,
+    printed_jobs: Vec<Value>,
+    opened_windows: Vec<Value>,
 }
 
 impl SimDesktopState {
@@ -244,6 +256,10 @@ impl SimDesktopState {
             save_file_queue: VecDeque::new(),
             pick_dir_queue: VecDeque::new(),
             confirm_queue: VecDeque::new(),
+            secrets: BTreeMap::new(),
+            printers: vec!["DefaultPrinter".to_string()],
+            printed_jobs: Vec::new(),
+            opened_windows: Vec::new(),
         };
         if let Some(obj) = mocks.and_then(Value::as_object) {
             let load_str_queue = |val: &Value, q: &mut VecDeque<String>| {
@@ -265,6 +281,19 @@ impl SimDesktopState {
             }
             if let Some(v) = obj.get("pick_dir") {
                 load_str_queue(v, &mut s.pick_dir_queue);
+            }
+            if let Some(sec_obj) = obj.get("secrets").and_then(Value::as_object) {
+                for (k, v) in sec_obj {
+                    if let Some(sv) = v.as_str() {
+                        s.secrets.insert(k.clone(), sv.to_string());
+                    }
+                }
+            }
+            if let Some(pr_arr) = obj.get("printers").and_then(Value::as_array) {
+                s.printers = pr_arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|st| st.to_string()))
+                    .collect();
             }
             if let Some(v) = obj.get("open_files").and_then(Value::as_array) {
                 if v.iter().all(|x| x.is_string()) {
@@ -1063,8 +1092,101 @@ impl<'a> SimContext<'a> {
             scoped.insert(param.name.clone(), val);
         }
         self.trace.push(format!("RUN {act_id}"));
-        for a in &actions {
-            self.exec_action(a, &scoped, depth + 1)?;
+        self.exec_action_list(&actions, &mut scoped, depth + 1)?;
+        Ok(())
+    }
+
+    fn eval_ext_or_expr(
+        &mut self,
+        value: &Expr,
+        locals: &BTreeMap<String, SignalValue>,
+    ) -> Result<SignalValue, String> {
+        if let ExprKind::Call { callee, args } = &value.kind {
+            if let ExprKind::Member { object, field } = &callee.kind {
+                if let ExprKind::Ident(alias) = &object.kind {
+                    if self.sqlite_dbs.contains_key(alias) {
+                        return self.invoke_sqlite(alias, field, args, locals);
+                    } else if self.desktop_aliases.contains(alias) {
+                        return self.invoke_desktop(alias, field, args, locals);
+                    } else if self.fs_aliases.contains(alias) {
+                        return self.invoke_fs(alias, field, args, locals);
+                    } else if self.ext_aliases.contains_key(alias) {
+                        return self.invoke_mock_ext(alias, field, args, locals);
+                    }
+                }
+            }
+        }
+        Ok(self.signals.eval_expr(value, locals))
+    }
+
+    fn exec_action_list(
+        &mut self,
+        actions: &[EventAction],
+        locals: &mut BTreeMap<String, SignalValue>,
+        depth: usize,
+    ) -> Result<(), String> {
+        for a in actions {
+            match a {
+                EventAction::Let { name, value, .. } => {
+                    let val = self.eval_ext_or_expr(value, locals)?;
+                    locals.insert(name.clone(), val);
+                }
+                EventAction::AssignLocal { name, value } => {
+                    let val = self.eval_ext_or_expr(value, locals)?;
+                    locals.insert(name.clone(), val);
+                }
+                EventAction::For {
+                    item,
+                    index,
+                    iter,
+                    actions: body,
+                } => {
+                    let iter_val = self.signals.eval_expr(iter, locals);
+                    if let SignalValue::List(items) = iter_val {
+                        let prev_item = locals.get(item).cloned();
+                        let prev_idx = index.as_ref().and_then(|i| locals.get(i).cloned());
+                        for (idx, elem) in items.into_iter().enumerate() {
+                            locals.insert(item.clone(), elem);
+                            if let Some(idx_name) = index {
+                                locals.insert(idx_name.clone(), SignalValue::I32(idx as i32));
+                            }
+                            self.exec_action_list(body, locals, depth)?;
+                        }
+                        match prev_item {
+                            Some(v) => {
+                                locals.insert(item.clone(), v);
+                            }
+                            None => {
+                                locals.remove(item);
+                            }
+                        }
+                        if let Some(idx_name) = index {
+                            match prev_idx {
+                                Some(v) => {
+                                    locals.insert(idx_name.clone(), v);
+                                }
+                                None => {
+                                    locals.remove(idx_name);
+                                }
+                            }
+                        }
+                    }
+                }
+                EventAction::If {
+                    cond,
+                    then_actions,
+                    else_actions,
+                } => {
+                    if self.signals.eval_expr(cond, locals).is_truthy() {
+                        self.exec_action_list(then_actions, locals, depth)?;
+                    } else if let Some(ea) = else_actions {
+                        self.exec_action_list(ea, locals, depth)?;
+                    }
+                }
+                _ => {
+                    self.exec_action(a, locals, depth)?;
+                }
+            }
         }
         Ok(())
     }
@@ -1077,35 +1199,20 @@ impl<'a> SimContext<'a> {
     ) -> Result<(), String> {
         match action {
             EventAction::Block { actions } => {
-                for a in actions {
-                    self.exec_action(a, locals, depth)?;
-                }
+                let mut scoped = locals.clone();
+                self.exec_action_list(actions, &mut scoped, depth)?;
+                Ok(())
+            }
+            EventAction::For { .. }
+            | EventAction::Let { .. }
+            | EventAction::AssignLocal { .. }
+            | EventAction::If { .. } => {
+                let mut scoped = locals.clone();
+                self.exec_action_list(std::slice::from_ref(action), &mut scoped, depth)?;
                 Ok(())
             }
             EventAction::Set { signal, value } => {
-                let raw = if let ExprKind::Call { callee, args } = &value.kind {
-                    if let ExprKind::Member { object, field } = &callee.kind {
-                        if let ExprKind::Ident(alias) = &object.kind {
-                            if self.sqlite_dbs.contains_key(alias) {
-                                self.invoke_sqlite(alias, field, args, locals)?
-                            } else if self.desktop_aliases.contains(alias) {
-                                self.invoke_desktop(alias, field, args, locals)?
-                            } else if self.fs_aliases.contains(alias) {
-                                self.invoke_fs(alias, field, args, locals)?
-                            } else if self.ext_aliases.contains_key(alias) {
-                                self.invoke_mock_ext(alias, field, args, locals)?
-                            } else {
-                                self.signals.eval_expr(value, locals)
-                            }
-                        } else {
-                            self.signals.eval_expr(value, locals)
-                        }
-                    } else {
-                        self.signals.eval_expr(value, locals)
-                    }
-                } else {
-                    self.signals.eval_expr(value, locals)
-                };
+                let raw = self.eval_ext_or_expr(value, locals)?;
                 let coerced = self.coerce_for_signal(signal, raw);
                 self.signals
                     .set(signal, coerced)
@@ -1528,6 +1635,66 @@ impl<'a> SimContext<'a> {
                     self.desktop.opened_external.push(target);
                     Ok(SignalValue::Bool(true))
                 }
+            }
+            "secret_set" => {
+                let svc = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                let acc = ev.get(1).map(|v| v.to_string()).unwrap_or_default();
+                let val = ev.get(2).map(|v| v.to_string()).unwrap_or_default();
+                if svc.trim().is_empty() || acc.trim().is_empty() {
+                    return Err("secret_error: invalid key".to_string());
+                }
+                self.desktop.secrets.insert(format!("{svc}:{acc}"), val);
+                Ok(SignalValue::Bool(true))
+            }
+            "secret_get" => {
+                let svc = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                let acc = ev.get(1).map(|v| v.to_string()).unwrap_or_default();
+                let key = format!("{svc}:{acc}");
+                Ok(SignalValue::Str(
+                    self.desktop.secrets.get(&key).cloned().unwrap_or_default(),
+                ))
+            }
+            "secret_del" => {
+                let svc = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                let acc = ev.get(1).map(|v| v.to_string()).unwrap_or_default();
+                let key = format!("{svc}:{acc}");
+                Ok(SignalValue::Bool(self.desktop.secrets.remove(&key).is_some()))
+            }
+            "list_printers" => Ok(SignalValue::List(
+                self.desktop
+                    .printers
+                    .iter()
+                    .map(|p| SignalValue::Str(p.clone()))
+                    .collect(),
+            )),
+            "print_pdf" => {
+                let path = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                let printer = ev
+                    .get(1)
+                    .map(|v| v.to_string())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| self.desktop.printers.first().cloned())
+                    .unwrap_or_default();
+                if path.trim().is_empty() {
+                    return Err("print_failed: invalid path".to_string());
+                }
+                self.desktop
+                    .printed_jobs
+                    .push(json!({ "path": path, "printer": printer }));
+                Ok(SignalValue::Bool(true))
+            }
+            "open_window" => {
+                let title = ev.first().map(|v| v.to_string()).unwrap_or_default();
+                let route = ev.get(1).map(|v| v.to_string()).unwrap_or_default();
+                let width = ev.get(2).and_then(|v| v.as_f64()).map(|f| f as i32).unwrap_or(960);
+                let height = ev.get(3).and_then(|v| v.as_f64()).map(|f| f as i32).unwrap_or(680);
+                self.desktop.opened_windows.push(json!({
+                    "title": title,
+                    "route": route,
+                    "width": width,
+                    "height": height
+                }));
+                Ok(SignalValue::Bool(true))
             }
             "quit" => {
                 self.desktop.quit_requested = true;
@@ -1974,5 +2141,63 @@ mod hito_9_1_sim_tests {
             .collect();
         assert_eq!(pwm_calls.len(), 3, "expected 2 control + 1 estop pwm writes: {pwm_calls:?}");
         assert_eq!(pwm_calls[2]["args"], json!([0, 0.0]));
+    }
+
+    #[test]
+    fn sim_executes_for_in_loops_locals_and_parameterized_run_by_reference() {
+        let src = r##"
+#M_Sale:Sale{customer:str, total:f64, paid:bool}
+#S_sales:list<#M_Sale> = []
+#S_rows:list<map<str, any>> = []
+#S_paid_total:f64 = 0.0
+#S_bonus:f64 = 0.0
+
+#ACT_add_bonus(mult:f64) {
+  #S_bonus = #S_paid_total * mult
+}
+
+#ACT_rebuild {
+  let mut rows = []
+  let mut acc = 0.0
+  for sale, idx in #S_sales {
+    if sale.paid {
+      acc = acc + sale.total
+      rows = LIST_PUSH(rows, { idx: idx, name: sale.customer, total: sale.total })
+    }
+  }
+  #S_rows = rows
+  #S_paid_total = acc
+  RUN(#ACT_add_bonus, 0.1)
+}
+
+#N_root:ROOT[w:100%, h:100%]{#N_btn}
+#N_btn:BTN[w:120, h:40, r:8, bg:#2563EB]{#N_lbl} @tap->RUN(#ACT_rebuild)
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Calc"}
+"##;
+        let prog = aion_parser::parse_program(src).expect("parse program");
+        let (res, is_err) = run_sim(
+            &prog,
+            &json!({
+                "seed": {
+                    "#S_sales": [
+                        { "customer": "Ana", "total": 100.0, "paid": true },
+                        { "customer": "Bob", "total": 250.0, "paid": false },
+                        { "customer": "Cid", "total": 50.0, "paid": true }
+                    ]
+                },
+                "steps": [
+                    { "tap": "#N_btn" }
+                ],
+                "assert": {
+                    "#S_paid_total": 150.0,
+                    "#S_bonus": 15.0
+                }
+            }),
+        )
+        .expect("sim should succeed");
+        assert!(!is_err, "sim failed: {res}");
+        assert_eq!(res["signals"]["#S_rows"].as_array().unwrap().len(), 2);
+        assert_eq!(res["signals"]["#S_rows"][0]["name"], json!("Ana"));
+        assert_eq!(res["signals"]["#S_rows"][1]["idx"], json!(2));
     }
 }

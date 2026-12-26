@@ -385,6 +385,32 @@ fn rename_event_action(act: &mut EventAction, remap: &HashMap<NodeId, NodeId>) -
             }
             changed
         }
+        EventAction::For { iter, actions, .. } => {
+            let mut changed = rename_expr(iter, remap);
+            for a in actions {
+                changed |= rename_event_action(a, remap);
+            }
+            changed
+        }
+        EventAction::Let { value, .. } | EventAction::AssignLocal { value, .. } => {
+            rename_expr(value, remap)
+        }
+        EventAction::If {
+            cond,
+            then_actions,
+            else_actions,
+        } => {
+            let mut changed = rename_expr(cond, remap);
+            for a in then_actions {
+                changed |= rename_event_action(a, remap);
+            }
+            if let Some(ea) = else_actions {
+                for a in ea {
+                    changed |= rename_event_action(a, remap);
+                }
+            }
+            changed
+        }
     }
 }
 

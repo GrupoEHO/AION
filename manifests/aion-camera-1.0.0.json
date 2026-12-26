@@ -67,5 +67,11 @@
     "widget_classes": {
       "CameraView": "dev.aion.ext.camera.AionCameraView"
     }
+  },
+  "ios": {
+    "frameworks": ["AVFoundation"],
+    "info_plist": {
+      "NSCameraUsageDescription": "Required to capture photos inside the app."
+    }
   }
 }

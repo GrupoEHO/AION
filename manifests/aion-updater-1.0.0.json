@@ -1,0 +1,54 @@
+{
+  "abi": 1,
+  "id": "aion/updater",
+  "ver": "1.0.0",
+  "caps": ["net", "fs_write"],
+  "types": {
+    "UpdateInfo": {
+      "available": "bool",
+      "version": "str",
+      "url": "str",
+      "sha256": "str",
+      "notes": "str"
+    }
+  },
+  "errs": [
+    "network_error",
+    "invalid_manifest",
+    "checksum_mismatch",
+    "download_failed",
+    "install_failed"
+  ],
+  "fns": {
+    "check": {
+      "args": [
+        { "n": "manifest_url", "t": "str" },
+        { "n": "current_version", "t": "str" }
+      ],
+      "ret": "@UpdateInfo",
+      "async": true,
+      "scope": ["client"],
+      "errs": ["network_error", "invalid_manifest"]
+    },
+    "download_and_verify": {
+      "args": [
+        { "n": "url", "t": "str" },
+        { "n": "expected_sha256", "t": "str" },
+        { "n": "dest_path", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "scope": ["client"],
+      "errs": ["download_failed", "checksum_mismatch"]
+    },
+    "install_and_restart": {
+      "args": [
+        { "n": "artifact_path", "t": "str" }
+      ],
+      "ret": "void",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["install_failed"]
+    }
+  }
+}

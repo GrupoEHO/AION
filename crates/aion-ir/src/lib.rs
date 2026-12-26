@@ -24,7 +24,7 @@ impl Default for LowerOptions {
         Self {
             expand_components: true,
             expand_theme: true,
-            expand_param_actions: true,
+            expand_param_actions: false,
             canonicalize_ui_args: true,
         }
     }
@@ -267,6 +267,30 @@ fn scan_event_action_caps(action: &EventAction, caps: &mut ProgramCapabilities) 
                 scan_event_action_caps(a, caps);
             }
         }
+        EventAction::For { iter, actions, .. } => {
+            scan_expr_caps(iter, caps);
+            for a in actions {
+                scan_event_action_caps(a, caps);
+            }
+        }
+        EventAction::Let { value, .. } | EventAction::AssignLocal { value, .. } => {
+            scan_expr_caps(value, caps);
+        }
+        EventAction::If {
+            cond,
+            then_actions,
+            else_actions,
+        } => {
+            scan_expr_caps(cond, caps);
+            for a in then_actions {
+                scan_event_action_caps(a, caps);
+            }
+            if let Some(ea) = else_actions {
+                for a in ea {
+                    scan_event_action_caps(a, caps);
+                }
+            }
+        }
     }
 }
 
@@ -456,7 +480,10 @@ mod tests {
             btn.get_arg("bg", 3),
             Some(&UiArg::NodeRef(NodeId::new("#C___theme_surface")))
         );
-        // Parameterized RUN should be inlined into Block
-        assert!(matches!(btn.events[0].action, EventAction::Block { .. }));
+        // Parameterized RUN is kept by reference (no AST inlining bloat)
+        assert!(matches!(
+            &btn.events[0].action,
+            EventAction::Generic { name, args } if name == "RUN" && args.len() == 2
+        ));
     }
 }

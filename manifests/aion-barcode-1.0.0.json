@@ -62,5 +62,11 @@
     "widget_classes": {
       "BarcodeScanner": "dev.aion.ext.barcode.AionBarcodeScannerView"
     }
+  },
+  "ios": {
+    "frameworks": ["AVFoundation", "Vision"],
+    "info_plist": {
+      "NSCameraUsageDescription": "Required to scan barcodes and QR codes."
+    }
   }
 }

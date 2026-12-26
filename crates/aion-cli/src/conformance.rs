@@ -1227,6 +1227,7 @@ async function __runAll() {{
           const boundSig = getUiArg(ui, 'bind', 4);
           if (boundSig) {{
             signals[boundSig] = coerceVal(boundSig, step.value);
+            if (typeof markComputedDirty === 'function') markComputedDirty(boundSig);
             recomputeComputedSignals();
           }}
           await runNodeEvent(ui, 'change', itemCtx);
@@ -1248,6 +1249,7 @@ async function __runAll() {{
         }}
       }} else if (step.set) {{
         signals[step.set] = coerceVal(step.set, step.value);
+        if (typeof markComputedDirty === 'function') markComputedDirty(step.set);
         recomputeComputedSignals();
       }} else if (step.nav) {{
         navigateTo(step.nav);
@@ -1279,7 +1281,7 @@ async function __runAll() {{
   __emit(JSON.stringify(allResults));
 }}
 
-__runAll();
+__runAll().catch(e => __emit('JS_ERR: ' + (e && e.stack ? e.stack : String(e))));
 __drain();
 "##
     )
@@ -1779,7 +1781,7 @@ public class JSONTokener {
         ),
         (
             "android/net/Uri.java",
-            "package android.net;\npublic class Uri { public String getLastPathSegment() { return \"file\"; } }\n",
+            "package android.net;\npublic class Uri { public String getLastPathSegment() { return \"file\"; } public String getHost() { return null; } }\n",
         ),
         (
             "android/content/Intent.java",
@@ -1819,7 +1821,7 @@ public class JSONTokener {
         ),
         (
             "android/app/Activity.java",
-            "package android.app;\nimport android.content.Context;\nimport android.content.Intent;\nimport android.os.Bundle;\nimport android.view.View;\npublic class Activity extends Context {\n  public static final int RESULT_OK = -1;\n  protected void onCreate(Bundle b) {}\n  protected void onDestroy() {}\n  public void setContentView(View v) {}\n  public <T extends View> T findViewById(int id) { return null; }\n  public void onRequestPermissionsResult(int req, String[] perms, int[] results) {}\n  public void startActivityForResult(Intent i, int code) {}\n  protected void onActivityResult(int req, int res, Intent data) {}\n}\n",
+            "package android.app;\nimport android.content.Context;\nimport android.content.Intent;\nimport android.os.Bundle;\nimport android.view.View;\npublic class Activity extends Context {\n  public static final int RESULT_OK = -1;\n  protected void onCreate(Bundle b) {}\n  protected void onNewIntent(Intent intent) {}\n  public void onBackPressed() {}\n  protected void onDestroy() {}\n  public void setContentView(View v) {}\n  public <T extends View> T findViewById(int id) { return null; }\n  public void onRequestPermissionsResult(int req, String[] perms, int[] results) {}\n  public void startActivityForResult(Intent i, int code) {}\n  protected void onActivityResult(int req, int res, Intent data) {}\n}\n",
         ),
         (
             "android/app/Notification.java",

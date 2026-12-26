@@ -1472,6 +1472,45 @@ mod tests {
     }
 
     #[test]
+    fn warns_unvirtualized_dynamic_list_inside_scrollable_flex() {
+        let reg = ExtRegistry::new();
+        let warn_src = r##"
+#M_Quote:Quote{id:str, total:f64}
+#S_quotes:list<#M_Quote> = []
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_scroll}
+#N_scroll:FLEX[dir:col, justify:start, align:stretch, gap:8, h:400, scroll:true]{#N_list}
+#N_list:LIST[dir:col, gap:6, bind:#S_quotes]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"{item.id}"}
+"##;
+        let rep = check_program(&parse_program(warn_src).expect("parse"), &reg);
+        assert!(rep.ok, "warning must not fail compilation: {rep:?}");
+        assert!(
+            rep.diagnostics
+                .iter()
+                .any(|d| d.code == "W_UNVIRTUALIZED_DYNAMIC_LIST"),
+            "expected W_UNVIRTUALIZED_DYNAMIC_LIST, got: {rep:?}"
+        );
+
+        let bounded_src = r##"
+#M_Quote:Quote{id:str, total:f64}
+#S_quotes:list<#M_Quote> = []
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_box}
+#N_box:FLEX[dir:col, justify:start, align:stretch, gap:8, h:400]{#N_list}
+#N_list:LIST[dir:col, gap:6, bind:#S_quotes]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"{item.id}"}
+"##;
+        let rep_ok = check_program(&parse_program(bounded_src).expect("parse"), &reg);
+        assert!(rep_ok.ok, "got: {rep_ok:?}");
+        assert!(
+            !rep_ok
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "W_UNVIRTUALIZED_DYNAMIC_LIST"),
+            "bounded FLEX without scroll must not warn: {rep_ok:?}"
+        );
+    }
+
+    #[test]
     fn rejects_dynamic_sql_and_warns_cfg_secret_exposure() {
         let mut reg = ExtRegistry::new();
         reg.register_manifest_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/aion-sqlite-1.0.0.json"))
@@ -2108,6 +2147,48 @@ mod tests {
             bad_rep.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"),
             "expected E_TYPE_MISMATCH for non-bool visible expr: {:?}",
             bad_rep.diagnostics
+        );
+    }
+
+    #[test]
+    fn checker_warns_uninterpolated_signal_in_act_and_accepts_ui_for_and_list_coalesce() {
+        let reg = ExtRegistry::new();
+        let src = r##"
+#M_Sale:Sale{customer:str, total:f64, paid:bool}
+#S_sales:list<#M_Sale> = []
+#S_query:str = "MX"
+#S_out:str = ""
+#S_sum:f64 = 0.0
+
+#ACT_filter {
+  #S_out = "{#S_query}"
+  let mut acc = 0.0
+  for s, idx in #S_sales {
+    if s.paid {
+      acc = acc + s.total
+    }
+  }
+  #S_sum = acc
+}
+
+#N_root:ROOT[w:100%, h:100%]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#S_sales]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A, w:120, ellipsis:true]{"{item.customer ?? \"\"} {FMT_MONEY(item.total ?? 0.0, \"$\")}"}
+"##;
+        let prog = parse_program(src).expect("parse program");
+        let rep = check_program(&prog, &reg);
+        let errs: Vec<_> = rep
+            .diagnostics
+            .iter()
+            .filter(|d| matches!(d.severity, aion_ast::Severity::Error))
+            .collect();
+        assert!(errs.is_empty(), "expected 0 errors, got: {errs:?}");
+        assert!(
+            rep.diagnostics
+                .iter()
+                .any(|d| d.code == "W_UNINTERPOLATED_STRING"),
+            "expected W_UNINTERPOLATED_STRING warning, got: {:?}",
+            rep.diagnostics
         );
     }
 }

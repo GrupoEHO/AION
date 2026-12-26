@@ -79,6 +79,10 @@ impl fmt::Display for SignalValue {
 pub struct SignalStore {
     values: BTreeMap<NodeId, SignalValue>,
     computed_exprs: BTreeMap<NodeId, Expr>,
+    computed_deps: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    reverse_computed_deps: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    active_computed: Option<BTreeSet<NodeId>>,
+    stale_computed: BTreeSet<NodeId>,
     subscribers: BTreeMap<NodeId, BTreeSet<NodeId>>,
     dirty_nodes: BTreeSet<NodeId>,
 }
@@ -95,6 +99,16 @@ impl SignalStore {
                     store.subscribers.entry(node.id.clone()).or_default();
                 }
                 NodeKind::Computed(comp) => {
+                    let mut deps = BTreeSet::new();
+                    collect_expr_signal_refs(&comp.expr, &mut deps);
+                    for dep in &deps {
+                        store
+                            .reverse_computed_deps
+                            .entry(dep.clone())
+                            .or_default()
+                            .insert(node.id.clone());
+                    }
+                    store.computed_deps.insert(node.id.clone(), deps);
                     store.computed_exprs.insert(node.id.clone(), comp.expr.clone());
                     store.values.insert(node.id.clone(), SignalValue::Null);
                     store.subscribers.entry(node.id.clone()).or_default();
@@ -155,13 +169,24 @@ impl SignalStore {
         eval_signal_expr(expr, &self.values, locals)
     }
 
-    /// Updates `signal_id`, recomputes all dependent `#C` computed signals, and marks only
-    /// subscribed `#N` nodes as dirty.
+    /// Updates `signal_id`, recomputes only dependent active `#C` computed signals, and marks
+    /// only subscribed `#N` nodes as dirty.
     pub fn set(
         &mut self,
         signal_id: &NodeId,
         value: SignalValue,
     ) -> Result<Vec<NodeId>, UiError> {
+        let (dirtied, _) = self.set_with_delta(signal_id, value)?;
+        Ok(dirtied)
+    }
+
+    /// Updates `signal_id` and returns `(dirtied_ui_nodes, changed_signal_ids)` for delta sync
+    /// across the JS↔WASM bridge without serializing untouched signals.
+    pub fn set_with_delta(
+        &mut self,
+        signal_id: &NodeId,
+        value: SignalValue,
+    ) -> Result<(Vec<NodeId>, Vec<NodeId>), UiError> {
         if self.computed_exprs.contains_key(signal_id) {
             return Err(UiError::Bridge(format!(
                 "cannot assign to read-only computed signal `{signal_id}`"
@@ -171,11 +196,12 @@ impl SignalStore {
             return Err(UiError::UnknownSignal(signal_id.clone()));
         };
         if *slot == value {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         *slot = value;
 
         let mut dirtied = Vec::new();
+        let mut changed_signals = vec![signal_id.clone()];
         if let Some(subs) = self.subscribers.get(signal_id) {
             for ui_id in subs {
                 self.dirty_nodes.insert(ui_id.clone());
@@ -183,34 +209,140 @@ impl SignalStore {
             }
         }
 
-        let computed_dirtied = self.recompute_all();
+        let (computed_dirtied, computed_changed) = self.recompute_dependents(signal_id);
         for ui_id in computed_dirtied {
             if !dirtied.contains(&ui_id) {
                 dirtied.push(ui_id);
             }
         }
+        for cid in computed_changed {
+            if !changed_signals.contains(&cid) {
+                changed_signals.push(cid);
+            }
+        }
 
-        Ok(dirtied)
+        Ok((dirtied, changed_signals))
+    }
+
+    /// Sets the active `#C_*` computed signals for the currently visible screen(s).
+    /// Inactive `#C_*` signals are marked stale on source mutations and only evaluated when
+    /// they become active again, returning the list of `#C_*` IDs whose values changed.
+    pub fn set_active_computed(&mut self, active: Option<BTreeSet<NodeId>>) -> Vec<NodeId> {
+        self.active_computed = active.map(|set| self.expand_computed_closure(&set));
+        if self.stale_computed.is_empty() {
+            return Vec::new();
+        }
+        let to_eval: BTreeSet<NodeId> = match &self.active_computed {
+            Some(act) => self
+                .stale_computed
+                .iter()
+                .filter(|cid| act.contains(*cid))
+                .cloned()
+                .collect(),
+            None => self.stale_computed.clone(),
+        };
+        if to_eval.is_empty() {
+            return Vec::new();
+        }
+        for cid in &to_eval {
+            self.stale_computed.remove(cid);
+        }
+        let (_, changed) = self.recompute_subset(&to_eval);
+        changed
+    }
+
+    /// Returns the number of currently deferred (stale) computed signals.
+    pub fn stale_computed_count(&self) -> usize {
+        self.stale_computed.len()
+    }
+
+    fn expand_computed_closure(&self, roots: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        let mut closure = BTreeSet::new();
+        let mut stack: Vec<NodeId> = roots.iter().cloned().collect();
+        while let Some(id) = stack.pop() {
+            if !closure.insert(id.clone()) {
+                continue;
+            }
+            if let Some(deps) = self.computed_deps.get(&id) {
+                for dep in deps {
+                    if self.computed_exprs.contains_key(dep) && !closure.contains(dep) {
+                        stack.push(dep.clone());
+                    }
+                }
+            }
+        }
+        closure
+    }
+
+    fn collect_transitive_dependents(&self, root: &NodeId) -> BTreeSet<NodeId> {
+        let mut out = BTreeSet::new();
+        let mut stack = vec![root.clone()];
+        while let Some(cur) = stack.pop() {
+            if let Some(nexts) = self.reverse_computed_deps.get(&cur) {
+                for nxt in nexts {
+                    if out.insert(nxt.clone()) {
+                        stack.push(nxt.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn recompute_dependents(&mut self, changed_root: &NodeId) -> (Vec<NodeId>, Vec<NodeId>) {
+        if self.computed_exprs.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let dependents = self.collect_transitive_dependents(changed_root);
+        if dependents.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        if let Some(active) = &self.active_computed {
+            let mut to_eval = BTreeSet::new();
+            for cid in dependents {
+                if active.contains(&cid) {
+                    to_eval.insert(cid);
+                } else {
+                    self.stale_computed.insert(cid);
+                }
+            }
+            self.recompute_subset(&to_eval)
+        } else {
+            self.recompute_subset(&dependents)
+        }
     }
 
     fn recompute_all(&mut self) -> Vec<NodeId> {
-        if self.computed_exprs.is_empty() {
-            return Vec::new();
+        let all: BTreeSet<NodeId> = self.computed_exprs.keys().cloned().collect();
+        self.stale_computed.clear();
+        let (dirtied, _) = self.recompute_subset(&all);
+        dirtied
+    }
+
+    fn recompute_subset(&mut self, subset: &BTreeSet<NodeId>) -> (Vec<NodeId>, Vec<NodeId>) {
+        if subset.is_empty() {
+            return (Vec::new(), Vec::new());
         }
         let mut dirtied = Vec::new();
-        let max_passes = self.computed_exprs.len() + 1;
-        let keys: Vec<NodeId> = self.computed_exprs.keys().cloned().collect();
+        let mut changed_signals = Vec::new();
+        let max_passes = subset.len() + 1;
+        let keys: Vec<NodeId> = subset.iter().cloned().collect();
         let empty = BTreeMap::new();
 
         for _ in 0..max_passes {
             let mut changed_any = false;
             for cid in &keys {
-                let expr = self.computed_exprs[cid].clone();
+                let Some(expr) = self.computed_exprs.get(cid).cloned() else {
+                    continue;
+                };
                 let next_val = eval_signal_expr(&expr, &self.values, &empty);
                 let prev = self.values.get(cid);
                 if prev != Some(&next_val) {
                     self.values.insert(cid.clone(), next_val);
                     changed_any = true;
+                    if !changed_signals.contains(cid) {
+                        changed_signals.push(cid.clone());
+                    }
                     if let Some(subs) = self.subscribers.get(cid) {
                         for ui_id in subs {
                             self.dirty_nodes.insert(ui_id.clone());
@@ -225,7 +357,7 @@ impl SignalStore {
                 break;
             }
         }
-        dirtied
+        (dirtied, changed_signals)
     }
 
     pub fn subscribers(&self, signal_id: &NodeId) -> Vec<NodeId> {
@@ -264,53 +396,13 @@ impl SignalStore {
             out.push_str(&rest[..open]);
             let after = &rest[open + 1..];
             if let Some(close) = after.find('}') {
-                let expr = &after[..close];
-                if let Some((sig_str, path)) = expr.split_once('.') {
-                    let root_val = if sig_str.starts_with('#') {
-                        self.values.get(&NodeId::new(sig_str))
-                    } else {
-                        locals.get(sig_str)
-                    };
-                    if let Some(mut cur) = root_val {
-                        let mut found = true;
-                        for part in path.split('.') {
-                            if let SignalValue::Map(map) = cur {
-                                if let Some(next) = map.get(part) {
-                                    cur = next;
-                                } else {
-                                    found = false;
-                                    break;
-                                }
-                            } else {
-                                found = false;
-                                break;
-                            }
-                        }
-                        if found {
-                            out.push_str(&cur.to_string());
-                        } else {
-                            out.push('{');
-                            out.push_str(expr);
-                            out.push('}');
-                        }
-                    } else {
-                        out.push('{');
-                        out.push_str(expr);
-                        out.push('}');
-                    }
+                let raw_expr = &after[..close];
+                if let Some(resolved) = self.eval_template_interpolation(raw_expr.trim(), locals) {
+                    out.push_str(&resolved);
                 } else {
-                    let val_opt = if expr.starts_with('#') {
-                        self.values.get(&NodeId::new(expr))
-                    } else {
-                        locals.get(expr)
-                    };
-                    if let Some(val) = val_opt {
-                        out.push_str(&val.to_string());
-                    } else {
-                        out.push('{');
-                        out.push_str(expr);
-                        out.push('}');
-                    }
+                    out.push('{');
+                    out.push_str(raw_expr);
+                    out.push('}');
                 }
                 rest = &after[close + 1..];
             } else {
@@ -321,6 +413,257 @@ impl SignalStore {
         }
         out.push_str(rest);
         out
+    }
+
+    fn eval_template_interpolation(
+        &self,
+        expr: &str,
+        locals: &BTreeMap<String, SignalValue>,
+    ) -> Option<String> {
+        // Pure function call in template, e.g. `FMT_MONEY(item.total ?? 0.0, "$")` or `ROUND(item.pct ?? 0.0, 1)`.
+        if let Some(lp) = expr.find('(') {
+            if expr.ends_with(')') {
+                let fn_name = expr[..lp].trim();
+                let args_str = &expr[lp + 1..expr.len() - 1];
+                if !fn_name.is_empty()
+                    && fn_name
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c == '_')
+                {
+                    let args = split_template_args(args_str);
+                    let eval_arg = |idx: usize| -> SignalValue {
+                        args.get(idx)
+                            .and_then(|a| self.eval_template_val(a.trim(), locals))
+                            .unwrap_or(SignalValue::Null)
+                    };
+                    match fn_name {
+                        "FMT_MONEY" => {
+                            let amt = eval_arg(0).as_f64().unwrap_or(0.0);
+                            let sym = match eval_arg(1) {
+                                SignalValue::Null => "$".to_string(),
+                                v => v.to_string(),
+                            };
+                            return Some(format_money_us(amt, &sym));
+                        }
+                        "FMT_TIME" => {
+                            let total = eval_arg(0).as_f64().unwrap_or(0.0).max(0.0) as i64;
+                            let h = total / 3600;
+                            let m = (total % 3600) / 60;
+                            let s = total % 60;
+                            return Some(if h > 0 {
+                                format!("{h:02}:{m:02}:{s:02}")
+                            } else {
+                                format!("{m:02}:{s:02}")
+                            });
+                        }
+                        "FMT_DATE" => {
+                            let raw = match eval_arg(0) {
+                                SignalValue::Null => String::new(),
+                                v => v.to_string(),
+                            };
+                            let fmt = match eval_arg(1) {
+                                SignalValue::Null => "YYYY-MM-DD HH:mm".to_string(),
+                                v => v.to_string(),
+                            };
+                            return Some(format_iso_date(&raw, &fmt));
+                        }
+                        "ROUND" => {
+                            let n = eval_arg(0).as_f64().unwrap_or(0.0);
+                            let dec = eval_arg(1).as_f64().unwrap_or(0.0).max(0.0) as i32;
+                            let factor = 10_f64.powi(dec);
+                            let rounded = (n * factor).round() / factor;
+                            return Some(SignalValue::F64(rounded).to_string());
+                        }
+                        "ABS" => {
+                            let n = eval_arg(0).as_f64().unwrap_or(0.0).abs();
+                            return Some(SignalValue::F64(n).to_string());
+                        }
+                        "FLOOR" => {
+                            let n = eval_arg(0).as_f64().unwrap_or(0.0).floor() as i64;
+                            return Some(n.to_string());
+                        }
+                        "CEIL" => {
+                            let n = eval_arg(0).as_f64().unwrap_or(0.0).ceil() as i64;
+                            return Some(n.to_string());
+                        }
+                        "UPPER" => return Some(eval_arg(0).to_string().to_uppercase()),
+                        "LOWER" => return Some(eval_arg(0).to_string().to_lowercase()),
+                        "TRIM" => return Some(eval_arg(0).to_string().trim().to_string()),
+                        "TO_STR" => {
+                            return Some(match eval_arg(0) {
+                                SignalValue::Null => String::new(),
+                                v => v.to_string(),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        self.eval_template_val(expr, locals).map(|v| match v {
+            SignalValue::Null => String::new(),
+            other => other.to_string(),
+        })
+    }
+
+    fn eval_template_val(
+        &self,
+        expr: &str,
+        locals: &BTreeMap<String, SignalValue>,
+    ) -> Option<SignalValue> {
+        if let Some((lhs, rhs)) = expr.split_once("??") {
+            let lhs_val = self.eval_template_val(lhs.trim(), locals);
+            match lhs_val {
+                Some(SignalValue::Null) | None => {
+                    return self.eval_template_val(rhs.trim(), locals);
+                }
+                Some(v) => return Some(v),
+            }
+        }
+
+        // Literal string `"..."` or `'...'`
+        if (expr.starts_with('"') && expr.ends_with('"') && expr.len() >= 2)
+            || (expr.starts_with('\'') && expr.ends_with('\'') && expr.len() >= 2)
+        {
+            return Some(SignalValue::Str(expr[1..expr.len() - 1].to_string()));
+        }
+        if expr == "true" {
+            return Some(SignalValue::Bool(true));
+        }
+        if expr == "false" {
+            return Some(SignalValue::Bool(false));
+        }
+        if expr == "null" {
+            return Some(SignalValue::Null);
+        }
+        if let Ok(i) = expr.parse::<i32>() {
+            return Some(SignalValue::I32(i));
+        }
+        if let Ok(f) = expr.parse::<f64>() {
+            return Some(SignalValue::F64(f));
+        }
+
+        if let Some((sig_str, path)) = expr.split_once('.') {
+            let root_val = if sig_str.starts_with('#') {
+                self.values.get(&NodeId::new(sig_str))
+            } else {
+                locals.get(sig_str)
+            };
+            if let Some(mut cur) = root_val {
+                for part in path.split('.') {
+                    if let SignalValue::Map(map) = cur {
+                        if let Some(next) = map.get(part) {
+                            cur = next;
+                        } else {
+                            // Proto3 omits default/zero fields; resolve missing field on an existing object to Null (-> "").
+                            return Some(SignalValue::Null);
+                        }
+                    } else {
+                        return Some(SignalValue::Null);
+                    }
+                }
+                return Some(cur.clone());
+            }
+            return None;
+        }
+
+        if expr.starts_with('#') {
+            self.values.get(&NodeId::new(expr)).cloned()
+        } else {
+            locals.get(expr).cloned()
+        }
+    }
+}
+
+fn split_template_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote: Option<char> = None;
+    let mut depth = 0usize;
+    for ch in s.chars() {
+        if let Some(q) = in_quote {
+            cur.push(ch);
+            if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                in_quote = Some(ch);
+                cur.push(ch);
+            }
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                cur.push(ch);
+            }
+            ',' if depth == 0 => {
+                out.push(cur.trim().to_string());
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
+}
+
+fn collect_expr_signal_refs(expr: &Expr, out: &mut BTreeSet<NodeId>) {
+    match &expr.kind {
+        ExprKind::NodeRef(id) => {
+            let s = id.as_str();
+            if (s.starts_with("#S") || s.starts_with("#C"))
+                && !s.starts_with("#CFG")
+                && !s.starts_with("#CMP")
+            {
+                out.insert(id.clone());
+            }
+        }
+        ExprKind::Member { object, .. } | ExprKind::Not(object) => {
+            collect_expr_signal_refs(object, out);
+        }
+        ExprKind::Call { callee, args } => {
+            collect_expr_signal_refs(callee, out);
+            for a in args {
+                collect_expr_signal_refs(a, out);
+            }
+        }
+        ExprKind::Object(pairs) => {
+            for (_, v) in pairs {
+                collect_expr_signal_refs(v, out);
+            }
+        }
+        ExprKind::List(items) => {
+            for it in items {
+                collect_expr_signal_refs(it, out);
+            }
+        }
+        ExprKind::Binary { left, right, .. } => {
+            collect_expr_signal_refs(left, out);
+            collect_expr_signal_refs(right, out);
+        }
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_expr_signal_refs(cond, out);
+            collect_expr_signal_refs(then_expr, out);
+            collect_expr_signal_refs(else_expr, out);
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Null
+        | ExprKind::Ident(_) => {}
     }
 }
 
@@ -826,6 +1169,16 @@ pub fn eval_signal_expr(
                         }
                         return SignalValue::List(Vec::new());
                     }
+                    "LIST_PUSH" => {
+                        let mut list = match eval_args.first() {
+                            Some(SignalValue::List(items)) => items.clone(),
+                            _ => Vec::new(),
+                        };
+                        if let Some(item) = eval_args.get(1) {
+                            list.push(item.clone());
+                        }
+                        return SignalValue::List(list);
+                    }
                     "GROUP_BY" => {
                         let field = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
                         let mut groups: BTreeMap<String, Vec<SignalValue>> = BTreeMap::new();
@@ -1161,4 +1514,130 @@ fn signal_eq(a: &SignalValue, b: &SignalValue) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod bi_perf_tests {
+    use super::*;
+    use aion_ast::{AionType, ComputedNode, FlatNode, SignalNode, Span};
+
+    fn make_sig(id: &str, ty: AionType, init: ExprKind) -> FlatNode {
+        FlatNode {
+            id: NodeId::new(id),
+            span: Span::default(),
+            source_file: None,
+            kind: NodeKind::Signal(SignalNode {
+                ty,
+                init: Expr {
+                    kind: init,
+                    span: Span::default(),
+                },
+                persist: false,
+                sensitive: false,
+            }),
+        }
+    }
+
+    fn make_comp(id: &str, ty: AionType, expr: ExprKind) -> FlatNode {
+        FlatNode {
+            id: NodeId::new(id),
+            span: Span::default(),
+            source_file: None,
+            kind: NodeKind::Computed(ComputedNode {
+                ty,
+                expr: Expr {
+                    kind: expr,
+                    span: Span::default(),
+                },
+            }),
+        }
+    }
+
+    #[test]
+    fn resolve_text_handles_proto3_missing_fields_coalesce_and_formatters() {
+        let store = SignalStore::default();
+        let mut item = BTreeMap::new();
+        item.insert("name".to_string(), SignalValue::Str("Acme".to_string()));
+        item.insert("total".to_string(), SignalValue::F64(1234.5));
+        item.insert("pct".to_string(), SignalValue::F64(12.345));
+        // Note: `invoices_paid` and `missing_total` omitted as in Proto3 default zero values.
+        let mut locals = BTreeMap::new();
+        locals.insert("item".to_string(), SignalValue::Map(item));
+
+        assert_eq!(
+            store.resolve_text_with_locals("{item.name}: {item.invoices_paid}", &locals),
+            "Acme: "
+        );
+        assert_eq!(
+            store.resolve_text_with_locals("{item.invoices_paid ?? 0}", &locals),
+            "0"
+        );
+        assert_eq!(
+            store.resolve_text_with_locals("{FMT_MONEY(item.total ?? 0.0, \"$\")}", &locals),
+            "$1,234.50"
+        );
+        assert_eq!(
+            store.resolve_text_with_locals("{FMT_MONEY(item.missing_total ?? 0.0, \"$\")}", &locals),
+            "$0.00"
+        );
+        assert_eq!(
+            store.resolve_text_with_locals("{ROUND(item.pct ?? 0.0, 1)}%", &locals),
+            "12.3%"
+        );
+    }
+
+    #[test]
+    fn set_with_delta_and_active_computed_skips_inactive_and_unrelated() {
+        let prog = Program::new(vec![
+            make_sig("#S_a", AionType::I32, ExprKind::Int(1)),
+            make_sig("#S_b", AionType::I32, ExprKind::Int(10)),
+            make_comp(
+                "#C_a2",
+                AionType::I32,
+                ExprKind::Binary {
+                    op: BinaryOp::Mul,
+                    left: Box::new(Expr {
+                        kind: ExprKind::NodeRef(NodeId::new("#S_a")),
+                        span: Span::default(),
+                    }),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(2),
+                        span: Span::default(),
+                    }),
+                },
+            ),
+            make_comp(
+                "#C_b2",
+                AionType::I32,
+                ExprKind::Binary {
+                    op: BinaryOp::Mul,
+                    left: Box::new(Expr {
+                        kind: ExprKind::NodeRef(NodeId::new("#S_b")),
+                        span: Span::default(),
+                    }),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(2),
+                        span: Span::default(),
+                    }),
+                },
+            ),
+        ]);
+
+        let mut store = SignalStore::from_program(&prog);
+        // Only #C_a2 is active on the current screen.
+        let active: BTreeSet<NodeId> = [NodeId::new("#C_a2")].into_iter().collect();
+        store.set_active_computed(Some(active));
+
+        // Mutating #S_b should NOT eagerly recompute inactive #C_b2.
+        let (_, delta_b) = store.set_with_delta(&NodeId::new("#S_b"), SignalValue::I32(50)).unwrap();
+        assert_eq!(delta_b, vec![NodeId::new("#S_b")]);
+        assert_eq!(store.stale_computed_count(), 1);
+        assert_eq!(store.get(&NodeId::new("#C_b2")), Some(&SignalValue::I32(20)));
+
+        // Switching active screen to #C_b2 flushes it on demand.
+        let flushed = store.set_active_computed(Some([NodeId::new("#C_b2")].into_iter().collect()));
+        assert_eq!(flushed, vec![NodeId::new("#C_b2")]);
+        assert_eq!(store.get(&NodeId::new("#C_b2")), Some(&SignalValue::I32(100)));
+        assert_eq!(store.stale_computed_count(), 0);
+    }
 }

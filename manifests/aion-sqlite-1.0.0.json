@@ -46,6 +46,17 @@
       "async": false,
       "errs": ["not_connected", "sql_error", "not_found"]
     },
+    "query_page": {
+      "args": [
+        { "n": "sql", "t": "str" },
+        { "n": "params", "t": "list<any>" },
+        { "n": "page", "t": "i32" },
+        { "n": "page_size", "t": "i32" }
+      ],
+      "ret": "map<str,any>",
+      "async": false,
+      "errs": ["not_connected", "sql_error"]
+    },
     "tx_begin": {
       "args": [],
       "ret": "void",

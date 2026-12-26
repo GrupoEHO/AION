@@ -434,9 +434,23 @@ impl<'a> Checker<'a> {
                         out.push(id.clone());
                     }
                 }
-                EventAction::Block { actions } => {
+                EventAction::Block { actions } | EventAction::For { actions, .. } => {
                     for a in actions {
                         collect_run_targets(a, out);
+                    }
+                }
+                EventAction::If {
+                    then_actions,
+                    else_actions,
+                    ..
+                } => {
+                    for a in then_actions {
+                        collect_run_targets(a, out);
+                    }
+                    if let Some(ea) = else_actions {
+                        for a in ea {
+                            collect_run_targets(a, out);
+                        }
                     }
                 }
                 _ => {}
@@ -1191,16 +1205,14 @@ impl<'a> Checker<'a> {
                     self.check_type_ref_exists(node.id.as_str(), &p.ty, p.span);
                     act_locals.insert(p.name.clone(), p.ty.clone());
                 }
-                for action in &act.actions {
-                    self.check_ui_event_action(
-                        node.id.as_str(),
-                        "action",
-                        action,
-                        node.span,
-                        true,
-                        &act_locals,
-                    );
-                }
+                self.check_ui_event_action_list(
+                    node.id.as_str(),
+                    "action",
+                    &act.actions,
+                    node.span,
+                    true,
+                    &act_locals,
+                );
             }
         }
     }
@@ -1208,9 +1220,22 @@ impl<'a> Checker<'a> {
     pub(super) fn action_contains_api_call(&self, action: &EventAction, visited: &mut HashSet<NodeId>) -> bool {
         match action {
             EventAction::Call { .. } => true,
-            EventAction::Block { actions } => actions
+            EventAction::Block { actions } | EventAction::For { actions, .. } => actions
                 .iter()
                 .any(|a| self.action_contains_api_call(a, visited)),
+            EventAction::If {
+                then_actions,
+                else_actions,
+                ..
+            } => {
+                then_actions
+                    .iter()
+                    .any(|a| self.action_contains_api_call(a, visited))
+                    || else_actions.as_ref().is_some_and(|ea| {
+                        ea.iter()
+                            .any(|a| self.action_contains_api_call(a, visited))
+                    })
+            }
             EventAction::Generic { name, args } if name == "RUN" => {
                 if let Some(Expr {
                     kind: ExprKind::NodeRef(act_id),
@@ -1286,10 +1311,32 @@ impl<'a> Checker<'a> {
         visited: &mut HashSet<NodeId>,
     ) -> Option<String> {
         match action {
-            EventAction::Set { value, .. } => self.expr_contains_async_ext_call(value),
+            EventAction::Set { value, .. }
+            | EventAction::Let { value, .. }
+            | EventAction::AssignLocal { value, .. } => self.expr_contains_async_ext_call(value),
             EventAction::Block { actions } => actions
                 .iter()
                 .find_map(|a| self.action_async_ext_call(a, visited)),
+            EventAction::For { iter, actions, .. } => self
+                .expr_contains_async_ext_call(iter)
+                .or_else(|| actions.iter().find_map(|a| self.action_async_ext_call(a, visited))),
+            EventAction::If {
+                cond,
+                then_actions,
+                else_actions,
+            } => self
+                .expr_contains_async_ext_call(cond)
+                .or_else(|| {
+                    then_actions
+                        .iter()
+                        .find_map(|a| self.action_async_ext_call(a, visited))
+                })
+                .or_else(|| {
+                    else_actions.as_ref().and_then(|ea| {
+                        ea.iter()
+                            .find_map(|a| self.action_async_ext_call(a, visited))
+                    })
+                }),
             EventAction::Generic { name, args } if name == "RUN" => {
                 if let Some(Expr {
                     kind: ExprKind::NodeRef(act_id),

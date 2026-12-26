@@ -14,6 +14,24 @@
       "targets": ["wasm"],
       "summary": "MongoDB document store driver (connect, find_one, ins, upd, del)."
     },
+    "aion/postgres": {
+      "repo": "github.com/GrupoEHO/aion-ext-postgres",
+      "latest": "1.0.0",
+      "targets": ["wasm"],
+      "summary": "PostgreSQL pooled SQL driver with parameterized queries, pagination, and transactions."
+    },
+    "aion/redis": {
+      "repo": "github.com/GrupoEHO/aion-ext-redis",
+      "latest": "1.0.0",
+      "targets": ["wasm"],
+      "summary": "Redis cache, distributed counters, pub/sub, and lightweight job queues."
+    },
+    "aion/s3": {
+      "repo": "github.com/GrupoEHO/aion-ext-s3",
+      "latest": "1.0.0",
+      "targets": ["wasm"],
+      "summary": "S3-compatible object storage (AWS S3, Cloudflare R2, MinIO) with presigned URLs."
+    },
     "aion/firebase-auth": {
       "repo": "github.com/GrupoEHO/aion-ext-firebase",
       "latest": "2.1.0",
@@ -59,14 +77,26 @@
     "aion/camera": {
       "repo": "github.com/GrupoEHO/aion-ext-camera",
       "latest": "1.0.0",
-      "targets": ["android"],
-      "summary": "Native CameraX preview and photo capture widget."
+      "targets": ["android", "ios"],
+      "summary": "Native CameraX (Android) and AVFoundation (iOS) preview and photo capture widget."
     },
     "aion/barcode": {
       "repo": "github.com/GrupoEHO/aion-ext-barcode",
       "latest": "1.0.0",
-      "targets": ["android"],
-      "summary": "Native ML Kit barcode and QR scanner widget."
+      "targets": ["android", "ios"],
+      "summary": "Native ML Kit (Android) and VisionKit (iOS) barcode and QR scanner widget."
+    },
+    "aion/device": {
+      "repo": "github.com/GrupoEHO/aion-ext-device",
+      "latest": "1.0.0",
+      "targets": ["android", "ios"],
+      "summary": "Native mobile GPS, encrypted storage (Keychain/EncryptedSharedPreferences), Share Sheet, and haptics."
+    },
+    "aion/ble": {
+      "repo": "github.com/GrupoEHO/aion-ext-ble",
+      "latest": "1.0.0",
+      "targets": ["android", "ios"],
+      "summary": "Native Bluetooth Low Energy (BLE) scanning, connection, and GATT read/write."
     },
     "aion/biometrics": {
       "repo": "github.com/GrupoEHO/aion-ext-biometrics",
@@ -79,6 +109,12 @@
       "latest": "1.0.0",
       "targets": ["web", "desktop", "android", "ios"],
       "summary": "10 native chart widgets (Bar, Line, Area, Pie, Donut, Scatter, Radar, etc.)."
+    },
+    "aion/updater": {
+      "repo": "github.com/GrupoEHO/aion-ext-updater",
+      "latest": "1.0.0",
+      "targets": ["desktop"],
+      "summary": "Signed desktop auto-updater (check, download_and_verify SHA-256, install_and_restart)."
     },
     "aion/can": {
       "repo": "github.com/GrupoEHO/aion-ext-can",

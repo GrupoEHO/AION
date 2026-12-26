@@ -78,7 +78,7 @@
 }
 
 #N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:theme.bg]{#N_shell}
-#N_shell:FLEX[dir:col, justify:start, align:stretch, gap:12, max_w:720, scroll:true]{#N_header, #N_form, #N_tabs, #N_list}
+#N_shell:FLEX[dir:col, justify:start, align:stretch, gap:12, max_w:720]{#N_header, #N_form, #N_tabs, #N_list}
 
 #N_header:FLEX[dir:row, justify:space_between, align:center, gap:8, pad:12, bg:theme.surface, r:12, border:theme.border]{#N_title_box, #N_theme_box}
 #N_title_box:FLEX[dir:col, justify:start, align:start, gap:2]{#N_title, #N_sub}

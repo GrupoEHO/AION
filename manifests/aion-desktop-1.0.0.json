@@ -16,7 +16,9 @@
     "cancelled",
     "dialog_failed",
     "window_error",
-    "open_failed"
+    "open_failed",
+    "secret_error",
+    "print_failed"
   ],
   "fns": {
     "open_file": {
@@ -133,6 +135,60 @@
       "ret": "bool",
       "async": false,
       "errs": ["open_failed"]
+    },
+    "secret_set": {
+      "args": [
+        { "n": "service", "t": "str" },
+        { "n": "account", "t": "str" },
+        { "n": "value", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "errs": ["secret_error"]
+    },
+    "secret_get": {
+      "args": [
+        { "n": "service", "t": "str" },
+        { "n": "account", "t": "str" }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["secret_error"]
+    },
+    "secret_del": {
+      "args": [
+        { "n": "service", "t": "str" },
+        { "n": "account", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "errs": ["secret_error"]
+    },
+    "list_printers": {
+      "args": [],
+      "ret": "list<str>",
+      "async": false,
+      "errs": ["print_failed"]
+    },
+    "print_pdf": {
+      "args": [
+        { "n": "path", "t": "str" },
+        { "n": "printer", "t": "str", "opt": true }
+      ],
+      "ret": "bool",
+      "async": false,
+      "errs": ["print_failed"]
+    },
+    "open_window": {
+      "args": [
+        { "n": "title", "t": "str" },
+        { "n": "route", "t": "str" },
+        { "n": "width", "t": "i32", "opt": true },
+        { "n": "height", "t": "i32", "opt": true }
+      ],
+      "ret": "bool",
+      "async": false,
+      "errs": ["window_error"]
     },
     "quit": {
       "args": [],

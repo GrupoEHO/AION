@@ -450,6 +450,71 @@ fn format_event_action(action: &EventAction, out: &mut String) {
             }
             out.push_str(" }");
         }
+        EventAction::For {
+            item,
+            index,
+            iter,
+            actions,
+        } => {
+            out.push_str("for ");
+            out.push_str(item);
+            if let Some(idx) = index {
+                out.push_str(", ");
+                out.push_str(idx);
+            }
+            out.push_str(" in ");
+            format_expr(iter, out);
+            out.push_str(" { ");
+            for (i, a) in actions.iter().enumerate() {
+                if i > 0 {
+                    out.push_str("; ");
+                }
+                format_event_action(a, out);
+            }
+            out.push_str(" }");
+        }
+        EventAction::Let {
+            name,
+            mutable,
+            value,
+        } => {
+            if *mutable {
+                let _ = write!(out, "let mut {name} = ");
+            } else {
+                let _ = write!(out, "let {name} = ");
+            }
+            format_expr(value, out);
+        }
+        EventAction::AssignLocal { name, value } => {
+            let _ = write!(out, "{name} = ");
+            format_expr(value, out);
+        }
+        EventAction::If {
+            cond,
+            then_actions,
+            else_actions,
+        } => {
+            out.push_str("if ");
+            format_expr(cond, out);
+            out.push_str(" { ");
+            for (i, a) in then_actions.iter().enumerate() {
+                if i > 0 {
+                    out.push_str("; ");
+                }
+                format_event_action(a, out);
+            }
+            out.push_str(" }");
+            if let Some(ea) = else_actions {
+                out.push_str(" else { ");
+                for (i, a) in ea.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str("; ");
+                    }
+                    format_event_action(a, out);
+                }
+                out.push_str(" }");
+            }
+        }
     }
 }
 

@@ -707,6 +707,30 @@ fn collect_all_action_node_refs(action: &EventAction, out: &mut Vec<NodeId>) {
                 collect_all_action_node_refs(a, out);
             }
         }
+        EventAction::For { iter, actions, .. } => {
+            collect_expr_refs(iter, out);
+            for a in actions {
+                collect_all_action_node_refs(a, out);
+            }
+        }
+        EventAction::Let { value, .. } | EventAction::AssignLocal { value, .. } => {
+            collect_expr_refs(value, out);
+        }
+        EventAction::If {
+            cond,
+            then_actions,
+            else_actions,
+        } => {
+            collect_expr_refs(cond, out);
+            for a in then_actions {
+                collect_all_action_node_refs(a, out);
+            }
+            if let Some(ea) = else_actions {
+                for a in ea {
+                    collect_all_action_node_refs(a, out);
+                }
+            }
+        }
     }
 }
 
@@ -793,6 +817,42 @@ fn collect_action_refs(
         EventAction::Block { actions } => {
             for a in actions {
                 collect_action_refs(a, target, owner_id, readers, writers, callers);
+            }
+        }
+        EventAction::For { iter, actions, .. } => {
+            let mut refs = Vec::new();
+            collect_expr_refs(iter, &mut refs);
+            if refs.contains(target) {
+                readers.insert(owner_id.to_string());
+            }
+            for a in actions {
+                collect_action_refs(a, target, owner_id, readers, writers, callers);
+            }
+        }
+        EventAction::Let { value, .. } | EventAction::AssignLocal { value, .. } => {
+            let mut refs = Vec::new();
+            collect_expr_refs(value, &mut refs);
+            if refs.contains(target) {
+                readers.insert(owner_id.to_string());
+            }
+        }
+        EventAction::If {
+            cond,
+            then_actions,
+            else_actions,
+        } => {
+            let mut refs = Vec::new();
+            collect_expr_refs(cond, &mut refs);
+            if refs.contains(target) {
+                readers.insert(owner_id.to_string());
+            }
+            for a in then_actions {
+                collect_action_refs(a, target, owner_id, readers, writers, callers);
+            }
+            if let Some(ea) = else_actions {
+                for a in ea {
+                    collect_action_refs(a, target, owner_id, readers, writers, callers);
+                }
             }
         }
     }

@@ -596,6 +596,25 @@ pub(super) fn normalize_canvas_cmds_in_action(action: &mut EventAction) -> bool 
                 changed |= normalize_canvas_cmds_in_action(a);
             }
         }
+        EventAction::For { actions, .. } => {
+            for a in actions {
+                changed |= normalize_canvas_cmds_in_action(a);
+            }
+        }
+        EventAction::If {
+            then_actions,
+            else_actions,
+            ..
+        } => {
+            for a in then_actions {
+                changed |= normalize_canvas_cmds_in_action(a);
+            }
+            if let Some(ea) = else_actions {
+                for a in ea {
+                    changed |= normalize_canvas_cmds_in_action(a);
+                }
+            }
+        }
         _ => {}
     }
     changed

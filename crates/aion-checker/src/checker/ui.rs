@@ -122,8 +122,13 @@ impl<'a> Checker<'a> {
             let Some(close) = after.find('}') else {
                 break;
             };
-            let expr_str = after[..close].trim();
+            let raw_expr = after[..close].trim();
             rest = &after[close + 1..];
+            // Support null-coalescing `{item.campo ?? 0}` by validating the LHS item reference.
+            let expr_str = raw_expr
+                .split_once("??")
+                .map(|(lhs, _)| lhs.trim())
+                .unwrap_or(raw_expr);
 
             if expr_str != "item" && !expr_str.starts_with("item.") {
                 continue;
@@ -323,6 +328,63 @@ impl<'a> Checker<'a> {
                 }
 
                 if ui.widget == "LIST" {
+                    if ui.list_bind_signal().is_some()
+                        && !ui.has_flag("noscroll")
+                        && !ui.has_flag("wrap")
+                    {
+                        let is_row = matches!(
+                            ui.get_arg("dir", 0),
+                            Some(UiArg::Ident(d)) if d == "h" || d == "row"
+                        );
+                        let has_main_size = if is_row {
+                            ui.get_named("w").is_some()
+                        } else {
+                            ui.get_named("h").is_some()
+                        };
+                        if !has_main_size {
+                            let mut parent_of: HashMap<&NodeId, &NodeId> = HashMap::new();
+                            for (pid, (pui, _)) in &self.uis {
+                                if let UiBody::Children(chs) = &pui.body {
+                                    for ch in chs {
+                                        parent_of.insert(ch, pid);
+                                    }
+                                }
+                            }
+                            let mut cur = parent_of.get(&node.id).copied();
+                            let mut visited = HashSet::new();
+                            while let Some(pid) = cur {
+                                if !visited.insert(pid) {
+                                    break;
+                                }
+                                if let Some((pui, _)) = self.uis.get(pid) {
+                                    if pui.widget == "FLEX" && pui.has_flag("scroll") {
+                                        let prop = if is_row { "w" } else { "h" };
+                                        self.diagnostics.push(
+                                            Diagnostic::warning(
+                                                "W_UNVIRTUALIZED_DYNAMIC_LIST",
+                                                Phase::Checker,
+                                                format!(
+                                                    "dynamic `LIST` `{}` has no explicit `{prop}` inside scrollable `FLEX` `{pid}`, which can disable virtualization on large datasets",
+                                                    node.id
+                                                ),
+                                                node.span,
+                                            )
+                                            .with_node_id(node.id.as_str())
+                                            .with_fix_hint(format!(
+                                                "Give `{}` an explicit `{prop}:...` or remove `scroll:true` from `{pid}` and let the `LIST` own scrolling with `grow:1`.",
+                                                node.id
+                                            )),
+                                        );
+                                        break;
+                                    }
+                                    if pui.widget == "ROOT" || pui.widget == "ROUTER" || pui.widget == "MODAL" {
+                                        break;
+                                    }
+                                }
+                                cur = parent_of.get(pid).copied();
+                            }
+                        }
+                    }
                     for key in ["swipe_start", "swipe_end"] {
                         let Some(arg) = ui.get_named(key) else { continue };
                         let target = match arg {
@@ -1602,6 +1664,100 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn check_ui_event_action_list(
+        &mut self,
+        node_id: &str,
+        event_name: &str,
+        actions: &[EventAction],
+        span: Span,
+        has_err_handler: bool,
+        ui_locals: &HashMap<String, AionType>,
+    ) {
+        let mut scoped = ui_locals.clone();
+        for inner in actions {
+            match inner {
+                EventAction::Let { name, value, .. } => {
+                    self.warn_uninterpolated_signal_strings(node_id, value);
+                    let ty = self.eval_expr(node_id, value, &scoped, None);
+                    scoped.insert(name.clone(), ty);
+                }
+                _ => {
+                    self.check_ui_event_action(
+                        node_id,
+                        event_name,
+                        inner,
+                        span,
+                        has_err_handler,
+                        &scoped,
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn warn_uninterpolated_signal_strings(&mut self, node_id: &str, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Str(s) => {
+                if let Some(tag) = find_uninterpolated_signal_tag(s) {
+                    self.diagnostics.push(
+                        Diagnostic::warning(
+                            "W_UNINTERPOLATED_STRING",
+                            Phase::Checker,
+                            format!(
+                                "string literal in `{node_id}` contains `{{{tag}}}`, which is not interpolated in action expressions"
+                            ),
+                            expr.span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected(format!("TO_STR({tag}) with `+` concatenation"))
+                        .with_found(format!("\"{{{tag}}}\""))
+                        .with_fix_hint(format!(
+                            "Action strings are literal; replace `\"{{{tag}}}\"` with `TO_STR({tag})` (e.g. `\"prefix\" + TO_STR({tag})`)."
+                        )),
+                    );
+                }
+            }
+            ExprKind::Member { object, .. } | ExprKind::Not(object) => {
+                self.warn_uninterpolated_signal_strings(node_id, object);
+            }
+            ExprKind::Call { callee, args } => {
+                self.warn_uninterpolated_signal_strings(node_id, callee);
+                for a in args {
+                    self.warn_uninterpolated_signal_strings(node_id, a);
+                }
+            }
+            ExprKind::Object(pairs) => {
+                for (_, v) in pairs {
+                    self.warn_uninterpolated_signal_strings(node_id, v);
+                }
+            }
+            ExprKind::List(items) => {
+                for it in items {
+                    self.warn_uninterpolated_signal_strings(node_id, it);
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.warn_uninterpolated_signal_strings(node_id, left);
+                self.warn_uninterpolated_signal_strings(node_id, right);
+            }
+            ExprKind::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.warn_uninterpolated_signal_strings(node_id, cond);
+                self.warn_uninterpolated_signal_strings(node_id, then_expr);
+                self.warn_uninterpolated_signal_strings(node_id, else_expr);
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Null
+            | ExprKind::Ident(_)
+            | ExprKind::NodeRef(_) => {}
+        }
+    }
+
     pub(super) fn check_ui_event_action(
         &mut self,
         node_id: &str,
@@ -1613,11 +1769,117 @@ impl<'a> Checker<'a> {
     ) {
         match action {
             EventAction::Block { actions } => {
-                for inner in actions {
-                    self.check_ui_event_action(
+                self.check_ui_event_action_list(
+                    node_id,
+                    event_name,
+                    actions,
+                    span,
+                    has_err_handler,
+                    ui_locals,
+                );
+            }
+            EventAction::For {
+                item,
+                index,
+                iter,
+                actions,
+            } => {
+                self.warn_uninterpolated_signal_strings(node_id, iter);
+                let iter_ty = self.eval_expr(node_id, iter, ui_locals, None);
+                let elem_ty = match iter_ty {
+                    AionType::List(inner) => *inner,
+                    AionType::Any | AionType::Unknown => AionType::Any,
+                    other => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_TYPE_MISMATCH",
+                                Phase::Checker,
+                                format!(
+                                    "`for {item} in ...` in `{node_id}` requires `list<T>`, found `{other}`"
+                                ),
+                                iter.span,
+                            )
+                            .with_node_id(node_id)
+                            .with_expected("list<T>")
+                            .with_found(other.to_string()),
+                        );
+                        AionType::Unknown
+                    }
+                };
+                let mut loop_locals = ui_locals.clone();
+                loop_locals.insert(item.clone(), elem_ty);
+                if let Some(idx) = index {
+                    loop_locals.insert(idx.clone(), AionType::I32);
+                }
+                self.check_ui_event_action_list(
+                    node_id,
+                    event_name,
+                    actions,
+                    span,
+                    has_err_handler,
+                    &loop_locals,
+                );
+            }
+            EventAction::Let { value, .. } => {
+                self.warn_uninterpolated_signal_strings(node_id, value);
+                let _ = self.eval_expr(node_id, value, ui_locals, None);
+            }
+            EventAction::AssignLocal { name, value } => {
+                self.warn_uninterpolated_signal_strings(node_id, value);
+                if !ui_locals.contains_key(name) {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_UNKNOWN_IDENT",
+                            Phase::Checker,
+                            format!(
+                                "cannot assign to undefined local variable `{name}` in `{node_id}`"
+                            ),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_fix_hint(format!(
+                            "Declare `let mut {name} = ...` before assigning, or use `#S_{name}` for a signal."
+                        )),
+                    );
+                }
+                let _ = self.eval_expr(node_id, value, ui_locals, None);
+            }
+            EventAction::If {
+                cond,
+                then_actions,
+                else_actions,
+            } => {
+                self.warn_uninterpolated_signal_strings(node_id, cond);
+                let cond_ty = self.eval_expr(node_id, cond, ui_locals, None);
+                if cond_ty != AionType::Unknown
+                    && cond_ty != AionType::Any
+                    && cond_ty != AionType::Bool
+                {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_TYPE_MISMATCH",
+                            Phase::Checker,
+                            format!("`if` condition in `{node_id}` requires `bool`, found `{cond_ty}`"),
+                            cond.span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("bool")
+                        .with_found(cond_ty.to_string()),
+                    );
+                }
+                self.check_ui_event_action_list(
+                    node_id,
+                    event_name,
+                    then_actions,
+                    span,
+                    has_err_handler,
+                    ui_locals,
+                );
+                if let Some(ea) = else_actions {
+                    self.check_ui_event_action_list(
                         node_id,
                         event_name,
-                        inner,
+                        ea,
                         span,
                         has_err_handler,
                         ui_locals,
@@ -1625,6 +1887,7 @@ impl<'a> Checker<'a> {
                 }
             }
             EventAction::Call { api, payload, bind } => {
+                self.warn_uninterpolated_signal_strings(node_id, payload);
                 if !has_err_handler {
                     self.emit_missing_err_handler(
                         node_id,
@@ -1665,6 +1928,7 @@ impl<'a> Checker<'a> {
                 }
             }
             EventAction::Set { signal, value } => {
+                self.warn_uninterpolated_signal_strings(node_id, value);
                 if !has_err_handler {
                     if let Some(ext_call) = self.expr_contains_async_ext_call(value) {
                         self.emit_missing_err_handler(
@@ -1797,6 +2061,10 @@ impl<'a> Checker<'a> {
                 if name == "NOTIFY" {
                     for arg in args {
                         self.warn_if_sensitive_exposure(node_id, "NOTIFY", arg);
+                    }
+                } else {
+                    for arg in args {
+                        self.warn_uninterpolated_signal_strings(node_id, arg);
                     }
                 }
                 self.check_generic_ui_action(node_id, name, args, span, ui_locals);
@@ -2680,4 +2948,27 @@ impl<'a> Checker<'a> {
         }
     }
 
+}
+
+fn find_uninterpolated_signal_tag(s: &str) -> Option<String> {
+    let mut rest = s;
+    while let Some(open) = rest.find("{#") {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            break;
+        };
+        let tag = &after[..close];
+        let is_sig_or_comp = (tag.starts_with("#S") || tag.starts_with("#C"))
+            && !tag.starts_with("#CFG")
+            && !tag.starts_with("#CMP")
+            && tag.len() >= 2
+            && tag[1..]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+        if is_sig_or_comp {
+            return Some(tag.to_string());
+        }
+        rest = &after[close + 1..];
+    }
+    None
 }

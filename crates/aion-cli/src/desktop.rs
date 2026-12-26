@@ -103,6 +103,12 @@ pub struct DesktopBuildOptions {
     pub ext_dir: Option<PathBuf>,
     #[serde(default)]
     pub icon: Option<PathBuf>,
+    #[serde(default)]
+    pub installer: bool,
+    #[serde(default)]
+    pub sign_identity: Option<String>,
+    #[serde(default)]
+    pub bundle_id: Option<String>,
 }
 
 impl Default for DesktopBuildOptions {
@@ -129,6 +135,9 @@ impl Default for DesktopBuildOptions {
             stub_path: None,
             ext_dir: None,
             icon: None,
+            installer: false,
+            sign_identity: None,
+            bundle_id: None,
         }
     }
 }
@@ -150,6 +159,10 @@ pub struct DesktopBuildResult {
     pub binary_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installer_path: Option<String>,
+    #[serde(default)]
+    pub signed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub binary_size_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -701,6 +714,12 @@ fn dispatch_sqlite(
                 .and_then(Value::as_str)
                 .ok_or_else(|| "missing sqlite path".to_string())?;
             let conn = rusqlite::Connection::open(path).map_err(|e| format!("db_error: {e}"))?;
+            let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+            if path != ":memory:" {
+                let _ = conn.execute_batch(
+                    "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16000; PRAGMA temp_store = MEMORY;",
+                );
+            }
             guard.insert(alias.to_string(), conn);
             Ok(Value::Null)
         }
@@ -776,6 +795,68 @@ fn dispatch_sqlite(
                 Ok(Value::Array(out))
             }
         }
+        "query_page" => {
+            let conn = guard.get(alias).ok_or_else(|| "not_connected".to_string())?;
+            let sql = args.first().and_then(Value::as_str).unwrap_or("").trim().trim_end_matches(';');
+            let params_vec: Vec<rusqlite::types::Value> = args
+                .get(1)
+                .and_then(Value::as_array)
+                .map(|a| a.iter().map(json_to_sql_param).collect())
+                .unwrap_or_default();
+            let page = args.get(2).and_then(Value::as_i64).unwrap_or(1).max(1) as i32;
+            let page_size = args.get(3).and_then(Value::as_i64).unwrap_or(50).clamp(1, 5000) as i32;
+            let offset = ((page - 1) as i64) * (page_size as i64);
+
+            let count_sql = format!("SELECT COUNT(*) FROM ({sql}) AS _aion_cnt");
+            let total: i64 = conn
+                .query_row(&count_sql, rusqlite::params_from_iter(params_vec.iter()), |row| row.get(0))
+                .map_err(|e| format!("sql_error: {e}"))?;
+
+            let mut page_params = params_vec;
+            page_params.push(rusqlite::types::Value::Integer(page_size as i64));
+            page_params.push(rusqlite::types::Value::Integer(offset));
+            let page_sql = format!("SELECT * FROM ({sql}) AS _aion_pg LIMIT ? OFFSET ?");
+            let mut stmt = conn.prepare(&page_sql).map_err(|e| format!("sql_error: {e}"))?;
+            let col_names: Vec<String> = stmt.column_names().into_iter().map(|s| s.to_string()).collect();
+            let mut rows_cur = stmt
+                .query(rusqlite::params_from_iter(page_params.iter()))
+                .map_err(|e| format!("sql_error: {e}"))?;
+            let mut rows_out = Vec::new();
+            while let Some(row) = rows_cur.next().map_err(|e| format!("sql_error: {e}"))? {
+                let mut obj = serde_json::Map::new();
+                for (i, name) in col_names.iter().enumerate() {
+                    let v = match row.get_ref(i) {
+                        Ok(rusqlite::types::ValueRef::Null) => Value::Null,
+                        Ok(rusqlite::types::ValueRef::Integer(n)) => Value::Number(n.into()),
+                        Ok(rusqlite::types::ValueRef::Real(f)) => serde_json::Number::from_f64(f)
+                            .map(Value::Number)
+                            .unwrap_or(Value::Null),
+                        Ok(rusqlite::types::ValueRef::Text(b)) => {
+                            Value::String(String::from_utf8_lossy(b).to_string())
+                        }
+                        Ok(rusqlite::types::ValueRef::Blob(b)) => {
+                            Value::String(format!("<{} bytes>", b.len()))
+                        }
+                        Err(_) => Value::Null,
+                    };
+                    obj.insert(name.clone(), v);
+                }
+                rows_out.push(Value::Object(obj));
+            }
+            let total_pages = if total <= 0 {
+                0
+            } else {
+                ((total + page_size as i64 - 1) / page_size as i64) as i32
+            };
+            Ok(json!({
+                "rows": rows_out,
+                "total": total.min(i32::MAX as i64) as i32,
+                "page": page,
+                "page_size": page_size,
+                "total_pages": total_pages,
+                "has_more": page < total_pages,
+            }))
+        }
         other => Err(format!("unknown aion/sqlite method `{other}`")),
     }
 }
@@ -820,14 +901,292 @@ fn open_external_target(raw: &str) -> Result<bool, String> {
     }
 }
 
+fn validate_secret_key(raw: &str, label: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err(format!("secret_error: invalid {label}"));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '@'))
+    {
+        return Err(format!("secret_error: invalid characters in {label}"));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn os_secret_set(service: &str, account: &str, value: &str) -> Result<bool, String> {
+    let svc = validate_secret_key(service, "service")?;
+    let acc = validate_secret_key(account, "account")?;
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("security")
+            .args(["add-generic-password", "-U", "-s", &svc, "-a", &acc, "-w", value])
+            .status()
+            .map_err(|e| format!("secret_error: {e}"))?;
+        return Ok(status.success());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut child = std::process::Command::new("secret-tool")
+            .args(["store", "--label", &format!("{svc}:{acc}"), "service", &svc, "account", &acc])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("secret_error: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(value.as_bytes());
+        }
+        let status = child.wait().map_err(|e| format!("secret_error: {e}"))?;
+        return Ok(status.success());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("AION")
+            .join("secrets");
+        let _ = std::fs::create_dir_all(&base);
+        let safe_name = format!("{}__{}.dpapi", svc.replace(':', "_"), acc.replace(':', "_"));
+        let target = base.join(safe_name);
+        let script = "param($p) $s = [Console]::In.ReadToEnd(); $sec = ConvertTo-SecureString -String $s -AsPlainText -Force; $sec | ConvertFrom-SecureString | Set-Content -LiteralPath $p -NoNewline";
+        let mut child = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script, &target.to_string_lossy()])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("secret_error: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(value.as_bytes());
+        }
+        let status = child.wait().map_err(|e| format!("secret_error: {e}"))?;
+        return Ok(status.success());
+    }
+}
+
+fn os_secret_get(service: &str, account: &str) -> Result<String, String> {
+    let svc = validate_secret_key(service, "service")?;
+    let acc = validate_secret_key(account, "account")?;
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("security")
+            .args(["find-generic-password", "-s", &svc, "-a", &acc, "-w"])
+            .output()
+            .map_err(|e| format!("secret_error: {e}"))?;
+        if !out.status.success() {
+            return Ok(String::new());
+        }
+        return Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches(&['\r', '\n'][..]).to_string());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let out = std::process::Command::new("secret-tool")
+            .args(["lookup", "service", &svc, "account", &acc])
+            .output()
+            .map_err(|e| format!("secret_error: {e}"))?;
+        if !out.status.success() {
+            return Ok(String::new());
+        }
+        return Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches(&['\r', '\n'][..]).to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("AION")
+            .join("secrets");
+        let safe_name = format!("{}__{}.dpapi", svc.replace(':', "_"), acc.replace(':', "_"));
+        let target = base.join(safe_name);
+        if !target.is_file() {
+            return Ok(String::new());
+        }
+        let script = "param($p) $raw = Get-Content -LiteralPath $p -Raw; $sec = ConvertTo-SecureString $raw; $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec); try { [Console]::Write([Runtime.InteropServices.Marshal]::PtrToStringAuto($b)) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }";
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script, &target.to_string_lossy()])
+            .output()
+            .map_err(|e| format!("secret_error: {e}"))?;
+        if !out.status.success() {
+            return Ok(String::new());
+        }
+        return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+    }
+}
+
+fn os_secret_del(service: &str, account: &str) -> Result<bool, String> {
+    let svc = validate_secret_key(service, "service")?;
+    let acc = validate_secret_key(account, "account")?;
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("security")
+            .args(["delete-generic-password", "-s", &svc, "-a", &acc])
+            .status()
+            .map_err(|e| format!("secret_error: {e}"))?;
+        return Ok(status.success());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::process::Command::new("secret-tool")
+            .args(["clear", "service", &svc, "account", &acc])
+            .status()
+            .map_err(|e| format!("secret_error: {e}"))?;
+        return Ok(status.success());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("AION")
+            .join("secrets");
+        let safe_name = format!("{}__{}.dpapi", svc.replace(':', "_"), acc.replace(':', "_"));
+        let target = base.join(safe_name);
+        if !target.exists() {
+            return Ok(false);
+        }
+        std::fs::remove_file(&target).map_err(|e| format!("secret_error: {e}"))?;
+        return Ok(true);
+    }
+}
+
+fn os_list_printers() -> Result<Vec<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Get-Printer | ForEach-Object { $_.Name }"])
+            .output()
+            .map_err(|e| format!("print_failed: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        return Ok(text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let out = std::process::Command::new("lpstat")
+            .arg("-a")
+            .output()
+            .map_err(|e| format!("print_failed: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let printers = text
+            .lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .map(|s| s.to_string())
+            .collect();
+        Ok(printers)
+    }
+}
+
+fn os_print_pdf(
+    path: &str,
+    printer: Option<&str>,
+    granted: &Arc<Mutex<BTreeSet<PathBuf>>>,
+) -> Result<bool, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("print_failed: invalid path".to_string());
+    }
+    let resolved = PathBuf::from(trimmed);
+    let canon = resolved
+        .canonicalize()
+        .map_err(|e| format!("print_failed: {e}"))?;
+    let allowed = granted
+        .lock()
+        .map(|g| g.iter().any(|gp| canon.starts_with(gp)))
+        .unwrap_or(false);
+    if !allowed {
+        return Err("print_failed: file path not granted via dialog".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let status = if let Some(p) = printer.filter(|s| !s.trim().is_empty()) {
+            std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "param($f,$p) Start-Process -FilePath $f -Verb PrintTo -ArgumentList $p",
+                    &canon.to_string_lossy(),
+                    p.trim(),
+                ])
+                .status()
+        } else {
+            std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "param($f) Start-Process -FilePath $f -Verb Print",
+                    &canon.to_string_lossy(),
+                ])
+                .status()
+        };
+        return status.map(|s| s.success()).map_err(|e| format!("print_failed: {e}"));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut cmd = std::process::Command::new("lp");
+        if let Some(p) = printer.filter(|s| !s.trim().is_empty()) {
+            cmd.arg("-d").arg(p.trim());
+        }
+        cmd.arg(&canon);
+        let status = cmd.status().map_err(|e| format!("print_failed: {e}"))?;
+        Ok(status.success())
+    }
+}
+
 fn dispatch_desktop(
     proxy: &EventLoopProxy<DesktopUserEvent>,
     method: &str,
     args: &[Value],
+    granted: &Arc<Mutex<BTreeSet<PathBuf>>>,
 ) -> Result<Value, String> {
     if method == "open_external" {
         let target = args.first().and_then(Value::as_str).unwrap_or("");
         return open_external_target(target).map(Value::Bool);
+    }
+    if method == "secret_set" {
+        let svc = args.first().and_then(Value::as_str).unwrap_or("");
+        let acc = args.get(1).and_then(Value::as_str).unwrap_or("");
+        let val = args.get(2).and_then(Value::as_str).unwrap_or("");
+        return os_secret_set(svc, acc, val).map(Value::Bool);
+    }
+    if method == "secret_get" {
+        let svc = args.first().and_then(Value::as_str).unwrap_or("");
+        let acc = args.get(1).and_then(Value::as_str).unwrap_or("");
+        return os_secret_get(svc, acc).map(Value::String);
+    }
+    if method == "secret_del" {
+        let svc = args.first().and_then(Value::as_str).unwrap_or("");
+        let acc = args.get(1).and_then(Value::as_str).unwrap_or("");
+        return os_secret_del(svc, acc).map(Value::Bool);
+    }
+    if method == "list_printers" {
+        let list = os_list_printers()?;
+        return Ok(Value::Array(list.into_iter().map(Value::String).collect()));
+    }
+    if method == "print_pdf" {
+        let path = args.first().and_then(Value::as_str).unwrap_or("");
+        let printer = args.get(1).and_then(Value::as_str);
+        return os_print_pdf(path, printer, granted).map(Value::Bool);
+    }
+    if method == "open_window" {
+        let title = args.first().and_then(Value::as_str).unwrap_or("AION Window");
+        let route = args.get(1).and_then(Value::as_str).unwrap_or("");
+        let width = args.get(2).and_then(Value::as_i64).unwrap_or(960).max(200);
+        let height = args.get(3).and_then(Value::as_i64).unwrap_or(680).max(200);
+        let exe = std::env::current_exe().map_err(|e| format!("window_error: {e}"))?;
+        std::process::Command::new(exe)
+            .args([
+                "--window-title",
+                title,
+                "--window-route",
+                route,
+                "--window-width",
+                &width.to_string(),
+                "--window-height",
+                &height.to_string(),
+            ])
+            .spawn()
+            .map_err(|e| format!("window_error: {e}"))?;
+        return Ok(Value::Bool(true));
     }
     let str_arg = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or("").to_string();
     let cmd = match method {
@@ -994,7 +1353,7 @@ fn handle_ipc_conn(
     };
 
     let outcome = match req.module.as_str() {
-        "aion/desktop" => dispatch_desktop(proxy, &req.method, &req.args),
+        "aion/desktop" => dispatch_desktop(proxy, &req.method, &req.args, granted),
         "aion/fs" => dispatch_fs(&req.method, &req.args, granted),
         "aion/sqlite" => dispatch_sqlite(dbs, &req.alias, &req.method, &req.args),
         other => Err(format!("unsupported desktop client `#EXT` module `{other}`")),
@@ -1034,7 +1393,13 @@ pub fn start_desktop_ipc(
 
     std::thread::spawn(move || {
         for incoming in listener.incoming().flatten() {
-            handle_ipc_conn(incoming, &token_clone, &proxy, &granted_paths, &dbs);
+            let tok = token_clone.clone();
+            let prx = proxy.clone();
+            let gr = granted_paths.clone();
+            let db_map = dbs.clone();
+            std::thread::spawn(move || {
+                handle_ipc_conn(incoming, &tok, &prx, &gr, &db_map);
+            });
         }
     });
 
@@ -1187,6 +1552,13 @@ pub fn build_desktop_standalone(
 
     let info = write_bundled_binary(&stub, &bin_path, &bundle_input)?;
 
+    let (bundle_path, installer_path, signed) = package_desktop_artifacts(
+        resolved_platform,
+        &opts.out_dir,
+        &bin_path,
+        opts,
+    )?;
+
     Ok(DesktopBuildResult {
         ok: true,
         platform: resolved_platform.as_str().to_string(),
@@ -1200,10 +1572,203 @@ pub fn build_desktop_standalone(
         project_dir: opts.out_dir.display().to_string(),
         generate_only: false,
         binary_path: Some(bin_path.display().to_string()),
-        bundle_path: None,
+        bundle_path,
+        installer_path,
+        signed,
         binary_size_bytes: Some(info.total_size),
         cargo_log: None,
     })
+}
+
+fn generate_linux_desktop_entry(app_name: &str, exe_stem: &str, version: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName={app_name}\nVersion={version}\nExec={exe_stem}\nTerminal=false\nCategories=Utility;\n"
+    )
+}
+
+fn generate_windows_inno_script(
+    app_name: &str,
+    exe_name: &str,
+    version: &str,
+    bundle_id: &str,
+    out_dir: &Path,
+) -> String {
+    let out_str = out_dir.display();
+    format!(
+        "; Generated by AION desktop packager (Inno Setup)\n[Setup]\nAppId={{{{{bundle_id}}}}}\nAppName={app_name}\nAppVersion={version}\nDefaultDirName={{autopf}}\\{app_name}\nDefaultGroupName={app_name}\nOutputDir={out_str}\nOutputBaseFilename={exe_name}-{version}-setup\nCompression=lzma\nSolidCompression=yes\nArchitecturesInstallIn64BitMode=x64compatible\n\n[Files]\nSource: \"{out_str}\\{exe_name}.exe\"; DestDir: \"{{app}}\"; Flags: ignoreversion\n\n[Icons]\nName: \"{{autoprograms}}\\{app_name}\"; Filename: \"{{app}}\\{exe_name}.exe\"\n"
+    )
+}
+
+fn generate_linux_deb_control(pkg_name: &str, app_name: &str, version: &str) -> String {
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+    format!(
+        "Package: {pkg_name}\nVersion: {version}\nSection: utils\nPriority: optional\nArchitecture: {arch}\nMaintainer: {app_name} <noreply@example.com>\nDescription: {app_name} packaged by AION\n"
+    )
+}
+
+fn package_desktop_artifacts(
+    resolved_platform: DesktopPlatform,
+    out_dir: &Path,
+    bin_path: &Path,
+    opts: &DesktopBuildOptions,
+) -> Result<(Option<String>, Option<String>, bool), String> {
+    let crate_name = sanitize_crate_name(&opts.app_name);
+    let exe_stem = sanitize_crate_name(&opts.app_name);
+    let semver = normalize_semver(&opts.version_name);
+    let bundle_id = opts
+        .bundle_id
+        .clone()
+        .unwrap_or_else(|| format!("dev.aion.{}", crate_name.replace('_', "-")));
+    let mut signed = false;
+
+    match resolved_platform {
+        DesktopPlatform::Macos => {
+            let app_bundle = out_dir.join(format!("{exe_stem}.app"));
+            let macos_dir = app_bundle.join("Contents").join("MacOS");
+            fs::create_dir_all(&macos_dir)
+                .map_err(|e| format!("failed to create {}: {e}", macos_dir.display()))?;
+            let bundled_bin = macos_dir.join(&exe_stem);
+            fs::copy(bin_path, &bundled_bin).map_err(|e| {
+                format!("failed to copy {} into macOS app bundle: {e}", bin_path.display())
+            })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = fs::metadata(&bundled_bin) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(0o755);
+                    let _ = fs::set_permissions(&bundled_bin, perms);
+                }
+            }
+            let has_icon = bundle_macos_app_icon(&app_bundle, out_dir, opts.icon.as_deref());
+            let plist = format_macos_info_plist(
+                &exe_stem,
+                &bundle_id,
+                &opts.app_name,
+                &semver,
+                opts.build_number,
+                has_icon,
+            );
+            fs::write(app_bundle.join("Contents").join("Info.plist"), plist)
+                .map_err(|e| format!("failed to write Info.plist: {e}"))?;
+
+            if let Some(ref identity) = opts.sign_identity {
+                let status = Command::new("codesign")
+                    .args([
+                        "--force",
+                        "--deep",
+                        "--options",
+                        "runtime",
+                        "--sign",
+                        identity,
+                    ])
+                    .arg(&app_bundle)
+                    .status()
+                    .map_err(|e| format!("codesign failed to execute: {e}"))?;
+                if !status.success() {
+                    return Err("codesign failed".to_string());
+                }
+                signed = true;
+            }
+
+            let installer_path = if opts.installer {
+                let dmg_path = out_dir.join(format!("{exe_stem}-{semver}.dmg"));
+                let _ = fs::remove_file(&dmg_path);
+                let status = Command::new("hdiutil")
+                    .args(["create", "-volname", &opts.app_name, "-srcfolder"])
+                    .arg(&app_bundle)
+                    .args(["-ov", "-format", "UDZO"])
+                    .arg(&dmg_path)
+                    .status();
+                match status {
+                    Ok(s) if s.success() => Some(dmg_path.display().to_string()),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            Ok((Some(app_bundle.display().to_string()), installer_path, signed))
+        }
+        DesktopPlatform::Linux => {
+            if !opts.installer {
+                return Ok((None, None, false));
+            }
+            let pkg_name = crate_name.replace('_', "-");
+            let pkg_dir = out_dir.join(format!("{pkg_name}_{semver}"));
+            let bin_dir = pkg_dir.join("usr").join("local").join("bin");
+            let app_dir = pkg_dir.join("usr").join("share").join("applications");
+            let ctrl_dir = pkg_dir.join("DEBIAN");
+            fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+            fs::create_dir_all(&app_dir).map_err(|e| e.to_string())?;
+            fs::create_dir_all(&ctrl_dir).map_err(|e| e.to_string())?;
+            let dst_bin = bin_dir.join(&exe_stem);
+            fs::copy(bin_path, &dst_bin).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = fs::metadata(&dst_bin) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(0o755);
+                    let _ = fs::set_permissions(&dst_bin, perms);
+                }
+            }
+            fs::write(
+                app_dir.join(format!("{pkg_name}.desktop")),
+                generate_linux_desktop_entry(&opts.app_name, &exe_stem, &semver),
+            )
+            .map_err(|e| e.to_string())?;
+            fs::write(
+                ctrl_dir.join("control"),
+                generate_linux_deb_control(&pkg_name, &opts.app_name, &semver),
+            )
+            .map_err(|e| e.to_string())?;
+            let deb_path = out_dir.join(format!("{pkg_name}_{semver}.deb"));
+            let status = Command::new("dpkg-deb")
+                .arg("--build")
+                .arg(&pkg_dir)
+                .arg(&deb_path)
+                .status();
+            let installer_path = match status {
+                Ok(s) if s.success() => deb_path.display().to_string(),
+                _ => pkg_dir.display().to_string(),
+            };
+            Ok((Some(pkg_dir.display().to_string()), Some(installer_path), false))
+        }
+        DesktopPlatform::Windows => {
+            if let Some(ref identity) = opts.sign_identity {
+                let status = Command::new("signtool")
+                    .args(["sign", "/fd", "SHA256", "/n", identity])
+                    .arg(bin_path)
+                    .status();
+                if matches!(status, Ok(s) if s.success()) {
+                    signed = true;
+                }
+            }
+            if !opts.installer {
+                return Ok((None, None, signed));
+            }
+            let iss_path = out_dir.join(format!("{exe_stem}-{semver}.iss"));
+            fs::write(
+                &iss_path,
+                generate_windows_inno_script(
+                    &opts.app_name,
+                    &exe_stem,
+                    &semver,
+                    &bundle_id,
+                    out_dir,
+                ),
+            )
+            .map_err(|e| format!("failed to write Inno Setup script: {e}"))?;
+            let status = Command::new("iscc").arg(&iss_path).status();
+            let setup_exe = out_dir.join(format!("{exe_stem}-{semver}-setup.exe"));
+            let installer_path = match status {
+                Ok(s) if s.success() && setup_exe.is_file() => setup_exe.display().to_string(),
+                _ => iss_path.display().to_string(),
+            };
+            Ok((None, Some(installer_path), signed))
+        }
+        DesktopPlatform::Auto => Ok((None, None, false)),
+    }
 }
 
 pub fn build_desktop_app(
@@ -1431,6 +1996,17 @@ strip = true
             } => {
                 *control_flow = ControlFlow::Exit;
             }
+            Event::WindowEvent {
+                event: WindowEvent::DroppedFile(path),
+                ..
+            } => {
+                if let Ok(mut g) = granted_paths.lock() {
+                    g.insert(path.clone());
+                }
+                let p_json = serde_json::to_string(&path.to_string_lossy().to_string()).unwrap_or_else(|_| "\"\"".to_string());
+                let js = format!("window.dispatchEvent(new CustomEvent('aion:file-drop', {{ detail: {{ path: {p_json} }} }}));");
+                let _ = webview.evaluate_script(&js);
+            }
             Event::UserEvent(user_ev) => {
                 desktop_ipc::handle_user_event(user_ev, &window, control_flow, &granted_paths);
             }
@@ -1544,6 +2120,8 @@ fn main() -> wry::Result<()> {{
             generate_only: true,
             binary_path: None,
             bundle_path: None,
+            installer_path: None,
+            signed: false,
             binary_size_bytes: None,
             cargo_log: None,
         });
@@ -1615,35 +2193,9 @@ fn main() -> wry::Result<()> {{
     })?;
     let binary_size_bytes = fs::metadata(&final_bin).map(|m| m.len()).ok();
 
-    // 6. On macOS, also assemble a clickable `<AppName>.app` bundle.
-    let bundle_path = if resolved_platform == DesktopPlatform::Macos {
-        let app_bundle = project_dir.join(format!("{exe_stem}.app"));
-        let macos_dir = app_bundle.join("Contents").join("MacOS");
-        fs::create_dir_all(&macos_dir)
-            .map_err(|e| format!("failed to create {}: {e}", macos_dir.display()))?;
-        let bundled_bin = macos_dir.join(&exe_stem);
-        fs::copy(&final_bin, &bundled_bin).map_err(|e| {
-            format!(
-                "failed to copy {} into macOS app bundle: {e}",
-                final_bin.display()
-            )
-        })?;
-        let has_icon = bundle_macos_app_icon(&app_bundle, project_dir, opts.icon.as_deref());
-        let bundle_id = format!("dev.aion.{}", crate_name.replace('_', "-"));
-        let plist = format_macos_info_plist(
-            &exe_stem,
-            &bundle_id,
-            &opts.app_name,
-            &semver,
-            opts.build_number,
-            has_icon,
-        );
-        fs::write(app_bundle.join("Contents").join("Info.plist"), plist)
-            .map_err(|e| format!("failed to write Info.plist: {e}"))?;
-        Some(app_bundle.display().to_string())
-    } else {
-        None
-    };
+    // 6. On macOS, Linux, or Windows, assemble native bundles/installers when requested.
+    let (bundle_path, installer_path, signed) =
+        package_desktop_artifacts(resolved_platform, project_dir, &final_bin, opts)?;
 
     Ok(DesktopBuildResult {
         ok: true,
@@ -1659,6 +2211,8 @@ fn main() -> wry::Result<()> {{
         generate_only: false,
         binary_path: Some(final_bin.display().to_string()),
         bundle_path,
+        installer_path,
+        signed,
         binary_size_bytes,
         cargo_log: None,
     })
@@ -2459,5 +3013,133 @@ mod tests {
         });
         let (sim_res, is_err) = crate::sim::run_sim(&prog, &sim_args).expect("sim ok");
         assert!(!is_err, "sim failed: {sim_res}");
+    }
+
+    #[test]
+    fn desktop_keychain_printing_and_sqlite_page_check_sim_and_codegen() {
+        let src = r#"
+#EXT:desk = "aion/desktop@1.0"
+#EXT:db = "aion/sqlite@1.0"
+
+#S_tok:str = "" @sensitive
+#S_printers:list<str> = []
+#S_printed:bool = false
+#S_total:i32 = 0
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, justify:start, align:stretch, gap:8]{#N_btn_sec, #N_btn_prt, #N_btn_pg}
+#N_btn_sec:BTN[w:180, h:40, r:8, bg:#2563EB]{#N_l1} @tap->{ desk.secret_set("aion.app", "ana", "s3cr3t"); #S_tok = desk.secret_get("aion.app", "ana") }
+#N_l1:TXT[size:14, weight:600, color:#FFFFFF]{"Secret"}
+#N_btn_prt:BTN[w:180, h:40, r:8, bg:#0D9488]{#N_l2} @tap->{ #S_printers = desk.list_printers(); #S_printed = desk.print_pdf("/tmp/quote.pdf", "Thermal") }
+#N_l2:TXT[size:14, weight:600, color:#FFFFFF]{"Print"}
+#N_btn_pg:BTN[w:180, h:40, r:8, bg:#334155]{#N_l3} @tap->{ db.open(":memory:"); db.exec("CREATE TABLE q (id INT)", []); db.exec("INSERT INTO q (id) VALUES (1)", []); let pg = db.query_page("SELECT id FROM q", [], 1, 10); #S_total = pg.total }
+#N_l3:TXT[size:14, weight:600, color:#FFFFFF]{"Page"}
+"#;
+        let prog = aion_parser::parse_program(src).expect("parse desktop v1.1 app");
+        let reg = crate::build_registry(None).expect("registry");
+        let rep = aion_checker::check_program(&prog, &reg);
+        assert!(rep.ok, "expected 0 errors, got: {:?}", rep.diagnostics);
+
+        let ipc_src = generate_desktop_ipc_module(true, true, true);
+        assert!(ipc_src.contains("os_secret_set"));
+        assert!(ipc_src.contains("os_secret_get"));
+        assert!(ipc_src.contains("os_secret_del"));
+        assert!(ipc_src.contains("os_list_printers"));
+        assert!(ipc_src.contains("os_print_pdf"));
+        assert!(ipc_src.contains("query_page"));
+        assert!(ipc_src.contains("PRAGMA journal_mode = WAL"));
+        assert!(ipc_src.contains("std::thread::spawn(move || {\n                handle_ipc_conn"));
+
+        let sim_args = serde_json::json!({
+            "desktop_mocks": {
+                "printers": ["Thermal", "Laser"]
+            },
+            "steps": [
+                { "tap": "#N_btn_sec" },
+                { "tap": "#N_btn_prt" },
+                { "tap": "#N_btn_pg" }
+            ],
+            "assert": {
+                "#S_tok": "s3cr3t",
+                "#S_printed": true,
+                "#S_total": 1,
+                "desktop_printed_count": 1,
+                "desktop_secret:aion.app:ana": "s3cr3t"
+            }
+        });
+        let (sim_res, is_err) = crate::sim::run_sim(&prog, &sim_args).expect("sim ok");
+        assert!(!is_err, "sim failed: {sim_res}");
+    }
+
+    #[test]
+    fn desktop_installer_scripts_updater_manifest_and_multiwindow_work() {
+        let src = r##"
+#EXT:desk = "aion/desktop@1.0"
+#EXT:upd = "aion/updater@1.0"
+
+#S_has_upd:bool = false
+#S_upd_ver:str = ""
+#S_win_ok:bool = false
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, justify:start, align:stretch, gap:8]{#N_btn_upd, #N_btn_win}
+#N_btn_upd:BTN[w:180, h:40, r:8, bg:#2563EB]{#N_l1} @tap->{ let info = upd.check("https://updates.example.com/latest.json", "0.2.0"); #S_has_upd = info.available; #S_upd_ver = info.version } @err->TOAST("Update check failed")
+#N_l1:TXT[size:14, weight:600, color:#FFFFFF]{"Check Update"}
+#N_btn_win:BTN[w:180, h:40, r:8, bg:#0D9488]{#N_l2} @tap->{ #S_win_ok = desk.open_window("Cotizador", "#N_quote", 1024, 720) }
+#N_l2:TXT[size:14, weight:600, color:#FFFFFF]{"Open Window"}
+"##;
+        let prog = aion_parser::parse_program(src).expect("parse updater/multiwindow app");
+        let reg = crate::build_registry(None).expect("registry");
+        let rep = aion_checker::check_program(&prog, &reg);
+        assert!(rep.ok, "expected 0 errors, got: {:?}", rep.diagnostics);
+
+        let sim_args = serde_json::json!({
+            "ext_mocks": {
+                "upd.check": {
+                    "available": true,
+                    "version": "0.3.0",
+                    "url": "https://updates.example.com/app-0.3.0.dmg",
+                    "sha256": "abc123",
+                    "notes": "Perf improvements"
+                }
+            },
+            "steps": [
+                { "tap": "#N_btn_upd" },
+                { "tap": "#N_btn_win" }
+            ],
+            "assert": {
+                "#S_has_upd": true,
+                "#S_upd_ver": "0.3.0",
+                "#S_win_ok": true,
+                "desktop_windows_count": 1
+            }
+        });
+        let (sim_res, is_err) = crate::sim::run_sim(&prog, &sim_args).expect("sim ok");
+        assert!(!is_err, "sim failed: {sim_res}");
+
+        let entry = generate_linux_desktop_entry("Mi App", "mi_app", "0.2.0");
+        assert!(entry.contains("Exec=mi_app"));
+        let ctrl = generate_linux_deb_control("mi-app", "Mi App", "0.2.0");
+        assert!(ctrl.contains("Package: mi-app"));
+        let iss = generate_windows_inno_script("Mi App", "mi_app", "0.2.0", "dev.aion.mi-app", Path::new("build/win"));
+        assert!(iss.contains("OutputBaseFilename=mi_app-0.2.0-setup"));
+
+        let ipc_src = generate_desktop_ipc_module(true, true, true);
+        assert!(ipc_src.contains("open_window"));
+
+        let out_dir = std::env::temp_dir().join(format!("aion_desk_dnd_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        let opts = DesktopBuildOptions {
+            app_name: "DnDApp".to_string(),
+            out_dir: out_dir.clone(),
+            generate_only: true,
+            ..Default::default()
+        };
+        let res = build_desktop_app(&prog, &opts).expect("generate desktop project");
+        assert!(res.ok);
+        let main_rs = fs::read_to_string(out_dir.join("src").join("main.rs")).expect("main.rs");
+        assert!(main_rs.contains("WindowEvent::DroppedFile"));
+        assert!(main_rs.contains("aion:file-drop"));
+        let _ = fs::remove_dir_all(&out_dir);
     }
 }

@@ -208,10 +208,10 @@
 }
 
 #CMP_UiDataTable(title:str = "", bg:str = #FFFFFF, header_bg:str = #F8FAFC, border:str = #E2E8F0, title_color:str = #0F172A, h:i32 = 340, r:i32 = 12, gap:i32 = 8) {
-  #N_tbl:FLEX[dir:col, justify:start, align:stretch, gap:0, bg:bg, border:border, r:r, shadow:sm, w:100%, h:h, scroll:true]{#N_hdr, #N_body}
+  #N_tbl:FLEX[dir:col, justify:start, align:stretch, gap:0, bg:bg, border:border, r:r, shadow:sm, w:100%, h:h]{#N_hdr, #N_body}
   #N_hdr:FLEX[dir:row, justify:space_between, align:center, gap:8, pad_x:14, pad_y:10, bg:header_bg, border:border, w:100%, h:42]{#N_title}
   #N_title:TXT[size:14, weight:700, color:title_color]{"{title}"}
-  #N_body:FLEX[dir:col, justify:start, align:stretch, gap:gap, pad:10, w:100%]{#SLOT}
+  #N_body:FLEX[dir:col, justify:start, align:stretch, gap:gap, pad:10, w:100%, h:0, grow:1]{#SLOT}
 }
 
 #CMP_UiBottomNav(bg:str = #FFFFFF, border:str = #E2E8F0, h:i32 = 64) {

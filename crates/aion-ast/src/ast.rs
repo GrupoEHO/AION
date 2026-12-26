@@ -691,6 +691,29 @@ pub enum EventAction {
     Block {
         actions: Vec<EventAction>,
     },
+    For {
+        item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<String>,
+        iter: Expr,
+        actions: Vec<EventAction>,
+    },
+    Let {
+        name: String,
+        #[serde(default)]
+        mutable: bool,
+        value: Expr,
+    },
+    AssignLocal {
+        name: String,
+        value: Expr,
+    },
+    If {
+        cond: Expr,
+        then_actions: Vec<EventAction>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        else_actions: Option<Vec<EventAction>>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

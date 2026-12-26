@@ -1244,6 +1244,7 @@ final class AionExtRegistry {
 final class AionStore: ObservableObject {
     @Published var signals: [String: Any] = [:]
     @Published var activeScreens: [String: String] = [:]
+    var navHistory: [String] = []
     @Published var toastMessage: String? = nil
     @Published var loadError: String? = nil
     var toastHistory: [String] = []
@@ -2033,12 +2034,42 @@ final class AionStore: ObservableObject {
                   (body["body_kind"] as? String) == "children",
                   let children = body["value"] as? [String] else { continue }
             if children.contains(targetId) {
+                if let prev = activeScreens[routerId], prev != targetId {
+                    navHistory.append(prev)
+                }
                 activeScreens[routerId] = targetId
                 if let screenUi = nodeMap[targetId] {
                     runNodeEvent(screenUi, eventName: "init", item: nil, index: nil)
                 }
                 return
             }
+        }
+    }
+
+    func goBack() -> Bool {
+        guard let prev = navHistory.popLast() else { return false }
+        for (routerId, ui) in nodeMap {
+            guard (ui["node_type"] as? String) == "ui",
+                  (ui["widget"] as? String) == "ROUTER",
+                  let body = ui["body"] as? [String: Any],
+                  (body["body_kind"] as? String) == "children",
+                  let children = body["value"] as? [String],
+                  children.contains(prev) else { continue }
+            activeScreens[routerId] = prev
+            return true
+        }
+        return false
+    }
+
+    func handleDeepLink(_ url: URL) {
+        let candidate = url.pathComponents.last(where: { $0 != "/" }) ?? url.host ?? ""
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let target = trimmed.hasPrefix("#N") ? trimmed : "#N_\(trimmed)"
+        if nodeMap[target] != nil {
+            navigateTo(target)
+        } else if nodeMap["#N\(trimmed)"] != nil {
+            navigateTo("#N\(trimmed)")
         }
     }
 
@@ -2187,6 +2218,9 @@ final class AionStore: ObservableObject {
         }
         if actKind == "generic", (act["name"] as? String) == "RUN" {
             let actArgs = (act["args"] as? [[String: Any]]) ?? []
+            if actArgs.count > 1 {
+                return [act]
+            }
             if let first = actArgs.first,
                let kind = first["kind"] as? [String: Any],
                let actId = kind["value"] as? String,
@@ -2324,6 +2358,52 @@ final class AionStore: ObservableObject {
         while idx < mutChain.count {
             let act = mutChain[idx]
             let actKind = act["action_kind"] as? String ?? ""
+            if actKind == "__pop_frame" {
+                if !localFrames.isEmpty { localFrames.removeLast() }
+                idx += 1
+                continue
+            }
+            if actKind == "__set_frame" {
+                let frame = act["frame"] as? [String: Any] ?? [:]
+                localFrames.append(frame)
+                idx += 1
+                continue
+            }
+            if actKind == "let" || actKind == "assign_local" {
+                let lName = act["name"] as? String ?? ""
+                let lVal = evalExpr(act["value"] as? [String: Any], res: nil, item: item, index: index)
+                if localFrames.isEmpty { localFrames.append([:]) }
+                localFrames[localFrames.count - 1][lName] = lVal
+                idx += 1
+                continue
+            }
+            if actKind == "if" {
+                let cond = truthy(evalExpr(act["cond"] as? [String: Any], res: nil, item: item, index: index))
+                let branch = (cond ? act["then_actions"] : act["else_actions"]) as? [[String: Any]] ?? []
+                let expanded = branch.flatMap { expandActionList($0, depth: 0) }
+                if !expanded.isEmpty { mutChain.insert(contentsOf: expanded, at: idx + 1) }
+                idx += 1
+                continue
+            }
+            if actKind == "for" {
+                let iterVal = evalExpr(act["iter"] as? [String: Any], res: nil, item: item, index: index)
+                let body = act["actions"] as? [[String: Any]] ?? []
+                let itemVar = act["item"] as? String ?? "item"
+                let idxVar = act["index"] as? String
+                if let arr = iterVal as? [Any] {
+                    var expanded: [[String: Any]] = []
+                    for (fi, elem) in arr.enumerated() {
+                        var frame: [String: Any] = [itemVar: elem]
+                        if let iv = idxVar { frame[iv] = fi }
+                        expanded.append(["action_kind": "__set_frame", "frame": frame])
+                        expanded.append(contentsOf: body.flatMap { expandActionList($0, depth: 0) })
+                        expanded.append(["action_kind": "__pop_frame"])
+                    }
+                    if !expanded.isEmpty { mutChain.insert(contentsOf: expanded, at: idx + 1) }
+                }
+                idx += 1
+                continue
+            }
             if actKind == "__guarded_handler" {
                 let g = act["guard"] as? [String: Any]
                 if g == nil || truthy(evalExpr(g!, res: nil, item: item, index: index)) {
@@ -2355,6 +2435,29 @@ final class AionStore: ObservableObject {
                         item: item, index: index, allowLoading: allowLoading
                     )
                     return
+                }
+                if name == "RUN", let first = actArgs.first,
+                   let kind = first["kind"] as? [String: Any],
+                   let actId = kind["value"] as? String,
+                   let actNode = nodeMap[actId],
+                   (actNode["node_type"] as? String) == "action" {
+                    let params = (actNode["params"] as? [[String: Any]]) ?? []
+                    var frame: [String: Any] = [:]
+                    for (pi, pObj) in params.enumerated() {
+                        if let pName = pObj["name"] as? String {
+                            let argVal = (pi + 1 < actArgs.count)
+                                ? evalExpr(actArgs[pi + 1], res: nil, item: item, index: index)
+                                : ""
+                            frame[pName] = argVal
+                        }
+                    }
+                    localFrames.append(frame)
+                    let acts = (actNode["actions"] as? [[String: Any]]) ?? []
+                    var expanded = acts.flatMap { expandActionList($0, depth: 0) }
+                    expanded.append(["action_kind": "__pop_frame"])
+                    mutChain.insert(contentsOf: expanded, at: idx + 1)
+                    idx += 1
+                    continue
                 }
                 if name == "NAV", let first = actArgs.first,
                    let kind = first["kind"] as? [String: Any],
@@ -2941,6 +3044,7 @@ final class AionStore: ObservableObject {
     }
 
     private var currentUpdateItem: Any? = nil
+    private var localFrames: [[String: Any]] = []
     private var currentErrObj: Any? = nil
 
     private func evalExpr(_ expr: [String: Any]?, res: Any?, item: Any?, index: Int?) -> Any {
@@ -2956,6 +3060,9 @@ final class AionStore: ObservableObject {
             return ""
         case "ident":
             let name = kind["value"] as? String ?? ""
+            for frame in localFrames.reversed() {
+                if let v = frame[name] { return v }
+            }
             if name == "res" { return res ?? [:] }
             if name == "item" { return item ?? [:] }
             if name == "index" { return index ?? 0 }
@@ -3571,6 +3678,9 @@ struct AionStageView: View {
                 }
                 .transition(.opacity)
             }
+        }
+        .onOpenURL { url in
+            store.handleDeepLink(url)
         }
     }
 }

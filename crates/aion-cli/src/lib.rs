@@ -11,6 +11,7 @@ pub mod import;
 pub mod ios;
 pub mod lsp;
 pub mod mcp;
+pub mod migrate;
 pub mod native_args;
 pub mod preview;
 pub mod query;
@@ -965,6 +966,14 @@ mod tests {
         assert!(tmp.join("index.html").is_file());
         assert!(tmp.join("aion_bundle.json").is_file());
         assert!(tmp.join("version.json").is_file());
+        assert!(tmp.join("manifest.webmanifest").is_file());
+        assert!(tmp.join("sw.js").is_file());
+        let html_pwa = fs::read_to_string(tmp.join("index.html")).unwrap();
+        assert!(html_pwa.contains("aionIdbPut"));
+        assert!(html_pwa.contains("aionApplyHashQueryParams"));
+        assert!(html_pwa.contains("aria-modal"));
+        assert!(html_pwa.contains("manifest.webmanifest"));
+        assert!(html_pwa.contains("navigator.serviceWorker.register"));
         assert!(tmp.join("schema.proto").is_file());
 
         let html = fs::read_to_string(tmp.join("index.html")).unwrap();
@@ -2204,6 +2213,13 @@ entry = "app.aion"
         // Generated index.html must support recomputeComputedSignals, block, and RUN
         let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
         assert!(html.contains("function recomputeComputedSignals()"));
+        assert!(html.contains("const computedGraph = {"));
+        assert!(html.contains("function markDirtyPersist("));
+        assert!(html.contains("function flushPersisted()"));
+        assert!(html.contains("const rowCache = new Map();"));
+        assert!(html.contains("selOptionsCache"));
+        assert!(html.contains("focusSnapshot"));
+        assert!(html.contains("debounce_ms"));
         assert!(html.contains("act.action_kind === 'block'"));
         assert!(html.contains("act.name === 'RUN'"));
         assert!(html.contains("cn === 'FILTER_CONTAINS'"));
@@ -3597,6 +3613,76 @@ entry = "app.aion"
     }
 
     #[test]
+    fn mobile_parity_device_ble_ime_deeplinks_and_backstack() {
+        let src = r##"
+#EXT:dev = "aion/device@1.0"
+#EXT:ble = "aion/ble@1.0"
+
+#S_lat:f64 = 0.0
+#S_shared:bool = false
+#S_ble_ok:bool = false
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_router}
+#N_router:ROUTER[initial:#N_home]{#N_home, #N_detail}
+#N_home:FLEX[dir:col, justify:start, align:stretch, gap:8]{#N_btn_loc, #N_btn_ble}
+#N_detail:FLEX[dir:col, justify:start, align:stretch, gap:8]{#N_det_lbl}
+#N_det_lbl:TXT[size:16, weight:600, color:#0F172A]{"Detail"}
+#N_btn_loc:BTN[w:180, h:40, r:8, bg:#2563EB]{#N_l1} @tap->{ let pt = dev.get_location(); #S_lat = pt.lat; #S_shared = dev.share("Hi") } @err->TOAST("No GPS")
+#N_l1:TXT[size:14, weight:600, color:#FFFFFF]{"GPS"}
+#N_btn_ble:BTN[w:180, h:40, r:8, bg:#0D9488]{#N_l2} @tap->{ #S_ble_ok = ble.connect("dev-1") } @err->TOAST("No BLE")
+#N_l2:TXT[size:14, weight:600, color:#FFFFFF]{"BLE"}
+"##;
+        let prog = parse_program(src).expect("parse mobile parity app");
+        let reg = crate::build_registry(None).expect("registry");
+        let rep = aion_checker::check_program(&prog, &reg);
+        assert!(rep.ok, "expected 0 errors, got: {:?}", rep.diagnostics);
+
+        let and_dir = std::env::temp_dir().join(format!("aion_h14_and_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&and_dir);
+        crate::android::build_android_aab(
+            &prog,
+            &crate::android::AndroidBuildOptions {
+                out_dir: and_dir.clone(),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .expect("android generate");
+        let manifest = fs::read_to_string(and_dir.join("app/src/main/AndroidManifest.xml")).unwrap();
+        assert!(manifest.contains("windowSoftInputMode=\"adjustResize\""));
+        assert!(manifest.contains("ACCESS_FINE_LOCATION"));
+        assert!(manifest.contains("BLUETOOTH_SCAN"));
+        let act = fs::read_to_string(
+            and_dir.join("app/src/main/java/com/aion/app/MainActivity.java"),
+        )
+        .unwrap();
+        assert!(act.contains("handleDeepLink"));
+        assert!(act.contains("onBackPressed"));
+        assert!(act.contains("navHistory"));
+        let _ = fs::remove_dir_all(&and_dir);
+
+        let ios_dir = std::env::temp_dir().join(format!("aion_h14_ios_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&ios_dir);
+        crate::ios::build_ios_app(
+            &prog,
+            &crate::ios::IosBuildOptions {
+                out_dir: ios_dir.clone(),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .expect("ios generate");
+        let swift = fs::read_to_string(ios_dir.join("AionApp/AionApp.swift")).unwrap();
+        assert!(swift.contains("func goBack()"));
+        assert!(swift.contains("func handleDeepLink("));
+        assert!(swift.contains(".onOpenURL"));
+        let plist = fs::read_to_string(ios_dir.join("AionApp/Info.plist")).unwrap();
+        assert!(plist.contains("NSLocationWhenInUseUsageDescription"));
+        assert!(plist.contains("NSBluetoothAlwaysUsageDescription"));
+        let _ = fs::remove_dir_all(&ios_dir);
+    }
+
+    #[test]
     fn import_openapi_and_sql_generate_valid_checked_aion_code() {
         let reg = build_sdk_registry().unwrap();
 
@@ -3760,7 +3846,15 @@ CREATE TABLE IF NOT EXISTS notes (
         let dyn_start = html
             .find("function renderDynamicNode(")
             .expect("renderDynamicNode missing from bundle");
-        let dyn_slice = &html[dyn_start..html.len().min(dyn_start + 4500)];
+        let dyn_slice = &html[dyn_start..html.len().min(dyn_start + 6500)];
+        assert!(
+            dyn_slice.contains("span.style.textOverflow = 'ellipsis';"),
+            "TXT in renderDynamicNode must support ellipsis:true"
+        );
+        assert!(
+            dyn_slice.contains("span.style.width = wArg.value + '%';"),
+            "TXT in renderDynamicNode must support w: percent"
+        );
         assert!(
             dyn_slice.contains("if (ui.widget === 'ICON')"),
             "renderDynamicNode must handle ICON"

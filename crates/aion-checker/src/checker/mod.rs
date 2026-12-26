@@ -222,9 +222,23 @@ fn collect_orphan_ui_warnings(program: &Program, diagnostics: &mut Vec<Diagnosti
                     refs.insert(target.clone());
                 }
             }
-            EventAction::Block { actions } => {
+            EventAction::Block { actions } | EventAction::For { actions, .. } => {
                 for s in actions {
                     walk_action_refs(s, refs);
+                }
+            }
+            EventAction::If {
+                then_actions,
+                else_actions,
+                ..
+            } => {
+                for s in then_actions {
+                    walk_action_refs(s, refs);
+                }
+                if let Some(ea) = else_actions {
+                    for s in ea {
+                        walk_action_refs(s, refs);
+                    }
                 }
             }
             _ => {}

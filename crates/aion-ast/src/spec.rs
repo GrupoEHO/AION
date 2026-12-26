@@ -171,6 +171,7 @@ pub const BASE_UI_WIDGETS: &[BaseWidgetSpec] = &[
             "border",
             "focus_border",
             "label",
+            "debounce_ms",
             "grow",
             "max_w",
             "w_mobile",
@@ -1337,7 +1338,7 @@ pub const STD_UI_COMPONENTS: &[StdUiComponentSpec] = &[
         category: "desktop",
         signature: "UiDataTable[title:\"\", bg:#FFFFFF, header_bg:#F8FAFC, border:#E2E8F0, h:340, r:12, gap:8]{#N_header_row, #N_list}",
         accepts_slot: true,
-        description: "Scrollable elevated desktop data table surface with header bar and #SLOT body for column headers and LIST rows.",
+        description: "Elevated desktop data table surface with fixed header bar and bounded #SLOT body (h:0, grow:1) so child dynamic LIST nodes virtualize automatically.",
     },
     StdUiComponentSpec {
         name: "UiBottomNav",
