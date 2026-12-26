@@ -89,13 +89,13 @@
     "aion/device": {
       "repo": "github.com/GrupoEHO/aion-ext-device",
       "latest": "1.0.0",
-      "targets": ["android", "ios"],
-      "summary": "Native mobile GPS, encrypted storage (Keychain/EncryptedSharedPreferences), Share Sheet, and haptics."
+      "targets": ["web", "android", "ios"],
+      "summary": "Native mobile GPS, encrypted storage (Keychain/SharedPreferences), Share Sheet, and haptics."
     },
     "aion/ble": {
       "repo": "github.com/GrupoEHO/aion-ext-ble",
       "latest": "1.0.0",
-      "targets": ["android", "ios"],
+      "targets": ["web", "android", "ios"],
       "summary": "Native Bluetooth Low Energy (BLE) scanning, connection, and GATT read/write."
     },
     "aion/biometrics": {
@@ -119,7 +119,7 @@
     "aion/updater": {
       "repo": "github.com/GrupoEHO/aion-ext-updater",
       "latest": "1.0.0",
-      "targets": ["desktop"],
+      "targets": ["rust", "desktop"],
       "summary": "Signed desktop auto-updater (check, download_and_verify SHA-256, install_and_restart)."
     },
     "aion/can": {

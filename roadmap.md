@@ -246,8 +246,8 @@
 
 ---
 
-## Hito 22: Ecosistema `#EXT` Móvil/Desktop en Repositorios Independientes (`ext-registry.json`) `[PENDIENTE]`
-- [ ] **22.1 Repositorios independientes + registro en `ext-registry.json`:** Implementar fuera del core los módulos cliente `aion/device` (Web/Android/iOS), `aion/ble` (Web Bluetooth/Android/CoreBluetooth) y `aion/updater` (Desktop con verificación criptográfica).
+## Hito 22: Ecosistema `#EXT` Móvil/Desktop en Repositorios Independientes (`ext-registry.json`) `[COMPLETADO]`
+- [x] **22.1 Repositorios independientes + registro en `ext-registry.json`:** Creados, validados y publicados en GitHub (`v1.0.0`) bajo `GrupoEHO`: `aion-ext-device` (Web + Android Java + iOS Swift: GPS, Keychain/storage, Share Sheet, háptica), `aion-ext-ble` (Web Bluetooth + Android `BluetoothLeScanner`/`BluetoothGatt` + iOS `CoreBluetooth`) y `aion-ext-updater` (Rust nativo con SemVer + verificación SHA-256 atómica y `cargo test` en verde).
 
 ---
 
