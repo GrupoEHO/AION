@@ -2,6 +2,7 @@
 
 pub mod android;
 pub mod android_dev;
+pub mod codegen_util;
 pub mod conformance;
 pub mod desktop;
 pub mod embedded;

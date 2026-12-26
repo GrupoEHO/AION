@@ -465,7 +465,7 @@ fn emit_c_stmts(
                 out.push_str(&format!("{indent}{ty} {c_name} = {rhs};\n"));
             }
             Stmt::Assign { name, value, .. } => {
-                let c_name = sanitize_c_ident(name);
+                let c_name = sanitize_c_ident(name.trim_start_matches('#'));
                 let rhs = emit_c_expr(value, ext_aliases, remote_apis);
                 out.push_str(&format!("{indent}{c_name} = {rhs};\n"));
             }

@@ -69,6 +69,14 @@
       "errs": ["topic_timeout"],
       "scope": ["server"]
     },
+    "spin_once": {
+      "args": [{ "n": "timeout_us", "t": "i32" }],
+      "ret": "i32",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["dds_error"],
+      "scope": ["server"]
+    },
     "estop": {
       "args": [],
       "ret": "void",

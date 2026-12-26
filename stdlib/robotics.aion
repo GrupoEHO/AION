@@ -7,6 +7,10 @@
 #M_ScaraJoints:ScaraJoints{q1:f64, q2:f64, d3:f64, q4:f64, reachable:bool}
 #M_PumaJoints:PumaJoints{q1:f64, q2:f64, q3:f64, reachable:bool}
 #M_QuadMixer:QuadMixer{m1:f64, m2:f64, m3:f64, m4:f64}
+#M_WheelVel:WheelVel{left:f64, right:f64}
+#M_Pose2D:Pose2D{x:f64, y:f64, theta:f64}
+#M_MecanumVel:MecanumVel{fl:f64, fr:f64, rl:f64, rr:f64}
+#M_Kalman1D:Kalman1D{x:f64, p:f64, k:f64}
 
 // --- Control, Filtering & Safety ---
 
@@ -151,4 +155,158 @@
   let dist = HYPOT(x, y)
   let ok = dist <= max_radius && z >= 0.0 && z <= max_alt
   ok -> RET
+}
+
+// --- Quaternions (Zero-Heap) ---
+
+#FN_quat_norm(w:f64, x:f64, y:f64, z:f64) -> #M_Quat {
+  let n = SQRT(w * w + x * x + y * y + z * z)
+  if n <= 0.000000001 {
+    {w: 1.0, x: 0.0, y: 0.0, z: 0.0} -> RET
+  }
+  {w: w / n, x: x / n, y: y / n, z: z / n} -> RET
+}
+
+#FN_quat_mul(a:#M_Quat, b:#M_Quat) -> #M_Quat {
+  {
+    w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+  } -> RET
+}
+
+#FN_quat_slerp(a:#M_Quat, b:#M_Quat, t:f64) -> #M_Quat {
+  let s = CLAMP(t, 0.0, 1.0)
+  let raw_dot = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z
+  let sign = raw_dot < 0.0 ? -1.0 : 1.0
+  let dot = CLAMP(raw_dot * sign, -1.0, 1.0)
+  let bw = b.w * sign
+  let bx = b.x * sign
+  let by = b.y * sign
+  let bz = b.z * sign
+  if dot > 0.9995 {
+    let rw = a.w + s * (bw - a.w)
+    let rx = a.x + s * (bx - a.x)
+    let ry = a.y + s * (by - a.y)
+    let rz = a.z + s * (bz - a.z)
+    #FN_quat_norm(rw, rx, ry, rz) -> RET
+  }
+  let theta = ACOS(dot)
+  let sin_t = SIN(theta)
+  let w0 = SIN((1.0 - s) * theta) / sin_t
+  let w1 = SIN(s * theta) / sin_t
+  #FN_quat_norm(w0 * a.w + w1 * bw, w0 * a.x + w1 * bx, w0 * a.y + w1 * by, w0 * a.z + w1 * bz) -> RET
+}
+
+#FN_quat_to_euler(q:#M_Quat) -> #M_Pose3D {
+  let sinr_cosp = 2.0 * (q.w * q.x + q.y * q.z)
+  let cosr_cosp = 1.0 - 2.0 * (q.x * q.x + q.y * q.y)
+  let roll = ATAN2(sinr_cosp, cosr_cosp)
+  let sinp = CLAMP(2.0 * (q.w * q.y - q.z * q.x), -1.0, 1.0)
+  let pitch = ASIN(sinp)
+  let siny_cosp = 2.0 * (q.w * q.z + q.x * q.y)
+  let cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
+  let yaw = ATAN2(siny_cosp, cosy_cosp)
+  {x: 0.0, y: 0.0, z: 0.0, roll: roll, pitch: pitch, yaw: yaw} -> RET
+}
+
+// --- Mobile Robot Kinematics & Odometry (Differential & Mecanum) ---
+
+#FN_diff_drive_ik(v:f64, omega:f64, wheel_base:f64, wheel_radius:f64) -> #M_WheelVel {
+  let r = wheel_radius > 0.000001 ? wheel_radius : 0.05
+  let half_b = wheel_base * 0.5
+  let wl = (v - omega * half_b) / r
+  let wr = (v + omega * half_b) / r
+  {left: wl, right: wr} -> RET
+}
+
+#FN_diff_drive_fk(w_left:f64, w_right:f64, wheel_base:f64, wheel_radius:f64, x:f64, y:f64, theta:f64, dt:f64) -> #M_Pose2D {
+  let b = wheel_base > 0.000001 ? wheel_base : 0.3
+  let v = wheel_radius * 0.5 * (w_left + w_right)
+  let omega = wheel_radius * (w_right - w_left) / b
+  let mid_theta = theta + omega * dt * 0.5
+  let nx = x + v * COS(mid_theta) * dt
+  let ny = y + v * SIN(mid_theta) * dt
+  let nt = ATAN2(SIN(theta + omega * dt), COS(theta + omega * dt))
+  {x: nx, y: ny, theta: nt} -> RET
+}
+
+#FN_mecanum_ik(vx:f64, vy:f64, omega:f64, lx:f64, ly:f64, wheel_radius:f64) -> #M_MecanumVel {
+  let r = wheel_radius > 0.000001 ? wheel_radius : 0.05
+  let k = lx + ly
+  {
+    fl: (vx - vy - k * omega) / r,
+    fr: (vx + vy + k * omega) / r,
+    rl: (vx + vy - k * omega) / r,
+    rr: (vx - vy + k * omega) / r
+  } -> RET
+}
+
+// --- 1D Kalman Filter, Trapezoidal Velocity Profile & Soft Joint Limits ---
+
+#FN_kalman_1d_step(x:f64, p:f64, z:f64, q:f64, r:f64) -> #M_Kalman1D {
+  let p_pred = p + q
+  let denom = p_pred + r
+  let k = denom > 0.000000001 ? (p_pred / denom) : 0.0
+  let x_est = x + k * (z - x)
+  let p_est = (1.0 - k) * p_pred
+  {x: x_est, p: p_est, k: k} -> RET
+}
+
+#FN_traj_trapezoid(q0:f64, q1:f64, t:f64, v_max:f64, a_max:f64) -> f64 {
+  let dq = q1 - q0
+  let dist = ABS(dq)
+  if dist <= 0.000000001 || v_max <= 0.0 || a_max <= 0.0 {
+    q1 -> RET
+  }
+  if t <= 0.0 {
+    q0 -> RET
+  }
+  let dir = dq >= 0.0 ? 1.0 : -1.0
+  let t_acc_full = v_max / a_max
+  let d_acc_full = 0.5 * a_max * t_acc_full * t_acc_full
+  if 2.0 * d_acc_full >= dist {
+    let t_peak = SQRT(dist / a_max)
+    let t_total = 2.0 * t_peak
+    if t >= t_total {
+      q1 -> RET
+    }
+    if t <= t_peak {
+      let s = 0.5 * a_max * t * t
+      let out = q0 + dir * s
+      out -> RET
+    }
+    let tr = t_total - t
+    let out = q1 - dir * (0.5 * a_max * tr * tr)
+    out -> RET
+  }
+  let d_cruise = dist - 2.0 * d_acc_full
+  let t_cruise = d_cruise / v_max
+  let t_total = 2.0 * t_acc_full + t_cruise
+  if t >= t_total {
+    q1 -> RET
+  }
+  if t <= t_acc_full {
+    let out = q0 + dir * (0.5 * a_max * t * t)
+    out -> RET
+  }
+  if t <= t_acc_full + t_cruise {
+    let out = q0 + dir * (d_acc_full + v_max * (t - t_acc_full))
+    out -> RET
+  }
+  let tr = t_total - t
+  let out = q1 - dir * (0.5 * a_max * tr * tr)
+  out -> RET
+}
+
+#FN_joint_limit_clamp(q:f64, q_min:f64, q_max:f64, margin:f64) -> f64 {
+  let m = MAX(0.0, margin)
+  let lo = q_min + m
+  let hi = q_max - m
+  if lo >= hi {
+    let mid = (q_min + q_max) * 0.5
+    mid -> RET
+  }
+  CLAMP(q, lo, hi) -> RET
 }

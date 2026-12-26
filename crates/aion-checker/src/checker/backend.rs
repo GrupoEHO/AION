@@ -1079,6 +1079,37 @@ impl<'a> Checker<'a> {
                                 );
                             }
                         }
+                        "max_misses" => {
+                            if let PropValue::Int(v) = &prop.value {
+                                if *v <= 0 || *v > 1000 {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_RT_INVALID_CONFIG",
+                                            Phase::Checker,
+                                            format!(
+                                                "RT job `{}` `max_misses` must be in 1..=1000 (got {v})",
+                                                node.id
+                                            ),
+                                            prop.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("integer in 1..=1000")
+                                        .with_found(v.to_string()),
+                                    );
+                                }
+                            } else {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_RT_INVALID_CONFIG",
+                                        Phase::Checker,
+                                        format!("RT job `{}` `max_misses` must be a positive integer", node.id),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("integer in 1..=1000"),
+                                );
+                            }
+                        }
                         "on_fault" => {
                             let target = match &prop.value {
                                 PropValue::Ident(s) | PropValue::Str(s) => s.as_str(),
@@ -1113,7 +1144,7 @@ impl<'a> Checker<'a> {
                                     prop.span,
                                 )
                                 .with_node_id(node.id.as_str())
-                                .with_expected("schedule, interval, overlap, cancels, hz, deadline_us, watchdog_ms, core, priority, on_fault")
+                                .with_expected("schedule, interval, overlap, cancels, hz, deadline_us, watchdog_ms, core, priority, max_misses, on_fault")
                                 .with_found(other.to_string()),
                             );
                         }
@@ -1370,7 +1401,30 @@ impl<'a> Checker<'a> {
                     }
                     self.check_rt_expr(rt_job_id, value, visited_fns);
                 }
-                Stmt::Assign { value, .. } => {
+                Stmt::Assign { name, value, span } => {
+                    if name.starts_with("#S") {
+                        let sig_id = NodeId::new(name.clone());
+                        if let Some((sig_node, _)) = self.signals.get(&sig_id).copied() {
+                            let mut seen = HashSet::new();
+                            if self.type_needs_heap(&sig_node.ty, &mut seen) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_RT_HEAP_ALLOC",
+                                        Phase::Checker,
+                                        format!(
+                                            "RT job `{rt_job_id}` cannot mutate heap-allocated signal `{name}` of type `{}`",
+                                            sig_node.ty
+                                        ),
+                                        *span,
+                                    )
+                                    .with_node_id(rt_job_id)
+                                    .with_expected("fixed-size RT signal (i32, i64, u64, f64, bool, #E_*, or fixed-size #M_*)")
+                                    .with_found(sig_node.ty.to_string())
+                                    .with_fix_hint("Store only fixed-size numeric/enum/struct signals in `#JOB:RT`"),
+                                );
+                            }
+                        }
+                    }
                     self.check_rt_expr(rt_job_id, value, visited_fns);
                 }
                 Stmt::If { cond, then_body, else_body, .. } => {
@@ -1435,6 +1489,28 @@ impl<'a> Checker<'a> {
                     .with_found("list")
                     .with_fix_hint("Use a fixed-field `#M_*` model (e.g. `#M_MotorCmd{m1, m2, m3, m4}`) instead of a dynamic list"),
                 );
+            }
+            ExprKind::NodeRef(id) if id.as_str().starts_with("#S") => {
+                if let Some((sig_node, _)) = self.signals.get(id).copied() {
+                    let mut seen = HashSet::new();
+                    if self.type_needs_heap(&sig_node.ty, &mut seen) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_RT_HEAP_ALLOC",
+                                Phase::Checker,
+                                format!(
+                                    "RT job `{rt_job_id}` cannot read heap-allocated signal `{}` of type `{}`",
+                                    id, sig_node.ty
+                                ),
+                                expr.span,
+                            )
+                            .with_node_id(rt_job_id)
+                            .with_expected("fixed-size RT signal (i32, i64, u64, f64, bool, #E_*, or fixed-size #M_*)")
+                            .with_found(sig_node.ty.to_string())
+                            .with_fix_hint("Avoid reading `str`, `list<T>`, `map<K,V>`, or `bytes` signals inside `#JOB:RT`"),
+                        );
+                    }
+                }
             }
             ExprKind::Object(fields) => {
                 for (_, v) in fields {

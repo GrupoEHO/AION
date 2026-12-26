@@ -508,7 +508,7 @@ fn stmt_parser<'a>(src: &'a str) -> impl Parser<Token, Stmt, Error = Simple<Toke
                 span: to_span(src, range),
             });
 
-        let assign_stmt = ident_parser()
+        let assign_stmt = choice((ident_parser(), node_tag_parser()))
             .then_ignore(just(Token::Eq))
             .then(expr_parser(src))
             .then_ignore(just(Token::Semi).or_not())

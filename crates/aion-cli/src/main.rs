@@ -1572,6 +1572,46 @@ fn main() {
                 }
             }
         }
+        "rt" => {
+            if args.len() < 4 || args[2] != "bench" {
+                eprintln!("Usage: aion rt bench <file.aion> [--ticks N]");
+                process::exit(2);
+            }
+            let input_path = PathBuf::from(&args[3]);
+            let ticks: u64 = find_flag(&args, "--ticks")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(500);
+            let prog = aion_parser::parse_file_with_includes(&input_path).unwrap_or_else(|e| {
+                eprintln!(
+                    "{{\"ok\":false,\"error\":{}}}",
+                    serde_json::to_string(&format!("{e:?}")).unwrap()
+                );
+                process::exit(1);
+            });
+            match aion_cli::rt_build::run_rt_bench(&prog, ticks) {
+                Ok(results) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "ok": true,
+                            "jobs": results
+                        }))
+                        .unwrap()
+                    );
+                }
+                Err(err) => {
+                    eprintln!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "ok": false,
+                            "error": err
+                        }))
+                        .unwrap()
+                    );
+                    process::exit(1);
+                }
+            }
+        }
         "migrate" => {
             if args.len() < 3 {
                 eprintln!("Usage: aion migrate <file.aion> [--dialect sqlite|postgres] [--from <old.aion>] [--out <file.sql>]");

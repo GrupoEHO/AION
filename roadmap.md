@@ -196,3 +196,24 @@
 - [x] **14.1 Paridad iOS en manifiestos existentes:** agregados bloques `ios` (`AVFoundation` / `Vision` + `NSCameraUsageDescription`) en `manifests/aion-camera-1.0.0.json` y `manifests/aion-barcode-1.0.0.json`, con `targets: ["android", "ios"]` en `ext-registry.json`.
 - [x] **14.2 Nuevos manifiestos `aion/device@1.0` y `aion/ble@1.0` (Android + iOS):** GPS (`get_location`), almacenamiento cifrado (`secure_set`/`secure_get`/`secure_del`), *Share Sheet* (`share`), háptico (`haptic`), `app_info` y Bluetooth LE (`scan`, `connect`, `read`, `write`, `disconnect`) con permisos `AndroidManifest.xml` e `Info.plist`.
 - [x] **14.3 UX nativa móvil (`IME`, *Deep Links* y pila *Back*):** `android:windowSoftInputMode="adjustResize"`, `navHistory` + `onBackPressed()` y `handleDeepLink(Uri)` / `onNewIntent` en `android.rs`; `navHistory` + `goBack()`, `handleDeepLink(_ url: URL)` y `.onOpenURL` en `ios.rs`.
+
+---
+
+## Hito 15: Robótica Industrial y Hard Real-Time v2 (`#JOB:RT` Stateful & Lock-Free) `[COMPLETADO]`
+- [x] **15.1 Estado persistente *zero-heap* y reloj de ciclo en `#JOB:RT`:** Permitir leer y mutar señales `#S_*` *zero-heap* (`i32`, `i64`, `u64`, `f64`, `bool`, `#E_*` y `#M_*` de campos fijos; rechazando `str`/`list`/`map`/`bytes` con `E_RT_HEAP_ALLOC`) dentro de `#JOB:RT`; exponer `ctx.tick() -> i64`, `ctx.dt_s() -> f64` y `ctx.overruns() -> i32`; compilar `#S_*` referenciadas a variables `static` C99 en `rt_build.rs` y persistir estado entre ticks en `sim.rs`.
+- [x] **15.2 Memoria compartida *Lock-Free* (Seqlock) HMI ↔ `#JOB:RT`:** Generar struct POSIX `shm_open` (`AionRtSharedMem`) con *seqlock* atómico (`__atomic_load_n`/`__atomic_store_n`, cero mutexes) en `rt_build.rs` (`linux-rt`) para sincronizar *setpoints* `#S_*` y publicar telemetría RT (`min_us`, `avg_us`, `max_us`, `overruns`, `tick`); actualizar `examples/scara_teach_pendant.aion` con `#S_pid_q1:#M_PidState` y `ctx.dt_s()`.
+- [x] **15.3 Política de fallos industrial, Watchdog OS y C99 *zero-warnings*:** Prop `max_misses:i32` en `#JOB:RT` (default `1`, dispara `on_fault` solo al alcanzar misses consecutivos), *feed* de `/dev/watchdog` (`WDIOC_KEEPALIVE`) en Linux y hook `wdt_feed` en Zephyr, y eliminación de los 5 warnings `-Wall -Wextra` en C99 generado.
+
+---
+
+## Hito 16: Robótica Avanzada — Cinemática 6-GDL, Dinámica, Odometría y Ecosistema `[COMPLETADO]`
+- [x] **16.1 Expansión de `stdlib/robotics.aion` (100% *zero-heap*):** Multiplicación/normalización/SLERP de cuaterniones (`#FN_quat_mul`, `#FN_quat_norm`, `#FN_quat_slerp`, `#FN_quat_to_euler`), cinemática diferencial/omnidireccional (`#FN_diff_drive_ik`/`fk`, `#FN_mecanum_ik`), filtro de Kalman 1D (`#FN_kalman_1d_step`), perfil trapezoidal de velocidad (`#FN_traj_trapezoid`) y límites suaves por eje (`#FN_joint_limit_clamp`).
+- [x] **16.2 Drivers C industriales listos para producción:** Endurecimiento de `dist/aion-ext-can` (CANopen CiA 402 + *heartbeat* + *fault reset*), `dist/aion-ext-ros2` (soporte `rclc` Micro-ROS / DDS), y nuevo `dist/aion-ext-ethercat` (`aion/ethercat@1.0`, PDO cíclico).
+- [x] **16.3 Simulación *Hardware-in-the-Loop* (HIL) y *Jitter Benchmark*:** Inyección determinista de lecturas/latencia en `aion sim` con verificación de invariantes físicas (`rt_overruns`, convergencia PID) y comando `aion rt bench` para histogramas reales de jitter (`p50`/`p99`/`max` µs).
+
+---
+
+## Hito 17: Refactoring Arquitectónico y Ergonomía del Compilador `[COMPLETADO]`
+- [x] **17.1 Modularización de archivos monolíticos:** Extracción de plantillas embebidas a `crates/aion-cli/src/templates/` (`web_shell.html`, `MainActivity.java.tmpl`, `AionApp.swift`) vía `include_str!`, reduciendo `web.rs` (3,391 → 522 líneas), `android.rs` (5,780 → 1,060 líneas) e `ios.rs` (4,906 → 1,246 líneas).
+- [x] **17.2 Extracción compartida de generadores y templates:** Nuevo módulo `crates/aion-cli/src/codegen_util.rs` unificando `extract_srv_port`, `sanitize_c_ident`, `xml_escape` y `copy_dir_recursive` entre `web.rs`, `android.rs`, `ios.rs`, `rt_build.rs` y `esp32.rs`.
+- [x] **17.3 Benchmarks de regresión continua:** Workflow GitHub Actions `.github/workflows/ci.yml` ejecutando `cargo test --workspace`, verificación de ejemplos, compilación RT C99 (`-Wall -Wextra -Werror`) y `aion rt bench`.

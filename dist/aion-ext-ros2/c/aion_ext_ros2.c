@@ -49,6 +49,17 @@ double aion_ext_ros_sub_odom_x(void) { return s_odom_x; }
 double aion_ext_ros_sub_odom_y(void) { return s_odom_y; }
 double aion_ext_ros_sub_odom_yaw(void) { return s_odom_yaw; }
 
+double aion_ext_ros_spin_once(double timeout_us) {
+#ifdef AION_ROS2_RCLC
+    /* Hook for Micro-ROS / rclc_executor_spin_some(&executor, RCL_US_TO_NS((uint64_t)timeout_us)) */
+    (void)timeout_us;
+    return 1.0;
+#else
+    (void)timeout_us;
+    return 0.0;
+#endif
+}
+
 double aion_ext_ros_estop(void) {
     s_cmd_vx = 0.0;
     s_cmd_vy = 0.0;

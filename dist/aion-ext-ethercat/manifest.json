@@ -1,0 +1,75 @@
+{
+  "abi": 1,
+  "id": "aion/ethercat",
+  "ver": "1.0.0",
+  "caps": ["hw"],
+  "types": {},
+  "errs": ["master_down", "wkc_mismatch", "slave_fault"],
+  "fns": {
+    "init": {
+      "args": [{ "n": "iface_id", "t": "i32" }],
+      "ret": "i32",
+      "async": false,
+      "rt_safe": false,
+      "errs": ["master_down"],
+      "scope": ["server"]
+    },
+    "pdo_exchange": {
+      "args": [],
+      "ret": "i32",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["wkc_mismatch"],
+      "scope": ["server"]
+    },
+    "read_pos": {
+      "args": [{ "n": "slave", "t": "i32" }],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["slave_fault"],
+      "scope": ["server"]
+    },
+    "read_vel": {
+      "args": [{ "n": "slave", "t": "i32" }],
+      "ret": "f64",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["slave_fault"],
+      "scope": ["server"]
+    },
+    "set_target_pos": {
+      "args": [
+        { "n": "slave", "t": "i32" },
+        { "n": "rad", "t": "f64" }
+      ],
+      "ret": "void",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["slave_fault"],
+      "scope": ["server"]
+    },
+    "set_target_torque": {
+      "args": [
+        { "n": "slave", "t": "i32" },
+        { "n": "nm", "t": "f64" }
+      ],
+      "ret": "void",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["slave_fault"],
+      "scope": ["server"]
+    },
+    "estop_all": {
+      "args": [],
+      "ret": "void",
+      "async": false,
+      "rt_safe": true,
+      "errs": [],
+      "scope": ["server"]
+    }
+  },
+  "c": {
+    "sources": ["c/aion_ext_ethercat.c"]
+  }
+}

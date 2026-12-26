@@ -74,6 +74,38 @@
       "errs": ["tx_timeout"],
       "scope": ["server"]
     },
+    "enable_drive": {
+      "args": [{ "n": "node_id", "t": "i32" }],
+      "ret": "bool",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["tx_timeout", "node_fault"],
+      "scope": ["server"]
+    },
+    "fault_reset": {
+      "args": [{ "n": "node_id", "t": "i32" }],
+      "ret": "bool",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["tx_timeout"],
+      "scope": ["server"]
+    },
+    "send_heartbeat": {
+      "args": [{ "n": "state", "t": "i32" }],
+      "ret": "void",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["tx_timeout"],
+      "scope": ["server"]
+    },
+    "read_statusword": {
+      "args": [{ "n": "node_id", "t": "i32" }],
+      "ret": "i32",
+      "async": false,
+      "rt_safe": true,
+      "errs": ["rx_timeout"],
+      "scope": ["server"]
+    },
     "estop_all": {
       "args": [],
       "ret": "void",

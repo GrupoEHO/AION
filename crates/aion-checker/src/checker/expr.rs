@@ -74,6 +74,47 @@ impl<'a> Checker<'a> {
             }
             Stmt::Assign { name, value, span } => {
                 let val_ty = self.eval_expr(node_id, value, locals, api_ctx);
+                if name.starts_with("#S") {
+                    let sig_id = NodeId::new(name.clone());
+                    match self.signals.get(&sig_id).copied() {
+                        None => {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_UNKNOWN_REF",
+                                    Phase::Checker,
+                                    format!("cannot assign to undefined signal `{name}` in `{node_id}`"),
+                                    *span,
+                                )
+                                .with_node_id(node_id)
+                                .with_expected("defined #S_<id> signal")
+                                .with_found(name.clone())
+                                .with_fix_hint(format!("Declare `{name}:<type> = <init>` at top level before assigning to it.")),
+                            );
+                        }
+                        Some((sig_node, _)) => {
+                            if val_ty != AionType::Unknown
+                                && sig_node.ty != AionType::Unknown
+                                && !val_ty.is_assignable_to(&sig_node.ty)
+                            {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_TYPE_MISMATCH",
+                                        Phase::Checker,
+                                        format!(
+                                            "cannot assign `{val_ty}` to signal `{name}` of type `{}` in `{node_id}`",
+                                            sig_node.ty
+                                        ),
+                                        *span,
+                                    )
+                                    .with_node_id(node_id)
+                                    .with_expected(sig_node.ty.to_string())
+                                    .with_found(val_ty.to_string()),
+                                );
+                            }
+                        }
+                    }
+                    return;
+                }
                 match locals.get(name).cloned() {
                     None => {
                         self.diagnostics.push(
@@ -2085,6 +2126,51 @@ impl<'a> Checker<'a> {
                 }
                 AionType::Bool
             }
+            "tick" => {
+                if !args.is_empty() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!("`ctx.tick` expects 0 arguments, found {}", args.len()),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("ctx.tick() -> i64"),
+                    );
+                }
+                AionType::I64
+            }
+            "dt_s" => {
+                if !args.is_empty() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!("`ctx.dt_s` expects 0 arguments, found {}", args.len()),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("ctx.dt_s() -> f64"),
+                    );
+                }
+                AionType::F64
+            }
+            "overruns" => {
+                if !args.is_empty() {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!("`ctx.overruns` expects 0 arguments, found {}", args.len()),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("ctx.overruns() -> i32"),
+                    );
+                }
+                AionType::I32
+            }
             other => {
                 self.diagnostics.push(
                     Diagnostic::error(
@@ -2094,9 +2180,9 @@ impl<'a> Checker<'a> {
                         span,
                     )
                     .with_node_id(node_id)
-                    .with_expected("hdr, get, set, param, query, raw_body, raw_body_str, form_field, file_bytes, file_name, file_content_type, has_file, is_cancelled")
+                    .with_expected("hdr, get, set, param, query, raw_body, raw_body_str, form_field, file_bytes, file_name, file_content_type, has_file, is_cancelled, tick, dt_s, overruns")
                     .with_found(other.to_string())
-                    .with_fix_hint("Use one of `ctx.hdr(name)`, `ctx.get(key)`, `ctx.set(key, value)`, `ctx.param(name)`, `ctx.query(name)`, `ctx.form_field(name)`, `ctx.file_bytes(name)`, `ctx.file_name(name)`, `ctx.file_content_type(name)`, or `ctx.has_file(name)`."),
+                    .with_fix_hint("Use one of `ctx.hdr(name)`, `ctx.get(key)`, `ctx.set(key, value)`, `ctx.param(name)`, `ctx.query(name)`, `ctx.form_field(name)`, `ctx.file_bytes(name)`, `ctx.file_name(name)`, `ctx.file_content_type(name)`, `ctx.has_file(name)`, `ctx.is_cancelled()`, `ctx.tick()`, `ctx.dt_s()`, or `ctx.overruns()`."),
                 );
                 AionType::Unknown
             }

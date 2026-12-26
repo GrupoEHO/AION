@@ -19,6 +19,9 @@
 #S_phase:f64 = 0.0
 #S_dir:f64 = 1.0
 #S_gripper:bool = false
+#S_pid_q1:#M_PidState = {integral: 0.0, prev_err: 0.0, output: 0.0}
+#S_q1_meas:f64 = 0.0
+#S_q1_cmd:f64 = 0.0
 
 // Live Analytical SCARA 4-DOF Inverse Kinematics (in UI)
 #C_r2:f64 = #S_tx * #S_tx + #S_ty * #S_ty
@@ -116,11 +119,13 @@
   let safe = CLAMP(zero, 0.0, 0.0)
 }
 
-#JOB_scara_rt:RT[hz:1000, deadline_us:500, watchdog_ms:5, core:1, priority:85, on_fault:#FN_estop] {
-  let ik = #FN_scara_ik(0.28, 0.16, 0.12, 0.0, 0.25, 0.22, false)
-  let q_ref = #FN_traj_quintic(0.0, ik.q1, 0.5, 1.0)
-  let pid = #FN_pid_step(q_ref, 0.0, 12.0, 1.0, 0.05, 0.001, 0.0, 0.0, -25.0, 25.0)
-  let cmd = #FN_slew_limit(0.0, pid.output, 200.0, 0.001)
+#JOB_scara_rt:RT[hz:1000, deadline_us:500, watchdog_ms:5, core:1, priority:85, max_misses:3, on_fault:#FN_estop] {
+  let dt = ctx.dt_s()
+  let ik = #FN_scara_ik(#S_tx, #S_ty, #S_tz, #S_yaw, #S_l1, #S_l2, #S_elbow_up)
+  let q_ref = #FN_traj_quintic(#S_q1_meas, ik.q1, 0.5, 1.0)
+  let pid = #FN_pid_step(q_ref, #S_q1_meas, 12.0, 1.0, 0.05, dt, #S_pid_q1.integral, #S_pid_q1.prev_err, -25.0, 25.0)
+  #S_pid_q1 = pid
+  #S_q1_cmd = #FN_slew_limit(#S_q1_cmd, pid.output, 200.0, dt)
 }
 
 // --- Teach Pendant UI (Web / Desktop / Mobile / Embedded) ---

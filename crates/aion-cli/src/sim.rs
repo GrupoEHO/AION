@@ -93,7 +93,9 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
         notifications: Vec::new(),
         rt_ticks: 0,
         rt_faults: 0,
+        rt_overruns: 0,
         rt_time_us: 0,
+        rt_dt_s: 0.001,
         trace: Vec::new(),
     };
 
@@ -149,6 +151,7 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
                 "desktop_windows_count" => json!(ctx.desktop.opened_windows.len()),
                 "rt_ticks" => json!(ctx.rt_ticks),
                 "rt_faults" => json!(ctx.rt_faults),
+                "rt_overruns" => json!(ctx.rt_overruns),
                 "rt_time_us" => json!(ctx.rt_time_us),
                 sig_name => {
                     if let Some(fs_path) = sig_name.strip_prefix("fs:") {
@@ -208,6 +211,7 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
         "ext_calls": ctx.ext_calls,
         "rt_ticks": ctx.rt_ticks,
         "rt_faults": ctx.rt_faults,
+        "rt_overruns": ctx.rt_overruns,
         "rt_time_us": ctx.rt_time_us,
         "passed_assertions": passed_assertions,
         "failed_assertions": failed_assertions,
@@ -404,7 +408,9 @@ struct SimContext<'a> {
     notifications: Vec<Value>,
     rt_ticks: u64,
     rt_faults: u64,
+    rt_overruns: i32,
     rt_time_us: u64,
+    rt_dt_s: f64,
     trace: Vec<String>,
 }
 
@@ -499,7 +505,12 @@ impl<'a> SimContext<'a> {
 
         if let Some(job_id) = step.get("rt_step").and_then(Value::as_str) {
             let ticks = step.get("ticks").and_then(Value::as_u64).unwrap_or(1);
-            self.exec_rt_job(job_id, ticks)?;
+            let inject_elapsed_us: Vec<u64> = step
+                .get("inject_elapsed_us")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_u64).collect())
+                .unwrap_or_default();
+            self.exec_rt_job(job_id, ticks, &inject_elapsed_us)?;
             return Ok(());
         }
 
@@ -508,7 +519,12 @@ impl<'a> SimContext<'a> {
         ))
     }
 
-    fn exec_rt_job(&mut self, job_id: &str, ticks: u64) -> Result<(), String> {
+    fn exec_rt_job(
+        &mut self,
+        job_id: &str,
+        ticks: u64,
+        inject_elapsed_us: &[u64],
+    ) -> Result<(), String> {
         let target = NodeId::new(job_id);
         let Some(node) = self.program.get(&target) else {
             return Err(format!("unknown `#JOB` `{job_id}` in rt_step"));
@@ -524,12 +540,26 @@ impl<'a> SimContext<'a> {
         }
 
         let mut hz: u64 = 100;
+        let mut deadline_us: u64 = 10_000;
+        let mut max_misses: u32 = 1;
         let mut on_fault: Option<String> = None;
         for prop in &job.props {
             if prop.key == "hz" {
                 if let PropValue::Int(v) = prop.value {
                     if v > 0 {
                         hz = v as u64;
+                    }
+                }
+            } else if prop.key == "deadline_us" {
+                if let PropValue::Int(v) = prop.value {
+                    if v > 0 {
+                        deadline_us = v as u64;
+                    }
+                }
+            } else if prop.key == "max_misses" {
+                if let PropValue::Int(v) = prop.value {
+                    if v > 0 {
+                        max_misses = v.clamp(1, 1000) as u32;
                     }
                 }
             } else if prop.key == "on_fault" {
@@ -539,13 +569,38 @@ impl<'a> SimContext<'a> {
             }
         }
         let period_us = (1_000_000 / hz).max(1);
+        self.rt_dt_s = (period_us as f64) * 1e-6;
+        let mut consecutive_misses: u32 = 0;
 
-        for _ in 0..ticks {
+        for tick_idx in 0..ticks {
             let mut locals: BTreeMap<String, Value> = BTreeMap::new();
             match self.exec_rt_stmts(&job.body, &mut locals, 0) {
-                Ok(_) => {
+                Ok(_) | Err(RtSignal::Return(_)) => {
                     self.rt_ticks += 1;
                     self.rt_time_us += period_us;
+                    if let Some(&elapsed_us) = inject_elapsed_us.get(tick_idx as usize) {
+                        if elapsed_us > deadline_us {
+                            self.rt_overruns += 1;
+                            consecutive_misses += 1;
+                            self.trace.push(format!(
+                                "RT_OVERRUN {job_id} elapsed_us={elapsed_us} deadline_us={deadline_us} consecutive={consecutive_misses}/{max_misses}"
+                            ));
+                            if consecutive_misses >= max_misses {
+                                self.rt_faults += 1;
+                                self.trace.push(format!(
+                                    "RT_DEADLINE_FAULT {job_id} consecutive={consecutive_misses}"
+                                ));
+                                if let Some(ref fault_fn) = on_fault {
+                                    let _ = self.call_rt_fn(fault_fn, &[json!(1)], 1);
+                                }
+                                break;
+                            }
+                        } else {
+                            consecutive_misses = 0;
+                        }
+                    } else {
+                        consecutive_misses = 0;
+                    }
                 }
                 Err(RtSignal::Fault(code, msg)) => {
                     self.rt_faults += 1;
@@ -555,10 +610,6 @@ impl<'a> SimContext<'a> {
                         let _ = self.call_rt_fn(fault_fn, &[json!(code)], 1);
                     }
                     break;
-                }
-                Err(RtSignal::Return(_)) => {
-                    self.rt_ticks += 1;
-                    self.rt_time_us += period_us;
                 }
             }
         }
@@ -633,7 +684,14 @@ impl<'a> SimContext<'a> {
                 }
                 Stmt::Assign { name, value, .. } => {
                     let val = self.eval_rt_expr(value, locals, depth)?;
-                    locals.insert(name.clone(), val);
+                    if name.starts_with("#S") {
+                        let sig_id = NodeId::new(name.clone());
+                        if !self.signals.is_computed(&sig_id) {
+                            let _ = self.signals.set(&sig_id, json_to_signal_value(&val));
+                        }
+                    } else {
+                        locals.insert(name.clone(), val);
+                    }
                 }
                 Stmt::If {
                     cond,
@@ -779,6 +837,14 @@ impl<'a> SimContext<'a> {
                     }
                     ExprKind::Member { object, field } => {
                         if let ExprKind::Ident(alias) = &object.kind {
+                            if alias == "ctx" {
+                                return match field.as_str() {
+                                    "tick" => Ok(json!(self.rt_ticks)),
+                                    "dt_s" => Ok(json!(self.rt_dt_s)),
+                                    "overruns" => Ok(json!(self.rt_overruns)),
+                                    _ => Ok(Value::Null),
+                                };
+                            }
                             let mod_id = self
                                 .ext_aliases
                                 .get(alias)
@@ -1975,7 +2041,9 @@ pub fn run_ui_test_steps(
         notifications: Vec::new(),
         rt_ticks: 0,
         rt_faults: 0,
+        rt_overruns: 0,
         rt_time_us: 0,
+        rt_dt_s: 0.001,
         trace: Vec::new(),
     };
 

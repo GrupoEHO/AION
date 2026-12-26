@@ -17,10 +17,13 @@
 
 #define AION_CAN_MAX_NODES 32
 
+#ifdef __linux__
 static int s_can_fd = -1;
+#endif
 static double s_pos[AION_CAN_MAX_NODES];
 static double s_vel[AION_CAN_MAX_NODES];
 static double s_trq[AION_CAN_MAX_NODES];
+static uint16_t s_statusword[AION_CAN_MAX_NODES];
 
 static void aion_can_poll_rx(void) {
 #ifdef __linux__
@@ -36,8 +39,9 @@ static void aion_can_poll_rx(void) {
             if (cob == 0x180U) { /* TPDO1: position (mrad) + velocity (mrad/s) */
                 s_pos[nid] = (double)v0 * 0.001;
                 s_vel[nid] = (double)v1 * 0.001;
-            } else if (cob == 0x280U) { /* TPDO2: torque (mNm) */
+            } else if (cob == 0x280U) { /* TPDO2: torque (mNm) + CiA 402 statusword */
                 s_trq[nid] = (double)v0 * 0.001;
+                s_statusword[nid] = (uint16_t)(v1 & 0xFFFF);
             }
         }
     }
@@ -120,6 +124,63 @@ double aion_ext_can_set_pos(double node_id, double rad) {
 double aion_ext_can_set_vel(double node_id, double rad_s) {
     aion_can_send_rpdo((int32_t)node_id, 0x300U, rad_s);
     return 0.0;
+}
+
+static void aion_can_send_controlword(int32_t node_id, uint16_t cw) {
+#ifdef __linux__
+    if (s_can_fd < 0 || node_id < 0 || node_id >= AION_CAN_MAX_NODES) return;
+    struct can_frame frame;
+    memset(&frame, 0, sizeof(frame));
+    frame.can_id = 0x200U | (uint32_t)node_id;
+    frame.can_dlc = 2;
+    frame.data[0] = (uint8_t)(cw & 0xFFU);
+    frame.data[1] = (uint8_t)((cw >> 8) & 0xFFU);
+    (void)send(s_can_fd, &frame, sizeof(frame), MSG_DONTWAIT);
+#else
+    (void)node_id;
+    (void)cw;
+#endif
+}
+
+double aion_ext_can_enable_drive(double node_id) {
+    int32_t nid = (int32_t)node_id;
+    /* CiA 402 Enable Operation (0x000F) */
+    aion_can_send_controlword(nid, 0x000FU);
+    if (nid >= 0 && nid < AION_CAN_MAX_NODES) {
+        s_statusword[nid] |= 0x0027U;
+    }
+    return 1.0;
+}
+
+double aion_ext_can_fault_reset(double node_id) {
+    int32_t nid = (int32_t)node_id;
+    /* CiA 402 Fault Reset (bit 7 = 0x0080) */
+    aion_can_send_controlword(nid, 0x0080U);
+    if (nid >= 0 && nid < AION_CAN_MAX_NODES) {
+        s_statusword[nid] &= (uint16_t)~0x0008U;
+    }
+    return 1.0;
+}
+
+double aion_ext_can_send_heartbeat(double state) {
+#ifdef __linux__
+    if (s_can_fd < 0) return 0.0;
+    struct can_frame frame;
+    memset(&frame, 0, sizeof(frame));
+    frame.can_id = 0x701U; /* NMT Heartbeat producer */
+    frame.can_dlc = 1;
+    frame.data[0] = (uint8_t)((int)state & 0x7F);
+    (void)send(s_can_fd, &frame, sizeof(frame), MSG_DONTWAIT);
+#else
+    (void)state;
+#endif
+    return 0.0;
+}
+
+double aion_ext_can_read_statusword(double node_id) {
+    aion_can_poll_rx();
+    int idx = (int)node_id;
+    return (idx >= 0 && idx < AION_CAN_MAX_NODES) ? (double)s_statusword[idx] : 0.0;
 }
 
 double aion_ext_can_set_torque(double node_id, double nm) {
