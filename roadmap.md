@@ -241,8 +241,8 @@
 
 ---
 
-## Hito 21: Ecosistema `#EXT` Backend en Repositorios Independientes (`ext-registry.json`) `[PENDIENTE]`
-- [ ] **21.1 Repositorios independientes + registro en `ext-registry.json`:** Empaquetar e implementar fuera del core (`aion ext new` / `export-repo`) los módulos backend `aion/postgres`, `aion/redis` y `aion/s3` con sus respectivos tests de protocolo real (PostgreSQL, RESP, AWS SigV4).
+## Hito 21: Ecosistema `#EXT` Backend en Repositorios Independientes (`ext-registry.json`) `[COMPLETADO]`
+- [x] **21.1 Repositorios independientes + registro en `ext-registry.json`:** Creados, probados con `cargo test` y publicados en GitHub (`v1.0.0`) bajo `GrupoEHO`: `aion-ext-postgres` (`tokio-postgres`, traducción `?` → `$N`, `query_page`, transacciones), `aion-ext-redis` (RESP2 nativo sobre `tokio::net::TcpStream`, sin dependencias C) y `aion-ext-s3` (AWS SigV4 HMAC-SHA256 + URLs prefirmadas + ListObjectsV2 XML).
 
 ---
 

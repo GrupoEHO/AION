@@ -17,19 +17,19 @@
     "aion/postgres": {
       "repo": "github.com/GrupoEHO/aion-ext-postgres",
       "latest": "1.0.0",
-      "targets": ["wasm"],
+      "targets": ["rust"],
       "summary": "PostgreSQL pooled SQL driver with parameterized queries, pagination, and transactions."
     },
     "aion/redis": {
       "repo": "github.com/GrupoEHO/aion-ext-redis",
       "latest": "1.0.0",
-      "targets": ["wasm"],
+      "targets": ["rust"],
       "summary": "Redis cache, distributed counters, pub/sub, and lightweight job queues."
     },
     "aion/s3": {
       "repo": "github.com/GrupoEHO/aion-ext-s3",
       "latest": "1.0.0",
-      "targets": ["wasm"],
+      "targets": ["rust"],
       "summary": "S3-compatible object storage (AWS S3, Cloudflare R2, MinIO) with presigned URLs."
     },
     "aion/firebase-auth": {
