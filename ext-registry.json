@@ -104,6 +104,12 @@
       "targets": ["android", "ios"],
       "summary": "Native BiometricPrompt (Android) and Face ID / Touch ID (iOS) authentication."
     },
+    "aion/billing": {
+      "repo": "github.com/GrupoEHO/aion-ext-billing",
+      "latest": "1.0.0",
+      "targets": ["web", "android", "ios"],
+      "summary": "Native Google Play Billing (Android) and StoreKit 2 (iOS) subscriptions via RevenueCat."
+    },
     "aion/charts": {
       "repo": "github.com/GrupoEHO/aion-ext-charts",
       "latest": "1.0.0",
