@@ -1781,6 +1781,210 @@ pub fn run_rt_monitor(
     Ok(out)
 }
 
+/// Pushes zero-heap `#S_*` setpoint updates lock-free into a running `#JOB:RT` process via its
+/// POSIX SHM command channel (`AionRtCmd`), preserving all untouched signals from current telemetry.
+pub fn run_rt_set(
+    program: &Program,
+    app_name: &str,
+    job_filter: Option<&str>,
+    assignments: &[(String, String)],
+) -> Result<serde_json::Value, String> {
+    if assignments.is_empty() {
+        return Err("provide at least one `#S_<id>=<value>` assignment".to_string());
+    }
+    let proj_name = sanitize_c_ident(app_name).to_ascii_lowercase();
+    let mut rt_jobs: Vec<String> = Vec::new();
+    let mut models: BTreeMap<String, &ModelNode> = BTreeMap::new();
+    let mut signals: BTreeMap<String, &SignalNode> = BTreeMap::new();
+    let mut used_signal_ids: BTreeSet<String> = BTreeSet::new();
+
+    for node in &program.nodes {
+        match &node.kind {
+            NodeKind::Model(m) => {
+                models.insert(node.id.as_str().to_string(), m);
+            }
+            NodeKind::Signal(s) => {
+                signals.insert(node.id.as_str().to_string(), s);
+            }
+            NodeKind::Fn(f) => collect_signals_in_stmts(&f.body, &mut used_signal_ids),
+            NodeKind::Job(j) if j.kind.eq_ignore_ascii_case("RT") => {
+                rt_jobs.push(node.id.as_str().to_string());
+                collect_signals_in_stmts(&j.body, &mut used_signal_ids);
+            }
+            _ => {}
+        }
+    }
+    if rt_jobs.is_empty() {
+        return Err("no `#JOB_*:RT` nodes found in program".to_string());
+    }
+    let target_job = if let Some(jf) = job_filter {
+        rt_jobs
+            .iter()
+            .find(|id| id.as_str() == jf)
+            .cloned()
+            .ok_or_else(|| format!("RT job `{jf}` not found (available: {})", rt_jobs.join(", ")))?
+    } else {
+        rt_jobs[0].clone()
+    };
+    let jname = sanitize_c_ident(target_job.trim_start_matches('#'));
+    let shm_name = format!("/aion_rt_{proj_name}_{jname}");
+
+    let rt_signals: BTreeMap<String, &SignalNode> = used_signal_ids
+        .iter()
+        .filter_map(|id| {
+            let sig = signals.get(id).copied()?;
+            let mut seen = BTreeSet::new();
+            if is_zero_heap_rt_type(&sig.ty, &models, &mut seen) {
+                Some((id.clone(), sig))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let mut overlay_lines = Vec::new();
+    for (k, raw_v) in assignments {
+        let sig = rt_signals.get(k).ok_or_else(|| {
+            format!("signal `{k}` is not a zero-heap RT signal used by `{target_job}`")
+        })?;
+        let cname = sanitize_c_ident(k.trim_start_matches('#'));
+        match &sig.ty {
+            AionType::F64 => {
+                let v: f64 = raw_v
+                    .parse()
+                    .map_err(|_| format!("invalid f64 `{raw_v}` for `{k}`"))?;
+                overlay_lines.push(format!("    cmd.{cname} = {v:.12};"));
+            }
+            AionType::I32 | AionType::Ts => {
+                let v: i32 = raw_v
+                    .parse()
+                    .map_err(|_| format!("invalid i32 `{raw_v}` for `{k}`"))?;
+                overlay_lines.push(format!("    cmd.{cname} = {v};"));
+            }
+            AionType::I64 => {
+                let v: i64 = raw_v
+                    .parse()
+                    .map_err(|_| format!("invalid i64 `{raw_v}` for `{k}`"))?;
+                overlay_lines.push(format!("    cmd.{cname} = {v}LL;"));
+            }
+            AionType::U64 => {
+                let v: u64 = raw_v
+                    .parse()
+                    .map_err(|_| format!("invalid u64 `{raw_v}` for `{k}`"))?;
+                overlay_lines.push(format!("    cmd.{cname} = {v}ULL;"));
+            }
+            AionType::Bool => {
+                let b = match raw_v.trim().to_ascii_lowercase().as_str() {
+                    "true" | "1" => "true",
+                    "false" | "0" => "false",
+                    _ => return Err(format!("invalid bool `{raw_v}` for `{k}`")),
+                };
+                overlay_lines.push(format!("    cmd.{cname} = {b};"));
+            }
+            other => {
+                return Err(format!(
+                    "signal `{k}` has type `{other}` (CLI `aion rt set` supports scalar f64/i32/i64/u64/bool)"
+                ));
+            }
+        }
+    }
+
+    let uniq = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let out_dir = std::env::temp_dir().join(format!("aion_rt_set_{uniq}"));
+    generate_rt_project(
+        program,
+        &RtBuildOptions {
+            app_name: app_name.to_string(),
+            target: RtTarget::LinuxRt,
+            out_dir: out_dir.clone(),
+            generate_only: true,
+        },
+    )?;
+
+    let mut set_c = String::new();
+    set_c.push_str("#define _GNU_SOURCE\n");
+    set_c.push_str("#include <fcntl.h>\n");
+    set_c.push_str("#include <stdio.h>\n");
+    set_c.push_str("#include <string.h>\n");
+    set_c.push_str("#include <sys/mman.h>\n");
+    set_c.push_str("#include <unistd.h>\n");
+    set_c.push_str("#include \"aion_rt_shm.h\"\n\n");
+    set_c.push_str("int main(void) {\n");
+    set_c.push_str(&format!("    const char *shm_name = \"{shm_name}\";\n"));
+    set_c.push_str("    char fpath[256];\n");
+    set_c.push_str("    snprintf(fpath, sizeof(fpath), \"/tmp%s.shm\", shm_name);\n");
+    set_c.push_str("    int fd = shm_open(shm_name, O_RDWR, 0);\n");
+    set_c.push_str("    if (fd < 0) { fd = open(fpath, O_RDWR); }\n");
+    set_c.push_str("    if (fd < 0) { fprintf(stderr, \"shm open failed for %s\\n\", shm_name); return 2; }\n");
+    set_c.push_str("    AionRtSharedMem *shm = (AionRtSharedMem *)mmap(NULL, sizeof(AionRtSharedMem), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);\n");
+    set_c.push_str("    close(fd);\n");
+    set_c.push_str("    if (shm == MAP_FAILED) { fprintf(stderr, \"mmap failed\\n\"); return 3; }\n");
+    set_c.push_str("    AionRtTelem cur;\n");
+    set_c.push_str("    aion_rt_shm_read_telem(shm, &cur);\n");
+    set_c.push_str("    AionRtCmd cmd;\n");
+    set_c.push_str("    memset(&cmd, 0, sizeof(cmd));\n");
+    for sig_id in rt_signals.keys() {
+        let cname = sanitize_c_ident(sig_id.trim_start_matches('#'));
+        set_c.push_str(&format!("    cmd.{cname} = cur.{cname};\n"));
+    }
+    for line in &overlay_lines {
+        set_c.push_str(line);
+        set_c.push('\n');
+    }
+    set_c.push_str("    cmd.cmd_version = shm->cmd.cmd_version + 1u;\n");
+    set_c.push_str("    aion_rt_shm_write_cmd(shm, &cmd);\n");
+    set_c.push_str("    printf(\"{\\\"ok\\\":true,\\\"cmd_version\\\":%u}\\n\", cmd.cmd_version);\n");
+    set_c.push_str("    munmap((void *)shm, sizeof(AionRtSharedMem));\n");
+    set_c.push_str("    return 0;\n}\n");
+
+    let set_c_path = out_dir.join("aion_rt_set.c");
+    let set_bin = out_dir.join("aion_rt_set");
+    fs::write(&set_c_path, &set_c).map_err(|e| format!("write set c: {e}"))?;
+
+    let compile = Command::new("cc")
+        .current_dir(&out_dir)
+        .args([
+            "-O2",
+            "-std=c99",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "aion_rt_set.c",
+            "-o",
+            set_bin.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .map_err(|e| format!("failed to invoke `cc` for `aion rt set`: {e}"))?;
+    if !compile.status.success() {
+        let _ = fs::remove_dir_all(&out_dir);
+        return Err(format!(
+            "RT set compilation failed:\n{}",
+            String::from_utf8_lossy(&compile.stderr)
+        ));
+    }
+    let run = Command::new(&set_bin)
+        .output()
+        .map_err(|e| format!("failed to run RT set: {e}"))?;
+    let _ = fs::remove_dir_all(&out_dir);
+    if !run.status.success() {
+        return Err(format!(
+            "RT set could not attach to `{shm_name}`: {}",
+            String::from_utf8_lossy(&run.stderr).trim()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let mut val: serde_json::Value =
+        serde_json::from_str(stdout.trim()).unwrap_or_else(|_| serde_json::json!({"ok": true}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("job_id".to_string(), serde_json::json!(target_job));
+        obj.insert("shm".to_string(), serde_json::json!(shm_name));
+    }
+    Ok(val)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2521,6 +2725,182 @@ mod tests {
         assert!(
             samples[2]["signals"]["#S_q1_cmd"].as_f64().unwrap_or(0.0).abs() > 1e-6,
             "expected live #S_q1_cmd telemetry in SHM, got {samples:?}"
+        );
+    }
+
+    #[test]
+    fn hito_20_bidirectional_rt_set_and_monitor_over_live_shm() {
+        let scara_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("examples/scara_teach_pendant.aion");
+        let scara_src = fs::read_to_string(&scara_path).expect("read scara");
+        let prog = aion_parser::parse_program_with_stdlib(&scara_src).expect("parse scara");
+
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let app_name = format!("set_e2e_{}", uniq % 1_000_000);
+        let out_dir = std::env::temp_dir().join(format!("aion_h20_rt_{uniq}"));
+        generate_rt_project(
+            &prog,
+            &RtBuildOptions {
+                app_name: app_name.clone(),
+                target: RtTarget::LinuxRt,
+                out_dir: out_dir.clone(),
+                generate_only: false,
+            },
+        )
+        .expect("build live scara rt");
+
+        let bin_path = out_dir.join(app_name.to_ascii_lowercase());
+        let mut child = Command::new(&bin_path).spawn().expect("spawn live RT");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+
+        // Push new setpoints (#S_tx=0.10, #S_ty=0.35) into live AionRtCmd SHM
+        let set_res = run_rt_set(
+            &prog,
+            &app_name,
+            Some("#JOB_scara_rt"),
+            &[
+                ("#S_tx".to_string(), "0.10".to_string()),
+                ("#S_ty".to_string(), "0.35".to_string()),
+            ],
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let snaps = run_rt_monitor(&prog, &app_name, Some("#JOB_scara_rt"), 2, 10);
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&out_dir);
+
+        let set_val = set_res.expect("run_rt_set should succeed");
+        assert_eq!(set_val["cmd_version"].as_u64(), Some(1));
+        let snaps = snaps.expect("run_rt_monitor after set");
+        let sigs = &snaps[1]["signals"];
+        assert!((sigs["#S_tx"].as_f64().unwrap_or(0.0) - 0.10).abs() < 1e-4, "expected #S_tx=0.10, got {sigs}");
+        assert!((sigs["#S_ty"].as_f64().unwrap_or(0.0) - 0.35).abs() < 1e-4, "expected #S_ty=0.35, got {sigs}");
+        // Verify untouched #S_l1 was preserved (not zeroed!)
+        assert!((sigs["#S_l1"].as_f64().unwrap_or(0.0) - 0.25).abs() < 1e-4, "expected #S_l1=0.25 preserved, got {sigs}");
+    }
+
+    #[test]
+    fn hito_20_mavlink_v2_crc_and_cia402_state_machine() {
+        let dist_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("dist");
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let out_dir = std::env::temp_dir().join(format!("aion_h20_proto_{uniq}"));
+        fs::create_dir_all(&out_dir).unwrap();
+
+        let test_c = r#"
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Include drivers directly to unit-test internal CRC, RX decoder, and CiA 402 state machine */
+#include "aion_ext_mavlink.c"
+#include "aion_ext_can.c"
+
+int main(void) {
+    /* 1. Build a valid MAVLink v2 LOCAL_POSITION_NED (#32) packet with z = -12.5m (alt = 12.5m) */
+    uint8_t pkt[32];
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = 0xFDU;
+    pkt[1] = 16U; /* payload_len = 16 bytes (time_boot_ms, x, y, z) */
+    pkt[7] = 32U; /* msgid = 32 (LOCAL_POSITION_NED) */
+    float z_ned = -12.5f;
+    memcpy(&pkt[10 + 12], &z_ned, 4);
+    uint16_t crc = aion_mav_compute_crc(pkt, 16U, 32U);
+    pkt[10 + 16] = (uint8_t)(crc & 0xFFU);
+    pkt[11 + 16] = (uint8_t)((crc >> 8) & 0xFFU);
+    aion_mav_decode_packet(pkt, 28U);
+    assert(fabs(aion_ext_mav_read_alt() - 12.5) < 1e-4);
+
+    /* 2. Corrupt CRC -> packet MUST be dropped (altitude stays 12.5m, not 99.0m) */
+    float bad_z = -99.0f;
+    memcpy(&pkt[10 + 12], &bad_z, 4);
+    pkt[10 + 16] ^= 0xFFU;
+    aion_mav_decode_packet(pkt, 28U);
+    assert(fabs(aion_ext_mav_read_alt() - 12.5) < 1e-4);
+
+    /* 3. Valid MAVLink v2 ATTITUDE (#30) packet */
+    uint8_t att[32];
+    memset(att, 0, sizeof(att));
+    att[0] = 0xFDU;
+    att[1] = 16U;
+    att[7] = 30U; /* ATTITUDE */
+    float roll = 0.25f, pitch = -0.10f, yaw = 1.57f;
+    memcpy(&att[10 + 4], &roll, 4);
+    memcpy(&att[10 + 8], &pitch, 4);
+    memcpy(&att[10 + 12], &yaw, 4);
+    uint16_t acrc = aion_mav_compute_crc(att, 16U, 30U);
+    att[10 + 16] = (uint8_t)(acrc & 0xFFU);
+    att[11 + 16] = (uint8_t)((acrc >> 8) & 0xFFU);
+    aion_mav_decode_packet(att, 28U);
+    assert(fabs(aion_ext_mav_read_roll() - 0.25) < 1e-4);
+    assert(fabs(aion_ext_mav_read_pitch() + 0.10) < 1e-4);
+    assert(fabs(aion_ext_mav_read_yaw() - 1.57) < 1e-4);
+
+    /* 4. CiA 402 full state machine transitions: 0x0000 -> 0x0021 -> 0x0023 -> 0x0027 */
+    assert(aion_ext_can_enable_drive(1.0) == 0.0);
+    assert((int)aion_ext_can_read_statusword(1.0) == 0x0021);
+    assert(aion_ext_can_enable_drive(1.0) == 0.0);
+    assert((int)aion_ext_can_read_statusword(1.0) == 0x0023);
+    assert(aion_ext_can_enable_drive(1.0) == 1.0);
+    assert((int)aion_ext_can_read_statusword(1.0) == 0x0027);
+    assert(aion_ext_can_enable_drive(1.0) == 1.0); /* stays enabled */
+
+    printf("HITO20_PROTO_OK\n");
+    return 0;
+}
+"#;
+        let test_c_path = out_dir.join("test_proto.c");
+        let bin_path = out_dir.join("test_proto");
+        fs::write(&test_c_path, test_c).unwrap();
+        let compile = Command::new("cc")
+            .current_dir(&out_dir)
+            .args([
+                "-std=c99",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                dist_dir.join("aion-ext-mavlink/c").to_string_lossy().as_ref(),
+                "-I",
+                dist_dir.join("aion-ext-can/c").to_string_lossy().as_ref(),
+                "test_proto.c",
+                "-lm",
+                "-o",
+                "test_proto",
+            ])
+            .output()
+            .expect("compile proto test");
+        assert!(
+            compile.status.success(),
+            "proto test compile failed: {}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        let run = Command::new(&bin_path).output().expect("run proto test");
+        let _ = fs::remove_dir_all(&out_dir);
+        assert!(
+            run.status.success() && String::from_utf8_lossy(&run.stdout).contains("HITO20_PROTO_OK"),
+            "proto test failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
         );
     }
 }

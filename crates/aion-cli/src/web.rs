@@ -157,6 +157,10 @@ pub fn build_web_router(state: WebState) -> Router {
             "/__aion/agent/state",
             get(get_agent_state).post(post_agent_state),
         )
+        .route(
+            "/__aion/rt_shm",
+            get(get_rt_shm_telem).post(post_rt_shm_set),
+        )
         .route("/__aion/shutdown", post(handle_shutdown))
         .route("/ext/{*path}", get(serve_ext_asset))
         .fallback(forward_to_live_api)
@@ -274,6 +278,89 @@ async fn wait_for_termination_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+async fn get_rt_shm_telem(State(state): State<WebState>) -> Response {
+    let prog = { state.live.read().unwrap().program.clone() };
+    let app_name = state
+        .file_path
+        .as_ref()
+        .and_then(|p| p.parent())
+        .and_then(|d| crate::web_build::ProjectMeta::load_from_dir(d).name)
+        .unwrap_or_else(|| "aion_rt_controller".to_string());
+    match crate::rt_build::run_rt_monitor(&prog, &app_name, None, 1, 1) {
+        Ok(snaps) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::to_string(&json!({ "ok": true, "telemetry": snaps.into_iter().next() }))
+                .unwrap_or_else(|_| "{}".to_string()),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::to_string(&json!({ "ok": false, "error": err }))
+                .unwrap_or_else(|_| "{}".to_string()),
+        )
+            .into_response(),
+    }
+}
+
+async fn post_rt_shm_set(
+    State(state): State<WebState>,
+    body: axum::body::Bytes,
+) -> Response {
+    let payload: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                [(header::CONTENT_TYPE, "application/json")],
+                serde_json::to_string(&json!({ "ok": false, "error": e.to_string() }))
+                    .unwrap_or_else(|_| "{}".to_string()),
+            )
+                .into_response();
+        }
+    };
+    let prog = { state.live.read().unwrap().program.clone() };
+    let app_name = payload
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            state
+                .file_path
+                .as_ref()
+                .and_then(|p| p.parent())
+                .and_then(|d| crate::web_build::ProjectMeta::load_from_dir(d).name)
+        })
+        .unwrap_or_else(|| "aion_rt_controller".to_string());
+    let job = payload.get("job").and_then(|v| v.as_str());
+    let mut assignments: Vec<(String, String)> = Vec::new();
+    if let Some(map) = payload.get("set").and_then(|v| v.as_object()) {
+        for (k, v) in map {
+            let s = match v {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            assignments.push((k.clone(), s));
+        }
+    }
+    match crate::rt_build::run_rt_set(&prog, &app_name, job, &assignments) {
+        Ok(res) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::to_string(&json!({ "ok": false, "error": err }))
+                .unwrap_or_else(|_| "{}".to_string()),
+        )
+            .into_response(),
     }
 }
 

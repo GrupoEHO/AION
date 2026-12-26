@@ -1573,8 +1573,8 @@ fn main() {
             }
         }
         "rt" => {
-            if args.len() < 4 || (args[2] != "bench" && args[2] != "monitor") {
-                eprintln!("Usage:\n  aion rt bench <file.aion> [--ticks N]\n  aion rt monitor <file.aion> [--name <app>] [--job #JOB_...] [--samples N] [--interval-ms M]");
+            if args.len() < 4 || (args[2] != "bench" && args[2] != "monitor" && args[2] != "set") {
+                eprintln!("Usage:\n  aion rt bench <file.aion> [--ticks N]\n  aion rt monitor <file.aion> [--name <app>] [--job #JOB_...] [--samples N] [--interval-ms M]\n  aion rt set <file.aion> #S_k=v [...] [--name <app>] [--job #JOB_...]");
                 process::exit(2);
             }
             let sub = args[2].as_str();
@@ -1601,6 +1601,44 @@ fn main() {
                             .unwrap()
                         );
                     }
+                    Err(err) => {
+                        eprintln!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "ok": false,
+                                "error": err
+                            }))
+                            .unwrap()
+                        );
+                        process::exit(1);
+                    }
+                }
+            } else if sub == "set" {
+                let meta = aion_cli::web_build::ProjectMeta::load_from_dir(
+                    input_path.parent().unwrap_or_else(|| Path::new(".")),
+                );
+                let app_name = find_flag(&args, "--name")
+                    .or(meta.name)
+                    .unwrap_or_else(|| "aion_rt_controller".to_string());
+                let job_filter = find_flag(&args, "--job");
+                let mut assignments: Vec<(String, String)> = Vec::new();
+                for arg in &args[4..] {
+                    if arg.starts_with("--") {
+                        continue;
+                    }
+                    if let Some((k, v)) = arg.split_once('=') {
+                        if k.starts_with("#S") {
+                            assignments.push((k.to_string(), v.to_string()));
+                        }
+                    }
+                }
+                match aion_cli::rt_build::run_rt_set(
+                    &prog,
+                    &app_name,
+                    job_filter.as_deref(),
+                    &assignments,
+                ) {
+                    Ok(val) => println!("{}", serde_json::to_string_pretty(&val).unwrap()),
                     Err(err) => {
                         eprintln!(
                             "{}",

@@ -232,3 +232,25 @@
 - [x] **19.1 `aion rt monitor` sobre POSIX SHM real:** Comando CLI `aion rt monitor <file.aion> [--job #JOB] [--samples N] [--interval-ms M]` que lee telemetría *lock-free* desde el segmento POSIX SHM vivo (`/aion_rt_<proj>_<job>` con fallback `/tmp` en macOS/contenedores) usando `aion_rt_shm.h`, verificado E2E contra el binario RT en ejecución.
 - [x] **19.2 Modularización lógica real de `web_build.rs`, `server_build.rs` y `lib.rs`:** `lib.rs` reducido de 3,910 → 647 líneas (`lib_tests.rs`), `web_build.rs` (7,592 líneas) dividido en `web_build/{mod.rs, wasm_html.rs, prod_html.rs, pwa.rs}` y `server_build.rs` dividido en `server_build/{mod.rs, tests.rs}`.
 - [x] **19.3 Benchmark real de UI 10,000+ filas en JavaScriptCore (motor WKWebView):** Test automatizado `ui_10k_rows_virtualization_and_reactive_perf_benchmark` midiendo 10,000 filas reales: render inicial **3 ms**, actualización reactiva **< 1 ms**, 50 saltos de *scroll* en **9 ms** (0.18 ms/scroll) y solo **62–71 nodos DOM montados** (reducción >99.7%).
+
+---
+
+## Hito 20: Puente Vivo HMI ↔ `#JOB:RT` y Protocolos Robóticos Reales `[COMPLETADO]`
+- [x] **20.1 `aion rt set` + Puente vivo Web/Desktop ↔ SHM:** Comando `aion rt set <file.aion> #S_x=val ...` escribiendo *lock-free* en `AionRtCmd` (`aion_rt_shm_write_cmd`) y endpoint `/__aion/rt_shm` en `web.rs` para sincronizar *setpoints* y telemetría en vivo; verificado E2E con 2 procesos reales.
+- [x] **20.2 MAVLink v2 real (CRC X.25 + RX no bloqueante) y máquina de estados CiA 402:** Implementar CRC-16/MCRF4XX + `CRC_EXTRA` oficial y decodificador RX `MSG_DONTWAIT` en `dist/aion-ext-mavlink/c/aion_ext_mavlink.c`, más transición completa CiA 402 en `dist/aion-ext-can/c/aion_ext_can.c`, verificado con test C99 compilado con `-Werror`.
+
+---
+
+## Hito 21: Ecosistema `#EXT` Backend en Repositorios Independientes (`ext-registry.json`) `[PENDIENTE]`
+- [ ] **21.1 Repositorios independientes + registro en `ext-registry.json`:** Empaquetar e implementar fuera del core (`aion ext new` / `export-repo`) los módulos backend `aion/postgres`, `aion/redis` y `aion/s3` con sus respectivos tests de protocolo real (PostgreSQL, RESP, AWS SigV4).
+
+---
+
+## Hito 22: Ecosistema `#EXT` Móvil/Desktop en Repositorios Independientes (`ext-registry.json`) `[PENDIENTE]`
+- [ ] **22.1 Repositorios independientes + registro en `ext-registry.json`:** Implementar fuera del core los módulos cliente `aion/device` (Web/Android/iOS), `aion/ble` (Web Bluetooth/Android/CoreBluetooth) y `aion/updater` (Desktop con verificación criptográfica).
+
+---
+
+## Hito 23: Modularización Final de `server_build` y `desktop.rs` `[PENDIENTE]`
+- [ ] **23.1 Dividir `server_build/mod.rs`:** Separar análisis estático (`analysis.rs`), plantillas runtime (`runtime_tpl.rs`) y emisión de handlers (`codegen.rs`).
+- [ ] **23.2 Dividir `desktop.rs`:** Separar empaquetado/instaladores (`packaging.rs`), puente IPC (`ipc.rs`) y tests (`tests.rs`).

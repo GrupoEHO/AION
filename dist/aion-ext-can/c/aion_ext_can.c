@@ -144,12 +144,39 @@ static void aion_can_send_controlword(int32_t node_id, uint16_t cw) {
 
 double aion_ext_can_enable_drive(double node_id) {
     int32_t nid = (int32_t)node_id;
-    /* CiA 402 Enable Operation (0x000F) */
-    aion_can_send_controlword(nid, 0x000FU);
-    if (nid >= 0 && nid < AION_CAN_MAX_NODES) {
-        s_statusword[nid] |= 0x0027U;
+    aion_can_poll_rx();
+    if (nid < 0 || nid >= AION_CAN_MAX_NODES) return 0.0;
+    uint16_t sw = s_statusword[nid];
+    /* CiA 402 Power Drive System State Machine:
+     *   Fault (bit 3 = 0x0008)          -> Fault Reset (0x0080)
+     *   Switch On Disabled (0x0040)     -> Shutdown (0x0006) -> Ready to Switch On (0x0021)
+     *   Ready to Switch On (0x0021)     -> Switch On (0x0007) -> Switched On (0x0023)
+     *   Switched On (0x0023)            -> Enable Operation (0x000F) -> Operation Enabled (0x0027)
+     */
+    if (sw & 0x0008U) {
+        aion_can_send_controlword(nid, 0x0080U);
+        s_statusword[nid] = (uint16_t)((sw & ~0x0008U) | 0x0040U);
+        return 0.0;
     }
-    return 1.0;
+    uint16_t state = (uint16_t)(sw & 0x006FU);
+    if (state == 0x0027U) {
+        aion_can_send_controlword(nid, 0x000FU);
+        return 1.0; /* Operation Enabled */
+    }
+    if (state == 0x0023U) {
+        aion_can_send_controlword(nid, 0x000FU);
+        s_statusword[nid] = 0x0027U;
+        return 1.0;
+    }
+    if (state == 0x0021U) {
+        aion_can_send_controlword(nid, 0x0007U);
+        s_statusword[nid] = 0x0023U;
+        return 0.0;
+    }
+    /* Not Ready / Switch On Disabled -> Shutdown (0x0006) */
+    aion_can_send_controlword(nid, 0x0006U);
+    s_statusword[nid] = 0x0021U;
+    return 0.0;
 }
 
 double aion_ext_can_fault_reset(double node_id) {
