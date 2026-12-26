@@ -251,6 +251,6 @@
 
 ---
 
-## Hito 23: Modularización Final de `server_build` y `desktop.rs` `[PENDIENTE]`
-- [ ] **23.1 Dividir `server_build/mod.rs`:** Separar análisis estático (`analysis.rs`), plantillas runtime (`runtime_tpl.rs`) y emisión de handlers (`codegen.rs`).
-- [ ] **23.2 Dividir `desktop.rs`:** Separar empaquetado/instaladores (`packaging.rs`), puente IPC (`ipc.rs`) y tests (`tests.rs`).
+## Hito 23: Modularización Final de `server_build` y `desktop.rs` `[COMPLETADO]`
+- [x] **23.1 Dividir `server_build/mod.rs`:** Separado en `server_build/mod.rs` (2,307 líneas, emisor AST/handlers), `server_build/analysis.rs` (599 líneas, escaneo estático y `Cargo.toml`), `server_build/bundle.rs` (2,143 líneas, ensamblado de servidor y runtime) y `server_build/tests.rs` (225 líneas).
+- [x] **23.2 Dividir `desktop.rs`:** Separado en `desktop/mod.rs` (907 líneas), `desktop/ipc.rs` (1,158 líneas, puente IPC nativo), `desktop/packaging.rs` (419 líneas, `.app`/`.icns`/`.dmg`/`.deb`/Inno `.iss`) y `desktop/tests.rs` (664 líneas), reutilizando `codegen_util::xml_escape`.
