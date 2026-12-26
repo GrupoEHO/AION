@@ -61,11 +61,11 @@ AION's goal is to become a **high-performance, agent-governed full-stack platfor
 | `crates/aion-runtime-ui` | `Signals` reactivity, `taffy` layout (`mobile` + `desktop`), `CALL(#API...)` bridge, and `wgpu` + `cosmic-text` GPU renderer. |
 | `crates/aion-web-wasm` | Client runtime targeting `wasm32-unknown-unknown` (`aion build web --wasm`). |
 | `crates/aion-*-stub` | Zero-Rust precompiled stubs (`aion-server-stub`, `aion-desktop-stub`, `aion-embedded-stub`) for `AIONBIN1` standalone binaries. |
-| `crates/aion-cli` | `aion` CLI binary, multi-platform builders (Web, Android, iOS, Windows, Desktop, Server AOT, ESP32, RT C99, Embedded), `aion_sim`, `aion_preview`, `aion_query`, `aion test`, `aion lsp`, `aion conformance`, and 21-tool `stdio` MCP server. |
+| `crates/aion-cli` | `aion` CLI binary, multi-platform builders (Web, Android, iOS, Windows, Desktop, Server AOT, ESP32, RT C99 with Seqlock SHM `aion_rt_shm.h`, Embedded), `aion rt bench`, `aion rt monitor`, `aion migrate`, `aion_sim`, `aion_preview`, `aion_query`, `aion test`, `aion lsp`, `aion conformance`, and 21-tool `stdio` MCP server. |
 | `ext-registry.json` | Curated catalog of external `#EXT` modules hosted in independent GitHub repositories (powers `aion ext catalog/install/checkout/build/new/unlink` and `aion_ext`). |
 | `stdlib/` | Embedded pure-AION standard libraries: `ui.aion` (`#USE "aion/ui"`), `math.aion` (`aion/math`), `validate.aion` (`aion/validate`), and `robotics.aion` (`aion/robotics`). |
 | `editors/vscode-aion` | Syntax highlighting & LSP client (`aion lsp`) extension for VS Code / Antigravity. |
-| `plugins/` & `dist/` | Core SDK plugins (`aion-ext-http`, `fs`, `crypto`, `sqlite`), WebAssembly plugins (`*-wasm`), and installable packages (`dist/aion-ext-*`, including `can`, `mavlink`, `ros2`, `charts`, `biometrics`, `firebase`, `firestore`, `mongo`, etc.). |
+| `plugins/` & `dist/` | Core SDK plugins (`aion-ext-http`, `fs`, `crypto`, `sqlite`), WebAssembly plugins (`*-wasm`), and installable packages (`dist/aion-ext-*`, including `can` CiA 402, `ethercat`, `mavlink`, `ros2`, `charts`, `biometrics`, `firebase`, `firestore`, `mongo`, etc.). |
 | `benchmarks/` | Reproducible AI-First benchmark suite comparing AION vs React+TS vs Flutter ([RESULTS.md](./benchmarks/RESULTS.md)). |
 | `manifests/` | External module ABI v1 JSON manifests (`#EXT`). |
 | `.agents/skills/aion-language/` | Global AION skill (`SKILL.md` + `references/deploy_and_cli.md`) for Antigravity agents. |
