@@ -1221,6 +1221,65 @@ pub fn eval_signal_expr(
                         let p = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
                         return SignalValue::Bool(s.ends_with(&p));
                     }
+                    "REPLACE" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let from = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        let to = eval_args.get(2).map(|v| v.to_string()).unwrap_or_default();
+                        return SignalValue::Str(s.replace(&from, &to));
+                    }
+                    "SPLIT" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let sep = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        let parts = s
+                            .split(&sep)
+                            .map(|p| SignalValue::Str(p.to_string()))
+                            .collect();
+                        return SignalValue::List(parts);
+                    }
+                    "JOIN" => {
+                        let sep = eval_args
+                            .get(1)
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| ",".to_string());
+                        if let Some(SignalValue::List(items)) = eval_args.first() {
+                            let joined = items
+                                .iter()
+                                .map(|v| v.to_string())
+                                .collect::<Vec<_>>()
+                                .join(&sep);
+                            return SignalValue::Str(joined);
+                        }
+                        return SignalValue::Str(String::new());
+                    }
+                    "REGEX_MATCH" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let pat = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        let matched = regex::Regex::new(&pat)
+                            .map(|re| re.is_match(&s))
+                            .unwrap_or(false);
+                        return SignalValue::Bool(matched);
+                    }
+                    "REGEX_REPLACE" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let pat = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        let repl = eval_args.get(2).map(|v| v.to_string()).unwrap_or_default();
+                        let out = regex::Regex::new(&pat)
+                            .map(|re| re.replace_all(&s, repl.as_str()).into_owned())
+                            .unwrap_or(s);
+                        return SignalValue::Str(out);
+                    }
+                    "REGEX_FIND" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let pat = eval_args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                        let found = regex::Regex::new(&pat)
+                            .map(|re| {
+                                re.find_iter(&s)
+                                    .map(|m| SignalValue::Str(m.as_str().to_string()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        return SignalValue::List(found);
+                    }
                     "SUBSTR" => {
                         let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
                         let chars: Vec<char> = s.chars().collect();

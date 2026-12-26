@@ -2228,6 +2228,48 @@ public class MainActivity extends Activity {
                     }
                     continue;
                 }
+                if ("TOGGLE_ITEM".equals(gName) && gArgs != null && gArgs.length() >= 2) {
+                    JSONObject a0 = gArgs.optJSONObject(0);
+                    JSONObject k0 = a0 != null ? a0.optJSONObject("kind") : null;
+                    String sigId = k0 != null ? k0.optString("value", null) : null;
+                    Object val = evalExpr(gArgs.optJSONObject(1), null, itemCtx, indexCtx);
+                    if (sigId != null) {
+                        JSONArray cur = signals.get(sigId) instanceof JSONArray ? (JSONArray) signals.get(sigId) : new JSONArray();
+                        JSONArray next = new JSONArray();
+                        boolean removed = false;
+                        for (int i = 0; i < cur.length(); i++) {
+                            Object el = cur.opt(i);
+                            if (!removed && valuesEqual(el, val)) {
+                                removed = true;
+                            } else {
+                                next.put(el);
+                            }
+                        }
+                        if (!removed) next.put(val);
+                        signals.put(sigId, next);
+                        recomputeComputedSignals();
+                        savePersistedSignals();
+                        updateTexts();
+                    }
+                    continue;
+                }
+                if ("MAP_SET".equals(gName) && gArgs != null && gArgs.length() >= 3) {
+                    JSONObject a0 = gArgs.optJSONObject(0);
+                    JSONObject k0 = a0 != null ? a0.optJSONObject("kind") : null;
+                    String sigId = k0 != null ? k0.optString("value", null) : null;
+                    Object keyObj = evalExpr(gArgs.optJSONObject(1), null, itemCtx, indexCtx);
+                    String mapKey = keyObj == null ? "" : String.valueOf(keyObj);
+                    Object mapVal = evalExpr(gArgs.optJSONObject(2), null, itemCtx, indexCtx);
+                    if (sigId != null) {
+                        JSONObject cur = signals.get(sigId) instanceof JSONObject ? (JSONObject) signals.get(sigId) : new JSONObject();
+                        try { cur.put(mapKey, mapVal); } catch (Exception ignored) {}
+                        signals.put(sigId, cur);
+                        recomputeComputedSignals();
+                        savePersistedSignals();
+                        updateTexts();
+                    }
+                    continue;
+                }
                 continue;
             }
             if ("set".equals(actKind)) {

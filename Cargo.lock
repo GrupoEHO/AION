@@ -195,6 +195,7 @@ dependencies = [
  "cosmic-text",
  "http-body-util",
  "pollster",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

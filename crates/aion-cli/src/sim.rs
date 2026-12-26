@@ -1466,6 +1466,54 @@ impl<'a> SimContext<'a> {
                     }
                     Ok(())
                 }
+                "TOGGLE_ITEM" => {
+                    if let (
+                        Some(Expr {
+                            kind: ExprKind::NodeRef(sig_id),
+                            ..
+                        }),
+                        Some(val_expr),
+                    ) = (args.first(), args.get(1))
+                    {
+                        let target_val = self.signals.eval_expr(val_expr, locals);
+                        let mut list = match self.signals.get(sig_id).cloned() {
+                            Some(SignalValue::List(l)) => l,
+                            _ => Vec::new(),
+                        };
+                        if let Some(pos) = list.iter().position(|el| signal_values_equal(el, &target_val)) {
+                            list.remove(pos);
+                        } else {
+                            list.push(target_val);
+                        }
+                        self.signals
+                            .set(sig_id, SignalValue::List(list))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                }
+                "MAP_SET" => {
+                    if let (
+                        Some(Expr {
+                            kind: ExprKind::NodeRef(sig_id),
+                            ..
+                        }),
+                        Some(key_expr),
+                        Some(val_expr),
+                    ) = (args.first(), args.get(1), args.get(2))
+                    {
+                        let key = self.signals.eval_expr(key_expr, locals).to_string();
+                        let val = self.signals.eval_expr(val_expr, locals);
+                        let mut map = match self.signals.get(sig_id).cloned() {
+                            Some(SignalValue::Map(m)) => m,
+                            _ => BTreeMap::new(),
+                        };
+                        map.insert(key, val);
+                        self.signals
+                            .set(sig_id, SignalValue::Map(map))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                }
                 "BEEP" => {
                     self.beeps += 1;
                     self.trace.push("BEEP".to_string());

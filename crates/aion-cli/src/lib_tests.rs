@@ -3261,3 +3261,48 @@ CREATE TABLE IF NOT EXISTS notes (
         );
         let _ = fs::remove_dir_all(&out_dir);
     }
+
+    #[test]
+    fn import_proto_generates_exact_tags_enums_and_valid_aion() {
+        let proto = r#"
+syntax = "proto3";
+package promg.v1;
+
+enum InvoiceStatus {
+  INVOICE_STATUS_UNSPECIFIED = 0;
+  INVOICE_STATUS_ACTIVE = 1;
+  INVOICE_STATUS_CANCELED = 2;
+}
+
+message InvoiceItem {
+  string sku = 1;
+  double price = 2;
+  int64 qty = 3;
+}
+
+message Invoice {
+  string id = 1;
+  InvoiceStatus status = 2;
+  repeated InvoiceItem items = 3;
+  map<string, string> meta = 4;
+  optional string notes = 5;
+  double total = 10;
+}
+"#;
+        let res = crate::import::import_proto_schema(proto).expect("proto import");
+        assert_eq!(res.enums, vec!["#E_InvoiceStatus".to_string()]);
+        assert!(res.models.contains(&"#M_InvoiceItem".to_string()));
+        assert!(res.models.contains(&"#M_Invoice".to_string()));
+        assert!(res.source.contains("total:f64 @tag(10)"));
+        assert!(res.source.contains("items:list<#M_InvoiceItem> @tag(3)"));
+        assert!(res.source.contains("meta:map<str, str> @tag(4)"));
+        assert!(res.source.contains("notes:opt<str> @tag(5)"));
+        let prog = parse_program(&res.source).expect("generated proto aion must parse");
+        let reg = build_registry(None).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(
+            rep.ok,
+            "generated proto aion must check cleanly:\n{}\n{:?}",
+            res.source, rep.diagnostics
+        );
+    }

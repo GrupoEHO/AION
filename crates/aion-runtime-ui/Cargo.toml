@@ -11,6 +11,7 @@ bridge = ["dep:aion-ext", "dep:aion-runtime-net", "dep:async-trait", "dep:reqwes
 
 [dependencies]
 aion-ast.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 taffy = "0.7"

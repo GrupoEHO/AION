@@ -55,6 +55,7 @@ pub struct LayoutBox {
     pub height: f32,
     pub parent: Option<NodeId>,
     pub scrollable: bool,
+    pub scroll_x: bool,
 }
 
 /// Overflow violation detected when a child exceeds its non-scrollable container or viewport.
@@ -105,17 +106,34 @@ impl LayoutTree {
             false
         };
 
+        let has_scroll_x_ancestor = |node_id: &NodeId| -> bool {
+            let mut cur = self.boxes.get(node_id).and_then(|bx| bx.parent.as_ref());
+            while let Some(pid) = cur {
+                if let Some(pbox) = self.boxes.get(pid) {
+                    if pbox.scroll_x {
+                        return true;
+                    }
+                    cur = pbox.parent.as_ref();
+                } else {
+                    break;
+                }
+            }
+            false
+        };
+
         for b in self.boxes.values() {
             let in_scrollable_subtree = has_scrollable_ancestor(&b.node_id);
+            let in_scroll_x_subtree = has_scroll_x_ancestor(&b.node_id);
 
             if let Some(parent_id) = &b.parent {
                 if let Some(parent) = self.boxes.get(parent_id) {
                     if parent.scrollable {
                         continue;
                     }
-                    let horiz_overflow = b.width > parent.width + EPS
-                        || b.x < parent.x - EPS
-                        || (b.x + b.width) > (parent.x + parent.width + EPS);
+                    let horiz_overflow = !parent.scroll_x
+                        && (b.width > parent.width + EPS
+                            || b.x < parent.x - EPS
+                            || (b.x + b.width) > (parent.x + parent.width + EPS));
                     let vert_overflow = b.height > parent.height + EPS
                         || b.y < parent.y - EPS
                         || (b.y + b.height) > (parent.y + parent.height + EPS);
@@ -145,8 +163,11 @@ impl LayoutTree {
             // Root-level / viewport bounds check.
             // Scrollable containers (`FLEX[scroll:true]` or `LIST`) and their descendants are
             // allowed to extend beyond the viewport height (vertical scrolling) without false E_UI_OVERFLOW.
-            let horiz_vp = b.width > self.viewport.width + EPS
-                || (b.x + b.width) > self.viewport.width + EPS;
+            // Horizontally scrollable containers (`FLEX[scroll_x:true]`) allow horizontal overflow.
+            let horiz_vp = !in_scroll_x_subtree
+                && !b.scroll_x
+                && (b.width > self.viewport.width + EPS
+                    || (b.x + b.width) > self.viewport.width + EPS);
             let vert_vp = !in_scrollable_subtree
                 && !b.scrollable
                 && (b.height > self.viewport.height + EPS
@@ -213,6 +234,7 @@ pub fn compute_layout(
     let mut id_to_taffy: HashMap<NodeId, taffy::NodeId> = HashMap::new();
     let mut parent_map: HashMap<NodeId, NodeId> = HashMap::new();
     let mut scrollable_map: HashMap<NodeId, bool> = HashMap::new();
+    let mut scroll_x_map: HashMap<NodeId, bool> = HashMap::new();
     let mut visiting: HashSet<NodeId> = HashSet::new();
 
     #[allow(clippy::too_many_arguments)]
@@ -225,6 +247,7 @@ pub fn compute_layout(
         id_to_taffy: &mut HashMap<NodeId, taffy::NodeId>,
         parent_map: &mut HashMap<NodeId, NodeId>,
         scrollable_map: &mut HashMap<NodeId, bool>,
+        scroll_x_map: &mut HashMap<NodeId, bool>,
         visiting: &mut HashSet<NodeId>,
     ) -> Result<Option<taffy::NodeId>, UiError> {
         if let Some(&existing) = id_to_taffy.get(node_id) {
@@ -252,6 +275,7 @@ pub fn compute_layout(
                     id_to_taffy,
                     parent_map,
                     scrollable_map,
+                    scroll_x_map,
                     visiting,
                 )? {
                     child_taffy_ids.push(ch_tid);
@@ -260,6 +284,7 @@ pub fn compute_layout(
         }
 
         let (mut style, scrollable) = ui_node_to_style(ui, signals, viewport);
+        let is_scroll_x = ui.widget == "FLEX" && ui.has_flag("scroll_x");
         let parent_ui = parent_map
             .get(node_id)
             .and_then(|pid| ui_nodes.get(pid))
@@ -338,6 +363,7 @@ pub fn compute_layout(
             style.display = Display::None;
         }
         scrollable_map.insert(node_id.clone(), scrollable);
+        scroll_x_map.insert(node_id.clone(), is_scroll_x);
 
         let tid = taffy
             .new_with_children(style, &child_taffy_ids)
@@ -358,6 +384,7 @@ pub fn compute_layout(
             &mut id_to_taffy,
             &mut parent_map,
             &mut scrollable_map,
+            &mut scroll_x_map,
             &mut visiting,
         )? {
             root_taffy_ids.push((root.clone(), tid));
@@ -382,6 +409,7 @@ pub fn compute_layout(
         id_to_taffy: &HashMap<NodeId, taffy::NodeId>,
         parent_map: &HashMap<NodeId, NodeId>,
         scrollable_map: &HashMap<NodeId, bool>,
+        scroll_x_map: &HashMap<NodeId, bool>,
         boxes: &mut BTreeMap<NodeId, LayoutBox>,
         paint_order: &mut Vec<NodeId>,
     ) -> Result<(), UiError> {
@@ -410,6 +438,7 @@ pub fn compute_layout(
                 height: layout.size.height,
                 parent: parent_map.get(node_id).cloned(),
                 scrollable: scrollable_map.get(node_id).copied().unwrap_or(false),
+                scroll_x: scroll_x_map.get(node_id).copied().unwrap_or(false),
             },
         );
 
@@ -425,6 +454,7 @@ pub fn compute_layout(
                         id_to_taffy,
                         parent_map,
                         scrollable_map,
+                        scroll_x_map,
                         boxes,
                         paint_order,
                     )?;
@@ -447,6 +477,7 @@ pub fn compute_layout(
             &id_to_taffy,
             &parent_map,
             &scrollable_map,
+            &scroll_x_map,
             &mut boxes,
             &mut paint_order,
         )?;
@@ -522,8 +553,15 @@ fn ui_node_to_style(
     let opt_max_w = arg_as_dim(ui.get_named("max_w")).unwrap_or_else(auto);
     match ui.widget.as_str() {
         "ROOT" => {
-            // ROOT[pad_x, pad_y, w, h, bg] (positional or named; also supports `pad`)
-            let pad_all = arg_as_f32(ui.get_named("pad"));
+            // ROOT[pad_x, pad_y, w, h, bg] (positional or named; also supports `pad`, `pad_mobile`, `pad_tablet`, `pad_desktop`)
+            let pad_all = arg_as_f32(responsive_named(
+                ui,
+                "pad_mobile",
+                "pad_tablet",
+                "pad_desktop",
+                viewport,
+            ))
+            .or_else(|| arg_as_f32(ui.get_named("pad")));
             let pad_x = arg_as_f32(ui.get_arg("pad_x", 0)).or(pad_all).unwrap_or(0.0);
             let pad_y = arg_as_f32(ui.get_arg("pad_y", 1)).or(pad_all).unwrap_or(0.0);
             let width = arg_as_dim(ui.get_arg("w", 2)).unwrap_or_else(|| percent(1.0_f32));
@@ -543,7 +581,7 @@ fn ui_node_to_style(
             (style, false)
         }
         "FLEX" => {
-            // FLEX[dir(v|h|col|row), justify(c|s|e|sb|sa), align(c|s|e|st), gap, scroll?, pad?, pad_x?, pad_y?, bg?, r?, border?, w?, h?, w_mobile?, w_desktop?, dir_mobile?, dir_desktop?, wrap?, max_w?, grow?]
+            // FLEX[dir(v|h|col|row), justify(c|s|e|sb|sa), align(c|s|e|st), gap, scroll?, scroll_x?, center?, min_w?, pad?, pad_x?, pad_y?, pad_mobile?, pad_tablet?, pad_desktop?, bg?, r?, border?, w?, h?, w_mobile?, w_desktop?, dir_mobile?, dir_desktop?, wrap?, max_w?, grow?]
             let dir_arg = responsive_named(ui, "dir_mobile", "dir_tablet", "dir_desktop", viewport)
                 .or_else(|| ui.get_arg("dir", 0));
             let flex_direction = match arg_as_ident(dir_arg) {
@@ -572,34 +610,59 @@ fn ui_node_to_style(
             if ui.has_flag("scroll") {
                 scrollable = true;
             }
-            let pad_all = arg_as_f32(ui.get_named("pad")).unwrap_or(0.0);
+            let scroll_x = ui.has_flag("scroll_x");
+            let is_centered = ui.has_flag("center");
+            let pad_all = arg_as_f32(responsive_named(
+                ui,
+                "pad_mobile",
+                "pad_tablet",
+                "pad_desktop",
+                viewport,
+            ))
+            .or_else(|| arg_as_f32(ui.get_named("pad")))
+            .unwrap_or(0.0);
             let pad_x = arg_as_f32(ui.get_named("pad_x")).unwrap_or(pad_all);
             let pad_y = arg_as_f32(ui.get_named("pad_y")).unwrap_or(pad_all);
             let explicit_w = responsive_width(ui, None, viewport);
             let width = explicit_w.unwrap_or_else(|| percent(1.0_f32));
             let height = arg_as_dim(ui.get_named("h")).unwrap_or_else(|| percent(1.0_f32));
-            let overflow = if scrollable {
-                match flex_direction {
-                    FlexDirection::Row => Point {
-                        x: Overflow::Scroll,
-                        y: Overflow::Visible,
-                    },
-                    _ => Point {
-                        x: Overflow::Visible,
-                        y: Overflow::Scroll,
-                    },
-                }
-            } else {
-                Point::default()
+            let overflow = Point {
+                x: if scroll_x || (scrollable && matches!(flex_direction, FlexDirection::Row)) {
+                    Overflow::Scroll
+                } else {
+                    Overflow::Visible
+                },
+                y: if scrollable && !matches!(flex_direction, FlexDirection::Row) {
+                    Overflow::Scroll
+                } else {
+                    Overflow::Visible
+                },
             };
             let has_fixed_size = ui.get_named("h").is_some() || explicit_w.is_some();
-            let min_size = if scrollable {
-                Size {
-                    width: length(0.0_f32),
-                    height: length(0.0_f32),
+            let opt_min_w = arg_as_dim(ui.get_named("min_w"));
+            let min_size = Size {
+                width: opt_min_w.unwrap_or_else(|| {
+                    if scrollable || scroll_x {
+                        length(0.0_f32)
+                    } else {
+                        auto()
+                    }
+                }),
+                height: if scrollable {
+                    length(0.0_f32)
+                } else {
+                    auto()
+                },
+            };
+            let margin = if is_centered {
+                Rect {
+                    left: auto(),
+                    right: auto(),
+                    top: length(0.0_f32),
+                    bottom: length(0.0_f32),
                 }
             } else {
-                Size::auto()
+                Rect::zero()
             };
             let cols_arg = responsive_named(ui, "cols_mobile", "cols_tablet", "cols_desktop", viewport)
                 .or_else(|| ui.get_named("cols"));
@@ -658,6 +721,7 @@ fn ui_node_to_style(
                     width: length(gap_px),
                     height: length(gap_px),
                 },
+                margin,
                 padding: Rect {
                     left: length(pad_x),
                     right: length(pad_x),

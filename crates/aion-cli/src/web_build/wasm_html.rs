@@ -469,6 +469,10 @@ pub(super) fn generate_wasm_index_html(
     }}
 
     function resolveColor(val, fallback) {{
+      if (val && typeof val === 'object' && val.kind) {{
+        const resolved = evalExpr(val, null, signals, null);
+        return (typeof resolved === 'string' && resolved.trim()) ? resolved.trim() : fallback;
+      }}
       if (typeof val === 'string' && (val.startsWith('#S') || val.startsWith('#C'))) {{
         const resolved = sigVal(val);
         return (typeof resolved === 'string' && resolved.trim()) ? resolved.trim() : fallback;
@@ -1270,6 +1274,12 @@ pub(super) fn generate_wasm_index_html(
         if (cn === 'MERGE') return Object.assign({{}}, (evArgs[0] && typeof evArgs[0] === 'object') ? evArgs[0] : {{}}, (evArgs[1] && typeof evArgs[1] === 'object') ? evArgs[1] : {{}});
         if (cn === 'STARTS_WITH') return String(evArgs[0] ?? '').startsWith(String(evArgs[1] ?? ''));
         if (cn === 'ENDS_WITH') return String(evArgs[0] ?? '').endsWith(String(evArgs[1] ?? ''));
+        if (cn === 'REPLACE') return String(evArgs[0] ?? '').split(String(evArgs[1] ?? '')).join(String(evArgs[2] ?? ''));
+        if (cn === 'SPLIT') return String(evArgs[0] ?? '').split(String(evArgs[1] ?? ''));
+        if (cn === 'JOIN') return Array.isArray(evArgs[0]) ? evArgs[0].map(v => String(v ?? '')).join(String(evArgs[1] ?? ',')) : '';
+        if (cn === 'REGEX_MATCH') {{ try {{ return new RegExp(String(evArgs[1] ?? '')).test(String(evArgs[0] ?? '')); }} catch {{ return false; }} }}
+        if (cn === 'REGEX_REPLACE') {{ try {{ return String(evArgs[0] ?? '').replace(new RegExp(String(evArgs[1] ?? ''), 'g'), String(evArgs[2] ?? '')); }} catch {{ return String(evArgs[0] ?? ''); }} }}
+        if (cn === 'REGEX_FIND') {{ try {{ return String(evArgs[0] ?? '').match(new RegExp(String(evArgs[1] ?? ''), 'g')) || []; }} catch {{ return []; }} }}
         if (cn === 'SUBSTR') {{
           const chars = Array.from(String(evArgs[0] ?? ''));
           let s = Math.trunc(Number(evArgs[1]) || 0);
@@ -1553,6 +1563,31 @@ pub(super) fn generate_wasm_index_html(
             }}
             return;
           }}
+          if (act.name === 'TOGGLE_ITEM') {{
+            const sigId = act.args?.[0]?.kind?.value;
+            const val = evalExpr(act.args?.[1], null, signals, itemCtx);
+            if (sigId) {{
+              const cur = Array.isArray(signals[sigId]) ? signals[sigId].slice() : [];
+              const idx = cur.findIndex((el) => JSON.stringify(el) === JSON.stringify(val));
+              if (idx >= 0) cur.splice(idx, 1);
+              else cur.push(val);
+              setSignalSafe(sigId, cur);
+              state.needsRender = true;
+            }}
+            return;
+          }}
+          if (act.name === 'MAP_SET') {{
+            const sigId = act.args?.[0]?.kind?.value;
+            const key = String(evalExpr(act.args?.[1], null, signals, itemCtx) ?? '');
+            const val = evalExpr(act.args?.[2], null, signals, itemCtx);
+            if (sigId) {{
+              const cur = (signals[sigId] && typeof signals[sigId] === 'object' && !Array.isArray(signals[sigId])) ? {{ ...signals[sigId] }} : {{}};
+              cur[key] = val;
+              setSignalSafe(sigId, cur);
+              state.needsRender = true;
+            }}
+            return;
+          }}
           if (act.name && act.name.includes('.')) {{
             const dotIdx = act.name.indexOf('.');
             const alias = act.name.slice(0, dotIdx);
@@ -1694,11 +1729,14 @@ pub(super) fn generate_wasm_index_html(
             }});
             const on401Act = isRemote && ((srvNode.props || []).find(p => p.key === 'on_401' || p.key === 'refresh')?.value);
             if (resp.status === 401 && typeof on401Act === 'string' && on401Act.startsWith('#ACT') && !itemCtx?.__aion401Retry) {{
-              await runNodeEvent(
-                {{ events: [{{ event: '__on_401', action: {{ action_kind: 'generic', name: 'RUN', args: [{{ kind: {{ value: on401Act }} }}] }} }}] }},
-                '__on_401',
-                {{ ...(itemCtx || {{}}), __aion401Retry: true }}
-              );
+              if (!window.__aionRefreshInFlight) {{
+                window.__aionRefreshInFlight = runNodeEvent(
+                  {{ events: [{{ event: '__on_401', action: {{ action_kind: 'generic', name: 'RUN', args: [{{ kind: {{ value: on401Act }} }}] }} }}] }},
+                  '__on_401',
+                  {{ ...(itemCtx || {{}}), __aion401Retry: true }}
+                ).finally(() => {{ window.__aionRefreshInFlight = null; }});
+              }}
+              await window.__aionRefreshInFlight;
               resp = await fetch(finalUrl, {{
                 method,
                 headers: buildHeaders(isProto, isMultipart),
@@ -2805,8 +2843,9 @@ pub(super) fn generate_wasm_index_html(
           el = document.createElement('div');
           el.className = 'aion-node';
           const isScrollFlex = ui.widget === 'FLEX' && hasUiFlag(ui, 'scroll');
+          const isScrollXFlex = ui.widget === 'FLEX' && hasUiFlag(ui, 'scroll_x');
           const isStaticScrollList = ui.widget === 'LIST' && !hasUiFlag(ui, 'noscroll') && !getDynamicListSig(ui);
-          el.style.pointerEvents = (ui.widget === 'LIST' || ui.widget === 'MODAL' || isScrollFlex) ? 'auto' : 'none';
+          el.style.pointerEvents = (ui.widget === 'LIST' || ui.widget === 'MODAL' || isScrollFlex || isScrollXFlex) ? 'auto' : 'none';
           if (ui.widget === 'NAV') {{
             el.setAttribute('role', 'navigation');
           }}
@@ -2847,9 +2886,12 @@ pub(super) fn generate_wasm_index_html(
             if (fBorder) applyBorderStyle(el, fBorder, fBorderW);
             applyShadowStyle(el, getUiArg(ui, 'shadow', null));
             applyVisualExtras(el, ui);
-            if (isScrollFlex) {{
+            if (isScrollFlex || isScrollXFlex) {{
               const fDir = getUiArg(ui, 'dir', null);
-              if (fDir === 'h' || fDir === 'row') {{
+              if (isScrollXFlex && isScrollFlex) {{
+                el.style.overflowX = 'auto';
+                el.style.overflowY = 'auto';
+              }} else if (isScrollXFlex || fDir === 'h' || fDir === 'row') {{
                 el.style.overflowX = 'auto';
                 el.style.overflowY = 'hidden';
               }} else {{

@@ -124,6 +124,264 @@ impl<'a> Checker<'a> {
                     }
                     self.diagnostics.push(diag);
                 }
+
+                // Aesthetic layout warnings (`W_UI_*`) evaluated once on the desktop viewport.
+                if viewport.name == "desktop" {
+                    self.emit_aesthetic_layout_warnings(&layout_tree);
+                }
+            }
+        }
+    }
+
+    fn emit_aesthetic_layout_warnings(&mut self, layout_tree: &aion_runtime_ui::LayoutTree) {
+        use aion_ast::UiBody;
+
+        let ui_map: HashMap<&NodeId, &aion_ast::UiNode> = self
+            .program
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                NodeKind::Ui(ui) => Some((&n.id, ui)),
+                _ => None,
+            })
+            .collect();
+
+        let has_pad = |ui: &aion_ast::UiNode| -> bool {
+            let arg_pos = |a: Option<&UiArg>| {
+                matches!(a, Some(UiArg::Int(v)) if *v > 0)
+                    || matches!(a, Some(UiArg::Float(v)) if *v > 0.0)
+            };
+            if ui.widget == "ROOT" {
+                return arg_pos(ui.get_arg("pad_x", 0))
+                    || arg_pos(ui.get_arg("pad_y", 1))
+                    || arg_pos(ui.get_named("pad"))
+                    || arg_pos(ui.get_named("pad_mobile"))
+                    || arg_pos(ui.get_named("pad_tablet"))
+                    || arg_pos(ui.get_named("pad_desktop"));
+            }
+            arg_pos(ui.get_named("pad"))
+                || arg_pos(ui.get_named("pad_x"))
+                || arg_pos(ui.get_named("pad_y"))
+                || arg_pos(ui.get_named("pad_mobile"))
+                || arg_pos(ui.get_named("pad_tablet"))
+                || arg_pos(ui.get_named("pad_desktop"))
+        };
+
+        let is_control_or_card = |id: &NodeId| -> bool {
+            let Some(u) = ui_map.get(id) else {
+                return false;
+            };
+            matches!(u.widget.as_str(), "BTN" | "INP" | "SEL" | "SW")
+                || (u.widget == "FLEX"
+                    && (u.get_named("bg").is_some() || u.get_named("border").is_some()))
+        };
+
+        let mut warned_flush = HashSet::new();
+        let mut warned_uncentered = HashSet::new();
+        let mut warned_unaligned = HashSet::new();
+        let mut warned_zero_gap = HashSet::new();
+
+        for node in &self.program.nodes {
+            let NodeKind::Ui(ui) = &node.kind else {
+                continue;
+            };
+            if ui.widget != "FLEX" {
+                continue;
+            }
+            let children: &[NodeId] = match &ui.body {
+                UiBody::Children(c) => c,
+                _ => continue,
+            };
+            if children.is_empty() {
+                continue;
+            }
+
+            let bx = layout_tree.get(&node.id);
+            let parent_ui = bx
+                .and_then(|b| b.parent.as_ref())
+                .and_then(|pid| ui_map.get(pid).copied());
+
+            // 1. W_UI_UNCENTERED_MAX_W
+            let max_w_px = match ui.get_named("max_w") {
+                Some(UiArg::Int(v)) => Some(*v as f32),
+                Some(UiArg::Float(v)) => Some(*v as f32),
+                _ => None,
+            };
+            if let (Some(mw), Some(b)) = (max_w_px, bx) {
+                let parent_centers = parent_ui
+                    .map(|p| {
+                        matches!(
+                            p.get_arg("align", 2),
+                            Some(UiArg::Ident(s)) if s == "c" || s == "center"
+                        )
+                    })
+                    .unwrap_or(false);
+                if mw < layout_tree.viewport.width - 64.0
+                    && !ui.has_flag("center")
+                    && !parent_centers
+                    && b.x <= 1.0
+                    && matches!(parent_ui.map(|p| p.widget.as_str()), Some("ROOT") | Some("ROUTER"))
+                    && warned_uncentered.insert(node.id.clone())
+                {
+                    self.diagnostics.push(
+                        Diagnostic::warning(
+                            "W_UI_UNCENTERED_MAX_W",
+                            Phase::Checker,
+                            format!(
+                                "container `{}` sets `max_w:{:.0}` but is left-aligned at x=0 on desktop viewport",
+                                node.id, mw
+                            ),
+                            node.span,
+                        )
+                        .with_node_id(node.id.as_str())
+                        .with_expected("center:true (or align:center on parent)")
+                        .with_found("left-aligned (x=0)")
+                        .with_fix_hint(format!(
+                            "Add `center:true` to `{}` so bounded content stays balanced on wide screens.",
+                            node.id
+                        ))
+                        .with_suggested_patch(serde_json::json!({
+                            "op": "SET_PROP",
+                            "id": node.id.as_str(),
+                            "prop": "center",
+                            "value": true
+                        })),
+                    );
+                }
+            }
+
+            // 2. W_UI_FLUSH_TO_EDGE
+            let is_card = ui.get_named("bg").is_some() || ui.get_named("border").is_some();
+            let is_page = matches!(parent_ui.map(|p| p.widget.as_str()), Some("ROOT") | Some("ROUTER"));
+            let parent_has_pad = parent_ui.map(has_pad).unwrap_or(false);
+            let has_direct_content = children.iter().any(|cid| {
+                ui_map
+                    .get(cid)
+                    .is_some_and(|c| matches!(c.widget.as_str(), "TXT" | "INP" | "SEL" | "BTN" | "LIST"))
+            });
+            let is_centered_pill = is_card
+                && matches!(
+                    ui.get_arg("justify", 1),
+                    Some(UiArg::Ident(s)) if s == "c" || s == "center"
+                )
+                && matches!(
+                    ui.get_arg("align", 2),
+                    Some(UiArg::Ident(s)) if s == "c" || s == "center"
+                )
+                && bx.is_some_and(|b| b.height <= 40.0);
+            if (is_card || (is_page && !parent_has_pad))
+                && !is_centered_pill
+                && !has_pad(ui)
+                && has_direct_content
+                && !ui.has_flag("stack")
+                && warned_flush.insert(node.id.clone())
+            {
+                let suggested_pad = if is_card { 16 } else { 20 };
+                self.diagnostics.push(
+                    Diagnostic::warning(
+                        "W_UI_FLUSH_TO_EDGE",
+                        Phase::Checker,
+                        format!(
+                            "container `{}` places content flush against its edge (pad:0)",
+                            node.id
+                        ),
+                        node.span,
+                    )
+                    .with_node_id(node.id.as_str())
+                    .with_expected(format!("pad:{suggested_pad}"))
+                    .with_found("pad:0")
+                    .with_fix_hint(format!(
+                        "Add `pad:{suggested_pad}` to `{}` for clean breathing room.",
+                        node.id
+                    ))
+                    .with_suggested_patch(serde_json::json!({
+                        "op": "SET_PROP",
+                        "id": node.id.as_str(),
+                        "prop": "pad",
+                        "value": suggested_pad
+                    })),
+                );
+            }
+
+            // 3. W_UI_ROW_UNALIGNED
+            let is_row = matches!(
+                ui.get_arg("dir", 0),
+                Some(UiArg::Ident(s)) if s == "h" || s == "row"
+            );
+            let has_explicit_align = ui.get_arg("align", 2).is_some();
+            if is_row && !has_explicit_align && children.len() >= 2 {
+                let has_text_or_icon = children.iter().any(|cid| {
+                    ui_map
+                        .get(cid)
+                        .is_some_and(|c| matches!(c.widget.as_str(), "TXT" | "ICON"))
+                });
+                let has_input_or_btn = children.iter().any(|cid| {
+                    ui_map
+                        .get(cid)
+                        .is_some_and(|c| matches!(c.widget.as_str(), "BTN" | "INP" | "SEL" | "SW"))
+                });
+                if has_text_or_icon && has_input_or_btn && warned_unaligned.insert(node.id.clone()) {
+                    self.diagnostics.push(
+                        Diagnostic::warning(
+                            "W_UI_ROW_UNALIGNED",
+                            Phase::Checker,
+                            format!(
+                                "row container `{}` mixes text/icons with controls without explicit vertical alignment",
+                                node.id
+                            ),
+                            node.span,
+                        )
+                        .with_node_id(node.id.as_str())
+                        .with_expected("align:center")
+                        .with_found("default (start)")
+                        .with_fix_hint(format!(
+                            "Add `align:center` to `{}` so mixed row items align cleanly.",
+                            node.id
+                        ))
+                        .with_suggested_patch(serde_json::json!({
+                            "op": "SET_PROP",
+                            "id": node.id.as_str(),
+                            "prop": "align",
+                            "value": "center"
+                        })),
+                    );
+                }
+            }
+
+            // 4. W_UI_ZERO_GAP_CONTROLS
+            let gap_val = match ui.get_arg("gap", 3) {
+                Some(UiArg::Int(v)) => *v as f32,
+                Some(UiArg::Float(v)) => *v as f32,
+                _ => 0.0,
+            };
+            if gap_val <= 0.0 && children.len() >= 2 && !ui.has_flag("stack") {
+                let control_count = children.iter().filter(|cid| is_control_or_card(cid)).count();
+                if control_count >= 2 && warned_zero_gap.insert(node.id.clone()) {
+                    self.diagnostics.push(
+                        Diagnostic::warning(
+                            "W_UI_ZERO_GAP_CONTROLS",
+                            Phase::Checker,
+                            format!(
+                                "container `{}` places {control_count} controls/cards with gap:0",
+                                node.id
+                            ),
+                            node.span,
+                        )
+                        .with_node_id(node.id.as_str())
+                        .with_expected("gap:12")
+                        .with_found("gap:0")
+                        .with_fix_hint(format!(
+                            "Add `gap:12` (or 8/16 on the 8pt scale) to `{}` to separate sibling controls.",
+                            node.id
+                        ))
+                        .with_suggested_patch(serde_json::json!({
+                            "op": "SET_PROP",
+                            "id": node.id.as_str(),
+                            "prop": "gap",
+                            "value": 12
+                        })),
+                    );
+                }
             }
         }
     }

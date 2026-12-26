@@ -1440,6 +1440,35 @@ final class AionStore: ObservableObject {
                     idx += 1
                     continue
                 }
+                if name == "TOGGLE_ITEM", actArgs.count >= 2,
+                   let firstKind = actArgs[0]["kind"] as? [String: Any],
+                   let sigId = firstKind["value"] as? String {
+                    let val = evalExpr(actArgs[1], res: nil, item: item, index: index)
+                    var cur = (signals[sigId] as? [Any]) ?? []
+                    if let pos = cur.firstIndex(where: { valuesEqual($0, val) }) {
+                        cur.remove(at: pos)
+                    } else {
+                        cur.append(val)
+                    }
+                    signals[sigId] = cur
+                    recomputeComputedSignals()
+                    savePersistedSignals()
+                    idx += 1
+                    continue
+                }
+                if name == "MAP_SET", actArgs.count >= 3,
+                   let firstKind = actArgs[0]["kind"] as? [String: Any],
+                   let sigId = firstKind["value"] as? String {
+                    let mapKey = stringifyValue(evalExpr(actArgs[1], res: nil, item: item, index: index))
+                    let mapVal = evalExpr(actArgs[2], res: nil, item: item, index: index)
+                    var cur = (signals[sigId] as? [String: Any]) ?? [:]
+                    cur[mapKey] = mapVal
+                    signals[sigId] = cur
+                    recomputeComputedSignals()
+                    savePersistedSignals()
+                    idx += 1
+                    continue
+                }
                 idx += 1
                 continue
             }

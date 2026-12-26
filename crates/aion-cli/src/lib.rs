@@ -516,7 +516,7 @@ targets = ["web", "android", "ios"]
 
 #S_count:i32 = 0
 #N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{{#N_main}}
-#N_main:FLEX[dir:col, justify:center, align:center, gap:16]{{#N_title, #N_count, #N_btn_inc}}
+#N_main:FLEX[dir:col, justify:center, align:center, gap:16, pad:20]{{#N_title, #N_count, #N_btn_inc}}
 #N_title:TXT[size:22, weight:700, color:#0F172A]{{"{trimmed} · AION"}}
 #N_count:TXT[size:16, weight:500, color:#334155]{{"Contador: {{#S_count}}"}}
 #N_btn_inc:BTN[w:180, h:46, r:8, bg:#2563EB]{{#N_lbl_inc}} @tap->CALL(#API_ping, {{current:#S_count}})=>#S_count=res.count @err->TOAST("Error")

@@ -2780,6 +2780,177 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            "TOGGLE_ITEM" => {
+                if args.len() != 2 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!(
+                                "`TOGGLE_ITEM` in `{node_id}` expects 2 arguments `(#S_list, value)`"
+                            ),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("TOGGLE_ITEM(#S_list, value)"),
+                    );
+                    return;
+                }
+                if let ExprKind::NodeRef(sig_id) = &args[0].kind {
+                    if self.computed.contains_key(sig_id) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_READONLY_SIGNAL",
+                                Phase::Checker,
+                                format!("cannot `TOGGLE_ITEM` on read-only computed signal `{sig_id}`"),
+                                args[0].span,
+                            )
+                            .with_node_id(node_id),
+                        );
+                    } else if let Some((sig, _)) = self.signals.get(sig_id) {
+                        if let AionType::List(elem_ty) = &sig.ty {
+                            let elem_ty = elem_ty.as_ref().clone();
+                            let val_ty = self.eval_expr(node_id, &args[1], ui_locals, None);
+                            if val_ty != AionType::Unknown && !val_ty.is_assignable_to(&elem_ty) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_TYPE_MISMATCH",
+                                        Phase::Checker,
+                                        format!(
+                                            "`TOGGLE_ITEM` value for `{sig_id}` expects `{elem_ty}`, found `{val_ty}`"
+                                        ),
+                                        args[1].span,
+                                    )
+                                    .with_node_id(node_id)
+                                    .with_expected(elem_ty.to_string())
+                                    .with_found(val_ty.to_string()),
+                                );
+                            }
+                        } else {
+                            let other = sig.ty.clone();
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_TYPE_MISMATCH",
+                                    Phase::Checker,
+                                    format!(
+                                        "`TOGGLE_ITEM` target `{sig_id}` must be `list<T>`, found `{other}`"
+                                    ),
+                                    args[0].span,
+                                )
+                                .with_node_id(node_id)
+                                .with_expected("list<T>")
+                                .with_found(other.to_string()),
+                            );
+                        }
+                    } else {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_UNKNOWN_REF",
+                                Phase::Checker,
+                                format!(
+                                    "`TOGGLE_ITEM` in `{node_id}` references undefined signal `{sig_id}`"
+                                ),
+                                args[0].span,
+                            )
+                            .with_node_id(node_id),
+                        );
+                    }
+                } else {
+                    let _ = self.eval_expr(node_id, &args[1], ui_locals, None);
+                }
+            }
+            "MAP_SET" => {
+                if args.len() != 3 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!(
+                                "`MAP_SET` in `{node_id}` expects 3 arguments `(#S_map, key, value)`"
+                            ),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("MAP_SET(#S_map, key, value)"),
+                    );
+                    return;
+                }
+                if let ExprKind::NodeRef(sig_id) = &args[0].kind {
+                    if self.computed.contains_key(sig_id) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_READONLY_SIGNAL",
+                                Phase::Checker,
+                                format!("cannot `MAP_SET` on read-only computed signal `{sig_id}`"),
+                                args[0].span,
+                            )
+                            .with_node_id(node_id),
+                        );
+                    } else if let Some((sig, _)) = self.signals.get(sig_id) {
+                        if let AionType::Map(k_ty, v_ty) = &sig.ty {
+                            let (k_ty, v_ty) = (k_ty.as_ref().clone(), v_ty.as_ref().clone());
+                            let key_ty = self.eval_expr(node_id, &args[1], ui_locals, None);
+                            let val_ty = self.eval_expr(node_id, &args[2], ui_locals, None);
+                            if key_ty != AionType::Unknown && !key_ty.is_assignable_to(&k_ty) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_TYPE_MISMATCH",
+                                        Phase::Checker,
+                                        format!(
+                                            "`MAP_SET` key for `{sig_id}` expects `{k_ty}`, found `{key_ty}`"
+                                        ),
+                                        args[1].span,
+                                    )
+                                    .with_node_id(node_id),
+                                );
+                            }
+                            if val_ty != AionType::Unknown && !val_ty.is_assignable_to(&v_ty) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_TYPE_MISMATCH",
+                                        Phase::Checker,
+                                        format!(
+                                            "`MAP_SET` value for `{sig_id}` expects `{v_ty}`, found `{val_ty}`"
+                                        ),
+                                        args[2].span,
+                                    )
+                                    .with_node_id(node_id),
+                                );
+                            }
+                        } else {
+                            let other = sig.ty.clone();
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_TYPE_MISMATCH",
+                                    Phase::Checker,
+                                    format!(
+                                        "`MAP_SET` target `{sig_id}` must be `map<K,V>`, found `{other}`"
+                                    ),
+                                    args[0].span,
+                                )
+                                .with_node_id(node_id)
+                                .with_expected("map<K,V>")
+                                .with_found(other.to_string()),
+                            );
+                        }
+                    } else {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_UNKNOWN_REF",
+                                Phase::Checker,
+                                format!(
+                                    "`MAP_SET` in `{node_id}` references undefined signal `{sig_id}`"
+                                ),
+                                args[0].span,
+                            )
+                            .with_node_id(node_id),
+                        );
+                    }
+                } else {
+                    let _ = self.eval_expr(node_id, &args[1], ui_locals, None);
+                    let _ = self.eval_expr(node_id, &args[2], ui_locals, None);
+                }
+            }
             _ => {
                 for a in args {
                     let _ = self.eval_expr(node_id, a, ui_locals, None);

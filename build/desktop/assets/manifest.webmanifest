@@ -1,0 +1,8 @@
+{
+  "name": "AION App",
+  "short_name": "AION App",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#1B365D",
+  "background_color": "#F8FAFC"
+}

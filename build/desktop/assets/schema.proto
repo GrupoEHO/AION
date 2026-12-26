@@ -1,0 +1,705 @@
+syntax = "proto3";
+package aion.generated;
+
+message ErrorResponse {
+  int32 status = 1;
+  string error = 2;
+}
+
+message CheckStatusRes {
+  string data = 1;
+  optional string uid = 2;
+}
+
+message FbAuthRes {
+  string idToken = 1;
+  string email = 2;
+  string refreshToken = 3;
+  string localId = 4;
+}
+
+message FbRefreshRes {
+  string id_token = 1;
+  string refresh_token = 2;
+  string user_id = 3;
+}
+
+message RegisterRes {
+  string data = 1;
+}
+
+message CompanyItem {
+  string cid = 1;
+  string name = 2;
+  string rfc = 3;
+  string street = 4;
+  string city = 5;
+  string state = 6;
+  string pc = 7;
+  string logo = 8;
+  string regimen_f = 9;
+  string conf = 10;
+  string id = 11;
+  int32 folios = 12;
+  string certificate_number = 13;
+  string expiration_date = 14;
+  int32 current_year = 15;
+  string subscription = 16;
+  repeated string billing_history = 17;
+  string created_at = 18;
+  int32 extra_folios = 19;
+  string razon_social = 20;
+  repeated string enabled_modules = 21;
+  int32 extra_employee_capacity = 22;
+  string accent_color = 23;
+  int32 users_count = 24;
+  double monthly_revenue = 25;
+}
+
+message CompanyRes {
+  CompanyItem company = 1;
+}
+
+message UserProfile {
+  string uid = 1;
+  string name = 2;
+  string email = 3;
+  repeated string company = 4;
+  string nickname = 5;
+  string telephone = 6;
+  string department = 7;
+  string level = 8;
+  string photo = 9;
+  string status = 10;
+  repeated string allowed_modules = 11;
+  repeated string dashboard_config = 12;
+  string id = 13;
+  bool signature_authority = 14;
+}
+
+message SingleUserRes {
+  UserProfile user = 1;
+}
+
+message UserListRes {
+  repeated UserProfile users = 1;
+}
+
+message BillingBreakdownItem {
+  optional string id = 1;
+  optional string name = 2;
+  optional string status = 3;
+  optional double currentTotal = 4;
+}
+
+message BillingSummaryRes {
+  repeated BillingBreakdownItem breakdown = 1;
+  optional double totalMonthly = 2;
+  optional string nextBillingAt = 3;
+  optional string status = 4;
+  optional bool hasPaymentMethod = 5;
+  optional bool isLifetimeFree = 6;
+}
+
+message GenericRes {
+  optional string data = 1;
+  optional bool success = 2;
+}
+
+message BIKpi {
+  string key = 1;
+  string label = 2;
+  string count = 3;
+  string amount = 4;
+  string icon = 5;
+  string color = 6;
+}
+
+message BITrendPoint {
+  string label = 1;
+  double y = 2;
+  double expense = 3;
+  double extra_income = 4;
+  double fixed_expense = 5;
+  double variable_expense = 6;
+  double invoices_issued = 7;
+  double invoices_paid = 8;
+  double sales_issued = 9;
+  double po_expenses = 10;
+  double direct_expenses = 11;
+  double scheduled_payables = 12;
+}
+
+message BIProjectProfitability {
+  string project_id = 1;
+  string project_name = 2;
+  double income = 3;
+  double labor_cost = 4;
+  double material_cost = 5;
+  double total_cost = 6;
+  double margin = 7;
+  double margin_percentage = 8;
+}
+
+message BIUtilitySummary {
+  double total_sales = 1;
+  double total_invoices_issued = 2;
+  double total_invoices_paid = 3;
+  double total_po_expenses = 4;
+  double total_direct_expenses = 5;
+  double total_expenses = 6;
+  double sales_vs_expenses = 7;
+  double invoicing_vs_expenses = 8;
+  double cash_collected_vs_expenses = 9;
+}
+
+message BIMetricsRes {
+  repeated BIKpi kpis = 1;
+  repeated BITrendPoint trend_points = 2;
+  repeated BIProjectProfitability project_profitability = 3;
+  BIUtilitySummary utility_summary = 4;
+}
+
+message ChartPt {
+  double x = 1;
+  double y = 2;
+  string label = 3;
+}
+
+message BITrendRow {
+  string label = 1;
+  string issued_fmt = 2;
+  string paid_fmt = 3;
+  string po_fmt = 4;
+  string exp_fmt = 5;
+}
+
+message BIProjRow {
+  string name = 1;
+  string income_fmt = 2;
+  string cost_fmt = 3;
+  string margin_fmt = 4;
+  string pct_fmt = 5;
+}
+
+message BIDynSummary {
+  int32 active_count = 1;
+  int32 total_count = 2;
+  int32 canceled_count = 3;
+  double active_mxn = 4;
+  double active_usd = 5;
+  double consolidated_mxn = 6;
+  double canceled_amount = 7;
+  double avg_ticket = 8;
+  string peak_month = 9;
+  string top_party_name = 10;
+  string top_party_pct = 11;
+  double prev_year_total = 12;
+  string yoy_fmt = 13;
+  string consolidated_fmt = 14;
+  string mxn_fmt = 15;
+  string usd_fmt = 16;
+  string canceled_fmt = 17;
+  string avg_ticket_fmt = 18;
+  string conversion_fmt = 19;
+}
+
+message BIDynMonth {
+  string label = 1;
+  double y = 2;
+  double prev_y = 3;
+  string active_cnt = 4;
+  string cancel_cnt = 5;
+  string mxn_fmt = 6;
+  string usd_fmt = 7;
+  string total_fmt = 8;
+  string pct_fmt = 9;
+  string avg_fmt = 10;
+  string yoy_fmt = 11;
+}
+
+message BIDynParty {
+  string rank = 1;
+  string name = 2;
+  string active_cnt = 3;
+  string total_fmt = 4;
+  string pct_fmt = 5;
+  string cum_pct_fmt = 6;
+  string avg_fmt = 7;
+  string pareto_tier = 8;
+}
+
+message BIDynStatus {
+  string status = 1;
+  string count = 2;
+  string total_fmt = 3;
+  string pct_fmt = 4;
+  string color = 5;
+}
+
+message BIDynAging {
+  string label = 1;
+  string count = 2;
+  string total_fmt = 3;
+  string pct_fmt = 4;
+}
+
+message BIDynOp {
+  string folio = 1;
+  string date = 2;
+  string party = 3;
+  string currency = 4;
+  string total_fmt = 5;
+  string status = 6;
+  string owner = 7;
+}
+
+message BIDynRes {
+  BIDynSummary summary = 1;
+  repeated BIDynMonth months = 2;
+  repeated BIDynParty parties = 3;
+  repeated BIDynStatus statuses = 4;
+  repeated BIDynAging aging = 5;
+  repeated BIDynOp operations = 6;
+}
+
+message ClientMessage {
+  string id = 1;
+  string cid = 2;
+  string name = 3;
+  string nickname = 4;
+  string rfc = 5;
+  string street = 6;
+  string city = 7;
+  string state = 8;
+  string pc = 9;
+  int32 regimen = 10;
+  string pay_method = 11;
+  string currency = 12;
+  double discount = 13;
+  bool moral = 14;
+  string invoice_series = 15;
+  int32 invoice_folio = 16;
+  int32 exterior_number = 17;
+  int32 interior_number = 18;
+  string neighborhood = 19;
+  string price_list_id = 20;
+  map<string, double> special_prices = 21;
+}
+
+message ClientListResponse {
+  repeated ClientMessage clients = 1;
+}
+
+message SingleClientResponse {
+  ClientMessage client = 1;
+}
+
+message ContactMessage {
+  string id = 1;
+  string client_id = 2;
+  string name = 3;
+  string email = 4;
+  string phone = 5;
+  string cid = 6;
+}
+
+message ContactListResponse {
+  repeated ContactMessage contacts = 1;
+}
+
+message SingleContactResponse {
+  ContactMessage contact = 1;
+}
+
+message ItemMessage {
+  string id = 1;
+  string cid = 2;
+  string code = 3;
+  string description = 4;
+  string currency = 5;
+  string mu = 6;
+  double selling_price = 7;
+  double buying_price = 8;
+  string supplier = 9;
+  string brand = 10;
+  string product_key = 11;
+  string product_key_description = 12;
+  string unit_key = 13;
+  string unit_key_description = 14;
+  string taxability = 15;
+  map<string, double> taxes = 16;
+  map<string, double> list_prices = 17;
+}
+
+message ItemListResponse {
+  repeated ItemMessage items = 1;
+}
+
+message SingleItemResponse {
+  ItemMessage item = 1;
+}
+
+message ServiceItemMessage {
+  string code = 1;
+  string description = 2;
+  string mu = 3;
+  double amount = 4;
+  double price = 5;
+  string currency = 6;
+  double oprice = 7;
+  string id = 8;
+  string unit_key = 9;
+  string unit_key_description = 10;
+  string price_list_id = 11;
+  string price_list_name = 12;
+}
+
+message SalesMessage {
+  string id = 1;
+  int32 folio = 2;
+  ClientMessage client = 3;
+  string po = 4;
+  string quote_id = 5;
+  string date = 6;
+  string po_date = 7;
+  string delivery_date = 8;
+  repeated ServiceItemMessage elements = 9;
+  string title = 10;
+  string currency = 11;
+  string pay_method = 12;
+  double subtotal = 13;
+  double iva = 14;
+  double total = 15;
+  double discount = 16;
+  double fix = 17;
+  int32 status = 18;
+  string cid = 19;
+  bool has_project = 20;
+  string unit_id = 21;
+  bool without_iva = 22;
+}
+
+message QuoteMessage {
+  string id = 1;
+  int32 folio = 2;
+  ClientMessage client = 3;
+  string terms = 4;
+  string date = 5;
+  string creation_date = 6;
+  repeated ServiceItemMessage elements = 7;
+  string serie = 8;
+  string description = 9;
+  string pay_method = 10;
+  string currency = 11;
+  int32 delivery = 12;
+  string delivery_unit = 13;
+  string title = 14;
+  double subtotal = 15;
+  double iva = 16;
+  double total = 17;
+  string comments = 18;
+  string seller = 19;
+  string regards = 20;
+  double discount = 21;
+  bool sold = 22;
+  double fix = 23;
+  string cid = 24;
+  string unit_id = 25;
+}
+
+message SalesListResponse {
+  repeated SalesMessage sales = 1;
+}
+
+message QuotesListResponse {
+  repeated QuoteMessage quotes = 1;
+}
+
+message SingleSaleResponse {
+  SalesMessage sale = 1;
+}
+
+message SingleQuoteResponse {
+  QuoteMessage quote = 1;
+}
+
+message DashboardPoint {
+  string label = 1;
+  double value = 2;
+  int32 count = 3;
+}
+
+message ClientSummary {
+  string nickname = 1;
+  int32 count = 2;
+  double total = 3;
+  int32 sold_count = 4;
+}
+
+message QuotesSummaryResponse {
+  repeated DashboardPoint monthly_data = 1;
+  repeated ClientSummary top_clients = 2;
+  int32 total_count = 3;
+  double total_amount = 4;
+  int32 sold_count = 5;
+}
+
+message SalesSummaryResponse {
+  repeated DashboardPoint monthly_data = 1;
+  repeated ClientSummary top_clients = 2;
+  int32 total_count = 3;
+  double total_amount = 4;
+}
+
+message UpdateHasProjectRequest {
+  bool has_project = 1;
+}
+
+message UpdateSaleStatusRequest {
+  int32 status = 1;
+}
+
+message InvoiceAddressMessage {
+  string street = 1;
+  int32 exterior_number = 2;
+  int32 interior_number = 3;
+  string neighborhood = 4;
+  string zip_code = 5;
+  string municipality = 6;
+  string state = 7;
+  string country = 8;
+}
+
+message InvoiceTaxMessage {
+  double total = 1;
+  string name = 2;
+  double rate = 3;
+  string type = 4;
+  double base = 5;
+  bool is_retention = 6;
+}
+
+message InvoiceItemMessage {
+  string product_code = 1;
+  string identification_number = 2;
+  string description = 3;
+  string unit = 4;
+  string unit_code = 5;
+  double unit_price = 6;
+  double quantity = 7;
+  double subtotal = 8;
+  double discount = 9;
+  string tax_object = 10;
+  repeated InvoiceTaxMessage taxes = 11;
+  double total = 12;
+  string cuenta_predial = 13;
+}
+
+message InvoiceIssuerMessage {
+  string rfc = 1;
+  string name = 2;
+  string fiscal_regime = 3;
+  string email = 4;
+  string phone = 5;
+  InvoiceAddressMessage tax_address = 6;
+  InvoiceAddressMessage issued_in = 7;
+}
+
+message InvoiceReceiverMessage {
+  string rfc = 1;
+  string name = 2;
+  string fiscal_regime = 3;
+  string cfdi_use = 4;
+  string tax_zip_code = 5;
+  InvoiceAddressMessage address = 6;
+  string email = 7;
+}
+
+message TaxStampMessage {
+  string uuid = 1;
+  string date = 2;
+  string cfdi_sign = 3;
+  string sat_cert_number = 4;
+  string sat_sign = 5;
+  string rfc_prov_certif = 6;
+}
+
+message ComplementMessage {
+  TaxStampMessage tax_stamp = 1;
+}
+
+message GlobalInformationMessage {
+  string periodicity = 1;
+  string months = 2;
+  int32 year = 3;
+}
+
+message CFDIMessage {
+  string id = 1;
+  string cfdi_type = 2;
+  string type = 3;
+  string serie = 4;
+  string folio = 5;
+  string date = 6;
+  string cert_number = 7;
+  string payment_terms = 8;
+  string payment_conditions = 9;
+  string payment_method = 10;
+  string payment_account_number = 11;
+  string payment_bank_name = 12;
+  string expedition_place = 13;
+  double exchange_rate = 14;
+  string currency = 15;
+  double subtotal = 16;
+  double discount = 17;
+  double total = 18;
+  string observations = 19;
+  string order_number = 20;
+  InvoiceIssuerMessage issuer = 21;
+  InvoiceReceiverMessage receiver = 22;
+  repeated InvoiceItemMessage items = 23;
+  repeated InvoiceTaxMessage taxes = 24;
+  ComplementMessage complement = 25;
+  string status = 26;
+  string original_string = 27;
+  string unit_id = 28;
+  string entry_date = 29;
+  string entry_folio = 30;
+  GlobalInformationMessage global_information = 31;
+  string sale_id = 32;
+}
+
+message InvoiceListResponse {
+  repeated CFDIMessage invoices = 1;
+}
+
+message SingleInvoiceResponse {
+  CFDIMessage invoice = 1;
+}
+
+message InvoicesSummaryResponse {
+  int32 total_count = 1;
+  double total_amount = 2;
+}
+
+message InvoiceImportResultProto {
+  string file_name = 1;
+  bool success = 2;
+  string error = 3;
+  string uuid = 4;
+  string folio = 5;
+  string cfdi_type = 6;
+  string status = 7;
+  double total = 8;
+  string receiver_name = 9;
+  CFDIMessage invoice = 10;
+}
+
+message InvoiceBatchImportResponse {
+  bool success = 1;
+  string message = 2;
+  int32 total_files = 3;
+  int32 imported_invoices = 4;
+  int32 imported_credit_notes = 5;
+  int32 imported_complements = 6;
+  int32 skipped_count = 7;
+  int32 error_count = 8;
+  repeated InvoiceImportResultProto results = 9;
+  repeated CFDIMessage invoices = 10;
+}
+
+message ApiFbLoginIn {
+  string email = 1;
+  string password = 2;
+  bool returnSecureToken = 3;
+}
+
+message ApiFbSignupIn {
+  string email = 1;
+  string password = 2;
+  bool returnSecureToken = 3;
+}
+
+message ApiFbRefreshIn {
+  string grant_type = 1;
+  string refresh_token = 2;
+}
+
+message ApiBiMetricsIn {
+  string year = 1;
+}
+
+message ApiBiDynamicIn {
+  string module = 1;
+  string year = 2;
+  string status = 3;
+  string currency = 4;
+}
+
+message ApiUpdateCompanyIn {
+  string name = 1;
+  string rfc = 2;
+  string street = 3;
+  string city = 4;
+  string state = 5;
+  string pc = 6;
+  string regimenF = 7;
+  string razon_social = 8;
+  string accent_color = 9;
+  repeated string enabled_modules = 10;
+}
+
+message ApiNewCompanyIn {
+  string name = 1;
+  string rfc = 2;
+  string street = 3;
+  string city = 4;
+  string state = 5;
+  string pc = 6;
+  string regimenF = 7;
+  string razon_social = 8;
+}
+
+message ApiNewUserIn {
+  string name = 1;
+  string email = 2;
+  string nickname = 3;
+  string telephone = 4;
+  string department = 5;
+  string level = 6;
+  string photo = 7;
+  string status = 8;
+  bool signatureAuthority = 9;
+}
+
+message ApiUpdateUserIn {
+  string name = 1;
+  string email = 2;
+  string nickname = 3;
+  string telephone = 4;
+  string department = 5;
+  string level = 6;
+  string photo = 7;
+  string status = 8;
+}
+
+message ApiUpdateStaffIn {
+  string uid = 1;
+  string email = 2;
+  string name = 3;
+  string nickname = 4;
+  string telephone = 5;
+  string department = 6;
+  string level = 7;
+  string photo = 8;
+  string status = 9;
+  bool signatureAuthority = 10;
+  repeated string company = 11;
+  repeated string allowedModules = 12;
+}
+
+message ApiDeleteUserIn {
+  string targetUid = 1;
+}
+

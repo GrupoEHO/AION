@@ -830,8 +830,13 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{rel} parse failed: {e:?}"));
             let r = check_program(&p, &reg);
             assert!(r.ok, "{rel} check failed: {}", r.to_json_pretty().unwrap());
+            let positional_warnings: Vec<_> = r
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "W_POSITIONAL_UI_ARGS")
+                .collect();
             assert_eq!(
-                r.warning_count,
+                positional_warnings.len(),
                 0,
                 "{rel} must have 0 deprecation warnings: {}",
                 r.to_json_pretty().unwrap()
@@ -1341,6 +1346,61 @@ mod tests {
             page_desktop.width >= 900.0 && page_desktop.width <= 961.0,
             "desktop UiPage should expand up to max_w:960, got {}",
             page_desktop.width
+        );
+        assert!(
+            page_desktop.x >= 230.0 && page_desktop.x <= 250.0,
+            "desktop UiPage with center:true should be horizontally centered (x≈240), got {}",
+            page_desktop.x
+        );
+    }
+
+    #[test]
+    fn aesthetic_layout_warnings_fire_as_non_blocking_with_suggested_patches() {
+        let reg = ExtRegistry::new();
+        let src = r##"
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_page}
+#N_page:FLEX[dir:col, justify:start, align:stretch, max_w:900]{#N_row, #N_btn, #N_btn2}
+#N_row:FLEX[dir:row, justify:start, gap:8]{#N_lbl, #N_inp}
+#N_lbl:TXT[size:14, weight:600, color:#0F172A]{"Nombre"}
+#N_inp:INP[w:180, h:40, r:8, bg:#FFFFFF, bind:#S_name]{"Nombre"}
+#N_btn:BTN[w:120, h:40, r:8, bg:#2563EB]{#N_btn_lbl}
+#N_btn_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"OK"}
+#N_btn2:BTN[w:120, h:40, r:8, bg:#64748B]{#N_btn2_lbl}
+#N_btn2_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Cancel"}
+#S_name:str = ""
+"##;
+        let prog = aion_parser::parse_program(src).expect("parse");
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "W_UI_* diagnostics must be warnings, not errors");
+        let codes: Vec<&str> = rep.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        assert!(codes.contains(&"W_UI_UNCENTERED_MAX_W"), "missing W_UI_UNCENTERED_MAX_W: {codes:?}");
+        assert!(codes.contains(&"W_UI_FLUSH_TO_EDGE"), "missing W_UI_FLUSH_TO_EDGE: {codes:?}");
+        assert!(codes.contains(&"W_UI_ROW_UNALIGNED"), "missing W_UI_ROW_UNALIGNED: {codes:?}");
+        assert!(codes.contains(&"W_UI_ZERO_GAP_CONTROLS"), "missing W_UI_ZERO_GAP_CONTROLS: {codes:?}");
+        for d in rep.diagnostics.iter().filter(|d| d.code.starts_with("W_UI_")) {
+            assert!(d.suggested_patch.is_some(), "{} should include suggested_patch", d.code);
+        }
+    }
+
+    #[test]
+    fn toggle_item_and_map_set_typecheck_and_scroll_x_prevents_horizontal_overflow() {
+        let reg = ExtRegistry::new();
+        let src = r##"
+#S_roles:list<str> = []
+#S_flags:map<str, bool> = {}
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_tbl}
+#N_tbl:FLEX[dir:row, align:center, gap:8, pad:12, scroll_x:true, w:100%, h:60]{#N_wide, #N_btn}
+#N_wide:FLEX[dir:row, align:center, gap:8, pad:8, w:900, h:40, bg:#FFFFFF]{#N_lbl}
+#N_lbl:TXT[size:14, weight:600, color:#0F172A]{"Columna ancha"}
+#N_btn:BTN[w:120, h:40, r:8, bg:#2563EB]{#N_bl} @tap->{TOGGLE_ITEM(#S_roles, "admin"); MAP_SET(#S_flags, "read", true)}
+#N_bl:TXT[size:14, weight:600, color:#FFFFFF]{"Toggle"}
+"##;
+        let prog = aion_parser::parse_program(src).expect("parse");
+        let rep = check_program(&prog, &reg);
+        assert!(
+            rep.ok,
+            "scroll_x + TOGGLE_ITEM + MAP_SET should check cleanly: {}",
+            rep.to_json_pretty().unwrap()
         );
     }
 

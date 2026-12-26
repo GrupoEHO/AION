@@ -182,12 +182,37 @@
   #N_sp:FLEX[dir:col, justify:start, align:start, gap:0, w:w, h:h]{}
 }
 
-#CMP_UiPage(max_w:i32 = 960, pad:i32 = 16, gap:i32 = 16, bg:str = #F8FAFC, align:str = stretch) {
-  #N_page:FLEX[dir:col, justify:start, align:align, gap:gap, pad:pad, bg:bg, w:100%, max_w:max_w, scroll:true]{#SLOT}
+#CMP_UiPage(max_w:i32 = 960, pad:i32 = 16, pad_mobile:i32 = 16, pad_desktop:i32 = 24, gap:i32 = 16, bg:str = #F8FAFC, align:str = stretch, center:bool = true) {
+  #N_page:FLEX[dir:col, justify:start, align:align, gap:gap, pad:pad, pad_mobile:pad_mobile, pad_desktop:pad_desktop, bg:bg, w:100%, max_w:max_w, center:center, scroll:true]{#SLOT}
 }
 
 #CMP_UiResponsiveRow(gap:i32 = 12, justify:str = space_between, align:str = stretch, dir_tablet:str = row) {
   #N_rrow:FLEX[dir:row, dir_mobile:col, dir_tablet:dir_tablet, dir_desktop:row, justify:justify, align:align, gap:gap, w:100%]{#SLOT}
+}
+
+#CMP_UiCenteredView(max_w:i32 = 440, pad_mobile:i32 = 16, pad_desktop:i32 = 24, gap:i32 = 14, bg:str = #F8FAFC) {
+  #N_outer:FLEX[dir:col, justify:center, align:center, pad_mobile:pad_mobile, pad_desktop:pad_desktop, bg:bg, w:100%, h:100%, scroll:true]{#N_inner}
+  #N_inner:FLEX[dir:col, justify:center, align:stretch, gap:gap, w:100%, max_w:max_w, center:true]{#SLOT}
+}
+
+#CMP_UiSectionCard(title:str = "", subtitle:str = "", bg:str = #FFFFFF, border:str = #E2E8F0, title_color:str = #0F172A, sub_color:str = #64748B, shadow:str = sm, pad:i32 = 20, r:i32 = 14, gap:i32 = 14, actions:any = "") {
+  #N_card:FLEX[dir:col, justify:start, align:stretch, gap:gap, pad:pad, bg:bg, r:r, border:border, border_w:1, shadow:shadow, w:100%]{#N_hdr, #SLOT}
+  #N_hdr:FLEX[dir_mobile:col, dir_desktop:row, justify:space_between, align:center, gap:8, w:100%]{#N_titles, #SLOT_actions}
+  #N_titles:FLEX[dir:col, justify:center, align:start, gap:2, grow:1]{#N_title, #N_sub}
+  #N_title:TXT[size:16, weight:700, color:title_color, w:100%, ellipsis:true]{"{title}"}
+  #N_sub:TXT[size:12, weight:400, color:sub_color, w:100%, wrap:true]{"{subtitle}"}
+}
+
+#CMP_UiFormRow(gap:i32 = 12, align:str = center) {
+  #N_frow:FLEX[dir:row, dir_mobile:col, dir_desktop:row, justify:space_between, align:align, gap:gap, w:100%]{#SLOT}
+}
+
+#CMP_UiModalForm(open:any, title:str, bg:str = #FFFFFF, border:str = #E2E8F0, title_color:str = #0F172A, w_mobile:str = 92%, w_desktop:i32 = 480, max_w:i32 = 480, h:i32 = 420, pad:i32 = 24, gap:i32 = 14, footer:any = "") {
+  #N_modal:MODAL[open:open, sheet:center, anim:fade]{#N_card}
+  #N_card:FLEX[dir:col, justify:start, align:stretch, gap:gap, pad:pad, bg:bg, border:border, border_w:1, r:16, shadow:lg, anim:scale, w_mobile:w_mobile, w_desktop:w_desktop, max_w:max_w, h:h]{#N_title, #N_body, #N_foot}
+  #N_title:TXT[size:18, weight:700, color:title_color, w:100%]{"{title}"}
+  #N_body:FLEX[dir:col, justify:start, align:stretch, gap:12, w:100%, h:0, grow:1, scroll:true]{#SLOT}
+  #N_foot:FLEX[dir:row, justify:end, align:center, gap:10, w:100%]{#SLOT_footer}
 }
 
 // --- Desktop Workspace Components ---
@@ -207,8 +232,8 @@
   #N_tabs:FLEX[dir:row, justify:start, align:center, gap:gap, pad:pad, bg:bg, border:border, r:r, w:100%, h:h, wrap:true]{#SLOT}
 }
 
-#CMP_UiDataTable(title:str = "", bg:str = #FFFFFF, header_bg:str = #F8FAFC, border:str = #E2E8F0, title_color:str = #0F172A, h:i32 = 340, r:i32 = 12, gap:i32 = 8) {
-  #N_tbl:FLEX[dir:col, justify:start, align:stretch, gap:0, bg:bg, border:border, r:r, shadow:sm, w:100%, h:h]{#N_hdr, #N_body}
+#CMP_UiDataTable(title:str = "", bg:str = #FFFFFF, header_bg:str = #F8FAFC, border:str = #E2E8F0, title_color:str = #0F172A, h:i32 = 340, r:i32 = 12, gap:i32 = 8, scroll_x:bool = false) {
+  #N_tbl:FLEX[dir:col, justify:start, align:stretch, gap:0, bg:bg, border:border, r:r, shadow:sm, w:100%, h:h, scroll_x:scroll_x]{#N_hdr, #N_body}
   #N_hdr:FLEX[dir:row, justify:space_between, align:center, gap:8, pad_x:14, pad_y:10, bg:header_bg, border:border, w:100%, h:42]{#N_title}
   #N_title:TXT[size:14, weight:700, color:title_color]{"{title}"}
   #N_body:FLEX[dir:col, justify:start, align:stretch, gap:gap, pad:10, w:100%, h:0, grow:1]{#SLOT}

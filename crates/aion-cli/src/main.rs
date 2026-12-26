@@ -1738,21 +1738,44 @@ fn main() {
         }
         "import" => {
             if args.len() < 4 {
-                eprintln!("Usage: aion import <openapi|sql> <input_file> [--out <file.aion>] [--url <base_url>]");
+                eprintln!("Usage: aion import <openapi|sql|proto> <input_file_or_dir> [--out <file.aion>] [--url <base_url>]");
                 process::exit(2);
             }
             let fmt_kind = args[2].as_str();
             let input_path = PathBuf::from(&args[3]);
             let out_path = find_flag(&args, "--out").map(PathBuf::from);
             let url_override = find_flag(&args, "--url");
-            let raw = fs::read_to_string(&input_path).unwrap_or_else(|e| {
-                eprintln!("failed to read `{}`: {e}", input_path.display());
-                process::exit(1);
-            });
+            let raw = if fmt_kind == "proto" && input_path.is_dir() {
+                let mut combined = String::new();
+                let mut entries: Vec<PathBuf> = fs::read_dir(&input_path)
+                    .unwrap_or_else(|e| {
+                        eprintln!("failed to read dir `{}`: {e}", input_path.display());
+                        process::exit(1);
+                    })
+                    .filter_map(|e| e.ok().map(|x| x.path()))
+                    .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("proto"))
+                    .collect();
+                entries.sort();
+                for p in entries {
+                    let s = fs::read_to_string(&p).unwrap_or_else(|e| {
+                        eprintln!("failed to read `{}`: {e}", p.display());
+                        process::exit(1);
+                    });
+                    combined.push_str(&s);
+                    combined.push('\n');
+                }
+                combined
+            } else {
+                fs::read_to_string(&input_path).unwrap_or_else(|e| {
+                    eprintln!("failed to read `{}`: {e}", input_path.display());
+                    process::exit(1);
+                })
+            };
             let result = match fmt_kind {
                 "openapi" => aion_cli::import::import_openapi_json(&raw, url_override.as_deref()),
                 "sql" | "sqlite" => aion_cli::import::import_sql_ddl(&raw),
-                other => Err(format!("unknown import format `{other}` (expected `openapi` or `sql`)")),
+                "proto" => aion_cli::import::import_proto_schema(&raw),
+                other => Err(format!("unknown import format `{other}` (expected `openapi`, `sql`, or `proto`)")),
             };
             match result {
                 Ok(mut summary) => {
