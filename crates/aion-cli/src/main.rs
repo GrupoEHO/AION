@@ -1573,14 +1573,12 @@ fn main() {
             }
         }
         "rt" => {
-            if args.len() < 4 || args[2] != "bench" {
-                eprintln!("Usage: aion rt bench <file.aion> [--ticks N]");
+            if args.len() < 4 || (args[2] != "bench" && args[2] != "monitor") {
+                eprintln!("Usage:\n  aion rt bench <file.aion> [--ticks N]\n  aion rt monitor <file.aion> [--name <app>] [--job #JOB_...] [--samples N] [--interval-ms M]");
                 process::exit(2);
             }
+            let sub = args[2].as_str();
             let input_path = PathBuf::from(&args[3]);
-            let ticks: u64 = find_flag(&args, "--ticks")
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(500);
             let prog = aion_parser::parse_file_with_includes(&input_path).unwrap_or_else(|e| {
                 eprintln!(
                     "{{\"ok\":false,\"error\":{}}}",
@@ -1588,27 +1586,75 @@ fn main() {
                 );
                 process::exit(1);
             });
-            match aion_cli::rt_build::run_rt_bench(&prog, ticks) {
-                Ok(results) => {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "ok": true,
-                            "jobs": results
-                        }))
-                        .unwrap()
-                    );
+            if sub == "bench" {
+                let ticks: u64 = find_flag(&args, "--ticks")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(500);
+                match aion_cli::rt_build::run_rt_bench(&prog, ticks) {
+                    Ok(results) => {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "ok": true,
+                                "jobs": results
+                            }))
+                            .unwrap()
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "ok": false,
+                                "error": err
+                            }))
+                            .unwrap()
+                        );
+                        process::exit(1);
+                    }
                 }
-                Err(err) => {
-                    eprintln!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "ok": false,
-                            "error": err
-                        }))
-                        .unwrap()
-                    );
-                    process::exit(1);
+            } else {
+                let meta = aion_cli::web_build::ProjectMeta::load_from_dir(
+                    input_path.parent().unwrap_or_else(|| Path::new(".")),
+                );
+                let app_name = find_flag(&args, "--name")
+                    .or(meta.name)
+                    .unwrap_or_else(|| "aion_rt_controller".to_string());
+                let job_filter = find_flag(&args, "--job");
+                let samples: u64 = find_flag(&args, "--samples")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(10);
+                let interval_ms: u64 = find_flag(&args, "--interval-ms")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(100);
+                match aion_cli::rt_build::run_rt_monitor(
+                    &prog,
+                    &app_name,
+                    job_filter.as_deref(),
+                    samples,
+                    interval_ms,
+                ) {
+                    Ok(snaps) => {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "ok": true,
+                                "samples": snaps
+                            }))
+                            .unwrap()
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "ok": false,
+                                "error": err
+                            }))
+                            .unwrap()
+                        );
+                        process::exit(1);
+                    }
                 }
             }
         }

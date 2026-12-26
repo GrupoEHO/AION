@@ -917,7 +917,7 @@ fn parse_driver_outcome(v: &Value) -> RuntimeOutcome {
 // Tool discovery
 // ============================================================================
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum JsEngine {
     Jsc,
     Node,
@@ -1114,6 +1114,7 @@ function __makeEl(tag) {{
     tagName: String(tag || 'div').toUpperCase(),
     style: {{ setProperty() {{}} }},
     dataset: {{}},
+    _attrs: {{}},
     children: [],
     className: '',
     textContent: '',
@@ -1122,7 +1123,7 @@ function __makeEl(tag) {{
     appendChild(c) {{ this.children.push(c); return c; }},
     removeChild() {{}},
     addEventListener() {{}},
-    setAttribute() {{}},
+    setAttribute(k, v) {{ this._attrs[k] = String(v); }},
     getBoundingClientRect() {{ return {{ left: 0, top: 0, width: 390, height: 844 }}; }},
     getContext() {{ return null; }},
     select() {{}}
@@ -1140,6 +1141,7 @@ var document = {{
   getElementById(id) {{ return id === 'stage' ? __stageEl : __toastEl; }},
   createElement(tag) {{ return __makeEl(tag); }},
   createElementNS(ns, tag) {{ return __makeEl(tag); }},
+  createDocumentFragment() {{ return __makeEl('#frag'); }},
   querySelectorAll() {{ return []; }},
   execCommand() {{}}
 }};
@@ -2836,5 +2838,237 @@ mod tests {
                 "seed {seed_idx} differential mismatch: {sim_val}"
             );
         }
+    }
+
+    #[test]
+    fn ui_10k_rows_virtualization_and_reactive_perf_benchmark() {
+        let Some((engine, js_bin)) = find_js_engine() else {
+            eprintln!("skipping 10k UI bench: neither jsc nor node found");
+            return;
+        };
+
+        let aion_src = r#"
+#USE "aion/ui"
+#S_quotes:list<map<str,any>> = []
+#S_filter:str = ""
+#C_total:i32 = COUNT(#S_quotes)
+#C_hdr:str = "Cotizaciones: {#C_total} ({#S_filter})"
+#N_root:ROOT[w:100%, h:100%, pad:16]{#N_page}
+#N_page:FLEX[dir:col, gap:10, w:100%, h:100%]{#N_title, #N_list}
+#N_title:TXT[size:18, weight:700]{"{#C_hdr}"}
+#N_list:LIST[w:100%, h:0, grow:1, gap:6, bind:#S_quotes]{#N_row}
+#N_row:FLEX[dir:row, justify:space_between, align:center, w:100%, h:48, pad_x:12, bg:#1E293B]{#N_r_code, #N_r_amt}
+#N_r_code:TXT[size:14, weight:600]{"{item.code}"}
+#N_r_amt:TXT[size:14, weight:700]{"{item.amount}"}
+"#;
+        let prog = aion_parser::parse_program_with_stdlib(aion_src).expect("parse 10k ui");
+        let reg = aion_ext::ExtRegistry::new();
+        let rep = aion_checker::check_program(&prog, &reg);
+        assert!(rep.ok, "10k ui check failed: {rep:?}");
+
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let out_dir = std::env::temp_dir().join(format!("aion_ui_10k_bench_{uniq}"));
+        crate::web_build::build_web_bundle(
+            &prog,
+            &crate::web_build::WebBuildOptions {
+                out_dir: out_dir.clone(),
+                app_name: "bench_10k".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("build web bundle for 10k bench");
+
+        let html = fs::read_to_string(out_dir.join("index.html")).expect("read index.html");
+        let runtime_js = extract_web_script(&html).expect("extract web script");
+        let bundle_str =
+            fs::read_to_string(out_dir.join("aion_bundle.json")).expect("read aion_bundle.json");
+        let bundle_path = out_dir.join("aion_bundle.json");
+        let bundle_path_json =
+            serde_json::to_string(&bundle_path.to_string_lossy()).unwrap();
+
+        let io_preamble = match engine {
+            JsEngine::Jsc => format!(
+                "const __bundleRaw = read({bundle_path_json});\nconst __emit = (s) => print(s);\n"
+            ),
+            JsEngine::Node => format!(
+                "const __fs = require('fs');\nconst __bundleRaw = __fs.readFileSync({bundle_path_json}, 'utf8');\nconst __emit = (s) => process.stdout.write(s + '\\n');\n"
+            ),
+        };
+
+        let runner_js = format!(
+            r##"
+{io_preamble}
+var __createdCount = 0;
+function __makeEl(tag) {{
+  __createdCount++;
+  const el = {{
+    tagName: String(tag || 'div').toUpperCase(),
+    style: {{ setProperty() {{}} }},
+    dataset: {{}},
+    _attrs: {{}},
+    children: [],
+    _listeners: {{}},
+    className: '',
+    textContent: '',
+    innerHTML: '',
+    value: '',
+    scrollTop: 0,
+    clientHeight: 600,
+    offsetHeight: 48,
+    appendChild(c) {{
+      if (c && c.tagName === '#FRAG') {{
+        for (const ch of c.children) {{ ch.parentNode = this; this.children.push(ch); }}
+        c.children = [];
+        return c;
+      }}
+      c.parentNode = this; this.children.push(c); return c;
+    }},
+    removeChild(c) {{ const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); }},
+    replaceChildren(...xs) {{ this.children = []; for (const x of xs) this.appendChild(x); }},
+    addEventListener(ev, fn) {{ (this._listeners[ev] = this._listeners[ev] || []).push(fn); }},
+    dispatchEvent(ev) {{ const fns = this._listeners[ev] || []; for (const fn of fns) fn({{ target: this }}); }},
+    setAttribute(k, v) {{ this._attrs[k] = String(v); }},
+    getBoundingClientRect() {{ return {{ left: 0, top: 0, width: 1280, height: 600 }}; }},
+    getContext() {{ return null; }},
+    select() {{}}
+  }};
+  return el;
+}}
+function __findListEl(root) {{
+  if (!root) return null;
+  if ((root._attrs && (root._attrs['role'] === 'listbox' || root._attrs['data-node-id'] === '#N_list' || root._attrs['data-id'] === '#N_list')) || (root._listeners && root._listeners['scroll'])) return root;
+  for (const c of (root.children || [])) {{
+    const hit = __findListEl(c);
+    if (hit) return hit;
+  }}
+  return null;
+}}
+function __countDescendants(el) {{
+  let n = 0;
+  for (const c of (el.children || [])) n += 1 + __countDescendants(c);
+  return n;
+}}
+var location = {{ pathname: '/bench10k', hash: '', reload() {{}} }};
+var localStorage = {{ _m: {{}}, getItem(k) {{ return Object.prototype.hasOwnProperty.call(this._m, k) ? this._m[k] : null; }}, setItem(k, v) {{ this._m[k] = String(v); }}, removeItem(k) {{ delete this._m[k]; }}, clear() {{ this._m = {{}}; }} }};
+var sessionStorage = {{ _m: {{}}, getItem(k) {{ return Object.prototype.hasOwnProperty.call(this._m, k) ? this._m[k] : null; }}, setItem(k, v) {{ this._m[k] = String(v); }} }};
+var navigator = {{}};
+var window = {{ innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, __aionTimers: [], addEventListener() {{}}, requestAnimationFrame(fn) {{ fn(); }} }};
+var __stageEl = __makeEl('div');
+var __toastEl = __makeEl('div');
+var document = {{
+  body: __makeEl('body'),
+  activeElement: null,
+  getElementById(id) {{ return id === 'stage' ? __stageEl : __toastEl; }},
+  createElement(tag) {{ return __makeEl(tag); }},
+  createElementNS(ns, tag) {{ return __makeEl(tag); }},
+  createDocumentFragment() {{ return __makeEl('#frag'); }},
+  querySelectorAll() {{ return []; }},
+  addEventListener() {{}},
+  execCommand() {{}}
+}};
+function setTimeout() {{ return 0; }}
+function clearTimeout() {{}}
+function setInterval() {{ return 0; }}
+function clearInterval() {{}}
+function requestAnimationFrame(fn) {{ fn(); }}
+
+{runtime_js}
+
+bundle = JSON.parse(__bundleRaw);
+signals = JSON.parse(JSON.stringify(bundle.signals || {{}}));
+signalTypes = {{}};
+persistedSet = new Set();
+activeScreens = {{}};
+if (typeof initPersisted === 'function') initPersisted();
+if (typeof initRouters === 'function') initRouters();
+if (typeof recomputeComputedSignals === 'function') recomputeComputedSignals();
+
+const quotes10k = new Array(10000);
+for (let i = 0; i < 10000; i++) {{
+  quotes10k[i] = {{ id: i + 1, code: 'COT-' + String(i + 1).padStart(5, '0'), amount: '$' + ((i * 17) % 9999) + '.00' }};
+}}
+
+const t0 = Date.now();
+signals['#S_quotes'] = quotes10k;
+if (typeof markComputedDirty === 'function') markComputedDirty('#S_quotes');
+renderStage();
+const initialRenderMs = Date.now() - t0;
+
+const listEl = __findListEl(__stageEl);
+const mountedListNodes = listEl ? __countDescendants(listEl) : -1;
+
+// Reactive update on unrelated signal (#S_filter)
+const t1 = Date.now();
+signals['#S_filter'] = 'MXN';
+if (typeof markComputedDirty === 'function') markComputedDirty('#S_filter');
+renderStage();
+const reactiveUpdateMs = Date.now() - t1;
+
+// 50 rapid scroll jumps across 10,000 rows
+const listElAfter = __findListEl(__stageEl);
+const createdBeforeScroll = __createdCount;
+const t2 = Date.now();
+for (let s = 0; s < 50; s++) {{
+  if (listElAfter) {{
+    listElAfter.scrollTop = s * 9600;
+    listElAfter.dispatchEvent('scroll');
+  }}
+}}
+const scroll50TotalMs = Date.now() - t2;
+const createdDuringScroll = __createdCount - createdBeforeScroll;
+const mountedAfterScroll = listElAfter ? __countDescendants(listElAfter) : -1;
+
+__emit(JSON.stringify({{
+  ok: true,
+  rows: quotes10k.length,
+  initial_render_ms: initialRenderMs,
+  reactive_update_ms: reactiveUpdateMs,
+  scroll_50_total_ms: scroll50TotalMs,
+  mounted_list_nodes: mountedListNodes,
+  mounted_after_scroll: mountedAfterScroll,
+  created_during_scroll: createdDuringScroll,
+  total_computed: signals['#C_total']
+}}));
+"##
+        );
+
+        let runner_path = out_dir.join("bench_10k.js");
+        fs::write(&runner_path, &runner_js).expect("write bench_10k.js");
+        let output = Command::new(&js_bin)
+            .arg(&runner_path)
+            .output()
+            .expect("run 10k bench in JS engine");
+        let _ = fs::remove_dir_all(&out_dir);
+        let _ = bundle_str;
+
+        assert!(
+            output.status.success(),
+            "10k UI bench failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let json_line = stdout
+            .lines()
+            .rev()
+            .find(|l| l.trim_start().starts_with('{'))
+            .expect("JSON metrics line");
+        let metrics: Value = serde_json::from_str(json_line).expect("parse 10k metrics");
+        eprintln!("AION 10k-row UI Benchmark ({engine:?}): {metrics}");
+        assert_eq!(metrics["rows"].as_u64(), Some(10_000));
+        assert_eq!(metrics["total_computed"].as_i64(), Some(10_000));
+        let mounted = metrics["mounted_list_nodes"].as_i64().unwrap_or(99999);
+        assert!(
+            mounted > 0 && mounted < 300,
+            "expected virtualized list DOM nodes << 10,000, got {mounted} ({metrics})"
+        );
+        let initial_ms = metrics["initial_render_ms"].as_i64().unwrap_or(99999);
+        assert!(
+            initial_ms < 500,
+            "expected 10k initial render < 500ms, got {initial_ms}ms ({metrics})"
+        );
     }
 }

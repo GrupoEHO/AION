@@ -1019,6 +1019,11 @@ pub fn generate_rt_project(
         c_src.push_str("    aion_rt_shm[slot] = &aion_rt_shm_fallback[slot];\n");
         c_src.push_str("    memset(aion_rt_shm[slot], 0, sizeof(AionRtSharedMem));\n");
         c_src.push_str("    int fd = shm_open(shm_name, O_CREAT | O_RDWR, 0666);\n");
+        c_src.push_str("    if (fd < 0) {\n");
+        c_src.push_str("        char fpath[256];\n");
+        c_src.push_str("        snprintf(fpath, sizeof(fpath), \"/tmp%s.shm\", shm_name);\n");
+        c_src.push_str("        fd = open(fpath, O_CREAT | O_RDWR, 0666);\n");
+        c_src.push_str("    }\n");
         c_src.push_str("    if (fd < 0) return;\n");
         c_src.push_str("    if (ftruncate(fd, (off_t)sizeof(AionRtSharedMem)) == 0) {\n");
         c_src.push_str("        void *ptr = mmap(NULL, sizeof(AionRtSharedMem), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);\n");
@@ -1572,6 +1577,208 @@ pub fn run_rt_bench(program: &Program, ticks: u64) -> Result<Vec<RtBenchResult>,
         return Err(format!("RT bench produced no JSON metrics (stdout: {stdout})"));
     }
     Ok(results)
+}
+
+/// Attaches read-only to a live POSIX SHM segment (`/aion_rt_<proj>_<job>`) created by a running
+/// `aion build rt --target linux-rt` process, reading `samples` lock-free Seqlock telemetry snapshots.
+pub fn run_rt_monitor(
+    program: &Program,
+    app_name: &str,
+    job_filter: Option<&str>,
+    samples: u64,
+    interval_ms: u64,
+) -> Result<Vec<serde_json::Value>, String> {
+    let proj_name = sanitize_c_ident(app_name).to_ascii_lowercase();
+    let mut rt_jobs: Vec<String> = Vec::new();
+    let mut models: BTreeMap<String, &ModelNode> = BTreeMap::new();
+    let mut signals: BTreeMap<String, &SignalNode> = BTreeMap::new();
+    let mut used_signal_ids: BTreeSet<String> = BTreeSet::new();
+
+    for node in &program.nodes {
+        match &node.kind {
+            NodeKind::Model(m) => {
+                models.insert(node.id.as_str().to_string(), m);
+            }
+            NodeKind::Signal(s) => {
+                signals.insert(node.id.as_str().to_string(), s);
+            }
+            NodeKind::Fn(f) => collect_signals_in_stmts(&f.body, &mut used_signal_ids),
+            NodeKind::Job(j) if j.kind.eq_ignore_ascii_case("RT") => {
+                rt_jobs.push(node.id.as_str().to_string());
+                collect_signals_in_stmts(&j.body, &mut used_signal_ids);
+            }
+            _ => {}
+        }
+    }
+    if rt_jobs.is_empty() {
+        return Err("no `#JOB_*:RT` nodes found in program".to_string());
+    }
+    let target_job = if let Some(jf) = job_filter {
+        rt_jobs
+            .iter()
+            .find(|id| id.as_str() == jf)
+            .cloned()
+            .ok_or_else(|| format!("RT job `{jf}` not found (available: {})", rt_jobs.join(", ")))?
+    } else {
+        rt_jobs[0].clone()
+    };
+    let jname = sanitize_c_ident(target_job.trim_start_matches('#'));
+    let shm_name = format!("/aion_rt_{proj_name}_{jname}");
+
+    let rt_signals: Vec<(String, &SignalNode)> = used_signal_ids
+        .iter()
+        .filter_map(|id| {
+            let sig = signals.get(id).copied()?;
+            let mut seen = BTreeSet::new();
+            if is_zero_heap_rt_type(&sig.ty, &models, &mut seen) {
+                Some((id.clone(), sig))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let uniq = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let out_dir = std::env::temp_dir().join(format!("aion_rt_mon_{uniq}"));
+    generate_rt_project(
+        program,
+        &RtBuildOptions {
+            app_name: app_name.to_string(),
+            target: RtTarget::LinuxRt,
+            out_dir: out_dir.clone(),
+            generate_only: true,
+        },
+    )?;
+
+    let clamped_samples = samples.clamp(1, 10_000);
+    let clamped_ms = interval_ms.clamp(1, 10_000);
+
+    let mut mon_c = String::new();
+    mon_c.push_str("#define _GNU_SOURCE\n");
+    mon_c.push_str("#include <fcntl.h>\n");
+    mon_c.push_str("#include <stdio.h>\n");
+    mon_c.push_str("#include <sys/mman.h>\n");
+    mon_c.push_str("#include <time.h>\n");
+    mon_c.push_str("#include <unistd.h>\n");
+    mon_c.push_str("#include \"aion_rt_shm.h\"\n\n");
+    mon_c.push_str("int main(void) {\n");
+    mon_c.push_str(&format!("    const char *shm_name = \"{shm_name}\";\n"));
+    mon_c.push_str("    int fd = -1;\n");
+    mon_c.push_str("    char fpath[256];\n");
+    mon_c.push_str("    snprintf(fpath, sizeof(fpath), \"/tmp%s.shm\", shm_name);\n");
+    mon_c.push_str("    for (int attempt = 0; attempt < 20 && fd < 0; attempt++) {\n");
+    mon_c.push_str("        fd = shm_open(shm_name, O_RDONLY, 0);\n");
+    mon_c.push_str("        if (fd < 0) { fd = open(fpath, O_RDONLY); }\n");
+    mon_c.push_str("        if (fd < 0) { struct timespec s = {0, 10000000L}; nanosleep(&s, NULL); }\n");
+    mon_c.push_str("    }\n");
+    mon_c.push_str("    if (fd < 0) { fprintf(stderr, \"shm_open failed for %s\\n\", shm_name); return 2; }\n");
+    mon_c.push_str("    const AionRtSharedMem *shm = (const AionRtSharedMem *)mmap(NULL, sizeof(AionRtSharedMem), PROT_READ, MAP_SHARED, fd, 0);\n");
+    mon_c.push_str("    close(fd);\n");
+    mon_c.push_str("    if (shm == MAP_FAILED) { fprintf(stderr, \"mmap failed\\n\"); return 3; }\n");
+    mon_c.push_str(&format!("    for (int i = 0; i < {clamped_samples}; i++) {{\n"));
+    mon_c.push_str("        AionRtTelem t;\n");
+    mon_c.push_str("        aion_rt_shm_read_telem(shm, &t);\n");
+    mon_c.push_str(&format!(
+        "        printf(\"{{\\\"job_id\\\":\\\"{target_job}\\\",\\\"shm\\\":\\\"{shm_name}\\\",\\\"tick\\\":%lld,\\\"overruns\\\":%d,\\\"min_us\\\":%lld,\\\"max_us\\\":%lld,\\\"last_us\\\":%lld,\\\"jitter_last_us\\\":%lld,\\\"jitter_max_us\\\":%lld,\\\"signals\\\":{{\", (long long)t.tick, (int)t.overruns, (long long)t.min_us, (long long)t.max_us, (long long)t.last_us, (long long)t.jitter_last_us, (long long)t.jitter_max_us);\n"
+    ));
+    let mut first_sig = true;
+    for (sig_id, sig) in &rt_signals {
+        let cname = sanitize_c_ident(sig_id.trim_start_matches('#'));
+        let comma = if first_sig { "" } else { "," };
+        match &sig.ty {
+            AionType::F64 => {
+                mon_c.push_str(&format!(
+                    "        printf(\"{comma}\\\"{sig_id}\\\":%.6f\", t.{cname});\n"
+                ));
+                first_sig = false;
+            }
+            AionType::I32 | AionType::Ts | AionType::EnumRef(_) => {
+                mon_c.push_str(&format!(
+                    "        printf(\"{comma}\\\"{sig_id}\\\":%d\", (int)t.{cname});\n"
+                ));
+                first_sig = false;
+            }
+            AionType::I64 => {
+                mon_c.push_str(&format!(
+                    "        printf(\"{comma}\\\"{sig_id}\\\":%lld\", (long long)t.{cname});\n"
+                ));
+                first_sig = false;
+            }
+            AionType::U64 => {
+                mon_c.push_str(&format!(
+                    "        printf(\"{comma}\\\"{sig_id}\\\":%llu\", (unsigned long long)t.{cname});\n"
+                ));
+                first_sig = false;
+            }
+            AionType::Bool => {
+                mon_c.push_str(&format!(
+                    "        printf(\"{comma}\\\"{sig_id}\\\":%s\", t.{cname} ? \"true\" : \"false\");\n"
+                ));
+                first_sig = false;
+            }
+            _ => {}
+        }
+    }
+    mon_c.push_str("        printf(\"}}\\n\");\n");
+    mon_c.push_str("        fflush(stdout);\n");
+    mon_c.push_str(&format!(
+        "        if (i + 1 < {clamped_samples}) {{ struct timespec slp = {{ (time_t)({clamped_ms} / 1000), (long)(({clamped_ms} % 1000) * 1000000L) }}; nanosleep(&slp, NULL); }}\n"
+    ));
+    mon_c.push_str("    }\n");
+    mon_c.push_str("    munmap((void *)shm, sizeof(AionRtSharedMem));\n");
+    mon_c.push_str("    return 0;\n}\n");
+
+    let mon_c_path = out_dir.join("aion_rt_monitor.c");
+    let mon_bin = out_dir.join("aion_rt_monitor");
+    fs::write(&mon_c_path, &mon_c).map_err(|e| format!("write monitor c: {e}"))?;
+
+    let compile = Command::new("cc")
+        .current_dir(&out_dir)
+        .args([
+            "-O2",
+            "-std=c99",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "aion_rt_monitor.c",
+            "-o",
+            mon_bin.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .map_err(|e| format!("failed to invoke `cc` for `aion rt monitor`: {e}"))?;
+    if !compile.status.success() {
+        let _ = fs::remove_dir_all(&out_dir);
+        return Err(format!(
+            "RT monitor compilation failed:\n{}",
+            String::from_utf8_lossy(&compile.stderr)
+        ));
+    }
+
+    let run = Command::new(&mon_bin)
+        .output()
+        .map_err(|e| format!("failed to run RT monitor: {e}"))?;
+    let _ = fs::remove_dir_all(&out_dir);
+    if !run.status.success() {
+        return Err(format!(
+            "RT monitor could not attach to `{shm_name}` (is the RT controller running?): {}",
+            String::from_utf8_lossy(&run.stderr).trim()
+        ));
+    }
+
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                out.push(v);
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -2257,5 +2464,63 @@ mod tests {
         assert!(c_z.contains("wdt_setup(aion_wdt_dev"));
         assert!(c_z.contains("wdt_feed(aion_wdt_dev, aion_wdt_ch)"));
         let _ = fs::remove_dir_all(&z_dir);
+    }
+
+    #[test]
+    fn hito_19_live_rt_monitor_reads_real_posix_shm_from_running_rt_binary() {
+        let scara_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("examples/scara_teach_pendant.aion");
+        let scara_src = fs::read_to_string(&scara_path).expect("read scara");
+        let prog = aion_parser::parse_program_with_stdlib(&scara_src).expect("parse scara");
+
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let app_name = format!("mon_e2e_{}", uniq % 1_000_000);
+        let out_dir = std::env::temp_dir().join(format!("aion_h19_rt_{uniq}"));
+        let res = generate_rt_project(
+            &prog,
+            &RtBuildOptions {
+                app_name: app_name.clone(),
+                target: RtTarget::LinuxRt,
+                out_dir: out_dir.clone(),
+                generate_only: false,
+            },
+        )
+        .expect("build live scara rt binary");
+        assert!(res.built);
+
+        let bin_path = out_dir.join(app_name.to_ascii_lowercase());
+        let mut child = Command::new(&bin_path)
+            .spawn()
+            .expect("spawn live RT controller");
+
+        // Let the RT controller run ~40ms (~40 ticks at 1 kHz)
+        std::thread::sleep(std::time::Duration::from_millis(40));
+
+        let samples = run_rt_monitor(&prog, &app_name, Some("#JOB_scara_rt"), 3, 10);
+
+        // Cleanly stop RT process
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&out_dir);
+
+        let samples = samples.expect("run_rt_monitor should read live POSIX SHM");
+        assert_eq!(samples.len(), 3);
+        let tick0 = samples[0]["tick"].as_i64().unwrap_or(0);
+        let tick2 = samples[2]["tick"].as_i64().unwrap_or(0);
+        assert!(
+            tick0 > 0 && tick2 >= tick0,
+            "expected monotonically advancing live RT ticks from SHM, got {samples:?}"
+        );
+        assert!(
+            samples[2]["signals"]["#S_q1_cmd"].as_f64().unwrap_or(0.0).abs() > 1e-6,
+            "expected live #S_q1_cmd telemetry in SHM, got {samples:?}"
+        );
     }
 }

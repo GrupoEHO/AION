@@ -225,3 +225,10 @@
 - [x] **18.2 Jitter real de despertar en `aion rt bench`:** Ejecutar el ciclo real con `clock_nanosleep` / `nanosleep` y medir por separado tiempo de cómputo (`exec_min/p50/p99/max_us`) y latencia real de despertar del planificador (`jitter_min/p50/p99/max_us`).
 - [x] **18.3 Watchdog seguro (dueño único + Magic Close `'V'` + Zephyr real):** Apertura única de `/dev/watchdog` en `main()` supervisando heartbeats atómicos de todos los `#JOB:RT`, cierre seguro escribiendo `'V'` (Magic Close) en `SIGINT`/`SIGTERM`, e implementación real de `wdt_install_timeout`/`wdt_setup`/`wdt_feed` en Zephyr.
 - [x] **18.4 Verificación local de todos los comandos de CI:** Probar localmente cada comando de `.github/workflows/ci.yml` contra el binario real compilado.
+
+---
+
+## Hito 19: Monitor RT en Vivo, Modularización Lógica Real y Benchmark UI 10k+ `[COMPLETADO]`
+- [x] **19.1 `aion rt monitor` sobre POSIX SHM real:** Comando CLI `aion rt monitor <file.aion> [--job #JOB] [--samples N] [--interval-ms M]` que lee telemetría *lock-free* desde el segmento POSIX SHM vivo (`/aion_rt_<proj>_<job>` con fallback `/tmp` en macOS/contenedores) usando `aion_rt_shm.h`, verificado E2E contra el binario RT en ejecución.
+- [x] **19.2 Modularización lógica real de `web_build.rs`, `server_build.rs` y `lib.rs`:** `lib.rs` reducido de 3,910 → 647 líneas (`lib_tests.rs`), `web_build.rs` (7,592 líneas) dividido en `web_build/{mod.rs, wasm_html.rs, prod_html.rs, pwa.rs}` y `server_build.rs` dividido en `server_build/{mod.rs, tests.rs}`.
+- [x] **19.3 Benchmark real de UI 10,000+ filas en JavaScriptCore (motor WKWebView):** Test automatizado `ui_10k_rows_virtualization_and_reactive_perf_benchmark` midiendo 10,000 filas reales: render inicial **3 ms**, actualización reactiva **< 1 ms**, 50 saltos de *scroll* en **9 ms** (0.18 ms/scroll) y solo **62–71 nodos DOM montados** (reducción >99.7%).
