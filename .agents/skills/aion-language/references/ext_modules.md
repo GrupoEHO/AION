@@ -1,0 +1,85 @@
+# AION External Modules (`#EXT`), ABI v1 & Plugin Registry (`references/ext_modules.md`)
+
+Read this reference whenever declaring, inspecting, installing, editing, mocking, or creating `#EXT` modules, or when debugging `E_EXT_SERVER_ONLY`, `E_EXT_CLIENT_ONLY`, or `aion.lock`.
+
+## 1. Golden Rule
+- Never hardcode provider SDKs, databases, or OS integrations in `aion-core`.
+- **Always call MCP `aion_inspect_ext` first** (`{ module_id?, version? }`) to verify exact function signatures, argument types, `@ExtType` structs, `scope`, and error codes before writing `#EXT` calls.
+- Syntax: `#EXT:alias = "org/pkg@ver"` (e.g. `#EXT:db = "aion/sqlite@1.0"`, `#EXT:auth = "aion/firebase-auth@2.1"`).
+
+## 2. Built-in SDK Primitives (4 Core Local Modules)
+Shipped inside the `aion` binary (zero download):
+- `aion/http@1.0` — HTTP client (SSRF-protected against loopback/private/metadata IPs; `AION_HTTP_ALLOW_PRIVATE_NET=1` to opt out).
+- `aion/fs@1.0` — Local file & CSV I/O (`AION_FS_ROOT` jailing on servers; see `references/desktop.md`).
+- `aion/crypto@1.0` — Hashing, HMAC, and cryptographic helpers.
+- `aion/sqlite@1.0` — Embedded local SQLite `.db` with WAL + pagination (overridable per-project with Turso/libSQL WASM via `aion ext install aion/sqlite`; see `references/backend_and_server.md`).
+
+## 3. Official External Catalog (`ext-registry.json`)
+All external `#EXT` modules live in standalone GitHub repositories (`schema: 1`):
+
+| Module | Targets | Summary |
+| :--- | :--- | :--- |
+| `aion/dotenv` (`1.0.0`) | `wasm` | Load `.env` files into runtime env and `#CFG` |
+| `aion/mongo` (`1.2.0`) | `wasm` | MongoDB driver (`connect`, `find_one`, `ins`, `upd`, `del`) |
+| `aion/postgres` (`1.0.0`) | `rust` | PostgreSQL pooled SQL driver, pagination, transactions |
+| `aion/redis` (`1.0.0`) | `rust` | Redis cache, counters, pub/sub, job queues |
+| `aion/s3` (`1.0.0`) | `rust` | S3-compatible object storage (AWS, R2, MinIO) & presigned URLs |
+| `aion/firebase-auth` (`2.1.0`) | `wasm`, `web`, `android`, `ios` | RS256 verification + client sign-in/sign-up |
+| `aion/firestore` (`1.0.0`) | `wasm`, `web`, `android`, `ios` | Cloud Firestore CRUD across backend & clients |
+| `aion/firebase-storage` (`1.0.0`) | `wasm` | Firebase Storage upload, download, signed URLs |
+| `aion/fcm` (`1.0.0`) | `wasm` | Firebase Cloud Messaging push notifications |
+| `aion/sqlite` (`1.0.0`) | `wasm` | Optional Turso/libSQL WASM override for built-in SQLite |
+| `aion/pdf` (`1.0.0`) | `wasm` | PDF generation & invoice/report rendering |
+| `aion/sat` (`1.0.0`) | `wasm` | SAT CFDI 4.0 XML signing, CSD/FIEL, PAC utilities |
+| `aion/camera` (`1.0.0`) | `android`, `ios` | CameraX / AVFoundation preview & capture widget |
+| `aion/barcode` (`1.0.0`) | `android`, `ios` | ML Kit / VisionKit barcode & QR scanner widget |
+| `aion/device` (`1.0.0`) | `web`, `android`, `ios` | GPS, encrypted storage, Share Sheet, haptics |
+| `aion/ble` (`1.0.0`) | `web`, `android`, `ios` | Bluetooth Low Energy scan, connect, GATT R/W |
+| `aion/biometrics` (`1.0.0`) | `android`, `ios` | BiometricPrompt / Face ID / Touch ID |
+| `aion/billing` (`1.0.0`) | `web`, `android`, `ios` | Google Play Billing / StoreKit 2 via RevenueCat |
+| `aion/charts` (`1.0.0`) | `web`, `desktop`, `android`, `ios` | 10 native chart widgets |
+| `aion/updater` (`1.0.0`) | `rust`, `desktop` | Signed desktop auto-updater |
+| `aion/can` (`1.0.0`) | `c` | SocketCAN / CANopen C99 driver for `#JOB:RT` |
+| `aion/mavlink` (`1.0.0`) | `c` | MAVLink v2 UDP/serial C99 driver for `#JOB:RT` |
+| `aion/ros2` (`1.0.0`) | `c` | ROS 2 / micro-ROS C99 bridge for `#JOB:RT` |
+
+Additional local manifests in `manifests/`: `aion/desktop@1.0`, `aion/ws@1.0`, `aion/network@1.0`, `aion/maps@1.0`, `aion/icons-brand@1.0`, `aion/esp32-adc@1.0`, `aion/esp32-gpio@1.0`, `aion/esp32-i2c@1.0`, `aion/esp32-mqtt@1.0`, `aion/esp32-wifi@1.0`.
+
+## 4. ABI v1 Manifest Structure (`manifest.json`)
+- Top-level fields: `abi: 1`, `id`, `ver`, `caps`, `types` (`@ExtType` structs), `errs`, `fns`.
+- Function fields: `args` (`{ n, t, opt? }`), `ret`, `async` (if `true`, UI callers require `@err` -> `E_MISSING_ERR_HANDLER`), `scope`, `errs`, `rt_safe` (for `#JOB:RT` calls).
+- **Scoping:** `scope` accepts `client`, `server`, `web`, `android`, `ios`, `desktop`.
+  - Calling a server-only `#EXT` function from UI emits `E_EXT_SERVER_ONLY`.
+  - Calling a client-only `#EXT` function from `#API`/`#MW`/`#FN` emits `E_EXT_CLIENT_ONLY`.
+- **Platform sections (optional):**
+  - `web`: `entry`, `sources`, `client_wasm` (Web Worker runner).
+  - `android`: `dependencies`, `gradle_plugins`, `config_files`, `service_classes`.
+  - `ios`: `spm_packages`, `frameworks`, `info_plist`, `sources`, `resources`, `service_classes`.
+  - `rust`: native crate binding spec.
+  - `c`: C99 headers/sources for `aion_build_rt` / `aion_build_esp32`.
+  - `widgets`: native UI widgets (`#N_map:maps.MapView[320,240,19.43,-99.13]{}`).
+  - `icons`: external SVG icon packs referenced as `ICON{"alias:name"}`.
+
+## 5. Managing Plugins via CLI & MCP `aion_ext`
+MCP `aion_ext` actions: `"catalog" | "install" | "sync" | "checkout" | "build" | "new" | "unlink" | "export_repo"`.
+- **Browse:** `aion ext catalog [--query <q>]`
+- **Install & lock:** `aion ext install <org/pkg[@ver] | github.com/owner/repo[@tag] | local-dir> [--global]` and `aion ext sync`. Pins SHA-256 hashes in `aion.lock` and records dependencies in `aion.toml`.
+- **Editable mode (`go.work`-style):**
+  1. `aion ext checkout <org/pkg | repo | local-dir> [--dir <path>]` -> writes `.aion/ext-overrides.json`, returns `source_dir`.
+  2. Edit `manifest.json` and plugin sources directly.
+  3. `aion ext build <org/pkg | local-dir> [--no-install]` -> validates ABI v1, builds `wasm32-unknown-unknown` if `Cargo.toml` exists, hot-syncs into `./.aion/ext/`.
+  4. `aion ext unlink <org/pkg>` -> removes override and returns to locked releases.
+- **Scaffold / Export:** `aion ext new <org/pkg> [--template wasm|hybrid|c-rt] [--dir <path>]`, `aion ext export-repo <org/pkg> [--out <dir>]`.
+- **Inspect / List / Remove:** `aion ext <list|remove|inspect>`.
+
+## 6. Client Config (`[client_env]`) & Headless Mocking (`ext_mocks`)
+- Put public client config (e.g. `FIREBASE_PROJECT_ID`) under `[client_env]` in `aion.toml`; exposed as `clientEnv` in `aion_bundle.json`.
+- In `aion_sim`, mock any `#EXT` function (including error paths):
+  ```json
+  {
+    "ext_mocks": {
+      "auth.sign_in_email": { "uid": "u1", "email": "ana@example.com" },
+      "upd.check": { "$err": "network_error" }
+    }
+  }
+  ```

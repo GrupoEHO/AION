@@ -1,0 +1,102 @@
+# AION UI, Reactive State, Components & Standard UI Kit (`references/ui_and_state.md`)
+
+Read this reference when building or modifying UI screens, layouts, `#S`/`#C`/`#ACT`/`#CMP`/`#THEME`, `#USE "aion/ui"`, `CANVAS`, `LIST`, `ROUTER`, client media/files, or `#TEST:UI`.
+
+## 1. Reactive State (`#S`), Computed Signals (`#C`), and Actions (`#ACT`)
+```aion
+#S_total:i32 = 10
+#S_left:i32 = 10
+#S_running:bool = false
+#S_token:str = "" @sensitive
+#S_items:list<#M_Item> = [] @persist
+#C_pct:f64 = #S_left * 100 / #S_total
+#C_name:str = #S_nick ?? "Anon"
+
+#ACT_reset {
+  #S_running = false;
+  #S_left = #S_total
+}
+
+#ACT_select(id:str, tab:#E_Tab) {
+  #S_sel = id;
+  #S_tab = tab
+}
+```
+- **`#C_*` computed signals:** read-only, auto-recomputed on dependency changes; assigning emits `E_READONLY_SIGNAL`.
+- **`#ACT_*` actions:** support optional typed parameters invoked via `RUN(#ACT_reset)` or `RUN(#ACT_select, item.id, #E_Tab.Detail)`, local `let` / `let mut`, reassignment, `if`/`else`, and `for item [, idx] in <list_expr> { ... }` loops without intermediate re-renders or JS↔WASM crossings. Writing `"{#S_var}"` inside non-template action strings emits `W_UNINTERPOLATED_STRING` (use `TO_STR(...)` + `+`).
+- **Null-coalescing:** `opt<T>` cannot be assigned directly to `T`; unwrap with `??`.
+- **Persistence (`@persist`):** strictly opt-in across Web (`localStorage`, >256 KB spilled to `IndexedDB`), Android (`SharedPreferences`), and iOS (`UserDefaults`). Unmarked `#S_*` stay in memory.
+- **Sensitive signals (`@sensitive`):** credentials/tokens/passwords/PINs. Combining `@sensitive` + `@persist` emits `E_SENSITIVE_PERSIST`; unmarked sensitive names emit `W_UNMARKED_SENSITIVE_SIGNAL`; interpolating in `TOAST`/`NOTIFY` emits `W_SENSITIVE_EXPOSURE`. Live debug views mask `@sensitive` values (`••••••••`).
+
+## 2. Design Tokens (`#THEME`), Flat Components (`#CMP`), and Scoped Modules (`#USE`)
+- **Theme tokens:** `#THEME[mode:#S_dark]{primary:#2563EB | #60A5FA, surface:#FFFFFF | #1E293B, text:#0F172A | #F8FAFC}`. Reference as `theme.primary`, `theme.surface`, `theme.text` (checked via `E_UNKNOWN_THEME_TOKEN`).
+- **Flat components (`#CMP`):**
+  ```aion
+  #CMP_StatBadge(label:str, value:str, accent:str = #2563EB) {
+    #N_box:FLEX[dir:col, justify:center, align:center, gap:4, pad:10, bg:#FFFFFF, r:10, w:150, h:64]{#N_lbl, #N_val}
+    #N_lbl:TXT[size:12, weight:600, color:#64748B]{"{label}"}
+    #N_val:TXT[size:18, weight:700, color:accent]{"{value}"}
+  }
+  ```
+  - Supports default parameter values, `#SLOT` (forwards instance children or `SEL` options), optional named `#SLOT_<param>` slots bound via `NodeRef` props (e.g. `footer:#N_footer`, omitted when defaulted to `""`), and automatic `@change` forwarding to single inner `INP`/`SEL`/`SW`.
+  - Instantiate flat: `#N_b1:CMP_StatBadge[label:"Left", value:"{#S_left}s", accent:#22C55E]`.
+- **Includes & Scoped Flat Modules:**
+  - `#USE "libs/my_components.aion"` — unscoped flat include.
+  - `#USE:<ns> "screens/pos.aion"` — deterministically prefixes internal IDs (`#N_*`, `#S_*`, `#C_*`, `#ACT_*`, `#M_*`, `#E_*`, `#API_*`, `#FN_*`, `#TEST_*`) with `<ns>_` while leaving shared global references untouched.
+
+## 3. Built-in Standard UI Library (`#USE "aion/ui"`)
+Opt-in pure-AION `#CMP_*` kit shipped inside the `aion` binary (zero download, omitted in backend/CLI projects):
+- **Buttons:** `UiBtn`, `UiBtnTonal`, `UiBtnOutlined`, `UiBtnGhost`, `UiBtnDanger`, `UiBtnGradient`, `UiIconBtn`, `UiFab` (`hover_bg`, `disabled`, `bg`, `color`, `r`, `w`, `h`).
+- **Inputs & Selectors:** `UiTextField`, `UiOutlinedField` (floating `label` + `focus_border`), `UiDateField` (`INP[type:date]`), `UiSliderField` (`INP[type:range, min, max, step]`), `UiDropdown`, `UiSearchSelect` (dynamic `options:#S_list`), `UiSwitchTile`.
+- **Chips, Badges & Feedback:** `UiChip`, `UiIconChip`, `UiBadge`, `UiAlert`, `UiAvatar`.
+- **Surfaces, Layout & Dialogs:** `UiAppBar`, `UiBottomNav`, `UiPage` (fluid `w:100%, max_w:960, center:true, pad_mobile:16, pad_desktop:24, scroll:true`), `UiCenteredView`, `UiSectionCard` (`actions` slot), `UiFormRow` (2-col desktop / 1-col mobile), `UiModalForm` (scrollable body + `footer` slot), `UiResponsiveRow`, `UiKpiGrid`, `UiCardGrid` (virtualized `LIST`), `UiCard`, `UiStatCard`, `UiListTile`, `UiAccordion`, `UiEmptyState`, `UiDialog`, `UiBottomSheet` (`MODAL[sheet:bottom, anim:fade]`), `UiDrawer` (`MODAL[sheet:right, anim:fade]`), `UiDivider`, `UiSpacer`.
+- **Desktop Workspace:** `UiSidebar` (`title`, `logo:#N_logo`, `footer:#N_footer`, `justify:start|space_between`, `w_desktop:240, w_mobile:100%, scroll:true`), `UiToolbar` (`wrap:true`), `UiTabs` (`wrap:true`), `UiDataTable` (elevated scrollable table surface + `scroll_x:true` + `#SLOT`).
+
+## 4. Detailed Primitive Properties (16 Frozen Base Primitives)
+Always use canonical `key:value` syntax (legacy positional tuples emit `W_POSITIONAL_UI_ARGS`):
+- **`FLEX`:** `dir`, `dir_mobile`, `dir_tablet`, `dir_desktop`, `cols`, `cols_mobile`, `cols_tablet`, `cols_desktop`, `stack:true`, `top`/`right`/`bottom`/`left`/`z`, `justify`, `align`, `gap`, `pad`, `pad_x`, `pad_y`, `pad_mobile`, `pad_tablet`, `pad_desktop`, `center:true`, `scroll`, `scroll_x:true`, `min_w`, `bg`, `bg_end`, `grad_dir:row|col|diag`, `r`, `border`, `border_w`, `shadow:none|sm|md|lg`, `opacity`, `blur`, `anim:none|fade|slide_up|slide_left|scale`, `anim_ms`, `skeleton:#S_bool`, `w`, `h`, `w_mobile`, `w_tablet`, `w_desktop`, `wrap`, `max_w`, `grow`. Tablet breakpoint: `600px..1100px`. Aesthetic lints: `W_UI_FLUSH_TO_EDGE`, `W_UI_UNCENTERED_MAX_W`, `W_UI_ROW_UNALIGNED`, `W_UI_ZERO_GAP_CONTROLS`. Never use `ROOT` as a card/dialog container.
+- **`BTN`:** `border`, `border_w`, `focus_border`, `shadow:none|sm|md|lg`, `hover_bg`, `active_bg`, `bg_end`, `grad_dir`, `disabled:#S_bool`, `opacity`, `pad_x`, `pad_y`, reactive colors (`bg:#C_tab_bg`, `bg:theme.primary`).
+- **`TXT`:** `wrap:true`, `ellipsis:true`, `align:left|center|right`, `letter_spacing`, `line_height`, `italic:true`, `underline:true`, `strike:true`, `opacity`, `w`, `max_w`, `w_mobile`, `w_desktop`, dotted interpolations (`{#S_dash.total_active_modules}`), Proto3 missing-field safety (`{item.campo}` / `{item.campo ?? 0}`), inline pure formatters (`{FMT_MONEY(item.total ?? 0.0, "$")}`, `{ROUND(item.pct ?? 0.0, 1)}%`).
+- **`INP`:** `type:password|email|number|date|range`, `multiline:true`, `color`, `placeholder_color`, `border`, `focus_border`, `label:"..."` (floating label), `debounce_ms:150`, `visible:#S_bool`.
+- **`SEL`:** `bind:#S_bound`, `options:#S_list?`, `value_field:"id"?`, `label_field:"name"?`, `searchable:true?`, `placeholder`, `color`, `border`, `visible:#S_bool`. Use `SEL` instead of faking dropdowns with `BTN` + `ROUTER`.
+- **`LIST`:** `dir:col|row`, `gap`, `bind:#S_list?`, `noscroll:true?`, `snap`, `wrap`, `swipe_start:#N_actions`, `swipe_end:#N_actions`, `@end_reached->...`. Exposes `{item.field}` and `index`.
+- **`ICON`:** ~65 built-in 24×24 stroke SVGs (`home`, `menu`, `back`, `add`, `edit`, `trash`, `search`, `settings`, `play`, `pause`, `stop`, `clock`, `timer`, `user`, `bell`, `star`, `heart`, `wallet`, `chart`, etc.) or external `#EXT` packs (`"pack:name"`).
+- **`CANVAS`:** `bind:#S_cmds:list<map<str,any>>`, `@tap`/`@drag`/`@hover` expose `item.x`, `item.y`. Valid `op:` schemas: `rect`, `circle`, `arc`, `line`, `path`, `text`, `pixel`, `pixels` (`E_CANVAS_*` on mismatch).
+- **Web accessibility & PWA:** auto-emits `manifest.webmanifest`, offline `sw.js`, ARIA (`role="dialog"` + focus trap on `MODAL`, `role="navigation"` on `NAV`, `role="switch"` on `SW`, `role="listbox"` on `LIST`). `ROUTER` syncs URL hash/history (`#/<slug>?param=val` -> `#S_*`).
+
+## 5. Multi-Screen Navigation Pattern (`ROUTER`)
+Never create multiple `#SRV` servers or `.aion` apps for separate screens:
+```aion
+#N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+#N_shell:FLEX[dir:col, justify:start, align:stretch, gap:0]{#N_nav, #N_router}
+#N_nav:NAV[w:100%, h:56, bg:#0F172A]{#N_tab_budget, #N_tab_cards}
+#N_router:ROUTER[initial:#N_scr_budget]{#N_scr_budget, #N_scr_cards}
+#N_tab_budget:BTN[w:120, h:36, r:6, bg:#2563EB]{#N_lbl_budget} @tap->NAV(#N_scr_budget)
+#N_tab_cards:BTN[w:120, h:36, r:6, bg:#334155]{#N_lbl_cards} @tap->NAV(#N_scr_cards)
+#N_lbl_budget:TXT[size:14, weight:600, color:#FFFFFF]{"Presupuesto"}
+#N_lbl_cards:TXT[size:14, weight:600, color:#FFFFFF]{"Tarjetas"}
+#N_scr_budget:FLEX[dir:col, justify:start, align:center, gap:16, pad:16]{#N_title_budget}
+#N_title_budget:TXT[size:20, weight:700, color:#0F172A]{"Pantalla Presupuesto"}
+#N_scr_cards:FLEX[dir:col, justify:start, align:center, gap:16, pad:16]{#N_title_cards}
+#N_title_cards:TXT[size:20, weight:700, color:#0F172A]{"Pantalla Tarjetas"}
+```
+
+## 6. Event Handlers, UI `aion/std` Helpers & Client Media
+- Multiple handlers per event execute in order: `@tap->#S_a=1 @tap->#S_b=2 @tap->TOAST("OK")`.
+- Sequential `CALL(...)`: on failure, `@err` runs (exposing `err.status`, `err.body`, `err.message`) and remaining chained actions abort.
+- Lifecycle & timers: `@init`, `@loading`, `@err`, `@tap`, `@change`, `@drag`, `@hover`, `@end_reached`, `@online`, `@offline`, `@tick` (1000ms), `@tick500` (500ms).
+- Strict `bool` guards & atomic blocks: `@tick if #S_running && #S_left == 0 -> { BEEP(); NOTIFY("Done", "0s"); #S_running=false }`.
+- Conditional visibility: `visible:#S_bool`, `visible:#C_bool`, or per-row expression (`visible:item.uid != #S_uid`).
+- **List mutations & lookups:** `PUSH(#S_list, obj)`, `SETAT(#S_list, idx, obj)`, `REMOVE(#S_list, idx)`, `UPDATE_WHERE(#S_list, "id", item.id, {done:true, qty:cur.qty + 1})` (exposes `cur`), `REMOVE_WHERE(#S_list, "done", true)`, `FIND(#S_list, "field", val)`, `AT(#S_list, idx)`.
+- **Pure UI/Computed helpers:** `cond ? a : b`, `SUM`, `SUM_WHERE`, `COUNT`, `COUNT_WHERE`, `FILTER`, `FILTER_CONTAINS`, `SORT_BY`, `MIN`, `MAX`, `CLAMP`, `ABS`, `FLOOR`, `CEIL`, `ROUND`, `TO_INT`, `TO_FLOAT`, `TO_STR`, `TRIM`, `LOWER`, `UPPER`, `LEN`, `CONTAINS`, `MAP_GET`, `FMT_TIME(secs)`, `FMT_MONEY(amt, sym?)`, `FMT_DATE(iso_or_ts, fmt?)`, `CLIPBOARD(text)`, `UID()`, `NOW()`.
+- **Client media & files:** `PICK_FILE(accept?) -> map<str,any>`, `PICK_FILES(accept?) -> list<map<str,any>>` (`{ name, mime, bytes }`), `CANVAS_TO_PNG(#N_canvas) -> bytes`, `DOWNLOAD(data, filename?, mime?)`.
+
+## 7. Native UI Tests (`#TEST:UI`)
+```aion
+#TEST_flow:UI {
+  tap #N_btn
+  change #N_inp = "Ana"
+  assert #S_ok
+}
+```
+Run with `aion test <file.aion>`.
