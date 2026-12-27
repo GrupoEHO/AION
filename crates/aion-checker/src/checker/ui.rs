@@ -618,7 +618,7 @@ impl<'a> Checker<'a> {
                     // Validate named key:value property names against the canonical spec.
                     for arg in &ui.args {
                         if let UiArg::Named { key, value } = arg {
-                            if key == "visible" {
+                            if matches!(key.as_str(), "visible" | "visible_mobile" | "visible_tablet" | "visible_desktop") {
                                 match value.as_ref() {
                                     UiArg::Bool(_) => {}
                                     UiArg::NodeRef(sig_id) => {

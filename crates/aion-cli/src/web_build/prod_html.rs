@@ -490,9 +490,7 @@ pub(super) fn generate_prod_index_html(
       }}
     }}
 
-    function evalUiVisible(ui, sigs, itemCtx) {{
-      if (!ui) return true;
-      const rawNamed = (ui.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'visible')?.value?.value;
+    function evalUiVisibleArg(rawNamed, sigs, itemCtx) {{
       if (!rawNamed) return true;
       if (rawNamed.arg_kind === 'expr') {{
         const curSigs = sigs || (typeof currentSignals === 'function' ? currentSignals() : signals);
@@ -503,6 +501,17 @@ pub(super) fn generate_prod_index_html(
         return truthy(sigs && (v in sigs) ? sigs[v] : sigVal(v));
       }}
       return truthy(v);
+    }}
+
+    function evalUiVisible(ui, sigs, itemCtx) {{
+      if (!ui) return true;
+      const args = ui.args || [];
+      const baseArg = args.find(a => a?.arg_kind === 'named' && a.value?.key === 'visible')?.value?.value;
+      if (!evalUiVisibleArg(baseArg, sigs, itemCtx)) return false;
+      const vw = Math.max(320, window.innerWidth || 1280);
+      const rKey = vw > 1100 ? 'visible_desktop' : (vw >= 600 ? 'visible_tablet' : 'visible_mobile');
+      const rArg = args.find(a => a?.arg_kind === 'named' && a.value?.key === rKey)?.value?.value;
+      return evalUiVisibleArg(rArg, sigs, itemCtx);
     }}
 
     function isNodeVisible(id, nodeMap, parentMap) {{

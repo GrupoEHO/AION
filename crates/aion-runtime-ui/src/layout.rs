@@ -359,7 +359,7 @@ pub fn compute_layout(
         }
         // Collapse height/width dynamically in Taffy when `visible` evaluates to `false`
         // (enables real accordions and conditional sections without empty gaps).
-        if !is_ui_visible(ui, signals) {
+        if !is_ui_visible(ui, signals, viewport) {
             style.display = Display::None;
         }
         scrollable_map.insert(node_id.clone(), scrollable);
@@ -1151,8 +1151,8 @@ fn expr_uses_item_or_index(expr: &Expr) -> bool {
     }
 }
 
-fn is_ui_visible(ui: &UiNode, signals: Option<&SignalStore>) -> bool {
-    match ui.get_named("visible") {
+fn eval_visible_arg(arg: Option<&UiArg>, signals: Option<&SignalStore>) -> bool {
+    match arg {
         None => true,
         Some(UiArg::Bool(b)) => *b,
         Some(UiArg::NodeRef(sig_id)) => match signals.and_then(|s| s.get(sig_id)) {
@@ -1173,4 +1173,18 @@ fn is_ui_visible(ui: &UiNode, signals: Option<&SignalStore>) -> bool {
         }
         _ => true,
     }
+}
+
+fn is_ui_visible(ui: &UiNode, signals: Option<&SignalStore>, viewport: Viewport) -> bool {
+    if !eval_visible_arg(ui.get_named("visible"), signals) {
+        return false;
+    }
+    let resp = if viewport.width > 1100.0 {
+        ui.get_named("visible_desktop")
+    } else if viewport.width >= 600.0 {
+        ui.get_named("visible_tablet")
+    } else {
+        ui.get_named("visible_mobile")
+    };
+    eval_visible_arg(resp, signals)
 }
