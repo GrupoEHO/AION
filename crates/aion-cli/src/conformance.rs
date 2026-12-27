@@ -3071,4 +3071,272 @@ __emit(JSON.stringify({{
             "expected 10k initial render < 500ms, got {initial_ms}ms ({metrics})"
         );
     }
+
+    #[test]
+    fn desktop_847_articles_virtual_scroll_batch_push_and_live_search() {
+        let Some((engine, js_bin)) = find_js_engine() else {
+            return;
+        };
+        let src = r#"
+#M_Art:Art{id:i32, sku:str, name:str, price:f64, stock:i32}
+#S_raw:list<#M_Art> = []
+#S_items:list<#M_Art> = []
+#S_search:str = ""
+#C_filtered:list<#M_Art> = #S_search == "" ? #S_items : FILTER_CONTAINS(#S_items, "name", #S_search)
+#C_total:i32 = COUNT(#C_filtered)
+#ACT_load {
+  #S_items = [];
+  for it in #S_raw {
+    PUSH(#S_items, it)
+  }
+}
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, justify:start, align:stretch, gap:10, w:100%, h:100%]{#N_hdr, #N_search, #N_list}
+#N_hdr:TXT[size:18, weight:700, color:#0F172A]{"Artículos: {#C_total}"}
+#N_search:INP[w:320, h:40, r:8, bg:#FFFFFF, bind:#S_search]{"Buscar artículo..."}
+#N_list:LIST[dir:col, gap:6, bind:#C_filtered, w:100%, h:560]{#N_row}
+#N_row:FLEX[dir:row, justify:space_between, align:center, gap:8, pad_x:12, pad_y:8, bg:#FFFFFF, r:8, w:100%, h:48]{#N_sku, #N_name, #N_price}
+#N_sku:TXT[size:12, weight:600, color:#64748B]{"{item.sku}"}
+#N_name:TXT[size:13, weight:600, color:#0F172A]{"{item.name}"}
+#N_price:TXT[size:13, weight:700, color:#2563EB]{"{FMT_MONEY(item.price, \"$\")}"}
+"#;
+        let prog = aion_parser::parse_program(src).expect("parse 847-article app");
+        let out_dir = std::env::temp_dir().join(format!("aion_847_art_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        let opts = crate::web_build::WebBuildOptions {
+            app_name: "PromgArticles847".to_string(),
+            out_dir: out_dir.clone(),
+            release: true,
+            wasm: false,
+            ..Default::default()
+        };
+        let res = crate::web_build::build_web_bundle(&prog, &opts).expect("build web bundle");
+        let html = fs::read_to_string(&res.index_html_path).expect("read index.html");
+        let bundle_str = fs::read_to_string(&res.bundle_json_path).expect("read bundle");
+
+        let script_start = html.find("<script>").expect("script start") + "<script>".len();
+        let script_end = html.rfind("</script>").expect("script end");
+        let full_script = &html[script_start..script_end];
+        let iife_pos = full_script.rfind("(async () =>").expect("iife");
+        let runtime_js = &full_script[..iife_pos];
+        let bundle_path_js = serde_json::to_string(&res.bundle_json_path).unwrap();
+        let io_preamble = match engine {
+            JsEngine::Jsc => format!(
+                "const __emit = print;\nconst __bundleRaw = read({bundle_path_js});"
+            ),
+            JsEngine::Node => format!(
+                "const __emit = console.log;\nconst __bundleRaw = require('fs').readFileSync({bundle_path_js}, 'utf8');"
+            ),
+        };
+
+        let runner_js = format!(
+            r##"
+{io_preamble}
+function __makeEl(tag) {{
+  const el = {{
+    tagName: String(tag || 'div').toUpperCase(),
+    style: {{ setProperty() {{}} }},
+    dataset: {{}},
+    _attrs: {{}},
+    children: [],
+    _listeners: {{}},
+    className: '',
+    textContent: '',
+    innerHTML: '',
+    value: '',
+    scrollTop: 0,
+    clientHeight: 560,
+    offsetHeight: 48,
+    get firstElementChild() {{ return this.children[0] || null; }},
+    get firstChild() {{ return this.children[0] || null; }},
+    appendChild(c) {{
+      if (c && c.tagName === '#FRAG') {{
+        for (const ch of c.children) {{ ch.parentNode = this; this.children.push(ch); }}
+        c.children = [];
+        return c;
+      }}
+      c.parentNode = this; this.children.push(c); return c;
+    }},
+    insertBefore(c, ref) {{
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      const items = (c && c.tagName === '#FRAG') ? c.children.splice(0) : [c];
+      for (const ch of items) ch.parentNode = this;
+      if (idx >= 0) this.children.splice(idx, 0, ...items);
+      else this.children.push(...items);
+      return c;
+    }},
+    remove() {{ if (this.parentNode) this.parentNode.removeChild(this); }},
+    removeChild(c) {{ const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); }},
+    replaceChildren(...xs) {{ this.children = []; for (const x of xs) this.appendChild(x); }},
+    addEventListener(ev, fn) {{ (this._listeners[ev] = this._listeners[ev] || []).push(fn); }},
+    dispatchEvent(ev, payload) {{ const fns = this._listeners[ev] || []; for (const fn of fns) fn(payload || {{ target: this }}); }},
+    setAttribute(k, v) {{ this._attrs[k] = String(v); }},
+    removeAttribute(k) {{ delete this._attrs[k]; }},
+    getBoundingClientRect() {{ return {{ left: 0, top: 0, width: 1280, height: 560 }}; }},
+    getContext() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    select() {{}}
+  }};
+  return el;
+}}
+function __findListEl(root) {{
+  if (!root) return null;
+  if (root.dataset && root.dataset.virtual === 'true') return root;
+  for (const c of (root.children || [])) {{
+    const hit = __findListEl(c);
+    if (hit) return hit;
+  }}
+  return null;
+}}
+function __findInpEl(root) {{
+  if (!root) return null;
+  if (root.tagName === 'INPUT') return root;
+  for (const c of (root.children || [])) {{
+    const hit = __findInpEl(c);
+    if (hit) return hit;
+  }}
+  return null;
+}}
+var location = {{ pathname: '/art847', hash: '', reload() {{}} }};
+var localStorage = {{ _m: {{}}, getItem(k) {{ return Object.prototype.hasOwnProperty.call(this._m, k) ? this._m[k] : null; }}, setItem(k, v) {{ this._m[k] = String(v); }}, removeItem(k) {{ delete this._m[k]; }}, clear() {{ this._m = {{}}; }} }};
+var sessionStorage = {{ _m: {{}}, getItem(k) {{ return Object.prototype.hasOwnProperty.call(this._m, k) ? this._m[k] : null; }}, setItem(k, v) {{ this._m[k] = String(v); }} }};
+var navigator = {{}};
+var window = {{ innerWidth: 1440, innerHeight: 900, devicePixelRatio: 1, __aionTimers: [], addEventListener() {{}}, requestAnimationFrame(fn) {{ fn(); }} }};
+var __stageEl = __makeEl('div');
+var __toastEl = __makeEl('div');
+var document = {{
+  body: __makeEl('body'),
+  activeElement: null,
+  getElementById(id) {{ return id === 'stage' ? __stageEl : __toastEl; }},
+  createElement(tag) {{ return __makeEl(tag); }},
+  createElementNS(ns, tag) {{ return __makeEl(tag); }},
+  createDocumentFragment() {{ return __makeEl('#frag'); }},
+  querySelectorAll() {{ return []; }},
+  addEventListener() {{}},
+  execCommand() {{}}
+}};
+function setTimeout(fn) {{ fn(); return 0; }}
+function clearTimeout() {{}}
+function setInterval() {{ return 0; }}
+function clearInterval() {{}}
+function requestAnimationFrame(fn) {{ fn(); }}
+
+{runtime_js}
+
+(async () => {{
+  bundle = JSON.parse(__bundleRaw);
+  signals = JSON.parse(JSON.stringify(bundle.signals || {{}}));
+  initProgramCaches();
+  initPersisted();
+  initRouters();
+  recomputeComputedSignals();
+
+  const raw847 = new Array(847);
+  for (let i = 0; i < 847; i++) {{
+    raw847[i] = {{
+      id: i + 1,
+      sku: 'ART-' + String(i + 1).padStart(4, '0'),
+      name: (i % 25 === 0 ? 'Tornillo Especial ' : 'Producto General ') + (i + 1),
+      price: (i + 1) * 12.5,
+      stock: i % 10
+    }};
+  }}
+  signals['#S_raw'] = raw847;
+
+  // 1. Run 847-iteration `for` loop with `PUSH` via runNodeEvent
+  const tLoad = Date.now();
+  await runNodeEvent(
+    {{ events: [{{ event: 'tap', action: {{ action_kind: 'generic', name: 'RUN', args: [{{ kind: {{ expr_kind: 'node_ref', value: '#ACT_load' }} }}] }} }}] }},
+    'tap',
+    null
+  );
+  const loadMs = Date.now() - tLoad;
+
+  const listEl = __findListEl(__stageEl);
+  const winEl = listEl && listEl.children[0] && listEl.children[0].children[0];
+  const initialIdxs = winEl ? winEl.children.map(c => Number(c.dataset.aionIdx)) : [];
+
+  // 2. Scroll to middle (~row 400) and verify visible indices update
+  listEl.scrollTop = 400 * 54;
+  listEl.dispatchEvent('scroll');
+  const midIdxs = winEl ? winEl.children.map(c => Number(c.dataset.aionIdx)) : [];
+
+  // 3. Scroll to bottom (~row 830) and verify visible indices reach 846
+  listEl.scrollTop = 835 * 54;
+  listEl.dispatchEvent('scroll');
+  const endIdxs = winEl ? winEl.children.map(c => Number(c.dataset.aionIdx)) : [];
+
+  // 4. Live search via INP input updates LIST in-place without rebuilding stage
+  const inpEl = __findInpEl(__stageEl);
+  const tSearch = Date.now();
+  inpEl.value = 'Tornillo Especial';
+  inpEl.dispatchEvent('input', {{ target: inpEl }});
+  const searchMs = Date.now() - tSearch;
+  const filteredCount = signals['#C_total'];
+  const listElSameInstance = __findListEl(__stageEl) === listEl;
+  const afterSearchIdxs = winEl ? winEl.children.map(c => Number(c.dataset.aionIdx)) : [];
+
+  __emit(JSON.stringify({{
+    ok: true,
+    load_ms: loadMs,
+    search_ms: searchMs,
+    items_len: signals['#S_items'].length,
+    initial_count: initialIdxs.length,
+    initial_first: initialIdxs[0],
+    mid_first: midIdxs[0],
+    mid_last: midIdxs[midIdxs.length - 1],
+    end_last: endIdxs[endIdxs.length - 1],
+    filtered_count: filteredCount,
+    list_same_instance: listElSameInstance,
+    after_search_count: afterSearchIdxs.length
+  }}));
+}})();
+"##
+        );
+
+        let runner_path = out_dir.join("bench_847.js");
+        fs::write(&runner_path, &runner_js).expect("write bench_847.js");
+        let output = Command::new(&js_bin)
+            .arg(&runner_path)
+            .output()
+            .expect("run 847 bench in JS engine");
+        let _ = fs::remove_dir_all(&out_dir);
+        let _ = bundle_str;
+
+        assert!(
+            output.status.success(),
+            "847 articles bench failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let json_line = stdout
+            .lines()
+            .rev()
+            .find(|l| l.trim_start().starts_with('{'))
+            .expect("JSON metrics line");
+        let m: Value = serde_json::from_str(json_line).expect("parse 847 metrics");
+        eprintln!("AION 847-article Desktop Benchmark ({engine:?}): {m}");
+        assert_eq!(m["items_len"].as_u64(), Some(847));
+        assert!(
+            m["load_ms"].as_i64().unwrap_or(9999) < 300,
+            "847-item PUSH loop + virtual render must be < 300ms, got {m}"
+        );
+        assert!(
+            m["initial_count"].as_u64().unwrap_or(999) <= 25,
+            "virtual list must mount only visible window (~15-20 rows), not all 847: {m}"
+        );
+        assert_eq!(m["initial_first"].as_u64(), Some(0));
+        assert!(
+            m["mid_first"].as_u64().unwrap_or(0) >= 390 && m["mid_last"].as_u64().unwrap_or(0) >= 405,
+            "scroll to row 400 must update visible indices: {m}"
+        );
+        assert_eq!(m["end_last"].as_u64(), Some(846));
+        assert_eq!(m["filtered_count"].as_i64(), Some(34));
+        assert_eq!(m["list_same_instance"].as_bool(), Some(true));
+        assert!(
+            m["after_search_count"].as_u64().unwrap_or(0) > 0 && m["after_search_count"].as_u64().unwrap_or(999) <= 25,
+            "live search must update virtual list in-place: {m}"
+        );
+    }
 }

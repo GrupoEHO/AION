@@ -2304,6 +2304,9 @@ impl<'a> Checker<'a> {
                             .with_node_id(node_id),
                         );
                     }
+                } else {
+                    self.emit_mutation_target_not_signal(node_id, "PUSH", &args[0]);
+                    let _ = self.eval_expr(node_id, &args[1], ui_locals, None);
                 }
             }
             "REMOVE" => {
@@ -2321,6 +2324,18 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 if let ExprKind::NodeRef(sig_id) = &args[0].kind {
+                    if self.computed.contains_key(sig_id) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_READONLY_SIGNAL",
+                                Phase::Checker,
+                                format!("cannot `REMOVE` from read-only computed signal `{sig_id}`"),
+                                args[0].span,
+                            )
+                            .with_node_id(node_id),
+                        );
+                        return;
+                    }
                     if let Some((sig, _)) = self.signals.get(sig_id).copied() {
                         if !matches!(sig.ty, AionType::List(_)) {
                             self.diagnostics.push(
@@ -2347,6 +2362,8 @@ impl<'a> Checker<'a> {
                             .with_node_id(node_id),
                         );
                     }
+                } else {
+                    self.emit_mutation_target_not_signal(node_id, "REMOVE", &args[0]);
                 }
                 let _ = self.eval_expr(node_id, &args[1], ui_locals, None);
             }
@@ -2475,6 +2492,9 @@ impl<'a> Checker<'a> {
                             .with_node_id(node_id),
                         ),
                     }
+                } else {
+                    self.emit_mutation_target_not_signal(node_id, "SETAT", &args[0]);
+                    let _ = self.eval_expr(node_id, &args[2], ui_locals, None);
                 }
                 let _ = self.eval_expr(node_id, &args[1], ui_locals, None);
             }
@@ -2539,6 +2559,8 @@ impl<'a> Checker<'a> {
                             .with_node_id(node_id),
                         ),
                     }
+                } else {
+                    self.emit_mutation_target_not_signal(node_id, "UPDATE_WHERE", &args[0]);
                 }
                 let field_ty = self.eval_expr(node_id, &args[1], ui_locals, None);
                 if field_ty != AionType::Unknown && !field_ty.is_assignable_to(&AionType::Str) {
@@ -2718,6 +2740,8 @@ impl<'a> Checker<'a> {
                             .with_node_id(node_id),
                         ),
                     }
+                } else {
+                    self.emit_mutation_target_not_signal(node_id, "REMOVE_WHERE", &args[0]);
                 }
                 let field_ty = self.eval_expr(node_id, &args[1], ui_locals, None);
                 if field_ty != AionType::Unknown && !field_ty.is_assignable_to(&AionType::Str) {
@@ -2856,6 +2880,7 @@ impl<'a> Checker<'a> {
                         );
                     }
                 } else {
+                    self.emit_mutation_target_not_signal(node_id, "TOGGLE_ITEM", &args[0]);
                     let _ = self.eval_expr(node_id, &args[1], ui_locals, None);
                 }
             }
@@ -2947,6 +2972,7 @@ impl<'a> Checker<'a> {
                         );
                     }
                 } else {
+                    self.emit_mutation_target_not_signal(node_id, "MAP_SET", &args[0]);
                     let _ = self.eval_expr(node_id, &args[1], ui_locals, None);
                     let _ = self.eval_expr(node_id, &args[2], ui_locals, None);
                 }
@@ -2957,6 +2983,50 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    fn emit_mutation_target_not_signal(
+        &mut self,
+        node_id: &str,
+        op_name: &str,
+        target_arg: &Expr,
+    ) {
+        let (found_desc, fix_hint) = match &target_arg.kind {
+            ExprKind::Ident(local_name) => {
+                let hint = if op_name == "PUSH" {
+                    format!(
+                        "`PUSH` only mutates global `#S_*` signals; for local `let mut {local_name}`, use `{local_name} = LIST_PUSH({local_name}, item)` or `PUSH(#S_list, item)` directly."
+                    )
+                } else {
+                    format!(
+                        "`{op_name}` only mutates global `#S_*` signals (cannot mutate local variable `{local_name}`); pass a mutable `#S_*` signal as the first argument."
+                    )
+                };
+                (format!("local variable `{local_name}`"), hint)
+            }
+            _ => {
+                let hint = if op_name == "PUSH" {
+                    "`PUSH` only mutates global `#S_*` signals; pass a `#S_*` signal (or use `x = LIST_PUSH(x, item)` for local variables).".to_string()
+                } else {
+                    format!("`{op_name}` only mutates global `#S_*` signals; pass a mutable `#S_*` signal as the first argument.")
+                };
+                ("non-signal expression".to_string(), hint)
+            }
+        };
+        self.diagnostics.push(
+            Diagnostic::error(
+                "E_MUTATION_TARGET_NOT_SIGNAL",
+                Phase::Checker,
+                format!(
+                    "`{op_name}` in `{node_id}` requires a mutable `#S_*` signal as its first argument, found {found_desc}"
+                ),
+                target_arg.span,
+            )
+            .with_node_id(node_id)
+            .with_expected("mutable #S_* signal")
+            .with_found(found_desc)
+            .with_fix_hint(fix_hint),
+        );
     }
 
     pub(super) fn check_api_call_payload(

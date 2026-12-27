@@ -84,7 +84,61 @@ impl AionWasmApp {
         Ok(out.to_string())
     }
 
-    /// Reads a single `#S` or `#C` signal value as JSON without serializing the entire store.
+    /// Mutates a `#S` signal inside WASM memory and returns ONLY changed `#C_*` computed signals
+    /// (`{ dirtied: [...], delta: { "#C_dep": ... } }`), avoiding re-serializing the source `#S`
+    /// signal back across JS↔WASM when JS already holds its updated value.
+    pub fn set_signal_computed_delta(
+        &mut self,
+        signal_id: &str,
+        value_json: &str,
+    ) -> Result<String, JsValue> {
+        let jv: serde_json::Value = serde_json::from_str(value_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid signal value JSON: {e}")))?;
+        let sig_val = json_to_signal_value(&jv);
+        let (dirtied, changed_computed) = self
+            .signals
+            .set_batch_with_computed_delta(vec![(NodeId::new(signal_id), sig_val)])
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+
+        let dirtied_strs: Vec<&str> = dirtied.iter().map(|id| id.as_str()).collect();
+        let delta = self.signals_subset_map(&changed_computed);
+        let out = json!({
+            "dirtied": dirtied_strs,
+            "delta": delta,
+        });
+        Ok(out.to_string())
+    }
+
+    /// Applies a batch of `#S` signal mutations (`{ "#S_a": ..., "#S_b": ... }`) in a single
+    /// JS↔WASM crossing and single topological `#C_*` pass, returning ONLY changed `#C_*` signals.
+    pub fn set_signals_batch_computed_delta(
+        &mut self,
+        batch_json: &str,
+    ) -> Result<String, JsValue> {
+        let jv: serde_json::Value = serde_json::from_str(batch_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid signal batch JSON: {e}")))?;
+        let Some(obj) = jv.as_object() else {
+            return Err(JsValue::from_str(
+                "signal batch JSON must be an object mapping signal IDs to values",
+            ));
+        };
+        let mut updates = Vec::with_capacity(obj.len());
+        for (k, v) in obj {
+            updates.push((NodeId::new(k.as_str()), json_to_signal_value(v)));
+        }
+        let (dirtied, changed_computed) = self
+            .signals
+            .set_batch_with_computed_delta(updates)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+
+        let dirtied_strs: Vec<&str> = dirtied.iter().map(|id| id.as_str()).collect();
+        let delta = self.signals_subset_map(&changed_computed);
+        let out = json!({
+            "dirtied": dirtied_strs,
+            "delta": delta,
+        });
+        Ok(out.to_string())
+    }
     pub fn get_signal(&self, signal_id: &str) -> String {
         match self.signals.get(&NodeId::new(signal_id)) {
             Some(v) => serde_json::to_string(v).unwrap_or_else(|_| "null".to_string()),
@@ -326,5 +380,20 @@ mod tests {
         let flushed: serde_json::Value =
             serde_json::from_str(&app.set_active_computed("[\"#C_double\"]").unwrap()).unwrap();
         assert_eq!(flushed["delta"]["#C_double"], 80);
+
+        // Computed-only delta omits the source `#S` signal from the returned delta.
+        let c_delta: serde_json::Value =
+            serde_json::from_str(&app.set_signal_computed_delta("#S_a", "50").unwrap()).unwrap();
+        assert!(c_delta["delta"].get("#S_a").is_none());
+        assert_eq!(c_delta["delta"]["#C_double"], 100);
+
+        // Batch delta updates multiple signals in a single pass and returns only changed `#C`.
+        let b_delta: serde_json::Value = serde_json::from_str(
+            &app.set_signals_batch_computed_delta(r##"{"#S_a": 75}"##)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(b_delta["delta"].get("#S_a").is_none());
+        assert_eq!(b_delta["delta"]["#C_double"], 150);
     }
 }

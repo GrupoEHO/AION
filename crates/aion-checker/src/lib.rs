@@ -2251,4 +2251,49 @@ mod tests {
             rep.diagnostics
         );
     }
+
+    #[test]
+    fn checker_rejects_signal_mutations_on_local_variables() {
+        let reg = ExtRegistry::new();
+        let src = r##"
+#M_Item:Item{id:str, name:str}
+#S_raw:list<#M_Item> = []
+#S_out:list<#M_Item> = []
+#ACT_build {
+  let mut built = [];
+  for it in #S_raw {
+    PUSH(built, it);
+    REMOVE(built, 0);
+    SETAT(built, 0, it);
+    UPDATE_WHERE(built, "id", "1", {name: "X"});
+    REMOVE_WHERE(built, "id", "1");
+    TOGGLE_ITEM(built, it);
+    MAP_SET(built, "k", "v")
+  };
+  #S_out = built
+}
+"##;
+        let prog = parse_program(src).expect("parse program");
+        let rep = check_program(&prog, &reg);
+        assert!(!rep.ok, "expected checker errors for mutating local variable");
+        let mut_errs: Vec<_> = rep
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E_MUTATION_TARGET_NOT_SIGNAL")
+            .collect();
+        assert_eq!(
+            mut_errs.len(),
+            7,
+            "expected 7 E_MUTATION_TARGET_NOT_SIGNAL errors, got: {mut_errs:?}"
+        );
+        assert!(
+            mut_errs[0]
+                .fix_hint
+                .as_deref()
+                .unwrap_or("")
+                .contains("LIST_PUSH(built, item)"),
+            "expected PUSH fix_hint to suggest LIST_PUSH, got: {:?}",
+            mut_errs[0]
+        );
+    }
 }

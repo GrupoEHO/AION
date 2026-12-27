@@ -67,13 +67,85 @@ pub(super) fn generate_prod_index_html(
   <script>
     let bundle = null;
     let signals = {{}};
+    let programNodeMap = Object.create(null);
+    let actionMap = Object.create(null);
+    let apiMap = Object.create(null);
+    let srvMap = Object.create(null);
+    let themeNodeCache = null;
     let signalTypes = {{}};
     let persistedSet = new Set();
     let dirtyPersistedSet = new Set();
     let persistTimer = null;
+    let signalBatchDepth = 0;
+    const batchOwnedArrays = new Set();
+    const activeListControllers = new Map();
+    const tplCache = new Map();
     const selOptionsCache = new Map();
     let activeScreens = {{}};
     const STORAGE_PREFIX = 'aion_state:' + (location.pathname || 'root') + ':';
+
+    function indexUiNode(ui) {{
+      if (!ui || ui._indexed) return ui;
+      const named = Object.create(null);
+      const pos = [];
+      const flags = new Set();
+      for (const a of (ui.args || [])) {{
+        if (!a) continue;
+        if (a.arg_kind === 'named' && a.value?.key) {{
+          const k = a.value.key;
+          const inner = a.value.value;
+          named[k] = inner;
+          if (!inner) {{
+            flags.add(k);
+          }} else if (inner.arg_kind === 'bool') {{
+            if (inner.value) flags.add(k);
+          }} else if (inner.arg_kind === 'ident') {{
+            if (inner.value === 'true' || inner.value === 'on') flags.add(k);
+          }} else if (inner.arg_kind === 'int') {{
+            if (inner.value !== 0) flags.add(k);
+          }} else {{
+            flags.add(k);
+          }}
+        }} else {{
+          pos.push(a);
+          if (a.arg_kind === 'ident' && typeof a.value === 'string') flags.add(a.value);
+        }}
+      }}
+      ui._named = named;
+      ui._pos = pos;
+      ui._flags = flags;
+      ui._indexed = true;
+      return ui;
+    }}
+
+    function initProgramCaches() {{
+      programNodeMap = Object.create(null);
+      actionMap = Object.create(null);
+      apiMap = Object.create(null);
+      srvMap = Object.create(null);
+      themeNodeCache = null;
+      tplCache.clear();
+      for (const n of (bundle?.program?.nodes || [])) {{
+        const k = n.kind;
+        if (!k) continue;
+        programNodeMap[n.id] = k;
+        if (k.node_type === 'ui') indexUiNode(k);
+        else if (k.node_type === 'action') actionMap[n.id] = n;
+        else if (k.node_type === 'api') apiMap[n.id] = k;
+        else if (k.node_type === 'srv') srvMap[n.id] = k;
+        else if (k.node_type === 'theme' && !themeNodeCache) themeNodeCache = k;
+      }}
+    }}
+
+    function getMutableSignalArray(sigId) {{
+      const cur = signals[sigId];
+      if (signalBatchDepth > 0 && batchOwnedArrays.has(sigId) && Array.isArray(cur)) {{
+        return cur;
+      }}
+      const copy = Array.isArray(cur) ? cur.slice() : [];
+      if (signalBatchDepth > 0) batchOwnedArrays.add(sigId);
+      return copy;
+    }}
 
     function defaultValForSignal(sigId) {{
       const ty = signalTypes[sigId];
@@ -226,8 +298,21 @@ pub(super) fn generate_prod_index_html(
       }});
     }}
 
+    function getUiNamedRaw(ui, name) {{
+      if (!ui || !name) return undefined;
+      if (ui._indexed) return ui._named[name];
+      const named = (ui.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === name);
+      return named?.value?.value;
+    }}
+
     function getUiArg(ui, name, posIndex) {{
-      const args = ui?.args || [];
+      if (!ui) return undefined;
+      if (ui._indexed) {{
+        if (name && ui._named[name] !== undefined) return ui._named[name]?.value;
+        if (posIndex !== undefined && posIndex !== null && posIndex < ui._pos.length) return ui._pos[posIndex]?.value;
+        return undefined;
+      }}
+      const args = ui.args || [];
       if (name) {{
         const named = args.find(a => a?.arg_kind === 'named' && a.value?.key === name);
         if (named) return named.value?.value?.value;
@@ -244,7 +329,9 @@ pub(super) fn generate_prod_index_html(
     }}
 
     function hasUiFlag(ui, name) {{
-      const args = ui?.args || [];
+      if (!ui || !name) return false;
+      if (ui._indexed) return ui._flags.has(name);
+      const args = ui.args || [];
       for (const a of args) {{
         if (a?.arg_kind === 'ident' && a.value === name) return true;
         if (a?.arg_kind === 'named' && a.value?.key === name) {{
@@ -259,8 +346,8 @@ pub(super) fn generate_prod_index_html(
       return false;
     }}
 
-    function applyBorderStyle(el, borderVal, borderW) {{
-      const resolved = resolveColor(borderVal, null);
+    function applyBorderStyle(el, borderVal, borderW, itemCtx) {{
+      const resolved = resolveColor(borderVal, null, itemCtx);
       if (!resolved) return;
       const s = String(resolved).trim();
       if (!s) return;
@@ -269,9 +356,9 @@ pub(super) fn generate_prod_index_html(
       el.style.boxSizing = 'border-box';
     }}
 
-    function applySurfaceBg(el, bg, bgEnd, gradDir) {{
-      const c1 = resolveColor(bg, null);
-      const c2 = resolveColor(bgEnd, null);
+    function applySurfaceBg(el, bg, bgEnd, gradDir, itemCtx) {{
+      const c1 = resolveColor(bg, null, itemCtx);
+      const c2 = resolveColor(bgEnd, null, itemCtx);
       if (c1 && c2) {{
         const d = String(gradDir || 'diag').toLowerCase();
         const angle = d === 'row' ? '90deg' : d === 'col' ? '180deg' : '135deg';
@@ -281,15 +368,18 @@ pub(super) fn generate_prod_index_html(
       }}
     }}
 
-    function resolveBoolProp(val) {{
+    function resolveBoolProp(val, itemCtx) {{
       if (val === true) return true;
+      if (val && typeof val === 'object' && val.kind) {{
+        return truthy(evalExpr(val, null, itemCtx || null));
+      }}
       if (typeof val === 'string' && (val.startsWith('#S') || val.startsWith('#C'))) {{
         return !!sigVal(val);
       }}
       return false;
     }}
 
-    function applyVisualExtras(el, ui) {{
+    function applyVisualExtras(el, ui, itemCtx) {{
       const op = getUiArg(ui, 'opacity', null);
       if (op !== undefined && op !== null) el.style.opacity = String(op);
       const blur = getUiArg(ui, 'blur', null);
@@ -305,23 +395,23 @@ pub(super) fn generate_prod_index_html(
       }}
       const zIdx = getUiArg(ui, 'z', null);
       if (zIdx !== undefined && zIdx !== null) el.style.zIndex = String(zIdx);
-      if (resolveBoolProp(getUiArg(ui, 'skeleton', null))) {{
+      if (resolveBoolProp(getUiArg(ui, 'skeleton', null), itemCtx)) {{
         el.classList.add('aion-skeleton');
       }}
     }}
 
-    function applyBtnStyle(el, ui) {{
-      const bg = resolveColor(getUiArg(ui, 'bg', 3), '#2563EB');
-      const bgEnd = resolveColor(getUiArg(ui, 'bg_end', null), null);
+    function applyBtnStyle(el, ui, itemCtx) {{
+      const bg = resolveColor(getUiArg(ui, 'bg', 3), '#2563EB', itemCtx);
+      const bgEnd = resolveColor(getUiArg(ui, 'bg_end', null), null, itemCtx);
       const gradDir = getUiArg(ui, 'grad_dir', null);
-      applySurfaceBg(el, bg, bgEnd, gradDir);
-      applyBorderStyle(el, getUiArg(ui, 'border', null), getUiArg(ui, 'border_w', null));
+      applySurfaceBg(el, bg, bgEnd, gradDir, itemCtx);
+      applyBorderStyle(el, getUiArg(ui, 'border', null), getUiArg(ui, 'border_w', null), itemCtx);
       applyShadowStyle(el, getUiArg(ui, 'shadow', null));
-      const hoverBg = resolveColor(getUiArg(ui, 'hover_bg', null), null);
+      const hoverBg = resolveColor(getUiArg(ui, 'hover_bg', null), null, itemCtx);
       if (hoverBg) {{ el.setAttribute('data-hover-bg', '1'); el.style.setProperty('--aion-hover-bg', hoverBg); }}
-      const activeBg = resolveColor(getUiArg(ui, 'active_bg', null), null);
+      const activeBg = resolveColor(getUiArg(ui, 'active_bg', null), null, itemCtx);
       if (activeBg) {{ el.setAttribute('data-active-bg', '1'); el.style.setProperty('--aion-active-bg', activeBg); }}
-      const focusRing = resolveColor(getUiArg(ui, 'focus_border', null), null)
+      const focusRing = resolveColor(getUiArg(ui, 'focus_border', null), null, itemCtx)
         || resolveThemeTokenColor('accent_dark')
         || resolveThemeTokenColor('accent');
       if (focusRing) el.style.setProperty('--aion-focus-ring', focusRing);
@@ -331,8 +421,8 @@ pub(super) fn generate_prod_index_html(
         el.style.padding = `${{padY ?? 0}}px ${{padX ?? 0}}px`;
         el.style.boxSizing = 'border-box';
       }}
-      applyVisualExtras(el, ui);
-      const isDisabled = resolveBoolProp(getUiArg(ui, 'disabled', null));
+      applyVisualExtras(el, ui, itemCtx);
+      const isDisabled = resolveBoolProp(getUiArg(ui, 'disabled', null), itemCtx);
       if (isDisabled) el.disabled = true;
       return isDisabled;
     }}
@@ -350,7 +440,7 @@ pub(super) fn generate_prod_index_html(
       if (!tokenName) return null;
       const dynVal = sigVal('#C___theme_' + tokenName);
       if (typeof dynVal === 'string' && dynVal.trim()) return dynVal.trim();
-      const themeNode = (bundle?.program?.nodes || []).find(n => n.kind?.node_type === 'theme')?.kind;
+      const themeNode = themeNodeCache || (bundle?.program?.nodes || []).find(n => n.kind?.node_type === 'theme')?.kind;
       if (!themeNode || !Array.isArray(themeNode.tokens)) return null;
       const tok = themeNode.tokens.find(t => t.name === tokenName);
       if (!tok) return null;
@@ -360,9 +450,9 @@ pub(super) fn generate_prod_index_html(
       return tok.light || null;
     }}
 
-    function resolveColor(val, fallback) {{
+    function resolveColor(val, fallback, itemCtx) {{
       if (val && typeof val === 'object' && val.kind) {{
-        const resolved = evalExpr(val, null, null);
+        const resolved = evalExpr(val, null, itemCtx || null);
         return (typeof resolved === 'string' && resolved.trim()) ? resolved.trim() : fallback;
       }}
       if (typeof val === 'string' && (val.startsWith('#S') || val.startsWith('#C'))) {{
@@ -505,12 +595,11 @@ pub(super) fn generate_prod_index_html(
 
     function evalUiVisible(ui, sigs, itemCtx) {{
       if (!ui) return true;
-      const args = ui.args || [];
-      const baseArg = args.find(a => a?.arg_kind === 'named' && a.value?.key === 'visible')?.value?.value;
+      const baseArg = getUiNamedRaw(ui, 'visible');
       if (!evalUiVisibleArg(baseArg, sigs, itemCtx)) return false;
       const vw = Math.max(320, window.innerWidth || 1280);
       const rKey = vw > 1100 ? 'visible_desktop' : (vw >= 600 ? 'visible_tablet' : 'visible_mobile');
-      const rArg = args.find(a => a?.arg_kind === 'named' && a.value?.key === rKey)?.value?.value;
+      const rArg = getUiNamedRaw(ui, rKey);
       return evalUiVisibleArg(rArg, sigs, itemCtx);
     }}
 
@@ -934,33 +1023,67 @@ pub(super) fn generate_prod_index_html(
       return undefined;
     }}
 
-    function resolveText(tpl, itemCtx) {{
-      if (typeof computedGraph !== 'undefined' && computedGraph.dirty.size > 0 && String(tpl ?? '').includes('#C')) {{
-        recomputeComputedSignals();
+    function compileTemplate(str) {{
+      let parts = tplCache.get(str);
+      if (parts) return parts;
+      if (str.indexOf('{{') === -1) {{
+        parts = [str];
+        tplCache.set(str, parts);
+        return parts;
       }}
-      return String(tpl ?? '').replace(/\{{([^{{}}]+)\}}/g, (m, raw) => {{
-        const expr = raw.trim();
+      parts = [];
+      const re = /\{{([^{{}}]+)\}}/g;
+      let last = 0, m;
+      while ((m = re.exec(str)) !== null) {{
+        if (m.index > last) parts.push(str.slice(last, m.index));
+        const expr = m[1].trim();
         const fnMatch = /^([A-Z_][A-Z0-9_]*)\((.*)\)$/.exec(expr);
         if (fnMatch) {{
-          const fn = fnMatch[1];
-          const args = splitTplArgs(fnMatch[2]).map(a => evalTplVal(a, itemCtx));
-          if (fn === 'FMT_MONEY') return aionFmtMoney(args[0] ?? 0, args[1]);
-          if (fn === 'FMT_TIME') return aionFmtTime(args[0] ?? 0);
-          if (fn === 'FMT_DATE') return aionFmtDate(args[0] ?? '', args[1]);
-          if (fn === 'ROUND') {{ const n = Number(args[0] ?? 0) || 0, d = Math.max(0, Math.trunc(Number(args[1] ?? 0) || 0)), f = Math.pow(10, d); return String(Math.round(n * f) / f); }}
-          if (fn === 'ABS') return String(Math.abs(Number(args[0] ?? 0) || 0));
-          if (fn === 'FLOOR') return String(Math.floor(Number(args[0] ?? 0) || 0));
-          if (fn === 'CEIL') return String(Math.ceil(Number(args[0] ?? 0) || 0));
-          if (fn === 'UPPER') return String(args[0] ?? '').toUpperCase();
-          if (fn === 'LOWER') return String(args[0] ?? '').toLowerCase();
-          if (fn === 'TRIM') return String(args[0] ?? '').trim();
-          if (fn === 'TO_STR') return String(args[0] ?? '');
+          parts.push({{ k: 'fn', raw: m[0], fn: fnMatch[1], args: splitTplArgs(fnMatch[2]) }});
+        }} else {{
+          parts.push({{ k: 'val', raw: m[0], expr }});
         }}
-        const val = evalTplVal(expr, itemCtx);
-        if (val === undefined) return m;
-        if (val === null) return '';
-        return (typeof val === 'object') ? JSON.stringify(val) : String(val);
-      }});
+        last = m.index + m[0].length;
+      }}
+      if (last < str.length) parts.push(str.slice(last));
+      tplCache.set(str, parts);
+      return parts;
+    }}
+
+    function resolveText(tpl, itemCtx) {{
+      const s = String(tpl ?? '');
+      if (s.indexOf('{{') === -1) return s;
+      if (typeof computedGraph !== 'undefined' && computedGraph.dirty.size > 0 && s.includes('#C')) {{
+        recomputeComputedSignals();
+      }}
+      const parts = compileTemplate(s);
+      let out = '';
+      for (let i = 0; i < parts.length; i++) {{
+        const p = parts[i];
+        if (typeof p === 'string') {{ out += p; continue; }}
+        if (p.k === 'fn') {{
+          const fn = p.fn;
+          const args = p.args.map(a => evalTplVal(a, itemCtx));
+          if (fn === 'FMT_MONEY') {{ out += aionFmtMoney(args[0] ?? 0, args[1]); continue; }}
+          if (fn === 'FMT_TIME') {{ out += aionFmtTime(args[0] ?? 0); continue; }}
+          if (fn === 'FMT_DATE') {{ out += aionFmtDate(args[0] ?? '', args[1]); continue; }}
+          if (fn === 'ROUND') {{ const n = Number(args[0] ?? 0) || 0, d = Math.max(0, Math.trunc(Number(args[1] ?? 0) || 0)), f = Math.pow(10, d); out += String(Math.round(n * f) / f); continue; }}
+          if (fn === 'ABS') {{ out += String(Math.abs(Number(args[0] ?? 0) || 0)); continue; }}
+          if (fn === 'FLOOR') {{ out += String(Math.floor(Number(args[0] ?? 0) || 0)); continue; }}
+          if (fn === 'CEIL') {{ out += String(Math.ceil(Number(args[0] ?? 0) || 0)); continue; }}
+          if (fn === 'UPPER') {{ out += String(args[0] ?? '').toUpperCase(); continue; }}
+          if (fn === 'LOWER') {{ out += String(args[0] ?? '').toLowerCase(); continue; }}
+          if (fn === 'TRIM') {{ out += String(args[0] ?? '').trim(); continue; }}
+          if (fn === 'TO_STR') {{ out += String(args[0] ?? ''); continue; }}
+          const fallbackVal = evalTplVal(p.raw.slice(1, -1).trim(), itemCtx);
+          out += fallbackVal === undefined ? p.raw : (fallbackVal === null ? '' : (typeof fallbackVal === 'object' ? JSON.stringify(fallbackVal) : String(fallbackVal)));
+          continue;
+        }}
+        const val = evalTplVal(p.expr, itemCtx);
+        if (val === undefined) out += p.raw;
+        else if (val !== null) out += (typeof val === 'object') ? JSON.stringify(val) : String(val);
+      }}
+      return out;
     }}
 
     function evalExpr(expr, resObj, itemCtx) {{
@@ -1016,7 +1139,12 @@ pub(super) fn generate_prod_index_html(
           const arr = Array.isArray(evArgs[0]) ? evArgs[0] : [];
           const wf = String(evArgs[1] ?? '');
           const mv = evArgs[2];
-          return arr.filter(el => el && typeof el === 'object' && el[wf] == mv).length;
+          let cnt = 0;
+          for (let i = 0; i < arr.length; i++) {{
+            const el = arr[i];
+            if (el && typeof el === 'object' && el[wf] == mv) cnt++;
+          }}
+          return cnt;
         }}
         if (cn === 'MIN') return Math.min(Number(evArgs[0]) || 0, Number(evArgs[1]) || 0);
         if (cn === 'MAX') return Math.max(Number(evArgs[0]) || 0, Number(evArgs[1]) || 0);
@@ -1419,12 +1547,24 @@ pub(super) fn generate_prod_index_html(
       computedGraph.initialized = true;
     }}
 
+    function refreshActiveLists() {{
+      for (const ctrl of activeListControllers.values()) {{
+        const nextItems = Array.isArray(signals[ctrl.listSig]) ? signals[ctrl.listSig] : [];
+        ctrl.updateItems(nextItems);
+      }}
+    }}
+
     function updateSignalsUI() {{
       recomputeComputedSignals();
       for (const el of document.querySelectorAll('[data-template]')) {{
         const nextText = resolveText(el.dataset.template, null);
         if (el.textContent !== nextText) el.textContent = nextText;
       }}
+    }}
+
+    function refreshReactiveUI() {{
+      updateSignalsUI();
+      refreshActiveLists();
     }}
 
 {client_ext_js}
@@ -1483,7 +1623,7 @@ pub(super) fn generate_prod_index_html(
         }}
         if (act.action_kind === 'generic' && act.name === 'RUN') {{
           const actId = act.args?.[0]?.kind?.value;
-          const actNode = (bundle?.program?.nodes || []).find(n => n.id === actId && n.kind?.node_type === 'action');
+          const actNode = actionMap[actId] || (bundle?.program?.nodes || []).find(n => n.id === actId && n.kind?.node_type === 'action');
           if (actNode) {{
             const params = actNode.kind.params || [];
             const callLocals = {{ ...(ctx?.locals || {{}}) }};
@@ -1533,7 +1673,7 @@ pub(super) fn generate_prod_index_html(
             const idx = Number(evalExpr(act.args?.[1], null, itemCtx));
             const val = evalExpr(act.args?.[2], null, itemCtx);
             if (sigId && Array.isArray(signals[sigId]) && idx >= 0 && idx < signals[sigId].length) {{
-              const cur = [...signals[sigId]];
+              const cur = getMutableSignalArray(sigId);
               cur[idx] = val;
               signals[sigId] = cur;
               markComputedDirty(sigId);
@@ -1546,7 +1686,7 @@ pub(super) fn generate_prod_index_html(
             const sigId = act.args?.[0]?.kind?.value;
             const elem = evalExpr(act.args?.[1], null, itemCtx);
             if (sigId) {{
-              const cur = Array.isArray(signals[sigId]) ? [...signals[sigId]] : [];
+              const cur = getMutableSignalArray(sigId);
               cur.push(elem);
               signals[sigId] = cur;
               markComputedDirty(sigId);
@@ -1559,7 +1699,7 @@ pub(super) fn generate_prod_index_html(
             const sigId = act.args?.[0]?.kind?.value;
             const target = evalExpr(act.args?.[1], null, itemCtx);
             if (sigId && Array.isArray(signals[sigId])) {{
-              const cur = [...signals[sigId]];
+              const cur = getMutableSignalArray(sigId);
               if (typeof target === 'number') cur.splice(target, 1);
               else {{ const idx = cur.indexOf(target); if (idx >= 0) cur.splice(idx, 1); }}
               signals[sigId] = cur;
@@ -1606,7 +1746,7 @@ pub(super) fn generate_prod_index_html(
             const sigId = act.args?.[0]?.kind?.value;
             const val = evalExpr(act.args?.[1], null, itemCtx);
             if (sigId) {{
-              const cur = Array.isArray(signals[sigId]) ? signals[sigId].slice() : [];
+              const cur = getMutableSignalArray(sigId);
               const idx = cur.findIndex((el) => JSON.stringify(el) === JSON.stringify(val));
               if (idx >= 0) cur.splice(idx, 1);
               else cur.push(val);
@@ -1650,7 +1790,12 @@ pub(super) fn generate_prod_index_html(
           let nextVal;
           const setCallKind = act.value?.kind;
           const setCallVal = setCallKind?.expr_kind === 'call' ? (setCallKind.value || setCallKind) : null;
-          if (setCallVal?.callee?.kind?.expr_kind === 'ident' && (setCallVal.callee.kind.value === 'PICK_FILE' || setCallVal.callee.kind.value === 'PICK_FILES')) {{
+          if (setCallVal?.callee?.kind?.expr_kind === 'ident' && setCallVal.callee.kind.value === 'LIST_PUSH' && setCallVal.args?.[0]?.kind?.expr_kind === 'node_ref' && setCallVal.args[0].kind.value === act.signal) {{
+            const elem = evalExpr(setCallVal.args?.[1], null, itemCtx);
+            const cur = getMutableSignalArray(act.signal);
+            cur.push(elem);
+            nextVal = cur;
+          }} else if (setCallVal?.callee?.kind?.expr_kind === 'ident' && (setCallVal.callee.kind.value === 'PICK_FILE' || setCallVal.callee.kind.value === 'PICK_FILES')) {{
             const isMulti = setCallVal.callee.kind.value === 'PICK_FILES';
             const acc = setCallVal.args?.[0] ? evalExpr(setCallVal.args[0], null, itemCtx) : undefined;
             nextVal = await aionPickFiles(acc, isMulti);
@@ -1677,10 +1822,10 @@ pub(super) fn generate_prod_index_html(
           return;
         }}
         if (act.action_kind === 'call') {{
-          const apiNode = bundle.program.nodes.find(n => n.id === act.api)?.kind;
+          const apiNode = apiMap[act.api] || bundle.program.nodes.find(n => n.id === act.api)?.kind;
           if (!apiNode) return;
           const payload = evalExpr(act.payload, null, itemCtx) || {{}};
-          const srvNode = bundle.program.nodes.find(n => n.id === apiNode.srv_ref)?.kind;
+          const srvNode = srvMap[apiNode.srv_ref] || bundle.program.nodes.find(n => n.id === apiNode.srv_ref)?.kind;
           const isRemote = srvNode?.node_type === 'srv' && String(srvNode.protocol || '').toUpperCase() === 'REMOTE';
           let base = (window.__AION_API_BASE_URL__ || bundle.apiBaseUrl || '').replace(/\/+$/, '');
           if (isRemote) {{
@@ -1819,11 +1964,17 @@ pub(super) fn generate_prod_index_html(
         }}
       }}
 
-      for (const handler of handlers) {{
-        if (handler.guard && !truthy(evalExpr(handler.guard, null, itemCtx))) continue;
-        state.aborted = false;
-        const rootCtx = {{ ...(itemCtx || {{}}), locals: {{ ...(itemCtx?.locals || {{}}) }} }};
-        await execAction(handler.action, rootCtx, 0);
+      signalBatchDepth++;
+      try {{
+        for (const handler of handlers) {{
+          if (handler.guard && !truthy(evalExpr(handler.guard, null, itemCtx))) continue;
+          state.aborted = false;
+          const rootCtx = {{ ...(itemCtx || {{}}), locals: {{ ...(itemCtx?.locals || {{}}) }} }};
+          await execAction(handler.action, rootCtx, 0);
+        }}
+      }} finally {{
+        if (signalBatchDepth > 0) signalBatchDepth--;
+        if (signalBatchDepth === 0) batchOwnedArrays.clear();
       }}
 
       if (state.needsRender) {{
@@ -1908,8 +2059,8 @@ pub(super) fn generate_prod_index_html(
         const span = document.createElement('span');
         span.style.fontSize = (getUiArg(ui, 'size', 0) ?? 14) + 'px';
         span.style.fontWeight = String(getUiArg(ui, 'weight', 1) ?? 400);
-        span.style.color = resolveColor(getUiArg(ui, 'color', 2), '#0F172A');
-        const wArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'w')?.value?.value;
+        span.style.color = resolveColor(getUiArg(ui, 'color', 2), '#0F172A', itemCtx);
+        const wArg = getUiNamedRaw(ui, 'w');
         if (wArg) {{
           span.style.display = 'inline-block';
           span.style.boxSizing = 'border-box';
@@ -1917,7 +2068,7 @@ pub(super) fn generate_prod_index_html(
           if (wArg.arg_kind === 'percent') span.style.width = wArg.value + '%';
           else if (typeof wArg.value === 'number') span.style.width = wArg.value + 'px';
         }}
-        const maxWArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'max_w')?.value?.value;
+        const maxWArg = getUiNamedRaw(ui, 'max_w');
         if (maxWArg && typeof maxWArg.value === 'number') {{
           span.style.maxWidth = maxWArg.value + 'px';
         }}
@@ -1937,7 +2088,7 @@ pub(super) fn generate_prod_index_html(
       }}
       if (ui.widget === 'ICON') {{
         const size = getUiArg(ui, 'size', 0) ?? 24;
-        const color = resolveColor(getUiArg(ui, 'color', 1), '#0F172A');
+        const color = resolveColor(getUiArg(ui, 'color', 1), '#0F172A', itemCtx);
         const name = ui.body?.body_kind === 'text' ? resolveText(ui.body.value.template, itemCtx).trim() : '';
         const d = (bundle.icons && bundle.icons[name]) || '';
         const el = document.createElement('span');
@@ -1969,11 +2120,12 @@ pub(super) fn generate_prod_index_html(
         btn.style.display = 'inline-flex';
         btn.style.alignItems = 'center';
         btn.style.justifyContent = 'center';
+        btn.style.flexShrink = '0';
         btn.style.width = (getUiArg(ui, 'w', 0) ?? 90) + 'px';
         btn.style.height = (getUiArg(ui, 'h', 1) ?? 32) + 'px';
         btn.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
-        const isDisabled = applyBtnStyle(btn, ui);
-        btn.onclick = () => {{ if (!isDisabled) runNodeEvent(ui, 'tap', itemCtx); }};
+        const isDisabled = applyBtnStyle(btn, ui, itemCtx);
+        btn.onclick = (ev) => {{ ev.stopPropagation(); if (!isDisabled) runNodeEvent(ui, 'tap', itemCtx); }};
         for (const ch of (ui.body?.body_kind === 'children' ? ui.body.value : [])) {{
           const c = renderDynamicNode(ch, nodeMap, itemCtx);
           if (c) btn.appendChild(c);
@@ -1982,6 +2134,8 @@ pub(super) fn generate_prod_index_html(
       }}
       const div = document.createElement('div');
       div.style.display = 'flex';
+      div.style.boxSizing = 'border-box';
+      div.style.flexShrink = '0';
       const dir = getUiArg(ui, 'dir', 0);
       div.style.flexDirection = (dir === 'h' || dir === 'row') ? 'row' : 'column';
       const j = getUiArg(ui, 'justify', 1);
@@ -1993,25 +2147,32 @@ pub(super) fn generate_prod_index_html(
       const padX = getUiArg(ui, 'pad_x', null) ?? pad;
       const padY = getUiArg(ui, 'pad_y', null) ?? pad;
       div.style.padding = (padY !== undefined ? padY : 0) + 'px ' + (padX !== undefined ? padX : 0) + 'px';
-      const bg = resolveColor(getUiArg(ui, 'bg', null), null);
-      const bgEnd = resolveColor(getUiArg(ui, 'bg_end', null), null);
-      if (bg && bgEnd) applySurfaceBg(div, bg, bgEnd, getUiArg(ui, 'grad_dir', null));
+      const bg = resolveColor(getUiArg(ui, 'bg', null), null, itemCtx);
+      const bgEnd = resolveColor(getUiArg(ui, 'bg_end', null), null, itemCtx);
+      if (bg && bgEnd) applySurfaceBg(div, bg, bgEnd, getUiArg(ui, 'grad_dir', null), itemCtx);
       else div.style.background = bg || 'transparent';
       div.style.borderRadius = (getUiArg(ui, 'r', null) ?? 0) + 'px';
-      const bdr = resolveColor(getUiArg(ui, 'border', null), null);
-      if (bdr) applyBorderStyle(div, bdr, getUiArg(ui, 'border_w', null)); else div.style.border = 'none';
+      const bdr = resolveColor(getUiArg(ui, 'border', null), null, itemCtx);
+      if (bdr) applyBorderStyle(div, bdr, getUiArg(ui, 'border_w', null), itemCtx); else div.style.border = 'none';
       applyShadowStyle(div, getUiArg(ui, 'shadow', null));
-      const wArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'w')?.value?.value;
+      const growArg = getUiArg(ui, 'grow', null);
+      if (growArg !== undefined && growArg !== null && Number(growArg) > 0) {{
+        div.style.flexGrow = String(Number(growArg));
+        div.style.flexShrink = '1';
+        div.style.minWidth = '0';
+      }}
+      const wArg = getUiNamedRaw(ui, 'w');
       if (wArg) {{
         if (wArg.arg_kind === 'percent') {{
           div.style.width = wArg.value + '%';
           div.style.flexShrink = '0';
         }} else if (typeof wArg.value === 'number') {{
           div.style.width = wArg.value + 'px';
-          div.style.flexShrink = '0';
+          if (wArg.value === 0 && Number(growArg) > 0) div.style.flexShrink = '1';
+          else div.style.flexShrink = '0';
         }}
       }}
-      const hArg = (ui?.args || []).find(a => a?.arg_kind === 'named' && a.value?.key === 'h')?.value?.value;
+      const hArg = getUiNamedRaw(ui, 'h');
       if (hArg) {{
         if (hArg.arg_kind === 'percent') div.style.minHeight = hArg.value + '%';
         else if (typeof hArg.value === 'number') div.style.minHeight = hArg.value + 'px';
@@ -2019,6 +2180,13 @@ pub(super) fn generate_prod_index_html(
       for (const ch of (ui.body?.body_kind === 'children' ? ui.body.value : [])) {{
         const c = renderDynamicNode(ch, nodeMap, itemCtx);
         if (c) div.appendChild(c);
+      }}
+      if ((ui.events || []).some(ev => ev.event === 'tap')) {{
+        div.style.cursor = 'pointer';
+        div.addEventListener('click', e => {{
+          e.stopPropagation();
+          runNodeEvent(ui, 'tap', itemCtx);
+        }});
       }}
       if ((ui.events || []).some(ev => ev.event === 'context')) {{
         div.addEventListener('contextmenu', e => {{
@@ -2058,8 +2226,7 @@ pub(super) fn generate_prod_index_html(
     function renderStage() {{
       if (typeof recomputeComputedSignals === 'function') recomputeComputedSignals();
       if (window.__aionTicking && isFormControlFocused()) {{
-        if (typeof updateSignalsUI === 'function') updateSignalsUI();
-        else if (typeof refreshTexts === 'function') refreshTexts();
+        refreshReactiveUI();
         return;
       }}
       lastRenderW = window.innerWidth;
@@ -2081,19 +2248,27 @@ pub(super) fn generate_prod_index_html(
             end: typeof prevActive.selectionEnd === 'number' ? prevActive.selectionEnd : null
           }}
         : null;
+      activeListControllers.clear();
       stage.style.width = vw + 'px';
       stage.style.height = vh + 'px';
       stage.innerHTML = '';
 
-      const nodeMap = {{}};
-      for (const n of bundle.program.nodes) nodeMap[n.id] = n.kind;
-      const parentMap = {{}};
+      const nodeMap = Object.keys(programNodeMap).length > 0 ? programNodeMap : (() => {{
+        const m = Object.create(null);
+        for (const n of bundle.program.nodes) {{
+          if (n.kind?.node_type === 'ui') indexUiNode(n.kind);
+          m[n.id] = n.kind;
+        }}
+        return m;
+      }})();
+      const parentMap = Object.create(null);
       for (const [id, b] of Object.entries(layout.boxes)) {{
         if (b.parent) parentMap[id] = b.parent;
       }}
       initRouters();
 
       const elMap = {{}};
+      const postMountHooks = [];
       const scrollContainers = new Set();
       function findScrollAncestor(id) {{
         let cur = parentMap[id];
@@ -2156,15 +2331,20 @@ pub(super) fn generate_prod_index_html(
             inpEl.dataset.aionId = id;
             inpEl.value = signals[boundSig] ?? '';
             const debounceMs = Math.max(0, Number(getUiArg(ui, 'debounce_ms', null) ?? 0) || 0);
+            const hasChangeEv = (ui.events || []).some(ev => ev.event === 'change');
             let inpTimer = null;
             inpEl.addEventListener('input', e => {{
               const val = e.target.value;
-              const applyInput = () => {{
+              const applyInput = async () => {{
                 signals[boundSig] = coerceVal(boundSig, val);
                 markComputedDirty(boundSig);
                 markDirtyPersist(boundSig);
                 savePersisted();
-                updateSignalsUI();
+                if (hasChangeEv) {{
+                  await runNodeEvent(ui, 'change', null);
+                }} else {{
+                  refreshReactiveUI();
+                }}
               }};
               if (debounceMs > 0) {{
                 if (inpTimer) clearTimeout(inpTimer);
@@ -2956,7 +3136,8 @@ pub(super) fn generate_prod_index_html(
           const navBg = ui.widget === 'NAV' ? resolveColor(getUiArg(ui, 'bg', 2), null) : null;
           if (navBg) el.style.background = navBg;
           if (ui.widget === 'LIST') {{
-            el.style.overflow = hasUiFlag(ui, 'noscroll') ? 'hidden' : 'auto';
+            const isNoScroll = hasUiFlag(ui, 'noscroll');
+            el.style.overflow = isNoScroll ? 'visible' : 'auto';
             const listSig = getDynamicListSig(ui);
             if (listSig) {{
               const vw = window.innerWidth;
@@ -2971,37 +3152,61 @@ pub(super) fn generate_prod_index_html(
               const isSnap = Boolean(getUiArg(ui, 'snap', null));
               const hasEndReached = (ui.events || []).some(ev => ev.event === 'end_reached');
               const isRow = !isGrid && (lDir === 'h' || lDir === 'row');
+              if (!isNoScroll) {{
+                if (isRow) {{
+                  el.style.overflowX = 'auto';
+                  el.style.overflowY = 'hidden';
+                }} else {{
+                  el.style.overflowY = 'auto';
+                  el.style.overflowX = 'hidden';
+                }}
+                el.style.overscrollBehavior = 'contain';
+                el.style.contain = 'layout paint';
+              }}
               const gapPx = Number(getUiArg(ui, 'gap', 1) ?? 8);
-              const items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
+              let items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
               const tplId = ui.body?.body_kind === 'children' ? ui.body.value[0] : null;
               if (isSnap) el.style.scrollSnapType = isRow ? 'x mandatory' : 'y mandatory';
               if (tplId) {{
                 const swipeStart = getUiArg(ui, 'swipe_start', null);
                 const swipeEnd = getUiArg(ui, 'swipe_end', null);
                 const swipeable = !isRow && !isWrap && (swipeStart || swipeEnd);
-                const tplNode = nodeMap[tplId];
-                const tplUi = tplNode?.kind?.ui;
+                const tplUi = nodeMap[tplId];
                 const tplBox = layout.boxes[tplId];
-                let rawItemSize = isRow
-                  ? Number(getUiArg(tplUi, 'w', null) ?? tplBox?.width ?? 0)
-                  : Number(getUiArg(tplUi, 'h', null) ?? tplBox?.height ?? 0);
-                const listVp = isRow ? (box.width * sx) : Math.max(box.height, box.height * sy);
-                if (rawItemSize <= 0 && listVp > 0 && items.length > 50 && !hasUiFlag(ui, 'noscroll') && !isWrap) {{
+                const explicitItemSize = Number(isRow ? getUiArg(tplUi, 'w', null) : getUiArg(tplUi, 'h', null)) || 0;
+                let rawItemSize = explicitItemSize || Number(isRow ? tplBox?.width : tplBox?.height) || 0;
+                const scrollAncForList = findScrollAncestor(id);
+                const sAncBox = scrollAncForList ? layout.boxes[scrollAncForList] : null;
+                let listVp = isRow ? (box.width * sx) : Math.max(box.height, box.height * sy);
+                if (listVp <= 0) {{
+                  listVp = Number(getUiArg(ui, isRow ? 'w' : 'h', null)) || (isRow ? Math.max(320, vw - 48) : Math.max(320, vh - box.y - 24));
+                }}
+                if (rawItemSize <= 0 && items.length > 15 && !isWrap) {{
                   const probe = renderDynamicNode(tplId, nodeMap, {{ item: items[0], index: 0 }});
-                  if (probe) {{
+                  if (probe && document.body) {{
                     probe.style.visibility = 'hidden';
-                    probe.style.position = 'absolute';
+                    probe.style.position = 'fixed';
+                    probe.style.left = '-9999px';
+                    probe.style.top = '-9999px';
                     probe.style.pointerEvents = 'none';
-                    el.appendChild(probe);
+                    if (!isRow && box.width > 0) probe.style.width = (cols > 1 ? Math.floor((box.width * sx - gapPx * (cols - 1)) / cols) : (box.width * sx)) + 'px';
+                    document.body.appendChild(probe);
                     rawItemSize = isRow ? probe.offsetWidth : probe.offsetHeight;
                     probe.remove();
                   }}
+                  if (rawItemSize <= 0) rawItemSize = isRow ? 140 : 48;
                 }}
-                const stride = rawItemSize > 0 ? (rawItemSize + gapPx) : 0;
-                const totalRows = Math.ceil(items.length / cols);
-                const overscan = 3;
+                const collapsedInsideScrollAnc = !isRow && !isNoScroll && Boolean(scrollAncForList) && getUiArg(ui, 'h', null) === undefined && rawItemSize > 0 && box.height <= rawItemSize * 2;
+                const useAncestorVirtualScroll = !isRow && !isWrap && Boolean(scrollAncForList) && (isNoScroll || collapsedInsideScrollAnc);
+                if (useAncestorVirtualScroll && sAncBox && sAncBox.height > 0) {{
+                  listVp = Math.max(sAncBox.height, sAncBox.height * sy);
+                }}
+                let stride = rawItemSize > 0 ? (rawItemSize + gapPx) : 0;
+                let totalRows = Math.ceil(items.length / cols);
+                const overscan = 4;
                 const visibleRows = stride > 0 ? Math.max(1, Math.ceil(listVp / stride)) : totalRows;
-                const shouldVirtualize = !hasUiFlag(ui, 'noscroll') && !isWrap && stride > 0 && listVp > 0 && totalRows > (visibleRows + overscan * 2);
+                const canVirtualize = !isWrap && stride > 0 && listVp > 0 && (!isNoScroll || useAncestorVirtualScroll);
+                const shouldVirtualize = canVirtualize && (totalRows > (visibleRows + overscan * 2) || items.length > 25);
 
                 const applyItemsLayout = (target) => {{
                   if (isGrid) {{
@@ -3021,11 +3226,12 @@ pub(super) fn generate_prod_index_html(
                 }};
 
                 let endReachedFiredForLen = -1;
-                const checkEndReached = () => {{
+                const checkEndReached = (scrollEl) => {{
                   if (!hasEndReached) return;
-                  const pos = isRow ? el.scrollLeft : el.scrollTop;
-                  const client = isRow ? el.clientWidth : el.clientHeight;
-                  const total = isRow ? el.scrollWidth : el.scrollHeight;
+                  const targetEl = scrollEl || el;
+                  const pos = isRow ? targetEl.scrollLeft : targetEl.scrollTop;
+                  const client = isRow ? targetEl.clientWidth : targetEl.clientHeight;
+                  const total = isRow ? targetEl.scrollWidth : targetEl.scrollHeight;
                   const threshold = Math.max(80, stride || 120);
                   if (total > client && pos + client >= total - threshold) {{
                     if (endReachedFiredForLen !== items.length) {{
@@ -3037,51 +3243,76 @@ pub(super) fn generate_prod_index_html(
                   }}
                 }};
 
+                const buildRowEl = (index) => {{
+                  const item = items[index];
+                  const rowEl = renderDynamicNode(tplId, nodeMap, {{ item, index }});
+                  if (!rowEl) return null;
+                  rowEl.dataset.aionIdx = String(index);
+                  if (isSnap) rowEl.style.scrollSnapAlign = 'start';
+                  return swipeable
+                    ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, {{ item, index }})
+                    : rowEl;
+                }};
+
                 if (shouldVirtualize) {{
                   el.style.display = 'block';
                   el.dataset.virtual = 'true';
-                  const totalExtent = Math.max(0, totalRows * stride - gapPx);
+                  if (useAncestorVirtualScroll) {{
+                    el.style.overflow = 'visible';
+                    el.style.contain = 'none';
+                  }}
+                  let totalExtent = Math.max(0, totalRows * stride - gapPx);
                   const spacer = document.createElement('div');
                   spacer.style.position = 'relative';
                   spacer.style.width = isRow ? (totalExtent + 'px') : '100%';
                   spacer.style.height = isRow ? '100%' : (totalExtent + 'px');
                   const winEl = document.createElement('div');
                   winEl.style.position = 'absolute';
+                  winEl.style.top = '0';
+                  winEl.style.left = '0';
                   if (isRow) {{
-                    winEl.style.top = '0';
                     winEl.style.bottom = '0';
                   }} else {{
-                    winEl.style.left = '0';
                     winEl.style.right = '0';
                   }}
+                  winEl.style.willChange = 'transform';
                   applyItemsLayout(winEl);
                   spacer.appendChild(winEl);
                   el.appendChild(spacer);
 
                   window.__aionListScroll = window.__aionListScroll || {{}};
-                  const savedScroll = Math.min(window.__aionListScroll[id] || 0, Math.max(0, totalExtent - listVp));
+                  const listOffsetInAnc = (useAncestorVirtualScroll && sAncBox) ? Math.max(0, box.y - sAncBox.y) : 0;
+                  let savedScroll = Math.min(window.__aionListScroll[id] || 0, Math.max(0, totalExtent - listVp));
                   let lastFirst = -1, lastLast = -1, rafId = 0;
                   const rowCache = new Map();
-                  const buildRowEl = (index) => {{
-                    const item = items[index];
-                    const rowEl = renderDynamicNode(tplId, nodeMap, {{ item, index }});
-                    if (!rowEl) return null;
-                    if (rowEl) rowEl.dataset.aionIdx = String(index);
-                    if (isSnap) rowEl.style.scrollSnapAlign = 'start';
-                    return swipeable
-                      ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, {{ item, index }})
-                      : rowEl;
+                  const setWinOffset = (px) => {{
+                    if (isRow) {{
+                      winEl.style.left = px + 'px';
+                      winEl.style.transform = 'none';
+                    }} else {{
+                      winEl.style.transform = 'translate3d(0,' + px + 'px,0)';
+                    }}
                   }};
-                  const renderWindow = (scrollPos) => {{
+                  const renderWindow = (rawScrollPos) => {{
+                    if (totalRows <= 0) {{
+                      rowCache.clear();
+                      winEl.replaceChildren();
+                      lastFirst = -1;
+                      lastLast = -1;
+                      return;
+                    }}
+                    const scrollPos = Math.max(0, rawScrollPos);
+                    const effVp = useAncestorVirtualScroll
+                      ? ((elMap[scrollAncForList]?.clientHeight) || listVp)
+                      : ((isRow ? el.clientWidth : el.clientHeight) || listVp);
                     const firstRow = Math.max(0, Math.floor(scrollPos / stride) - overscan);
-                    const lastRow = Math.min(totalRows - 1, Math.ceil((scrollPos + listVp) / stride) + overscan);
+                    const lastRow = Math.min(totalRows - 1, Math.ceil((scrollPos + effVp) / stride) + overscan);
                     if (firstRow === lastFirst && lastRow === lastLast) return;
                     const prevStart = lastFirst >= 0 ? lastFirst * cols : -1;
                     const prevEnd = lastLast >= 0 ? Math.min(items.length - 1, (lastLast + 1) * cols - 1) : -1;
                     lastFirst = firstRow;
                     lastLast = lastRow;
-                    if (isRow) winEl.style.left = (firstRow * stride) + 'px';
-                    else winEl.style.top = (firstRow * stride) + 'px';
+                    setWinOffset(firstRow * stride);
                     const startIdx = firstRow * cols;
                     const endIdx = Math.min(items.length - 1, (lastRow + 1) * cols - 1);
                     if (prevStart < 0 || startIdx > prevEnd || endIdx < prevStart) {{
@@ -3119,39 +3350,146 @@ pub(super) fn generate_prod_index_html(
                       winEl.appendChild(postFrag);
                     }}
                   }};
-                  renderWindow(savedScroll);
-                  el.addEventListener('scroll', () => {{
-                    const pos = isRow ? el.scrollLeft : el.scrollTop;
-                    window.__aionListScroll[id] = pos;
-                    checkEndReached();
-                    if (!rafId) {{
-                      rafId = requestAnimationFrame(() => {{
-                        rafId = 0;
-                        renderWindow(isRow ? el.scrollLeft : el.scrollTop);
-                      }});
+                  const syncExtentDom = () => {{
+                    totalExtent = Math.max(0, totalRows * stride - gapPx);
+                    spacer.style.width = isRow ? (totalExtent + 'px') : '100%';
+                    spacer.style.height = isRow ? '100%' : (totalExtent + 'px');
+                    if (useAncestorVirtualScroll) {{
+                      const targetH = Math.max(box.height, totalExtent);
+                      el.style.height = targetH + 'px';
+                      const deltaH = Math.max(0, targetH - box.height);
+                      let anc = parentMap[id];
+                      while (anc && anc !== scrollAncForList) {{
+                        const ancEl = elMap[anc];
+                        const ancBox = layout.boxes[anc];
+                        const ancUi = nodeMap[anc];
+                        if (ancEl && ancBox && ancUi && getUiArg(ancUi, 'h', null) === undefined) {{
+                          ancEl.style.height = (ancBox.height + deltaH) + 'px';
+                        }}
+                        anc = parentMap[anc];
+                      }}
                     }}
-                  }}, {{ passive: true }});
-                  if (savedScroll > 0) {{
-                    queueMicrotask(() => {{
-                      if (isRow) el.scrollLeft = savedScroll;
-                      else el.scrollTop = savedScroll;
-                    }});
+                  }};
+
+                  renderWindow(useAncestorVirtualScroll ? Math.max(0, savedScroll - listOffsetInAnc) : savedScroll);
+
+                  if (useAncestorVirtualScroll) {{
+                    const ancEl = elMap[scrollAncForList];
+                    if (ancEl) {{
+                      const onAncScroll = () => {{
+                        const pos = ancEl.scrollTop;
+                        window.__aionListScroll[id] = pos;
+                        checkEndReached(ancEl);
+                        if (!rafId) {{
+                          rafId = requestAnimationFrame(() => {{
+                            rafId = 0;
+                            renderWindow(Math.max(0, ancEl.scrollTop - listOffsetInAnc));
+                          }});
+                        }}
+                      }};
+                      ancEl.addEventListener('scroll', onAncScroll, {{ passive: true }});
+                    }}
+                  }} else {{
+                    el.addEventListener('scroll', () => {{
+                      const pos = isRow ? el.scrollLeft : el.scrollTop;
+                      window.__aionListScroll[id] = pos;
+                      checkEndReached(el);
+                      if (!rafId) {{
+                        rafId = requestAnimationFrame(() => {{
+                          rafId = 0;
+                          renderWindow(isRow ? el.scrollLeft : el.scrollTop);
+                        }});
+                      }}
+                    }}, {{ passive: true }});
                   }}
+
+                  postMountHooks.push(() => {{
+                    if (useAncestorVirtualScroll) {{
+                      syncExtentDom();
+                    }}
+                    if (explicitItemSize <= 0 && winEl.firstElementChild) {{
+                      const measured = isRow ? winEl.firstElementChild.offsetWidth : winEl.firstElementChild.offsetHeight;
+                      if (measured > 0 && Math.abs(measured - rawItemSize) > 1) {{
+                        rawItemSize = measured;
+                        stride = rawItemSize + gapPx;
+                        syncExtentDom();
+                        lastFirst = -1;
+                        lastLast = -1;
+                        const curPos = useAncestorVirtualScroll
+                          ? Math.max(0, (elMap[scrollAncForList]?.scrollTop || savedScroll) - listOffsetInAnc)
+                          : savedScroll;
+                        renderWindow(curPos);
+                      }}
+                    }}
+                    if (savedScroll > 0) {{
+                      if (useAncestorVirtualScroll && elMap[scrollAncForList]) {{
+                        elMap[scrollAncForList].scrollTop = savedScroll;
+                      }} else if (isRow) {{
+                        el.scrollLeft = savedScroll;
+                      }} else {{
+                        el.scrollTop = savedScroll;
+                      }}
+                    }}
+                  }});
+
+                  activeListControllers.set(id, {{
+                    listSig,
+                    updateItems(nextItems) {{
+                      items = Array.isArray(nextItems) ? nextItems : [];
+                      totalRows = Math.ceil(items.length / cols);
+                      endReachedFiredForLen = -1;
+                      syncExtentDom();
+                      lastFirst = -1;
+                      lastLast = -1;
+                      rowCache.clear();
+                      if (useAncestorVirtualScroll) {{
+                        const ancEl = elMap[scrollAncForList];
+                        const curPos = ancEl ? Math.max(0, ancEl.scrollTop - listOffsetInAnc) : 0;
+                        renderWindow(curPos);
+                      }} else {{
+                        const maxScroll = Math.max(0, totalExtent - ((isRow ? el.clientWidth : el.clientHeight) || listVp));
+                        let curPos = isRow ? el.scrollLeft : el.scrollTop;
+                        if (curPos > maxScroll) {{
+                          curPos = maxScroll;
+                          if (isRow) el.scrollLeft = curPos;
+                          else el.scrollTop = curPos;
+                          window.__aionListScroll[id] = curPos;
+                        }}
+                        renderWindow(curPos);
+                      }}
+                    }}
+                  }});
                 }} else {{
                   applyItemsLayout(el);
-                  items.forEach((item, index) => {{
-                    const rowEl = renderDynamicNode(tplId, nodeMap, {{ item, index }});
-                    if (!rowEl) return;
-                    rowEl.dataset.aionIdx = String(index);
-                    rowEl.style.contentVisibility = 'auto';
-                    if (isSnap) rowEl.style.scrollSnapAlign = 'start';
-                    el.appendChild(swipeable
-                      ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, {{ item, index }})
-                      : rowEl);
-                  }});
-                  if (hasEndReached) {{
-                    el.addEventListener('scroll', checkEndReached, {{ passive: true }});
+                  if (isNoScroll) {{
+                    postMountHooks.push(() => {{
+                      el.style.height = 'auto';
+                      el.style.minHeight = box.height + 'px';
+                    }});
                   }}
+                  const populateNonVirtual = () => {{
+                    const frag = document.createDocumentFragment();
+                    for (let index = 0; index < items.length; index++) {{
+                      const node = buildRowEl(index);
+                      if (!node) continue;
+                      node.style.contentVisibility = 'auto';
+                      frag.appendChild(node);
+                    }}
+                    el.replaceChildren(frag);
+                  }};
+                  populateNonVirtual();
+                  if (hasEndReached) {{
+                    el.addEventListener('scroll', () => checkEndReached(el), {{ passive: true }});
+                  }}
+                  activeListControllers.set(id, {{
+                    listSig,
+                    updateItems(nextItems) {{
+                      items = Array.isArray(nextItems) ? nextItems : [];
+                      totalRows = Math.ceil(items.length / cols);
+                      endReachedFiredForLen = -1;
+                      populateNonVirtual();
+                    }}
+                  }});
                 }}
                 if (items.length > 0) {{
                   el.setAttribute('role', 'listbox');
@@ -3243,6 +3581,7 @@ pub(super) fn generate_prod_index_html(
         }}
         elMap[id] = el;
       }}
+      for (let hi = 0; hi < postMountHooks.length; hi++) postMountHooks[hi]();
       updateSignalsUI();
       if (focusSnapshot) {{
         const restoreEl = stage.querySelector('[data-aion-id="' + focusSnapshot.id + '"]');
@@ -3276,6 +3615,7 @@ pub(super) fn generate_prod_index_html(
       const resp = await fetch('./aion_bundle.json?v={cache_tag}');
       bundle = await resp.json();
       signals = {{ ...bundle.signals }};
+      initProgramCaches();
       initPersisted();
       renderStage();
       const inactiveScreens = new Set();

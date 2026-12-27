@@ -1483,6 +1483,14 @@
       return val;
     }
 
+    const activeListControllers = new Map();
+    function refreshActiveLists() {
+      for (const ctrl of activeListControllers.values()) {
+        const nextItems = Array.isArray(signals[ctrl.listSig]) ? signals[ctrl.listSig] : [];
+        ctrl.updateItems(nextItems);
+      }
+    }
+
     function updateSignalsUI() {
       recomputeComputedSignals();
       const displaySignals = {};
@@ -1494,6 +1502,11 @@
         const nextText = resolveText(el.dataset.template);
         if (el.textContent !== nextText) el.textContent = nextText;
       }
+    }
+
+    function refreshReactiveUI() {
+      updateSignalsUI();
+      refreshActiveLists();
     }
 
     function renderStage() {
@@ -1512,6 +1525,7 @@
             end: typeof prevActive.selectionEnd === 'number' ? prevActive.selectionEnd : null
           }
         : null;
+      activeListControllers.clear();
       stage.style.width = vp.width + 'px';
       stage.style.height = vp.height + 'px';
       stage.innerHTML = '';
@@ -1525,6 +1539,7 @@
       initRouters();
 
       const elMap = {};
+      const postMountHooks = [];
       const scrollContainers = new Set();
       function findScrollAncestor(id) {
         let cur = parentMap[id];
@@ -1582,15 +1597,20 @@
             inpEl.dataset.aionId = id;
             inpEl.value = signals[boundSig] ?? '';
             const debounceMs = Math.max(0, Number(getUiArg(ui, 'debounce_ms', null) ?? 0) || 0);
+            const hasChangeEv = (ui.events || []).some(ev => ev.event === 'change');
             let inpTimer = null;
             inpEl.addEventListener('input', e => {
               const val = e.target.value;
-              const applyInput = () => {
+              const applyInput = async () => {
                 signals[boundSig] = coerceSignalValue(boundSig, val);
                 markComputedDirty(boundSig);
                 markDirtyPersist(boundSig);
                 savePersistedSignals();
-                updateSignalsUI();
+                if (hasChangeEv) {
+                  await runNodeEvent(ui, 'change', null);
+                } else {
+                  refreshReactiveUI();
+                }
               };
               if (debounceMs > 0) {
                 if (inpTimer) clearTimeout(inpTimer);
@@ -2333,7 +2353,8 @@
           const navBg = ui.widget === 'NAV' ? resolveColor(getUiArg(ui, 'bg', 2), null) : null;
           if (navBg) el.style.background = navBg;
           if (ui.widget === 'LIST') {
-            el.style.overflow = hasUiFlag(ui, 'noscroll') ? 'hidden' : 'auto';
+            const isNoScroll = hasUiFlag(ui, 'noscroll');
+            el.style.overflow = isNoScroll ? 'visible' : 'auto';
             const listSig = getDynamicListSig(ui);
             if (listSig) {
               const isDesk = currentViewport === 'desktop';
@@ -2345,37 +2366,61 @@
               const isSnap = Boolean(getUiArg(ui, 'snap', null));
               const hasEndReached = (ui.events || []).some(ev => ev.event === 'end_reached');
               const isRow = !isGrid && (lDir === 'h' || lDir === 'row');
+              if (!isNoScroll) {
+                if (isRow) {
+                  el.style.overflowX = 'auto';
+                  el.style.overflowY = 'hidden';
+                } else {
+                  el.style.overflowY = 'auto';
+                  el.style.overflowX = 'hidden';
+                }
+                el.style.overscrollBehavior = 'contain';
+                el.style.contain = 'layout paint';
+              }
               const gapPx = Number(getUiArg(ui, 'gap', 1) ?? 8);
-              const items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
+              let items = Array.isArray(signals[listSig]) ? signals[listSig] : [];
               const tplId = ui.body?.body_kind === 'children' ? ui.body.value[0] : null;
               if (isSnap) el.style.scrollSnapType = isRow ? 'x mandatory' : 'y mandatory';
               if (tplId) {
                 const swipeStart = getUiArg(ui, 'swipe_start', null);
                 const swipeEnd = getUiArg(ui, 'swipe_end', null);
                 const swipeable = !isRow && !isWrap && (swipeStart || swipeEnd);
-                const tplNode = nodeMap[tplId];
-                const tplUi = tplNode?.kind?.ui;
+                const tplUi = nodeMap[tplId];
                 const tplBox = bundle.layout.boxes[tplId];
-                let rawItemSize = isRow
-                  ? Number(getUiArg(tplUi, 'w', null) ?? tplBox?.width ?? 0)
-                  : Number(getUiArg(tplUi, 'h', null) ?? tplBox?.height ?? 0);
-                const listVp = isRow ? box.width : box.height;
-                if (rawItemSize <= 0 && listVp > 0 && items.length > 50 && !hasUiFlag(ui, 'noscroll') && !isWrap) {
+                const explicitItemSize = Number(isRow ? getUiArg(tplUi, 'w', null) : getUiArg(tplUi, 'h', null)) || 0;
+                let rawItemSize = explicitItemSize || Number(isRow ? tplBox?.width : tplBox?.height) || 0;
+                const scrollAncForList = findScrollAncestor(id);
+                const sAncBox = scrollAncForList ? bundle.layout.boxes[scrollAncForList] : null;
+                let listVp = isRow ? box.width : box.height;
+                if (listVp <= 0) {
+                  listVp = Number(getUiArg(ui, isRow ? 'w' : 'h', null)) || (isRow ? Math.max(320, vp.width - 48) : Math.max(320, vp.height - box.y - 24));
+                }
+                if (rawItemSize <= 0 && items.length > 15 && !isWrap) {
                   const probe = renderDynamicNode(tplId, nodeMap, { item: items[0], index: 0 });
-                  if (probe) {
+                  if (probe && document.body) {
                     probe.style.visibility = 'hidden';
-                    probe.style.position = 'absolute';
+                    probe.style.position = 'fixed';
+                    probe.style.left = '-9999px';
+                    probe.style.top = '-9999px';
                     probe.style.pointerEvents = 'none';
-                    el.appendChild(probe);
+                    if (!isRow && box.width > 0) probe.style.width = (cols > 1 ? Math.floor((box.width - gapPx * (cols - 1)) / cols) : box.width) + 'px';
+                    document.body.appendChild(probe);
                     rawItemSize = isRow ? probe.offsetWidth : probe.offsetHeight;
                     probe.remove();
                   }
+                  if (rawItemSize <= 0) rawItemSize = isRow ? 140 : 48;
                 }
-                const stride = rawItemSize > 0 ? (rawItemSize + gapPx) : 0;
-                const totalRows = Math.ceil(items.length / cols);
-                const overscan = 3;
+                const collapsedInsideScrollAnc = !isRow && !isNoScroll && Boolean(scrollAncForList) && getUiArg(ui, 'h', null) === undefined && rawItemSize > 0 && box.height <= rawItemSize * 2;
+                const useAncestorVirtualScroll = !isRow && !isWrap && Boolean(scrollAncForList) && (isNoScroll || collapsedInsideScrollAnc);
+                if (useAncestorVirtualScroll && sAncBox && sAncBox.height > 0) {
+                  listVp = sAncBox.height;
+                }
+                let stride = rawItemSize > 0 ? (rawItemSize + gapPx) : 0;
+                let totalRows = Math.ceil(items.length / cols);
+                const overscan = 4;
                 const visibleRows = stride > 0 ? Math.max(1, Math.ceil(listVp / stride)) : totalRows;
-                const shouldVirtualize = !hasUiFlag(ui, 'noscroll') && !isWrap && stride > 0 && listVp > 0 && totalRows > (visibleRows + overscan * 2);
+                const canVirtualize = !isWrap && stride > 0 && listVp > 0 && (!isNoScroll || useAncestorVirtualScroll);
+                const shouldVirtualize = canVirtualize && (totalRows > (visibleRows + overscan * 2) || items.length > 25);
 
                 const applyItemsLayout = (target) => {
                   if (isGrid) {
@@ -2395,11 +2440,12 @@
                 };
 
                 let endReachedFiredForLen = -1;
-                const checkEndReached = () => {
+                const checkEndReached = (scrollEl) => {
                   if (!hasEndReached) return;
-                  const pos = isRow ? el.scrollLeft : el.scrollTop;
-                  const client = isRow ? el.clientWidth : el.clientHeight;
-                  const total = isRow ? el.scrollWidth : el.scrollHeight;
+                  const targetEl = scrollEl || el;
+                  const pos = isRow ? targetEl.scrollLeft : targetEl.scrollTop;
+                  const client = isRow ? targetEl.clientWidth : targetEl.clientHeight;
+                  const total = isRow ? targetEl.scrollWidth : targetEl.scrollHeight;
                   const threshold = Math.max(80, stride || 120);
                   if (total > client && pos + client >= total - threshold) {
                     if (endReachedFiredForLen !== items.length) {
@@ -2411,51 +2457,76 @@
                   }
                 };
 
+                const buildRowEl = (index) => {
+                  const item = items[index];
+                  const rowEl = renderDynamicNode(tplId, nodeMap, { item, index });
+                  if (!rowEl) return null;
+                  rowEl.dataset.aionIdx = String(index);
+                  if (isSnap) rowEl.style.scrollSnapAlign = 'start';
+                  return swipeable
+                    ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, { item, index })
+                    : rowEl;
+                };
+
                 if (shouldVirtualize) {
                   el.style.display = 'block';
                   el.dataset.virtual = 'true';
-                  const totalExtent = Math.max(0, totalRows * stride - gapPx);
+                  if (useAncestorVirtualScroll) {
+                    el.style.overflow = 'visible';
+                    el.style.contain = 'none';
+                  }
+                  let totalExtent = Math.max(0, totalRows * stride - gapPx);
                   const spacer = document.createElement('div');
                   spacer.style.position = 'relative';
                   spacer.style.width = isRow ? (totalExtent + 'px') : '100%';
                   spacer.style.height = isRow ? '100%' : (totalExtent + 'px');
                   const winEl = document.createElement('div');
                   winEl.style.position = 'absolute';
+                  winEl.style.top = '0';
+                  winEl.style.left = '0';
                   if (isRow) {
-                    winEl.style.top = '0';
                     winEl.style.bottom = '0';
                   } else {
-                    winEl.style.left = '0';
                     winEl.style.right = '0';
                   }
+                  winEl.style.willChange = 'transform';
                   applyItemsLayout(winEl);
                   spacer.appendChild(winEl);
                   el.appendChild(spacer);
 
                   window.__aionListScroll = window.__aionListScroll || {};
-                  const savedScroll = Math.min(window.__aionListScroll[id] || 0, Math.max(0, totalExtent - listVp));
+                  const listOffsetInAnc = (useAncestorVirtualScroll && sAncBox) ? Math.max(0, box.y - sAncBox.y) : 0;
+                  let savedScroll = Math.min(window.__aionListScroll[id] || 0, Math.max(0, totalExtent - listVp));
                   let lastFirst = -1, lastLast = -1, rafId = 0;
                   const rowCache = new Map();
-                  const buildRowEl = (index) => {
-                    const item = items[index];
-                    const rowEl = renderDynamicNode(tplId, nodeMap, { item, index });
-                    if (!rowEl) return null;
-                    if (rowEl) rowEl.dataset.aionIdx = String(index);
-                    if (isSnap) rowEl.style.scrollSnapAlign = 'start';
-                    return swipeable
-                      ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, { item, index })
-                      : rowEl;
+                  const setWinOffset = (px) => {
+                    if (isRow) {
+                      winEl.style.left = px + 'px';
+                      winEl.style.transform = 'none';
+                    } else {
+                      winEl.style.transform = 'translate3d(0,' + px + 'px,0)';
+                    }
                   };
-                  const renderWindow = (scrollPos) => {
+                  const renderWindow = (rawScrollPos) => {
+                    if (totalRows <= 0) {
+                      rowCache.clear();
+                      winEl.replaceChildren();
+                      lastFirst = -1;
+                      lastLast = -1;
+                      return;
+                    }
+                    const scrollPos = Math.max(0, rawScrollPos);
+                    const effVp = useAncestorVirtualScroll
+                      ? ((elMap[scrollAncForList]?.clientHeight) || listVp)
+                      : ((isRow ? el.clientWidth : el.clientHeight) || listVp);
                     const firstRow = Math.max(0, Math.floor(scrollPos / stride) - overscan);
-                    const lastRow = Math.min(totalRows - 1, Math.ceil((scrollPos + listVp) / stride) + overscan);
+                    const lastRow = Math.min(totalRows - 1, Math.ceil((scrollPos + effVp) / stride) + overscan);
                     if (firstRow === lastFirst && lastRow === lastLast) return;
                     const prevStart = lastFirst >= 0 ? lastFirst * cols : -1;
                     const prevEnd = lastLast >= 0 ? Math.min(items.length - 1, (lastLast + 1) * cols - 1) : -1;
                     lastFirst = firstRow;
                     lastLast = lastRow;
-                    if (isRow) winEl.style.left = (firstRow * stride) + 'px';
-                    else winEl.style.top = (firstRow * stride) + 'px';
+                    setWinOffset(firstRow * stride);
                     const startIdx = firstRow * cols;
                     const endIdx = Math.min(items.length - 1, (lastRow + 1) * cols - 1);
                     if (prevStart < 0 || startIdx > prevEnd || endIdx < prevStart) {
@@ -2493,39 +2564,133 @@
                       winEl.appendChild(postFrag);
                     }
                   };
-                  renderWindow(savedScroll);
-                  el.addEventListener('scroll', () => {
-                    const pos = isRow ? el.scrollLeft : el.scrollTop;
-                    window.__aionListScroll[id] = pos;
-                    checkEndReached();
-                    if (!rafId) {
-                      rafId = requestAnimationFrame(() => {
-                        rafId = 0;
-                        renderWindow(isRow ? el.scrollLeft : el.scrollTop);
-                      });
+                  const syncExtentDom = () => {
+                    totalExtent = Math.max(0, totalRows * stride - gapPx);
+                    spacer.style.width = isRow ? (totalExtent + 'px') : '100%';
+                    spacer.style.height = isRow ? '100%' : (totalExtent + 'px');
+                    if (useAncestorVirtualScroll) {
+                      const targetH = Math.max(box.height, totalExtent);
+                      el.style.height = targetH + 'px';
+                      const deltaH = Math.max(0, targetH - box.height);
+                      let anc = parentMap[id];
+                      while (anc && anc !== scrollAncForList) {
+                        const ancEl = elMap[anc];
+                        const ancBox = bundle.layout.boxes[anc];
+                        const ancUi = nodeMap[anc];
+                        if (ancEl && ancBox && ancUi && getUiArg(ancUi, 'h', null) === undefined) {
+                          ancEl.style.height = (ancBox.height + deltaH) + 'px';
+                        }
+                        anc = parentMap[anc];
+                      }
                     }
-                  }, { passive: true });
-                  if (savedScroll > 0) {
-                    queueMicrotask(() => {
-                      if (isRow) el.scrollLeft = savedScroll;
-                      else el.scrollTop = savedScroll;
-                    });
+                  };
+                  renderWindow(useAncestorVirtualScroll ? Math.max(0, savedScroll - listOffsetInAnc) : savedScroll);
+                  if (useAncestorVirtualScroll) {
+                    const ancEl = elMap[scrollAncForList];
+                    if (ancEl) {
+                      ancEl.addEventListener('scroll', () => {
+                        const pos = ancEl.scrollTop;
+                        window.__aionListScroll[id] = pos;
+                        checkEndReached(ancEl);
+                        if (!rafId) {
+                          rafId = requestAnimationFrame(() => {
+                            rafId = 0;
+                            renderWindow(Math.max(0, ancEl.scrollTop - listOffsetInAnc));
+                          });
+                        }
+                      }, { passive: true });
+                    }
+                  } else {
+                    el.addEventListener('scroll', () => {
+                      const pos = isRow ? el.scrollLeft : el.scrollTop;
+                      window.__aionListScroll[id] = pos;
+                      checkEndReached(el);
+                      if (!rafId) {
+                        rafId = requestAnimationFrame(() => {
+                          rafId = 0;
+                          renderWindow(isRow ? el.scrollLeft : el.scrollTop);
+                        });
+                      }
+                    }, { passive: true });
                   }
+                  postMountHooks.push(() => {
+                    if (useAncestorVirtualScroll) syncExtentDom();
+                    if (explicitItemSize <= 0 && winEl.firstElementChild) {
+                      const measured = isRow ? winEl.firstElementChild.offsetWidth : winEl.firstElementChild.offsetHeight;
+                      if (measured > 0 && Math.abs(measured - rawItemSize) > 1) {
+                        rawItemSize = measured;
+                        stride = rawItemSize + gapPx;
+                        syncExtentDom();
+                        lastFirst = -1;
+                        lastLast = -1;
+                        const curPos = useAncestorVirtualScroll
+                          ? Math.max(0, (elMap[scrollAncForList]?.scrollTop || savedScroll) - listOffsetInAnc)
+                          : savedScroll;
+                        renderWindow(curPos);
+                      }
+                    }
+                    if (savedScroll > 0) {
+                      if (useAncestorVirtualScroll && elMap[scrollAncForList]) elMap[scrollAncForList].scrollTop = savedScroll;
+                      else if (isRow) el.scrollLeft = savedScroll;
+                      else el.scrollTop = savedScroll;
+                    }
+                  });
+                  activeListControllers.set(id, {
+                    listSig,
+                    updateItems(nextItems) {
+                      items = Array.isArray(nextItems) ? nextItems : [];
+                      totalRows = Math.ceil(items.length / cols);
+                      endReachedFiredForLen = -1;
+                      syncExtentDom();
+                      lastFirst = -1;
+                      lastLast = -1;
+                      rowCache.clear();
+                      if (useAncestorVirtualScroll) {
+                        const ancEl = elMap[scrollAncForList];
+                        renderWindow(ancEl ? Math.max(0, ancEl.scrollTop - listOffsetInAnc) : 0);
+                      } else {
+                        const maxScroll = Math.max(0, totalExtent - ((isRow ? el.clientWidth : el.clientHeight) || listVp));
+                        let curPos = isRow ? el.scrollLeft : el.scrollTop;
+                        if (curPos > maxScroll) {
+                          curPos = maxScroll;
+                          if (isRow) el.scrollLeft = curPos; else el.scrollTop = curPos;
+                          window.__aionListScroll[id] = curPos;
+                        }
+                        renderWindow(curPos);
+                      }
+                    }
+                  });
                 } else {
                   applyItemsLayout(el);
-                  items.forEach((item, index) => {
-                    const rowEl = renderDynamicNode(tplId, nodeMap, { item, index });
-                    if (!rowEl) return;
-                    rowEl.dataset.aionIdx = String(index);
-                    rowEl.style.contentVisibility = 'auto';
-                    if (isSnap) rowEl.style.scrollSnapAlign = 'start';
-                    el.appendChild(swipeable
-                      ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, { item, index })
-                      : rowEl);
-                  });
-                  if (hasEndReached) {
-                    el.addEventListener('scroll', checkEndReached, { passive: true });
+                  if (isNoScroll) {
+                    postMountHooks.push(() => {
+                      el.style.height = 'auto';
+                      el.style.minHeight = box.height + 'px';
+                    });
                   }
+                  const populateNonVirtual = () => {
+                    const frag = document.createDocumentFragment();
+                    for (let index = 0; index < items.length; index++) {
+                      const node = buildRowEl(index);
+                      if (!node) continue;
+                      node.style.contentVisibility = 'auto';
+                      frag.appendChild(node);
+                    }
+                    el.replaceChildren(frag);
+                  };
+                  populateNonVirtual();
+                  if (hasEndReached) {
+                    el.addEventListener('scroll', () => checkEndReached(el), { passive: true });
+                  }
+                  activeListControllers.set(id, {
+                    listSig,
+                    updateItems(nextItems) {
+                      items = Array.isArray(nextItems) ? nextItems : [];
+                      totalRows = Math.ceil(items.length / cols);
+                      endReachedFiredForLen = -1;
+                      populateNonVirtual();
+                    }
+                  });
                 }
                 if (items.length > 0) {
                   el.setAttribute('role', 'listbox');
@@ -2605,6 +2770,7 @@
         }
         elMap[id] = el;
       }
+      for (let hi = 0; hi < postMountHooks.length; hi++) postMountHooks[hi]();
       updateSignalsUI();
       if (focusSnapshot) {
         const restoreEl = stage.querySelector('[data-aion-id="' + focusSnapshot.id + '"]');

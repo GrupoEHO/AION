@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -81,6 +82,9 @@ pub struct SignalStore {
     computed_exprs: BTreeMap<NodeId, Expr>,
     computed_deps: BTreeMap<NodeId, BTreeSet<NodeId>>,
     reverse_computed_deps: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    computed_topo: Vec<NodeId>,
+    computed_topo_rank: BTreeMap<NodeId, usize>,
+    has_computed_cycle: bool,
     active_computed: Option<BTreeSet<NodeId>>,
     stale_computed: BTreeSet<NodeId>,
     subscribers: BTreeMap<NodeId, BTreeSet<NodeId>>,
@@ -101,6 +105,7 @@ impl SignalStore {
                 NodeKind::Computed(comp) => {
                     let mut deps = BTreeSet::new();
                     collect_expr_signal_refs(&comp.expr, &mut deps);
+                    deps.remove(&node.id);
                     for dep in &deps {
                         store
                             .reverse_computed_deps
@@ -116,6 +121,8 @@ impl SignalStore {
                 _ => {}
             }
         }
+
+        store.build_topological_order();
 
         // Compute initial derived `#C` values (supporting chained `#C` dependencies).
         let _ = store.recompute_all();
@@ -224,6 +231,57 @@ impl SignalStore {
         Ok((dirtied, changed_signals))
     }
 
+    /// Applies a batch of `#S_*` mutations atomically and recomputes dependent active `#C_*`
+    /// signals in a single topological pass, returning `(dirtied_ui_nodes, changed_computed_ids)`.
+    /// Unlike `set_with_delta`, `changed_computed_ids` omits source `#S_*` signals so callers
+    /// that already hold the source values (e.g. JS↔WASM bridge) avoid re-serializing large lists.
+    pub fn set_batch_with_computed_delta(
+        &mut self,
+        updates: Vec<(NodeId, SignalValue)>,
+    ) -> Result<(Vec<NodeId>, Vec<NodeId>), UiError> {
+        let mut dirtied_set = BTreeSet::new();
+        let mut dirtied = Vec::new();
+        let mut changed_roots = BTreeSet::new();
+
+        for (signal_id, value) in updates {
+            if self.computed_exprs.contains_key(&signal_id) {
+                return Err(UiError::Bridge(format!(
+                    "cannot assign to read-only computed signal `{signal_id}`"
+                )));
+            }
+            let Some(slot) = self.values.get_mut(&signal_id) else {
+                return Err(UiError::UnknownSignal(signal_id));
+            };
+            if *slot == value {
+                continue;
+            }
+            *slot = value;
+            changed_roots.insert(signal_id.clone());
+            if let Some(subs) = self.subscribers.get(&signal_id) {
+                for ui_id in subs {
+                    self.dirty_nodes.insert(ui_id.clone());
+                    if dirtied_set.insert(ui_id.clone()) {
+                        dirtied.push(ui_id.clone());
+                    }
+                }
+            }
+        }
+
+        if changed_roots.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        let (computed_dirtied, computed_changed) =
+            self.recompute_dependents_for_roots(&changed_roots);
+        for ui_id in computed_dirtied {
+            if dirtied_set.insert(ui_id.clone()) {
+                dirtied.push(ui_id);
+            }
+        }
+
+        Ok((dirtied, computed_changed))
+    }
+
     /// Sets the active `#C_*` computed signals for the currently visible screen(s).
     /// Inactive `#C_*` signals are marked stale on source mutations and only evaluated when
     /// they become active again, returning the list of `#C_*` IDs whose values changed.
@@ -247,13 +305,64 @@ impl SignalStore {
         for cid in &to_eval {
             self.stale_computed.remove(cid);
         }
-        let (_, changed) = self.recompute_subset(&to_eval);
+        let (_, changed) = self.recompute_subset(&to_eval, None);
         changed
     }
 
     /// Returns the number of currently deferred (stale) computed signals.
     pub fn stale_computed_count(&self) -> usize {
         self.stale_computed.len()
+    }
+
+    fn build_topological_order(&mut self) {
+        self.computed_topo.clear();
+        self.computed_topo_rank.clear();
+        self.has_computed_cycle = false;
+        if self.computed_exprs.is_empty() {
+            return;
+        }
+
+        let mut in_degree: BTreeMap<NodeId, usize> = BTreeMap::new();
+        for (cid, deps) in &self.computed_deps {
+            let deg = deps
+                .iter()
+                .filter(|d| self.computed_exprs.contains_key(*d))
+                .count();
+            in_degree.insert(cid.clone(), deg);
+        }
+
+        let mut queue: VecDeque<NodeId> = in_degree
+            .iter()
+            .filter_map(|(cid, &deg)| if deg == 0 { Some(cid.clone()) } else { None })
+            .collect();
+
+        while let Some(cur) = queue.pop_front() {
+            let rank = self.computed_topo.len();
+            self.computed_topo_rank.insert(cur.clone(), rank);
+            self.computed_topo.push(cur.clone());
+
+            if let Some(dependents) = self.reverse_computed_deps.get(&cur) {
+                for dep in dependents {
+                    if let Some(deg) = in_degree.get_mut(dep) {
+                        *deg = deg.saturating_sub(1);
+                        if *deg == 0 {
+                            queue.push_back(dep.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        if self.computed_topo.len() < self.computed_exprs.len() {
+            self.has_computed_cycle = true;
+            for cid in self.computed_exprs.keys() {
+                if !self.computed_topo_rank.contains_key(cid) {
+                    let rank = self.computed_topo.len();
+                    self.computed_topo_rank.insert(cid.clone(), rank);
+                    self.computed_topo.push(cid.clone());
+                }
+            }
+        }
     }
 
     fn expand_computed_closure(&self, roots: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
@@ -274,9 +383,9 @@ impl SignalStore {
         closure
     }
 
-    fn collect_transitive_dependents(&self, root: &NodeId) -> BTreeSet<NodeId> {
+    fn collect_transitive_dependents_from_roots(&self, roots: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
         let mut out = BTreeSet::new();
-        let mut stack = vec![root.clone()];
+        let mut stack: Vec<NodeId> = roots.iter().cloned().collect();
         while let Some(cur) = stack.pop() {
             if let Some(nexts) = self.reverse_computed_deps.get(&cur) {
                 for nxt in nexts {
@@ -290,10 +399,19 @@ impl SignalStore {
     }
 
     fn recompute_dependents(&mut self, changed_root: &NodeId) -> (Vec<NodeId>, Vec<NodeId>) {
-        if self.computed_exprs.is_empty() {
+        let mut roots = BTreeSet::new();
+        roots.insert(changed_root.clone());
+        self.recompute_dependents_for_roots(&roots)
+    }
+
+    fn recompute_dependents_for_roots(
+        &mut self,
+        changed_roots: &BTreeSet<NodeId>,
+    ) -> (Vec<NodeId>, Vec<NodeId>) {
+        if self.computed_exprs.is_empty() || changed_roots.is_empty() {
             return (Vec::new(), Vec::new());
         }
-        let dependents = self.collect_transitive_dependents(changed_root);
+        let dependents = self.collect_transitive_dependents_from_roots(changed_roots);
         if dependents.is_empty() {
             return (Vec::new(), Vec::new());
         }
@@ -306,47 +424,101 @@ impl SignalStore {
                     self.stale_computed.insert(cid);
                 }
             }
-            self.recompute_subset(&to_eval)
+            self.recompute_subset(&to_eval, Some(changed_roots))
         } else {
-            self.recompute_subset(&dependents)
+            self.recompute_subset(&dependents, Some(changed_roots))
         }
     }
 
     fn recompute_all(&mut self) -> Vec<NodeId> {
         let all: BTreeSet<NodeId> = self.computed_exprs.keys().cloned().collect();
         self.stale_computed.clear();
-        let (dirtied, _) = self.recompute_subset(&all);
+        let (dirtied, _) = self.recompute_subset(&all, None);
         dirtied
     }
 
-    fn recompute_subset(&mut self, subset: &BTreeSet<NodeId>) -> (Vec<NodeId>, Vec<NodeId>) {
+    fn recompute_subset(
+        &mut self,
+        subset: &BTreeSet<NodeId>,
+        changed_roots: Option<&BTreeSet<NodeId>>,
+    ) -> (Vec<NodeId>, Vec<NodeId>) {
         if subset.is_empty() {
             return (Vec::new(), Vec::new());
         }
+        let mut dirtied_set = BTreeSet::new();
         let mut dirtied = Vec::new();
+        let mut changed_set = BTreeSet::new();
         let mut changed_signals = Vec::new();
-        let max_passes = subset.len() + 1;
-        let keys: Vec<NodeId> = subset.iter().cloned().collect();
         let empty = BTreeMap::new();
 
-        for _ in 0..max_passes {
-            let mut changed_any = false;
-            for cid in &keys {
-                let Some(expr) = self.computed_exprs.get(cid).cloned() else {
+        let mut ordered_keys: Vec<NodeId> = subset.iter().cloned().collect();
+        ordered_keys.sort_by_key(|id| {
+            self.computed_topo_rank
+                .get(id)
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+
+        // Fast single-pass topological evaluation with dynamic unchanged-branch pruning
+        // whenever the `#C` graph is a DAG (guaranteed for all valid `aion_check` programs).
+        if !self.has_computed_cycle {
+            let mut actually_changed: Option<BTreeSet<NodeId>> = changed_roots.cloned();
+            for cid in &ordered_keys {
+                if let Some(ref changed_upstream) = actually_changed {
+                    let should_run = self
+                        .computed_deps
+                        .get(cid)
+                        .map(|deps| deps.iter().any(|d| changed_upstream.contains(d)))
+                        .unwrap_or(true);
+                    if !should_run {
+                        continue;
+                    }
+                }
+                let Some(expr) = self.computed_exprs.get(cid) else {
                     continue;
                 };
-                let next_val = eval_signal_expr(&expr, &self.values, &empty);
-                let prev = self.values.get(cid);
-                if prev != Some(&next_val) {
+                let next_val = eval_signal_expr_cow(expr, &self.values, &empty).into_owned();
+                let is_diff = self.values.get(cid) != Some(&next_val);
+                if is_diff {
                     self.values.insert(cid.clone(), next_val);
-                    changed_any = true;
-                    if !changed_signals.contains(cid) {
+                    if let Some(ref mut changed_upstream) = actually_changed {
+                        changed_upstream.insert(cid.clone());
+                    }
+                    if changed_set.insert(cid.clone()) {
                         changed_signals.push(cid.clone());
                     }
                     if let Some(subs) = self.subscribers.get(cid) {
                         for ui_id in subs {
                             self.dirty_nodes.insert(ui_id.clone());
-                            if !dirtied.contains(ui_id) {
+                            if dirtied_set.insert(ui_id.clone()) {
+                                dirtied.push(ui_id.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            return (dirtied, changed_signals);
+        }
+
+        let max_passes = ordered_keys.len() + 1;
+        for _ in 0..max_passes {
+            let mut changed_any = false;
+            for cid in &ordered_keys {
+                let Some(expr) = self.computed_exprs.get(cid) else {
+                    continue;
+                };
+                let next_val = eval_signal_expr_cow(expr, &self.values, &empty).into_owned();
+                let prev = self.values.get(cid);
+                if prev != Some(&next_val) {
+                    self.values.insert(cid.clone(), next_val);
+                    changed_any = true;
+                    if changed_set.insert(cid.clone()) {
+                        changed_signals.push(cid.clone());
+                    }
+                    if let Some(subs) = self.subscribers.get(cid) {
+                        for ui_id in subs {
+                            self.dirty_nodes.insert(ui_id.clone());
+                            if dirtied_set.insert(ui_id.clone()) {
                                 dirtied.push(ui_id.clone());
                             }
                         }
@@ -672,45 +844,248 @@ pub fn eval_signal_expr(
     values: &BTreeMap<NodeId, SignalValue>,
     locals: &BTreeMap<String, SignalValue>,
 ) -> SignalValue {
+    eval_signal_expr_cow(expr, values, locals).into_owned()
+}
+
+struct BorrowedArgs<'b, 'a>(&'b [Cow<'a, SignalValue>]);
+
+impl<'b, 'a> BorrowedArgs<'b, 'a> {
+    #[inline]
+    fn first(&self) -> Option<&'b SignalValue> {
+        self.0.first().map(Cow::as_ref)
+    }
+
+    #[inline]
+    fn get(&self, idx: usize) -> Option<&'b SignalValue> {
+        self.0.get(idx).map(Cow::as_ref)
+    }
+}
+
+#[inline]
+fn contains_case_insensitive_str(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        if n.len() > h.len() {
+            return false;
+        }
+        return h
+            .windows(n.len())
+            .any(|w| w.iter().zip(n.iter()).all(|(a, b)| a.to_ascii_lowercase() == *b));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+#[inline]
+fn signal_value_contains_query(val: &SignalValue, query_lower: &str) -> bool {
+    match val {
+        SignalValue::Str(s) => contains_case_insensitive_str(s, query_lower),
+        SignalValue::Null => false,
+        other => contains_case_insensitive_str(&other.to_string(), query_lower),
+    }
+}
+
+pub fn eval_signal_expr_cow<'a>(
+    expr: &Expr,
+    values: &'a BTreeMap<NodeId, SignalValue>,
+    locals: &'a BTreeMap<String, SignalValue>,
+) -> Cow<'a, SignalValue> {
     match &expr.kind {
-        ExprKind::Int(n) => SignalValue::I32(*n as i32),
-        ExprKind::Float(f) => SignalValue::F64(*f),
-        ExprKind::Str(s) => SignalValue::Str(s.clone()),
-        ExprKind::Bool(b) => SignalValue::Bool(*b),
-        ExprKind::Null => SignalValue::Null,
-        ExprKind::NodeRef(id) => values.get(id).cloned().unwrap_or(SignalValue::Null),
-        ExprKind::Ident(name) => locals.get(name).cloned().unwrap_or(SignalValue::Null),
-        ExprKind::List(items) => SignalValue::List(
+        ExprKind::Int(n) => Cow::Owned(SignalValue::I32(*n as i32)),
+        ExprKind::Float(f) => Cow::Owned(SignalValue::F64(*f)),
+        ExprKind::Str(s) => Cow::Owned(SignalValue::Str(s.clone())),
+        ExprKind::Bool(b) => Cow::Owned(SignalValue::Bool(*b)),
+        ExprKind::Null => Cow::Owned(SignalValue::Null),
+        ExprKind::NodeRef(id) => values
+            .get(id)
+            .map(Cow::Borrowed)
+            .unwrap_or(Cow::Owned(SignalValue::Null)),
+        ExprKind::Ident(name) => locals
+            .get(name)
+            .map(Cow::Borrowed)
+            .unwrap_or(Cow::Owned(SignalValue::Null)),
+        ExprKind::List(items) => Cow::Owned(SignalValue::List(
             items
                 .iter()
-                .map(|i| eval_signal_expr(i, values, locals))
+                .map(|i| eval_signal_expr_cow(i, values, locals).into_owned())
                 .collect(),
-        ),
+        )),
         ExprKind::Object(entries) => {
             let mut m = BTreeMap::new();
             for (k, v) in entries {
-                m.insert(k.clone(), eval_signal_expr(v, values, locals));
+                m.insert(
+                    k.clone(),
+                    eval_signal_expr_cow(v, values, locals).into_owned(),
+                );
             }
-            SignalValue::Map(m)
+            Cow::Owned(SignalValue::Map(m))
         }
         ExprKind::Member { object, field } => {
             if let ExprKind::NodeRef(id) = &object.kind {
                 if id.prefix() == Some(aion_ast::NodePrefix::Enum) {
-                    return SignalValue::Str(field.clone());
+                    return Cow::Owned(SignalValue::Str(field.clone()));
                 }
             }
-            match eval_signal_expr(object, values, locals) {
-                SignalValue::Map(m) => m.get(field).cloned().unwrap_or(SignalValue::Null),
-                _ => SignalValue::Null,
+            match eval_signal_expr_cow(object, values, locals) {
+                Cow::Borrowed(SignalValue::Map(m)) => m
+                    .get(field)
+                    .map(Cow::Borrowed)
+                    .unwrap_or(Cow::Owned(SignalValue::Null)),
+                Cow::Owned(SignalValue::Map(mut m)) => {
+                    Cow::Owned(m.remove(field).unwrap_or(SignalValue::Null))
+                }
+                _ => Cow::Owned(SignalValue::Null),
             }
         }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Ident(fname) = &callee.kind {
-                let eval_args: Vec<SignalValue> = args
+                let cow_args: Vec<Cow<'a, SignalValue>> = args
                     .iter()
-                    .map(|a| eval_signal_expr(a, values, locals))
+                    .map(|a| eval_signal_expr_cow(a, values, locals))
                     .collect();
-                match fname.as_str() {
+                if fname == "FILTER_CONTAINS" {
+                    let query = cow_args
+                        .get(2)
+                        .map(|v| v.to_string().trim().to_lowercase())
+                        .unwrap_or_default();
+                    if query.is_empty()
+                        && matches!(cow_args.first().map(Cow::as_ref), Some(SignalValue::List(_)))
+                    {
+                        return cow_args.into_iter().next().unwrap();
+                    }
+                    let field = cow_args
+                        .get(1)
+                        .map(|v| match v.as_ref() {
+                            SignalValue::Str(s) => s.clone(),
+                            other => other.to_string(),
+                        })
+                        .unwrap_or_default();
+                    if let Some(SignalValue::List(items)) = cow_args.first().map(Cow::as_ref) {
+                        let out = items
+                            .iter()
+                            .filter(|item| match item {
+                                SignalValue::Map(m) => m
+                                    .get(&field)
+                                    .map(|v| signal_value_contains_query(v, &query))
+                                    .unwrap_or(false),
+                                other => signal_value_contains_query(other, &query),
+                            })
+                            .cloned()
+                            .collect();
+                        return Cow::Owned(SignalValue::List(out));
+                    }
+                    return Cow::Owned(SignalValue::List(Vec::new()));
+                }
+                let eval_args = BorrowedArgs(&cow_args);
+                return Cow::Owned(eval_stdlib_call_owned(fname.as_str(), &eval_args));
+            }
+            Cow::Owned(SignalValue::Null)
+        }
+        ExprKind::Binary { op, left, right } => {
+            if matches!(op, BinaryOp::Coalesce) {
+                let lv = eval_signal_expr_cow(left, values, locals);
+                return if matches!(lv.as_ref(), SignalValue::Null) {
+                    eval_signal_expr_cow(right, values, locals)
+                } else {
+                    lv
+                };
+            }
+            if matches!(op, BinaryOp::And) {
+                let lv = eval_signal_expr_cow(left, values, locals);
+                if !lv.is_truthy() {
+                    return Cow::Owned(SignalValue::Bool(false));
+                }
+                let rv = eval_signal_expr_cow(right, values, locals);
+                return Cow::Owned(SignalValue::Bool(rv.is_truthy()));
+            }
+            if matches!(op, BinaryOp::Or) {
+                let lv = eval_signal_expr_cow(left, values, locals);
+                if lv.is_truthy() {
+                    return Cow::Owned(SignalValue::Bool(true));
+                }
+                let rv = eval_signal_expr_cow(right, values, locals);
+                return Cow::Owned(SignalValue::Bool(rv.is_truthy()));
+            }
+            let lv = eval_signal_expr_cow(left, values, locals);
+            let rv = eval_signal_expr_cow(right, values, locals);
+            let res = match op {
+                BinaryOp::Coalesce | BinaryOp::And | BinaryOp::Or => unreachable!(),
+                BinaryOp::Add => {
+                    if matches!(lv.as_ref(), SignalValue::Str(_))
+                        || matches!(rv.as_ref(), SignalValue::Str(_))
+                    {
+                        SignalValue::Str(format!("{lv}{rv}"))
+                    } else if let (SignalValue::I32(a), SignalValue::I32(b)) =
+                        (lv.as_ref(), rv.as_ref())
+                    {
+                        SignalValue::I32(a.saturating_add(*b))
+                    } else {
+                        SignalValue::F64(lv.as_f64().unwrap_or(0.0) + rv.as_f64().unwrap_or(0.0))
+                    }
+                }
+                BinaryOp::Sub => {
+                    if let (SignalValue::I32(a), SignalValue::I32(b)) = (lv.as_ref(), rv.as_ref())
+                    {
+                        SignalValue::I32(a.saturating_sub(*b))
+                    } else {
+                        SignalValue::F64(lv.as_f64().unwrap_or(0.0) - rv.as_f64().unwrap_or(0.0))
+                    }
+                }
+                BinaryOp::Mul => {
+                    if let (SignalValue::I32(a), SignalValue::I32(b)) = (lv.as_ref(), rv.as_ref())
+                    {
+                        SignalValue::I32(a.saturating_mul(*b))
+                    } else {
+                        SignalValue::F64(lv.as_f64().unwrap_or(0.0) * rv.as_f64().unwrap_or(0.0))
+                    }
+                }
+                BinaryOp::Div => {
+                    let denom = rv.as_f64().unwrap_or(0.0);
+                    if denom.abs() < f64::EPSILON {
+                        SignalValue::F64(0.0)
+                    } else {
+                        SignalValue::F64(lv.as_f64().unwrap_or(0.0) / denom)
+                    }
+                }
+                BinaryOp::Eq => SignalValue::Bool(signal_eq(lv.as_ref(), rv.as_ref())),
+                BinaryOp::Ne => SignalValue::Bool(!signal_eq(lv.as_ref(), rv.as_ref())),
+                BinaryOp::Lt => {
+                    SignalValue::Bool(lv.as_f64().unwrap_or(0.0) < rv.as_f64().unwrap_or(0.0))
+                }
+                BinaryOp::Le => {
+                    SignalValue::Bool(lv.as_f64().unwrap_or(0.0) <= rv.as_f64().unwrap_or(0.0))
+                }
+                BinaryOp::Gt => {
+                    SignalValue::Bool(lv.as_f64().unwrap_or(0.0) > rv.as_f64().unwrap_or(0.0))
+                }
+                BinaryOp::Ge => {
+                    SignalValue::Bool(lv.as_f64().unwrap_or(0.0) >= rv.as_f64().unwrap_or(0.0))
+                }
+            };
+            Cow::Owned(res)
+        }
+        ExprKind::Not(inner) => {
+            Cow::Owned(SignalValue::Bool(!eval_signal_expr_cow(inner, values, locals).is_truthy()))
+        }
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            if eval_signal_expr_cow(cond, values, locals).is_truthy() {
+                eval_signal_expr_cow(then_expr, values, locals)
+            } else {
+                eval_signal_expr_cow(else_expr, values, locals)
+            }
+        }
+    }
+}
+
+fn eval_stdlib_call_owned(fname: &str, eval_args: &BorrowedArgs<'_, '_>) -> SignalValue {
+    match fname {
                     "UID" => {
                         let id = UID_COUNTER.fetch_add(1, Ordering::Relaxed);
                         return SignalValue::Str(format!("id_{id}"));
@@ -1407,76 +1782,7 @@ pub fn eval_signal_expr(
                     }
                     _ => {}
                 }
-            }
-            SignalValue::Null
-        }
-        ExprKind::Binary { op, left, right } => {
-            if matches!(op, BinaryOp::Coalesce) {
-                let lv = eval_signal_expr(left, values, locals);
-                return if matches!(lv, SignalValue::Null) {
-                    eval_signal_expr(right, values, locals)
-                } else {
-                    lv
-                };
-            }
-            let lv = eval_signal_expr(left, values, locals);
-            let rv = eval_signal_expr(right, values, locals);
-            match op {
-                BinaryOp::Coalesce => unreachable!(),
-                BinaryOp::Add => {
-                    if matches!(lv, SignalValue::Str(_)) || matches!(rv, SignalValue::Str(_)) {
-                        SignalValue::Str(format!("{lv}{rv}"))
-                    } else if let (SignalValue::I32(a), SignalValue::I32(b)) = (&lv, &rv) {
-                        SignalValue::I32(a.saturating_add(*b))
-                    } else {
-                        SignalValue::F64(lv.as_f64().unwrap_or(0.0) + rv.as_f64().unwrap_or(0.0))
-                    }
-                }
-                BinaryOp::Sub => {
-                    if let (SignalValue::I32(a), SignalValue::I32(b)) = (&lv, &rv) {
-                        SignalValue::I32(a.saturating_sub(*b))
-                    } else {
-                        SignalValue::F64(lv.as_f64().unwrap_or(0.0) - rv.as_f64().unwrap_or(0.0))
-                    }
-                }
-                BinaryOp::Mul => {
-                    if let (SignalValue::I32(a), SignalValue::I32(b)) = (&lv, &rv) {
-                        SignalValue::I32(a.saturating_mul(*b))
-                    } else {
-                        SignalValue::F64(lv.as_f64().unwrap_or(0.0) * rv.as_f64().unwrap_or(0.0))
-                    }
-                }
-                BinaryOp::Div => {
-                    let denom = rv.as_f64().unwrap_or(0.0);
-                    if denom.abs() < f64::EPSILON {
-                        SignalValue::F64(0.0)
-                    } else {
-                        SignalValue::F64(lv.as_f64().unwrap_or(0.0) / denom)
-                    }
-                }
-                BinaryOp::Eq => SignalValue::Bool(signal_eq(&lv, &rv)),
-                BinaryOp::Ne => SignalValue::Bool(!signal_eq(&lv, &rv)),
-                BinaryOp::Lt => SignalValue::Bool(lv.as_f64().unwrap_or(0.0) < rv.as_f64().unwrap_or(0.0)),
-                BinaryOp::Le => SignalValue::Bool(lv.as_f64().unwrap_or(0.0) <= rv.as_f64().unwrap_or(0.0)),
-                BinaryOp::Gt => SignalValue::Bool(lv.as_f64().unwrap_or(0.0) > rv.as_f64().unwrap_or(0.0)),
-                BinaryOp::Ge => SignalValue::Bool(lv.as_f64().unwrap_or(0.0) >= rv.as_f64().unwrap_or(0.0)),
-                BinaryOp::And => SignalValue::Bool(lv.is_truthy() && rv.is_truthy()),
-                BinaryOp::Or => SignalValue::Bool(lv.is_truthy() || rv.is_truthy()),
-            }
-        }
-        ExprKind::Not(inner) => SignalValue::Bool(!eval_signal_expr(inner, values, locals).is_truthy()),
-        ExprKind::Ternary {
-            cond,
-            then_expr,
-            else_expr,
-        } => {
-            if eval_signal_expr(cond, values, locals).is_truthy() {
-                eval_signal_expr(then_expr, values, locals)
-            } else {
-                eval_signal_expr(else_expr, values, locals)
-            }
-        }
-    }
+    SignalValue::Null
 }
 
 fn format_money_us(amt: f64, sym: &str) -> String {

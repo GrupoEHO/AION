@@ -1945,8 +1945,20 @@ entry = "app.aion"
         assert!(!root.join("arquitecture.md").exists(), "obsolete draft arquitecture.md must not exist");
 
         let arch = fs::read_to_string(root.join("ARCHITECTURE.md")).expect("read ARCHITECTURE.md");
-        let skill = fs::read_to_string(root.join(".agents/skills/aion-language/SKILL.md"))
-            .expect("read SKILL.md");
+        // SKILL.md uses progressive disclosure: details live in `references/*.md`, so doc-sync
+        // checks run against the router plus all of its references.
+        let skill_dir = root.join(".agents/skills/aion-language");
+        let mut skill = fs::read_to_string(skill_dir.join("SKILL.md")).expect("read SKILL.md");
+        let mut ref_paths: Vec<_> = fs::read_dir(skill_dir.join("references"))
+            .expect("read references dir")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().map(|x| x == "md").unwrap_or(false))
+            .collect();
+        ref_paths.sort();
+        for p in ref_paths {
+            skill.push('\n');
+            skill.push_str(&fs::read_to_string(&p).expect("read skill reference"));
+        }
         let readme_es = fs::read_to_string(root.join("README.md")).expect("read README.md");
         let readme_en = fs::read_to_string(root.join("README.en.md")).expect("read README.en.md");
         let schema_json = fs::read_to_string(root.join("schema.json")).expect("read schema.json");
@@ -2016,7 +2028,7 @@ entry = "app.aion"
         );
         assert!(
             skill.contains("13-scenario") && !skill.contains("12-scenario"),
-            "SKILL.md must reflect the 13 conformance scenarios"
+            "SKILL.md (or its references) must reflect the 13 conformance scenarios"
         );
         assert!(
             skill.contains("UPDATE_WHERE") && skill.contains("REMOVE_WHERE"),
@@ -3215,8 +3227,8 @@ CREATE TABLE IF NOT EXISTS notes (
             "renderDynamicNode must handle ICON"
         );
         assert!(
-            dyn_slice.contains("span.style.color = resolveColor(getUiArg(ui, 'color', 2), '#0F172A');"),
-            "TXT in renderDynamicNode must use resolveColor"
+            dyn_slice.contains("span.style.color = resolveColor(getUiArg(ui, 'color', 2), '#0F172A', itemCtx);"),
+            "TXT in renderDynamicNode must use resolveColor with itemCtx"
         );
         assert!(
             dyn_slice.contains("btn.style.justifyContent = 'center';"),

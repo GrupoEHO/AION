@@ -181,10 +181,16 @@ pub fn build_web_bundle(
         }
     }
 
-    let mobile_layout = compute_layout(program, Viewport::MOBILE, Some(&signal_store))
+    let mut mobile_layout = compute_layout(program, Viewport::MOBILE, Some(&signal_store))
         .map_err(|e| format!("mobile layout error: {e}"))?;
-    let desktop_layout = compute_layout(program, Viewport::DESKTOP, Some(&signal_store))
+    if let Ok(unmasked_mobile) = compute_layout(program, Viewport::MOBILE, None) {
+        backfill_hidden_layout_boxes(&mut mobile_layout, &unmasked_mobile);
+    }
+    let mut desktop_layout = compute_layout(program, Viewport::DESKTOP, Some(&signal_store))
         .map_err(|e| format!("desktop layout error: {e}"))?;
+    if let Ok(unmasked_desktop) = compute_layout(program, Viewport::DESKTOP, None) {
+        backfill_hidden_layout_boxes(&mut desktop_layout, &unmasked_desktop);
+    }
     let proto = generate_proto3(program);
 
     let default_port = extract_port(program).unwrap_or(8080);
@@ -287,6 +293,21 @@ pub fn build_web_bundle(
         wasm_size_bytes,
         total_size_bytes,
     })
+}
+
+fn backfill_hidden_layout_boxes(
+    masked: &mut aion_runtime_ui::LayoutTree,
+    unmasked: &aion_runtime_ui::LayoutTree,
+) {
+    for (id, bx) in masked.boxes.iter_mut() {
+        if bx.width <= 0.0 && bx.height <= 0.0 {
+            if let Some(ubx) = unmasked.boxes.get(id) {
+                if ubx.width > 0.0 || ubx.height > 0.0 {
+                    *bx = ubx.clone();
+                }
+            }
+        }
+    }
 }
 
 fn compile_wasm_runtime(out_dir: &Path, release: bool) -> Result<(PathBuf, u64), String> {
