@@ -533,7 +533,12 @@ pub fn build_android_aab(
 
     fs::write(
         app_dir.join("src/main/AndroidManifest.xml"),
-        generate_manifest(&opts.app_name, &plugin_bundle, is_dark_root_bg(program)),
+        generate_manifest(
+            &opts.app_name,
+            &plugin_bundle,
+            is_dark_root_bg(program),
+            android_allows_cleartext(opts),
+        ),
     )
     .map_err(|e| format!("write AndroidManifest.xml: {e}"))?;
 
@@ -1003,7 +1008,23 @@ fn is_dark_root_bg(program: &Program) -> bool {
     false
 }
 
-fn generate_manifest(app_name: &str, plugins: &AndroidPluginBundle, is_dark: bool) -> String {
+/// Cleartext HTTP is allowed only for debug builds, an active dev server, or local emulator/loopback API hosts.
+pub(crate) fn android_allows_cleartext(opts: &AndroidBuildOptions) -> bool {
+    if opts.debug || opts.dev_server_url.is_some() {
+        return true;
+    }
+    opts.api_base_url.as_deref().is_some_and(|u| {
+        u.starts_with("http://")
+            && (u.contains("10.0.2.2") || u.contains("localhost") || u.contains("127.0.0.1"))
+    })
+}
+
+fn generate_manifest(
+    app_name: &str,
+    plugins: &AndroidPluginBundle,
+    is_dark: bool,
+    cleartext: bool,
+) -> String {
     let safe_name = app_name
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -1038,7 +1059,7 @@ fn generate_manifest(app_name: &str, plugins: &AndroidPluginBundle, is_dark: boo
     <application
         android:icon="@mipmap/ic_launcher"
         android:label="{safe_name}"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="{cleartext}"
         android:theme="{theme}">
         <activity
             android:name=".MainActivity"

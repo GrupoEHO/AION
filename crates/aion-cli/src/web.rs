@@ -21,6 +21,16 @@ use tokio::sync::broadcast;
 use tower::ServiceExt;
 
 const WEB_SHELL_HTML: &str = include_str!("templates/web_shell.html");
+const ADAPTER_DEV_JS: &str = include_str!("templates/web_runtime/adapter_dev.js");
+
+pub fn render_dev_shell_html() -> String {
+    WEB_SHELL_HTML
+        .replace("/*__AION_FAVICON__*/", crate::web_build::AION_FAVICON_DATA_URI)
+        .replace("/*__AION_CORE_CSS__*/", crate::web_build::web_runtime_core_css())
+        .replace("/*__AION_CORE_JS__*/", crate::web_build::web_runtime_core_js())
+        .replace("/*__AION_CLIENT_EXT_JS__*/", crate::web_build::client_ext_runtime_js())
+        .replace("/*__AION_ADAPTER_JS__*/", ADAPTER_DEV_JS)
+}
 
 #[derive(Clone)]
 pub struct LiveApp {
@@ -380,12 +390,7 @@ fn extract_port(program: &Program) -> Option<u16> {
 
 async fn serve_index() -> Html<&'static str> {
     static SHELL: OnceLock<String> = OnceLock::new();
-    let html = SHELL.get_or_init(|| {
-        WEB_SHELL_HTML.replace(
-            "/*__AION_CLIENT_EXT_JS__*/",
-            crate::web_build::client_ext_runtime_js(),
-        )
-    });
+    let html = SHELL.get_or_init(render_dev_shell_html);
     Html(html.as_str())
 }
 

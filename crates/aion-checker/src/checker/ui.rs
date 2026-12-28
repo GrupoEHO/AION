@@ -219,6 +219,25 @@ impl<'a> Checker<'a> {
 
         for node in &self.program.nodes {
             if let NodeKind::Ui(ui) = &node.kind {
+                if ui.widget == "IMG"
+                    && !ui
+                        .args
+                        .iter()
+                        .any(|a| matches!(a, UiArg::Named { key, .. } if key == "alt"))
+                {
+                    self.diagnostics.push(
+                        Diagnostic::warning(
+                            "W_A11Y_MISSING_ALT",
+                            Phase::Checker,
+                            format!("IMG `{}` has no `alt` description", node.id),
+                            node.span,
+                        )
+                        .with_node_id(node.id.as_str())
+                        .with_expected("alt:\"<description>\"")
+                        .with_found("missing alt")
+                        .with_fix_hint("Add `alt:\"Describe the image\"` (use `alt:\"\"` for decorative images)."),
+                    );
+                }
                 for arg_val in ui.all_arg_values() {
                     if let UiArg::ThemeToken(tok) = arg_val {
                         if !self.theme_tokens.contains_key(tok) {
@@ -968,6 +987,64 @@ impl<'a> Checker<'a> {
                                         .with_found(format!("{value:?}"))
                                         .with_fix_hint("Use `align:left`, `align:center`, or `align:right`."),
                                     );
+                                }
+                            } else if key == "role" && ui.widget == "TXT" {
+                                let rval = match value.as_ref() {
+                                    UiArg::Ident(s) | UiArg::Str(s) => Some(s.as_str()),
+                                    _ => None,
+                                };
+                                if !matches!(rval, Some("h1" | "h2" | "h3" | "h4" | "p" | "label")) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "invalid TXT `role` value on `{}`: expected h1, h2, h3, h4, p, or label",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("h1 | h2 | h3 | h4 | p | label")
+                                        .with_found(format!("{value:?}"))
+                                        .with_fix_hint("Use `role:h1`, `role:h2`, `role:h3`, `role:h4`, `role:p`, or `role:label`."),
+                                    );
+                                }
+                            } else if key == "alt" && ui.widget == "IMG" {
+                                match value.as_ref() {
+                                    UiArg::Str(_) | UiArg::NodeRef(_) | UiArg::Expr(_) | UiArg::Ident(_) => {}
+                                    _ => {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_TYPE_MISMATCH",
+                                                Phase::Checker,
+                                                format!("`alt` on IMG `{}` must be a string", node.id),
+                                                node.span,
+                                            )
+                                            .with_node_id(node.id.as_str())
+                                            .with_expected("str")
+                                            .with_found(format!("{value:?}"))
+                                            .with_fix_hint("Use `alt:\"Description\"`."),
+                                        );
+                                    }
+                                }
+                            } else if key == "aria_label" && matches!(ui.widget.as_str(), "BTN" | "INP" | "SEL" | "SELECT" | "SW" | "SWITCH") {
+                                match value.as_ref() {
+                                    UiArg::Str(_) | UiArg::NodeRef(_) | UiArg::Expr(_) | UiArg::Ident(_) => {}
+                                    _ => {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_TYPE_MISMATCH",
+                                                Phase::Checker,
+                                                format!("`aria_label` on `{}` must be a string", node.id),
+                                                node.span,
+                                            )
+                                            .with_node_id(node.id.as_str())
+                                            .with_expected("str")
+                                            .with_found(format!("{value:?}"))
+                                            .with_fix_hint("Use `aria_label:\"Accessible label\"`."),
+                                        );
+                                    }
                                 }
                             } else if key == "disabled" {
                                 match value.as_ref() {

@@ -619,6 +619,11 @@ fn generate_info_plist(opts: &IosBuildOptions, plugins: &IosPluginBundle) -> Str
             xml_escape(v)
         ));
     }
+    let ats_entries = if opts.debug || opts.simulator {
+        "\t\t<key>NSAllowsArbitraryLoads</key>\n\t\t<true/>\n"
+    } else {
+        "\t\t<key>NSAllowsLocalNetworking</key>\n\t\t<true/>\n"
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -646,9 +651,7 @@ fn generate_info_plist(opts: &IosBuildOptions, plugins: &IosPluginBundle) -> Str
 	<true/>
 {extra_entries}	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsArbitraryLoads</key>
-		<true/>
-	</dict>
+{ats_entries}	</dict>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

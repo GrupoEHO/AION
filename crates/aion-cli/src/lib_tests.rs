@@ -1297,7 +1297,7 @@ entry = "app.aion"
         let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
         assert!(html.contains("function resolveColor("));
         assert!(html.contains("function applyTxtStyle("));
-        assert!(html.contains("width: 100vw; height: 100vh;"));
+        assert!(html.contains("width: 100%; height: 100%; min-height: 100vh;"));
         let _ = fs::remove_dir_all(&out_dir);
     }
 
@@ -3359,17 +3359,17 @@ CREATE TABLE IF NOT EXISTS notes (
             "prod BTN must apply flexGrow when grow is set"
         );
 
-        let shell = include_str!("templates/web_shell.html");
+        let shell = crate::web::render_dev_shell_html();
         let shell_start = shell
             .find("function renderDynamicNode(")
-            .expect("renderDynamicNode missing from web_shell.html");
+            .expect("renderDynamicNode missing from rendered dev shell");
         let shell_slice = &shell[shell_start..shell.len().min(shell_start + 6500)];
         assert!(
             shell_slice.contains("if (wArg?.arg_kind === 'percent') btn.style.width = wArg.value + '%';")
                 && shell_slice.contains("if (hArg?.arg_kind === 'percent') btn.style.height = hArg.value + '%';")
                 && shell_slice.contains("btn.style.boxSizing = 'border-box';")
                 && shell_slice.contains("btn.style.flexGrow = String(Number(growArg));"),
-            "web_shell.html BTN must mirror prod percent sizing, border-box, and grow"
+            "dev web shell BTN must mirror prod percent sizing, border-box, and grow"
         );
 
         let _ = fs::remove_dir_all(&out_dir);
@@ -3536,4 +3536,136 @@ message Invoice {
             "generated proto aion must check cleanly:\n{}\n{:?}",
             res.source, rep.diagnostics
         );
+    }
+
+    #[test]
+    fn web_runtime_single_source_of_truth_parity() {
+        let core_js = crate::web_build::web_runtime_core_js();
+        let ext_js = crate::web_build::client_ext_runtime_js();
+        let core_css = crate::web_build::web_runtime_core_css();
+
+        let prod_html = crate::web_build::generate_prod_html_for_test("TestApp", "1.0.0+1", "0.1.0");
+        let wasm_html = crate::web_build::generate_wasm_html_for_test("TestApp", "1.0.0+1", "0.1.0");
+        let dev_html = crate::web::render_dev_shell_html();
+
+        for (label, html) in [("prod", &prod_html), ("wasm", &wasm_html), ("dev", &dev_html)] {
+            assert!(html.contains(core_js), "{label} HTML must embed exact shared core.js");
+            assert!(html.contains(ext_js), "{label} HTML must embed exact shared ext_runtime.js");
+            assert!(html.contains(core_css), "{label} HTML must embed exact shared core.css");
+            for sym in [
+                "function evalExpr(",
+                "const computedGraph = {",
+                "function recomputeComputedSignals(",
+                "function runNodeEvent(",
+                "function renderDynamicNode(",
+                "function renderStage(",
+                "function encodeProtoMessage(",
+                "function decodeProtoMessage(",
+                "function invokeClientExt(",
+                "function initRouters(",
+            ] {
+                assert!(html.contains(sym), "{label} HTML missing shared symbol: {sym}");
+            }
+        }
+        assert!(prod_html.contains("const AION_RUNTIME_MODE = 'prod';"));
+        assert!(wasm_html.contains("const AION_RUNTIME_MODE = 'wasm';"));
+        assert!(wasm_html.contains("AionWasmApp"));
+        assert!(dev_html.contains("const AION_RUNTIME_MODE = 'dev';"));
+        assert!(dev_html.contains("EventSource('/__aion/events')"));
+        }
+
+    #[test]
+    fn mobile_release_hardens_cleartext_and_ats_but_debug_keeps_them() {
+        let prog = parse_program(EXAMPLE_AION).unwrap();
+        for (debug, expect_clear) in [(false, "false"), (true, "true")] {
+            let tmp = std::env::temp_dir().join(format!("aion_hardening_a_{}_{}", debug, std::process::id()));
+            let _ = fs::remove_dir_all(&tmp);
+            let mut opts = crate::android::AndroidBuildOptions::default();
+            opts.app_id = "com.aion.hard".to_string();
+            opts.out_dir = tmp.clone();
+            opts.generate_only = true;
+            opts.debug = debug;
+            opts.api_base_url = Some("https://api.example.com".to_string());
+            crate::android::build_android_aab(&prog, &opts).unwrap();
+            let manifest = fs::read_to_string(tmp.join("app/src/main/AndroidManifest.xml")).unwrap();
+            assert!(
+                manifest.contains(&format!("android:usesCleartextTraffic=\"{expect_clear}\"")),
+                "debug={debug} manifest: {manifest}"
+            );
+            let _ = fs::remove_dir_all(&tmp);
+        }
+        let mut opts = crate::android::AndroidBuildOptions::default();
+        opts.debug = false;
+        opts.dev_server_url = Some("http://10.0.2.2:8080".to_string());
+        assert!(crate::android::android_allows_cleartext(&opts));
+
+        for (debug, needle, absent) in [
+            (false, "NSAllowsLocalNetworking", "NSAllowsArbitraryLoads"),
+            (true, "NSAllowsArbitraryLoads", "NSAllowsLocalNetworking"),
+        ] {
+            let tmp = std::env::temp_dir().join(format!("aion_hardening_i_{}_{}", debug, std::process::id()));
+            let _ = fs::remove_dir_all(&tmp);
+            let opts = crate::ios::IosBuildOptions {
+                out_dir: tmp.clone(),
+                generate_only: true,
+                debug,
+                ..Default::default()
+            };
+            crate::ios::build_ios_app(&prog, &opts).unwrap();
+            let mut plist = String::new();
+            fn find(dir: &Path, out: &mut String) {
+                if let Ok(rd) = fs::read_dir(dir) {
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        if p.is_dir() {
+                            find(&p, out);
+                        } else if p.file_name().map(|n| n == "Info.plist").unwrap_or(false) {
+                            *out = fs::read_to_string(&p).unwrap();
+                        }
+                    }
+                }
+            }
+            find(&tmp, &mut plist);
+            assert!(plist.contains(needle), "debug={debug} plist: {plist}");
+            assert!(!plist.contains(absent), "debug={debug} must not contain {absent}");
+            let _ = fs::remove_dir_all(&tmp);
+        }
+    }
+
+    #[test]
+    fn web_build_lang_routing_i18n_a11y_and_source_map() {
+        let src = r#"
+#S_n:i32 = 1
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, gap:8]{#N_h, #N_img}
+#N_h:TXT[size:20, weight:700, color:#0F172A, role:h1]{"Title"}
+#N_img:IMG[w:80, h:80, alt:"Logo"]{"https://example.com/a.png"}
+"#;
+        let prog = parse_program(src).unwrap();
+        let rep = aion_checker::check_program(&prog, &build_registry(None).unwrap());
+        assert!(rep.ok, "{:?}", rep.diagnostics);
+        assert!(!rep.diagnostics.iter().any(|d| d.code == "W_A11Y_MISSING_ALT"));
+        let tmp = std::env::temp_dir().join(format!("aion_web_i18n_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let opts = crate::web_build::WebBuildOptions { out_dir: tmp.clone(), release: false, ..Default::default() };
+        crate::web_build::build_web_bundle(&prog, &opts).unwrap();
+        let bundle: Value = serde_json::from_str(&fs::read_to_string(tmp.join("aion_bundle.json")).unwrap()).unwrap();
+        assert_eq!(bundle["lang"], "en");
+        assert_eq!(bundle["routing"], "hash");
+        assert!(bundle["sourceMap"]["#N_h"].as_u64().unwrap_or(0) > 0);
+        let html = fs::read_to_string(tmp.join("index.html")).unwrap();
+        assert!(html.contains("<html lang=\"en\">"));
+        assert!(html.contains("aionT('no_results')"));
+        assert!(!html.contains("'Sin resultados'"));
+        let meta = crate::web_build::ProjectMeta::parse_toml_str(
+            "[project]\nlang = \"es\"\nrouting = \"history\"\n[i18n]\nno_results = \"Sin resultados\"\n",
+        );
+        assert_eq!(meta.lang.as_deref(), Some("es"));
+        assert_eq!(meta.routing.as_deref(), Some("history"));
+        assert_eq!(meta.i18n.get("no_results").map(String::as_str), Some("Sin resultados"));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let missing = parse_program("#N_root:ROOT[w:100%, h:100%]{#N_i}\n#N_i:IMG[w:10, h:10]{\"x.png\"}").unwrap();
+        let rep2 = aion_checker::check_program(&missing, &build_registry(None).unwrap());
+        assert!(rep2.diagnostics.iter().any(|d| d.code == "W_A11Y_MISSING_ALT"));
     }

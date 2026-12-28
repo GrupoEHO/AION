@@ -30,6 +30,10 @@ pub struct ProjectMeta {
     pub app_id: Option<String>,
     pub icon: Option<String>,
     pub client_env: BTreeMap<String, String>,
+    pub lang: Option<String>,
+    pub routing: Option<String>,
+    pub source_map: bool,
+    pub i18n: BTreeMap<String, String>,
 }
 
 impl ProjectMeta {
@@ -61,6 +65,10 @@ impl ProjectMeta {
                     meta.client_env.insert(key.to_string(), val);
                     continue;
                 }
+                if section == "i18n" {
+                    meta.i18n.insert(key.to_string(), val);
+                    continue;
+                }
                 if section == "desktop" && key == "icon" {
                     meta.icon = Some(val);
                     continue;
@@ -89,6 +97,9 @@ impl ProjectMeta {
                     "entry" => meta.entry = Some(val),
                     "app_id" | "bundle_id" => meta.app_id = Some(val),
                     "icon" => meta.icon = Some(val),
+                    "lang" => meta.lang = Some(val),
+                    "routing" => meta.routing = Some(val),
+                    "source_map" => meta.source_map = val == "true",
                     _ => {}
                 }
             }
@@ -219,6 +230,10 @@ pub fn build_web_bundle(
         "icons": icons,
         "extPlugins": ext_plugins,
         "clientEnv": project_meta.client_env,
+        "lang": project_meta.lang.clone().unwrap_or_else(|| "en".to_string()),
+        "routing": if project_meta.routing.as_deref() == Some("history") { "history" } else { "hash" },
+        "i18n": project_meta.i18n,
+        "sourceMap": if !opts.release || project_meta.source_map { source_map_table(program) } else { serde_json::Value::Null },
         "layouts": {
             "mobile": mobile_layout,
             "desktop": desktop_layout,
@@ -267,6 +282,12 @@ pub fn build_web_bundle(
         )
     };
 
+    let lang_attr = project_meta
+        .lang
+        .as_deref()
+        .filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .unwrap_or("en");
+    let html = html.replacen("<html lang=\"en\">", &format!("<html lang=\"{lang_attr}\">"), 1);
     let html = apply_pwa_assets(&opts.out_dir, &opts.app_name, html);
     fs::write(&index_html_path, &html).map_err(|e| format!("write index.html: {e}"))?;
 
@@ -296,8 +317,24 @@ pub fn build_web_bundle(
 }
 
 #[cfg(test)]
+pub(crate) fn generate_prod_html_for_test(app_name: &str, full_version: &str, aion_version: &str) -> String {
+    generate_prod_index_html(app_name, full_version, full_version, aion_version)
+}
+
+#[cfg(test)]
 pub(crate) fn generate_wasm_html_for_test(app_name: &str, full_version: &str, aion_version: &str) -> String {
     generate_wasm_index_html(app_name, full_version, full_version, aion_version)
+}
+
+/// Lightweight `node_id -> source line` table used by the runtime error hook.
+fn source_map_table(program: &Program) -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    for n in &program.nodes {
+        if matches!(n.kind, NodeKind::Ui(_) | NodeKind::Action(_)) && n.span.line > 0 {
+            m.insert(n.id.as_str().to_string(), json!(n.span.line));
+        }
+    }
+    serde_json::Value::Object(m)
 }
 
 fn backfill_hidden_layout_boxes(
@@ -539,487 +576,20 @@ pub(crate) fn collect_web_ext_plugins_inner(
     Ok(out)
 }
 
-pub(crate) fn client_ext_runtime_js() -> &'static str {
-    r##"
-    function resolveExtModuleId(alias) {
-      const extNode = (bundle?.program?.nodes || []).find(n => n.kind?.node_type === 'ext' && n.kind?.alias === alias);
-      return extNode ? extNode.kind.module_id : null;
-    }
+pub(crate) const AION_FAVICON_DATA_URI: &str =
+    include_str!("../templates/web_runtime/favicon.txt");
 
-    function extractExtMemberCall(expr) {
-      if (!expr?.kind || expr.kind.expr_kind !== 'call') return null;
-      const callee = expr.kind.value?.callee;
-      if (!callee?.kind || callee.kind.expr_kind !== 'member') return null;
-      const obj = callee.kind.value?.object;
-      if (!obj?.kind || obj.kind.expr_kind !== 'ident') return null;
-      const alias = obj.kind.value;
-      const moduleId = resolveExtModuleId(alias);
-      if (!moduleId) return null;
-      return { alias, moduleId, method: callee.kind.value.field, args: expr.kind.value.args || [] };
-    }
-
-    async function invokeDesktopExt(alias, method, evArgs) {
-      const moduleId = resolveExtModuleId(alias);
-      if (!moduleId) return null;
-      const ipc = window.__AION_DESKTOP_IPC__;
-      if (!ipc || !ipc.url) {
-        throw new Error('Desktop #EXT `' + moduleId + '` requires native desktop runtime');
-      }
-      const resp = await fetch(ipc.url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Aion-Desktop-Token': ipc.token || ''
-        },
-        body: JSON.stringify({ module: moduleId, alias, method, args: evArgs })
-      });
-      const body = await resp.json();
-      if (!resp.ok || !body.ok) {
-        throw new Error(body.error || ('Desktop IPC error ' + resp.status));
-      }
-      return body.result;
-    }
-
-    let __aionWasmExtWorker = null;
-    let __aionWasmExtReqId = 1;
-    const __aionWasmExtPending = new Map();
-    const __aionWebExtModuleCache = new Map();
-
-    function getWasmExtWorker() {
-      if (__aionWasmExtWorker) return __aionWasmExtWorker;
-      const workerSrc = [
-        "const cache = {};",
-        "function packPtrLen(ptr, len) { return (BigInt(ptr >>> 0) << 32n) | BigInt(len >>> 0); }",
-        "function unpackPtrLen(p) { const b = BigInt.asUintN(64, p); return [Number((b >> 32n) & 0xFFFFFFFFn), Number(b & 0xFFFFFFFFn)]; }",
-        "function writeGuestBytes(inst, bytes) { const ptr = inst.exports.aion_alloc(bytes.length); new Uint8Array(inst.exports.memory.buffer, ptr, bytes.length).set(bytes); return ptr; }",
-        "function readGuestStr(inst, ptr, len) { return new TextDecoder().decode(new Uint8Array(inst.exports.memory.buffer, ptr, len)); }",
-        "async function loadInst(wasmUrl, clientEnv) {",
-        "  if (cache[wasmUrl]) return cache[wasmUrl];",
-        "  const resp = await fetch(wasmUrl);",
-        "  if (!resp.ok) throw new Error('Failed to load WASM plugin: ' + wasmUrl);",
-        "  const bytes = await resp.arrayBuffer();",
-        "  let inst = null;",
-        "  const imports = { aion_host: {",
-        "    env_get(kPtr, kLen) { const key = readGuestStr(inst, kPtr, kLen); if (!clientEnv || !(key in clientEnv)) return 0n; const enc = new TextEncoder().encode(String(clientEnv[key])); return packPtrLen(writeGuestBytes(inst, enc), enc.length); },",
-        "    env_set() { return 0; },",
-        "    fs_read() { return 0n; },",
-        "    fs_write() { return -1; },",
-        "    clock_now_ms() { return BigInt(Date.now()); },",
-        "    http_request(reqPtr, reqLen) {",
-        "      try {",
-        "        const req = JSON.parse(readGuestStr(inst, reqPtr, reqLen));",
-        "        const xhr = new XMLHttpRequest();",
-        "        xhr.open(String(req.method || 'GET').toUpperCase(), String(req.url || ''), false);",
-        "        if (req.headers && typeof req.headers === 'object') { for (const [hk, hv] of Object.entries(req.headers)) { try { xhr.setRequestHeader(hk, String(hv)); } catch (_) {} } }",
-        "        if (Array.isArray(req.body_bytes)) { xhr.send(new Uint8Array(req.body_bytes)); } else { xhr.send(req.body !== undefined && req.body !== null ? String(req.body) : null); }",
-        "        const hdrs = {};",
-        "        for (const line of (xhr.getAllResponseHeaders() || '').split(/\\r?\\n/)) { const idx = line.indexOf(':'); if (idx > 0) hdrs[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim(); }",
-        "        const enc = new TextEncoder().encode(JSON.stringify({ status: xhr.status, body: xhr.responseText || '', headers: hdrs }));",
-        "        return packPtrLen(writeGuestBytes(inst, enc), enc.length);",
-        "      } catch (err) {",
-        "        const enc = new TextEncoder().encode(JSON.stringify({ error: 'network_error: ' + (err?.message || String(err)) }));",
-        "        return packPtrLen(writeGuestBytes(inst, enc), enc.length);",
-        "      }",
-        "    }",
-        "  } };",
-        "  const compiled = await WebAssembly.instantiate(bytes, imports);",
-        "  inst = compiled.instance;",
-        "  cache[wasmUrl] = inst;",
-        "  return inst;",
-        "}",
-        "self.onmessage = async (ev) => {",
-        "  const { id, wasmUrl, fnName, args, clientEnv } = ev.data;",
-        "  try {",
-        "    const inst = await loadInst(wasmUrl, clientEnv);",
-        "    if (typeof inst.exports.aion_reset === 'function') inst.exports.aion_reset();",
-        "    const reqBytes = new TextEncoder().encode(JSON.stringify({ fn: fnName, args }));",
-        "    const packed = inst.exports.aion_invoke(writeGuestBytes(inst, reqBytes), reqBytes.length);",
-        "    const [resPtr, resLen] = unpackPtrLen(packed);",
-        "    const raw = resLen > 0 ? readGuestStr(inst, resPtr, resLen) : '';",
-        "    const parsed = raw ? JSON.parse(raw) : { ok: null };",
-        "    if (parsed.err !== undefined) self.postMessage({ id, err: String(parsed.err) });",
-        "    else self.postMessage({ id, ok: parsed.ok ?? null });",
-        "  } catch (e) { self.postMessage({ id, err: e?.message || String(e) }); }",
-        "};"
-      ].join('\n');
-      const url = URL.createObjectURL(new Blob([workerSrc], { type: 'application/javascript' }));
-      __aionWasmExtWorker = new Worker(url);
-      __aionWasmExtWorker.onmessage = (ev) => {
-        const entry = __aionWasmExtPending.get(ev.data.id);
-        if (!entry) return;
-        __aionWasmExtPending.delete(ev.data.id);
-        if (ev.data.err !== undefined) entry.reject(new Error(ev.data.err));
-        else entry.resolve(ev.data.ok);
-      };
-      return __aionWasmExtWorker;
-    }
-
-    async function invokeWasmClientExt(wasmUrl, method, evArgs) {
-      const absUrl = new URL(wasmUrl, location.href).href;
-      const worker = getWasmExtWorker();
-      const id = __aionWasmExtReqId++;
-      return new Promise((resolve, reject) => {
-        __aionWasmExtPending.set(id, { resolve, reject });
-        worker.postMessage({
-          id,
-          wasmUrl: absUrl,
-          fnName: method,
-          args: evArgs,
-          clientEnv: bundle?.clientEnv || {}
-        });
-      });
-    }
-
-    const __aionWsConns = new Map();
-    let __aionWsSeq = 1;
-
-    function invokeBuiltInWsExt(method, evArgs) {
-      if (method === 'connect') {
-        const url = String(evArgs[0] ?? '').trim();
-        if (!/^wss?:\/\//i.test(url)) {
-          return Promise.reject(new Error('invalid_url: WebSocket URL must start with ws:// or wss://'));
-        }
-        if (typeof WebSocket === 'undefined') {
-          return Promise.reject(new Error('connect_failed: WebSocket API unavailable in this runtime'));
-        }
-        return new Promise((resolve, reject) => {
-          let settled = false;
-          const id = 'ws_' + (__aionWsSeq++);
-          const queue = [];
-          try {
-            const ws = new WebSocket(url);
-            ws.addEventListener('open', () => {
-              __aionWsConns.set(id, { ws, queue });
-              if (!settled) { settled = true; resolve(id); }
-            });
-            ws.addEventListener('message', (ev) => {
-              queue.push(typeof ev.data === 'string' ? ev.data : String(ev.data ?? ''));
-            });
-            ws.addEventListener('close', () => {
-              const entry = __aionWsConns.get(id);
-              if (entry) entry.closed = true;
-            });
-            ws.addEventListener('error', () => {
-              if (!settled) { settled = true; reject(new Error('connect_failed: WebSocket connection failed')); }
-            });
-          } catch (e) {
-            if (!settled) { settled = true; reject(new Error('connect_failed: ' + String(e))); }
-          }
-        });
-      }
-      const connId = String(evArgs[0] ?? '');
-      const entry = __aionWsConns.get(connId);
-      if (method === 'send') {
-        if (!entry || !entry.ws || entry.ws.readyState !== 1) {
-          throw new Error('not_connected: WebSocket `' + connId + '` is not open');
-        }
-        entry.ws.send(String(evArgs[1] ?? ''));
-        return true;
-      }
-      if (method === 'poll') {
-        if (!entry) return [];
-        return entry.queue.splice(0, entry.queue.length);
-      }
-      if (method === 'is_open') {
-        return Boolean(entry && entry.ws && entry.ws.readyState === 1);
-      }
-      if (method === 'close') {
-        if (entry && entry.ws) {
-          try { entry.ws.close(); } catch (_) {}
-          __aionWsConns.delete(connId);
-        }
-        return null;
-      }
-      throw new Error('Unknown aion/ws method: ' + method);
-    }
-
-    async function invokeClientExt(alias, method, evArgs) {
-      const moduleId = resolveExtModuleId(alias);
-      if (!moduleId) return null;
-      if (moduleId === 'aion/ws') {
-        return await invokeBuiltInWsExt(method, evArgs);
-      }
-      const globalImpl = window.__AION_EXT__?.[moduleId] || window.__AION_EXT__?.[alias];
-      if (globalImpl && typeof globalImpl[method] === 'function') {
-        return await globalImpl[method](...evArgs, bundle?.clientEnv || {});
-      }
-      const pluginInfo = bundle?.extPlugins?.[alias];
-      if (pluginInfo?.entry) {
-        let mod = __aionWebExtModuleCache.get(pluginInfo.entry);
-        if (!mod) {
-          mod = await import(new URL(pluginInfo.entry, location.href).href);
-          __aionWebExtModuleCache.set(pluginInfo.entry, mod);
-        }
-        const fn = mod[method] || mod.default?.[method];
-        if (typeof fn === 'function') {
-          return await fn(...evArgs, bundle?.clientEnv || {});
-        }
-      }
-      if (pluginInfo?.clientWasm && pluginInfo?.wasmUrl) {
-        return await invokeWasmClientExt(pluginInfo.wasmUrl, method, evArgs);
-      }
-      if (window.__AION_DESKTOP_IPC__?.url) {
-        return await invokeDesktopExt(alias, method, evArgs);
-      }
-      if (moduleId === 'aion/desktop' && (method === 'open_file' || method === 'open_files')) {
-        return await aionPickFiles(evArgs[1], method === 'open_files');
-      }
-      throw new Error('Client #EXT `' + moduleId + '` has no web runtime loaded');
-    }
-
-    function _pbWriteVarint(out, n) {
-      let raw;
-      if (typeof n === 'bigint') {
-        raw = n;
-      } else if (typeof n === 'string' && /^-?\d+$/.test(n.trim())) {
-        raw = BigInt(n.trim());
-      } else {
-        raw = BigInt(Math.trunc(Number(n) || 0));
-      }
-      let v = BigInt.asUintN(64, raw);
-      while (v >= 0x80n) { out.push(Number((v & 0x7fn) | 0x80n)); v >>= 7n; }
-      out.push(Number(v));
-    }
-    function _pbReadVarintBigInt(buf, pos) {
-      let res = 0n, shift = 0n;
-      while (pos < buf.length) {
-        const b = BigInt(buf[pos++]);
-        res |= (b & 0x7fn) << shift;
-        if ((b & 0x80n) === 0n) break;
-        shift += 7n;
-      }
-      return [res, pos];
-    }
-    function _pbReadVarint(buf, pos) {
-      const [res, next] = _pbReadVarintBigInt(buf, pos);
-      return [Number(res), next];
-    }
-    function _pbUnwrapOpt(ty) {
-      let cur = ty;
-      while (cur && typeof cur === 'object' && (cur.opt || cur.Opt)) cur = cur.opt || cur.Opt;
-      return cur;
-    }
-    function _pbPrim(ty) {
-      const t = _pbUnwrapOpt(ty);
-      return typeof t === 'string' ? t.toLowerCase() : '';
-    }
-    function _pbModelRef(ty) {
-      ty = _pbUnwrapOpt(ty);
-      return (ty && typeof ty === 'object') ? (ty.model_ref || ty.ModelRef || null) : null;
-    }
-    function _pbListType(ty) {
-      ty = _pbUnwrapOpt(ty);
-      return (ty && typeof ty === 'object') ? (ty.list || ty.List || null) : null;
-    }
-    function _pbMapType(ty) {
-      const t = _pbUnwrapOpt(ty);
-      if (t && typeof t === 'object') {
-        const m = t.map || t.Map;
-        if (Array.isArray(m) && m.length === 2) return m;
-      }
-      return null;
-    }
-    function _pbFieldTag(f, idx) {
-      if (f && Array.isArray(f.constraints)) {
-        for (const c of f.constraints) {
-          if (c && c.key === 'tag' && c.value) {
-            const k = c.value.kind || c.value;
-            const n = typeof k === 'number' ? k : (typeof k?.Int === 'number' ? k.Int : (typeof k?.int === 'number' ? k.int : null));
-            if (typeof n === 'number' && n > 0) return n;
-          }
-        }
-      }
-      return idx + 1;
-    }
-    function _pbResolveFields(typeRef, nodeMap) {
-      if (!typeRef) return [];
-      if (Array.isArray(typeRef)) return typeRef;
-      if (typeRef.out_kind === 'fields' && Array.isArray(typeRef.value)) return typeRef.value;
-      if (typeRef.out_kind === 'model_ref' && nodeMap?.[typeRef.value]?.fields) return nodeMap[typeRef.value].fields;
-      if (typeof typeRef === 'string' && nodeMap?.[typeRef]?.fields) return nodeMap[typeRef].fields;
-      return [];
-    }
-    function _pbEncodeField(out, tag, ty, val, nodeMap, enc) {
-      if (val === undefined || val === null) return;
-      const u = _pbUnwrapOpt(ty);
-      const prim = _pbPrim(u);
-      const modelRef = _pbModelRef(u);
-      const listTy = _pbListType(u);
-      const mapTy = _pbMapType(u);
-      if (prim === 'i32' || prim === 'i64' || prim === 'u64' || prim === 'bool') {
-        _pbWriteVarint(out, (BigInt(tag) << 3n) | 0n);
-        _pbWriteVarint(out, prim === 'bool' ? (val ? 1n : 0n) : val);
-      } else if (prim === 'f64') {
-        _pbWriteVarint(out, (BigInt(tag) << 3n) | 1n);
-        const dv = new DataView(new ArrayBuffer(8));
-        dv.setFloat64(0, Number(val) || 0, true);
-        for (let j = 0; j < 8; j++) out.push(dv.getUint8(j));
-      } else if (prim === 'bytes') {
-        const bytes = val instanceof Uint8Array ? val : (Array.isArray(val) ? new Uint8Array(val) : enc.encode(String(val)));
-        _pbWriteVarint(out, (BigInt(tag) << 3n) | 2n);
-        _pbWriteVarint(out, bytes.length);
-        for (const b of bytes) out.push(b);
-      } else if (prim === 'str' || prim === 'ts') {
-        const bytes = enc.encode(String(val));
-        _pbWriteVarint(out, (BigInt(tag) << 3n) | 2n);
-        _pbWriteVarint(out, bytes.length);
-        for (const b of bytes) out.push(b);
-      } else if (modelRef) {
-        const sub = encodeProtoMessage(val, modelRef, nodeMap);
-        _pbWriteVarint(out, (BigInt(tag) << 3n) | 2n);
-        _pbWriteVarint(out, sub.length);
-        for (const b of sub) out.push(b);
-      } else if (mapTy && val && typeof val === 'object') {
-        const [kTy, vTy] = mapTy;
-        for (const [k, v] of Object.entries(val)) {
-          const entry = [];
-          _pbEncodeField(entry, 1, kTy, k, nodeMap, enc);
-          if (v !== undefined && v !== null) _pbEncodeField(entry, 2, vTy, v, nodeMap, enc);
-          _pbWriteVarint(out, (BigInt(tag) << 3n) | 2n);
-          _pbWriteVarint(out, entry.length);
-          for (const b of entry) out.push(b);
-        }
-      } else if (listTy && Array.isArray(val)) {
-        for (const el of val) {
-          _pbEncodeField(out, tag, listTy, el, nodeMap, enc);
-        }
-      }
-    }
-    function encodeProtoMessage(obj, fields, nodeMap) {
-      const out = [];
-      const enc = new TextEncoder();
-      const flds = _pbResolveFields(fields, nodeMap);
-      for (let i = 0; i < flds.length; i++) {
-        const f = flds[i];
-        const tag = _pbFieldTag(f, i);
-        const val = obj ? obj[f.name] : undefined;
-        if (val === undefined || val === null) continue;
-        _pbEncodeField(out, tag, f.ty, val, nodeMap, enc);
-      }
-      return new Uint8Array(out);
-    }
-    function _pbDecodeVarintVal(ty, rawBigInt) {
-      const prim = _pbPrim(ty);
-      if (prim === 'bool') return rawBigInt !== 0n;
-      if (prim === 'i64' || prim === 'ts') {
-        const signed = BigInt.asIntN(64, rawBigInt);
-        return (signed >= -9007199254740991n && signed <= 9007199254740991n) ? Number(signed) : signed.toString();
-      }
-      if (prim === 'u64') {
-        return rawBigInt <= 9007199254740991n ? Number(rawBigInt) : rawBigInt.toString();
-      }
-      return Number(BigInt.asIntN(32, rawBigInt));
-    }
-    function _pbDefaultVal(ty) {
-      const prim = _pbPrim(ty);
-      if (prim === 'i32' || prim === 'i64' || prim === 'u64' || prim === 'f64') return 0;
-      if (prim === 'bool') return false;
-      if (prim === 'str' || prim === 'ts') return '';
-      if (prim === 'bytes' || _pbListType(ty)) return [];
-      if (_pbMapType(ty) || _pbModelRef(ty)) return {};
-      return null;
-    }
-    function decodeProtoMessage(u8, fields, nodeMap) {
-      const dec = new TextDecoder();
-      const flds = _pbResolveFields(fields, nodeMap);
-      const res = {};
-      const byTag = {};
-      for (let i = 0; i < flds.length; i++) {
-        const f = flds[i];
-        byTag[_pbFieldTag(f, i)] = f;
-        if (_pbListType(f.ty)) res[f.name] = [];
-        else if (_pbMapType(f.ty)) res[f.name] = {};
-      }
-      let pos = 0;
-      while (pos < u8.length) {
-        let keyBig;
-        [keyBig, pos] = _pbReadVarintBigInt(u8, pos);
-        const fieldNum = Number(keyBig >> 3n);
-        const wireType = Number(keyBig & 7n);
-        const f = byTag[fieldNum];
-        if (wireType === 0) {
-          let vBig; [vBig, pos] = _pbReadVarintBigInt(u8, pos);
-          if (f) {
-            const listTy = _pbListType(f.ty);
-            if (listTy) res[f.name].push(_pbDecodeVarintVal(listTy, vBig));
-            else res[f.name] = _pbDecodeVarintVal(f.ty, vBig);
-          }
-        } else if (wireType === 1) {
-          const dv = new DataView(u8.buffer, u8.byteOffset + pos, 8);
-          const v = dv.getFloat64(0, true);
-          pos += 8;
-          if (f) {
-            if (_pbListType(f.ty)) res[f.name].push(v);
-            else res[f.name] = v;
-          }
-        } else if (wireType === 2) {
-          let len; [len, pos] = _pbReadVarint(u8, pos);
-          const slice = u8.subarray(pos, pos + len);
-          pos += len;
-          if (f) {
-            const listTy = _pbListType(f.ty);
-            const mapTy = _pbMapType(f.ty);
-            const modelRef = _pbModelRef(f.ty);
-            if (mapTy) {
-              const [kTy, vTy] = mapTy;
-              const entry = decodeProtoMessage(slice, [
-                { name: 'key', ty: kTy, constraints: [{ key: 'tag', value: { kind: { Int: 1 } } }] },
-                { name: 'value', ty: vTy, constraints: [{ key: 'tag', value: { kind: { Int: 2 } } }] },
-              ], nodeMap);
-              const k = entry.key !== undefined ? String(entry.key) : '';
-              const v = entry.value !== undefined ? entry.value : _pbDefaultVal(vTy);
-              res[f.name][k] = v;
-            } else if (listTy) {
-              const elModelRef = _pbModelRef(listTy);
-              if (elModelRef) {
-                res[f.name].push(decodeProtoMessage(slice, elModelRef, nodeMap));
-              } else if (_pbPrim(listTy) === 'bytes') {
-                res[f.name].push(Array.from(slice));
-              } else {
-                res[f.name].push(dec.decode(slice));
-              }
-            } else if (modelRef) {
-              res[f.name] = decodeProtoMessage(slice, modelRef, nodeMap);
-            } else if (_pbPrim(f.ty) === 'bytes') {
-              res[f.name] = Array.from(slice);
-            } else {
-              res[f.name] = dec.decode(slice);
-            }
-          }
-        } else if (wireType === 5) {
-          const dv = new DataView(u8.buffer, u8.byteOffset + pos, 4);
-          const v = dv.getFloat32(0, true);
-          pos += 4;
-          if (f) {
-            if (_pbListType(f.ty)) res[f.name].push(v);
-            else res[f.name] = v;
-          }
-        } else {
-          break;
-        }
-      }
-      return res;
-    }
-
-    async function triggerErrHandler(ui, evName, err, itemCtx) {
-      const hasErr = evName !== 'err' && (ui.events || []).some(e => e.event === 'err');
-      if (hasErr) {
-        const errCtx = {
-          ...(itemCtx || {}),
-          err: {
-            status: (err && typeof err.status === 'number') ? err.status : 0,
-            body: (err && err.body !== undefined) ? err.body : null,
-            message: String((err && err.message) ? err.message : err)
-          }
-        };
-        await runNodeEvent(ui, 'err', errCtx);
-      } else {
-        showToast('Error: ' + (err?.message || String(err)));
-      }
-    }
-"##
+pub(crate) fn web_runtime_core_css() -> &'static str {
+    include_str!("../templates/web_runtime/core.css")
 }
 
+pub(crate) fn web_runtime_core_js() -> &'static str {
+    include_str!("../templates/web_runtime/core.js")
+}
+
+pub(crate) fn client_ext_runtime_js() -> &'static str {
+    include_str!("../templates/web_runtime/ext_runtime.js")
+}
 
 fn extract_port(program: &Program) -> Option<u16> {
     crate::codegen_util::extract_srv_port(program)

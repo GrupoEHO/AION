@@ -1089,11 +1089,37 @@ fn extract_web_script(html: &str) -> Result<String, String> {
         .rfind("</script>")
         .ok_or_else(|| "index.html missing </script>".to_string())?;
     let raw = &html[start..end];
-    // Strip the browser auto-boot IIFE at the end so the harness controls scenario loading.
+    // Strip the browser auto-boot call at the end so the harness controls scenario loading.
     let cut = raw
-        .rfind("(async () => {")
-        .ok_or_else(|| "index.html script missing boot IIFE".to_string())?;
+        .rfind("\naionBootProd();")
+        .or_else(|| raw.rfind("\naionBootWasm();"))
+        .or_else(|| raw.rfind("(async () => {"))
+        .ok_or_else(|| "index.html script missing boot call".to_string())?;
     Ok(raw[..cut].to_string())
+}
+
+fn extract_wasm_script(html: &str) -> Result<String, String> {
+    let start = html
+        .find("<script type=\"module\">")
+        .ok_or_else(|| "wasm html missing <script type=\"module\">".to_string())?
+        + "<script type=\"module\">".len();
+    let end = html
+        .rfind("</script>")
+        .ok_or_else(|| "wasm html missing </script>".to_string())?;
+    let raw = &html[start..end];
+    let cut = raw
+        .rfind("\naionBootWasm();")
+        .or_else(|| raw.rfind("(async () =>"))
+        .unwrap_or(raw.len());
+    let mut out = String::with_capacity(cut);
+    for line in raw[..cut].lines() {
+        if line.trim_start().starts_with("import ") {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 fn build_web_runner_js(runtime_js: &str, manifest_path: &Path, engine: JsEngine) -> String {
@@ -3114,11 +3140,7 @@ __emit(JSON.stringify({{
         let html = fs::read_to_string(&res.index_html_path).expect("read index.html");
         let bundle_str = fs::read_to_string(&res.bundle_json_path).expect("read bundle");
 
-        let script_start = html.find("<script>").expect("script start") + "<script>".len();
-        let script_end = html.rfind("</script>").expect("script end");
-        let full_script = &html[script_start..script_end];
-        let iife_pos = full_script.rfind("(async () =>").expect("iife");
-        let runtime_js = &full_script[..iife_pos];
+        let runtime_js = extract_web_script(&html).expect("extract web script");
         let bundle_path_js = serde_json::to_string(&res.bundle_json_path).unwrap();
         let io_preamble = match engine {
             JsEngine::Jsc => format!(
@@ -3375,12 +3397,7 @@ function requestAnimationFrame(fn) {{ fn(); }}
 "#;
         let prog = aion_parser::parse_program(src).expect("parse router app");
         let wasm_html = crate::web_build::generate_wasm_html_for_test("TestActiveC", "0.2.0+1", "0.2.0");
-        let script_start = wasm_html.find("<script type=\"module\">").expect("module script") + "<script type=\"module\">".len();
-        let script_end = wasm_html.rfind("</script>").expect("script end");
-        let full_script = &wasm_html[script_start..script_end];
-        let after_import = full_script.find("const APP_VERSION").expect("after import");
-        let iife_pos = full_script.rfind("(async () =>").expect("iife");
-        let runtime_js = &full_script[after_import..iife_pos];
+        let runtime_js = extract_wasm_script(&wasm_html).expect("extract wasm script");
 
         let out_dir = std::env::temp_dir().join(format!("aion_active_c_{}", std::process::id()));
         let _ = fs::remove_dir_all(&out_dir);
@@ -3405,7 +3422,7 @@ var sessionStorage = {{ getItem() {{ return null; }}, setItem() {{}} }};
 var navigator = {{}};
 {runtime_js}
 bundle = JSON.parse(__bundleRaw);
-initRuntimeCaches();
+initProgramCaches();
 initRouters();
 const ids = collectActiveComputedIds().sort();
 __emit(JSON.stringify({{ ids }}));
@@ -3469,12 +3486,7 @@ __emit(JSON.stringify({{ ids }}));
         let signals = aion_runtime_ui::SignalStore::from_program(&prog);
         let layout = aion_runtime_ui::compute_layout(&prog, vp, Some(&signals)).expect("compute layout");
         let wasm_html = crate::web_build::generate_wasm_html_for_test("TestFlow", "0.2.0+1", "0.2.0");
-        let script_start = wasm_html.find("<script type=\"module\">").expect("module script") + "<script type=\"module\">".len();
-        let script_end = wasm_html.rfind("</script>").expect("script end");
-        let full_script = &wasm_html[script_start..script_end];
-        let after_import = full_script.find("const APP_VERSION").expect("after import");
-        let iife_pos = full_script.rfind("(async () =>").expect("iife");
-        let runtime_js = &full_script[after_import..iife_pos];
+        let runtime_js = extract_wasm_script(&wasm_html).expect("extract wasm script");
 
         let out_dir = std::env::temp_dir().join(format!("aion_modal_flow_{}", std::process::id()));
         let _ = fs::remove_dir_all(&out_dir);
@@ -3569,7 +3581,7 @@ wasmApp = {{
   compute_layout_json() {{ return __layoutJson; }},
   set_active_computed() {{}},
 }};
-initRuntimeCaches();
+initProgramCaches();
 renderStage();
 
 function findBy(root, pred) {{
@@ -3675,12 +3687,7 @@ __emit(JSON.stringify({{
         let signals = aion_runtime_ui::SignalStore::from_program(&prog);
         let layout = aion_runtime_ui::compute_layout(&prog, vp, Some(&signals)).expect("compute layout");
         let wasm_html = crate::web_build::generate_wasm_html_for_test("TestBtnPct", "0.2.0+1", "0.2.0");
-        let script_start = wasm_html.find("<script type=\"module\">").expect("module script") + "<script type=\"module\">".len();
-        let script_end = wasm_html.rfind("</script>").expect("script end");
-        let full_script = &wasm_html[script_start..script_end];
-        let after_import = full_script.find("const APP_VERSION").expect("after import");
-        let iife_pos = full_script.rfind("(async () =>").expect("iife");
-        let runtime_js = &full_script[after_import..iife_pos];
+        let runtime_js = extract_wasm_script(&wasm_html).expect("extract wasm script");
 
         let out_dir = std::env::temp_dir().join(format!("aion_dyn_btn_pct_js_{}", std::process::id()));
         let _ = fs::remove_dir_all(&out_dir);
@@ -3771,7 +3778,7 @@ wasmApp = {{
   compute_layout_json() {{ return __layoutJson; }},
   set_active_computed() {{}},
 }};
-initRuntimeCaches();
+initProgramCaches();
 renderStage();
 const btns = [];
 (function walk(el) {{
@@ -3852,12 +3859,7 @@ __emit(JSON.stringify(btns.map(b => ({{
         let signals = aion_runtime_ui::SignalStore::from_program(&prog);
         let layout = aion_runtime_ui::compute_layout(&prog, vp, Some(&signals)).expect("compute layout");
         let wasm_html = crate::web_build::generate_wasm_html_for_test("TestRingGrow", "0.2.0+1", "0.2.0");
-        let script_start = wasm_html.find("<script type=\"module\">").expect("module script") + "<script type=\"module\">".len();
-        let script_end = wasm_html.rfind("</script>").expect("script end");
-        let full_script = &wasm_html[script_start..script_end];
-        let after_import = full_script.find("const APP_VERSION").expect("after import");
-        let iife_pos = full_script.rfind("(async () =>").expect("iife");
-        let runtime_js = &full_script[after_import..iife_pos];
+        let runtime_js = extract_wasm_script(&wasm_html).expect("extract wasm script");
 
         let out_dir = std::env::temp_dir().join(format!("aion_dyn_ring_js_{}", std::process::id()));
         let _ = fs::remove_dir_all(&out_dir);
@@ -3949,7 +3951,7 @@ wasmApp = {{
   compute_layout_json() {{ return __layoutJson; }},
   set_active_computed() {{}},
 }};
-initRuntimeCaches();
+initProgramCaches();
 renderStage();
 let ringEl = null;
 let growTxt = null;
@@ -3958,8 +3960,8 @@ let growTxt = null;
   if (el.tagName === 'SPAN' && el.textContent === 'Progreso') growTxt = el;
   for (const c of (el.children || [])) walk(c);
 }})(__stageEl);
-const modRes = evalExpr({{ kind: {{ expr_kind: 'binary', value: {{ op: 'Mod', left: {{ kind: {{ expr_kind: 'int', value: 15 }} }}, right: {{ kind: {{ expr_kind: 'int', value: 12 }} }} }} }} }}, null, {{}}, null);
-const modZero = evalExpr({{ kind: {{ expr_kind: 'binary', value: {{ op: 'Mod', left: {{ kind: {{ expr_kind: 'int', value: 15 }} }}, right: {{ kind: {{ expr_kind: 'int', value: 0 }} }} }} }} }}, null, {{}}, null);
+const modRes = evalExpr({{ kind: {{ expr_kind: 'binary', value: {{ op: 'Mod', left: {{ kind: {{ expr_kind: 'int', value: 15 }} }}, right: {{ kind: {{ expr_kind: 'int', value: 12 }} }} }} }} }}, null, null);
+const modZero = evalExpr({{ kind: {{ expr_kind: 'binary', value: {{ op: 'Mod', left: {{ kind: {{ expr_kind: 'int', value: 15 }} }}, right: {{ kind: {{ expr_kind: 'int', value: 0 }} }} }} }} }}, null, null);
 __emit(JSON.stringify({{
   ringFound: !!ringEl,
   ringW: ringEl?.style.width,
@@ -4002,5 +4004,337 @@ __emit(JSON.stringify({{
         assert_eq!(res["txtWidth"], "0px", "TXT width:0px: {res}");
         assert_eq!(res["modRes"], 3, "JS Mod 15 % 12 must be 3: {res}");
         assert_eq!(res["modZero"], 0, "JS Mod 15 % 0 must be 0: {res}");
+    }
+
+    #[test]
+    fn incremental_dom_reconciler_preserves_siblings_and_input_focus() {
+        let Some((_engine, js_bin)) = find_js_engine() else {
+            return;
+        };
+        let src = r#"
+#S_count:i32 = 1
+#S_name:str = "Alice"
+#S_show:bool = true
+#C_doubled:i32 = #S_count * 2
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, gap:8, w:100%]{#N_static, #N_count_lbl, #N_inp, #N_btn, #N_opt}
+#N_static:TXT[size:14, weight:500, color:#0F172A]{"Static sibling"}
+#N_count_lbl:TXT[size:14, weight:600, color:#0F172A]{"Count: {#S_count} (x2={#C_doubled})"}
+#N_inp:INP[w:100%, h:40, r:8, bg:#FFFFFF, bind:#S_name]{"Name"}
+#N_btn:BTN[w:120, h:40, r:8, bg:#2563EB]{#N_btn_lbl}
+#N_btn_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"OK"}
+#N_opt:TXT[size:12, weight:400, color:#64748B, visible:#S_show]{"Toggleable"}
+"#;
+        let prog = aion_parser::parse_program(src).expect("parse reconciler app");
+        let vp_m = aion_runtime_ui::Viewport::MOBILE;
+        let vp_d = aion_runtime_ui::Viewport::DESKTOP;
+        let sigs = aion_runtime_ui::SignalStore::from_program(&prog);
+        let lm = aion_runtime_ui::compute_layout(&prog, vp_m, Some(&sigs)).expect("mobile layout");
+        let ld = aion_runtime_ui::compute_layout(&prog, vp_d, Some(&sigs)).expect("desktop layout");
+        let html = crate::web_build::generate_prod_html_for_test("TestReconcile", "0.2.0+1", "0.2.0");
+        let runtime_js = extract_web_script(&html).expect("extract web script");
+
+        let out_dir = std::env::temp_dir().join(format!("aion_reconcile_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        fs::create_dir_all(&out_dir).expect("mkdir");
+        let bundle_path = out_dir.join("bundle.json");
+        fs::write(&bundle_path, serde_json::to_string(&json!({
+            "program": prog,
+            "layouts": { "mobile": lm, "desktop": ld },
+            "signals": { "#S_count": 1, "#S_name": "Alice", "#S_show": true, "#C_doubled": 2 }
+        })).unwrap()).expect("write bundle");
+        let bundle_path_js = serde_json::to_string(&bundle_path.display().to_string()).unwrap();
+
+        let runner_js = format!(
+            r##"
+const __emit = print;
+const __bundleRaw = read({bundle_path_js});
+let __innerHtmlClears = 0;
+function __makeEl(tag) {{
+  let _inner = '';
+  const el = {{
+    tagName: String(tag || 'div').toUpperCase(),
+    className: '',
+    style: {{ setProperty(k,v){{this[k]=v;}}, removeProperty(k){{delete this[k];}} }},
+    dataset: {{}},
+    attributes: {{}},
+    children: [],
+    parentNode: null,
+    textContent: '',
+    value: '',
+    set innerHTML(v) {{ if (v === '') __innerHtmlClears++; _inner = v; this.children = []; }},
+    get innerHTML() {{ return _inner; }},
+    setAttribute(k, v) {{ this.attributes[k] = String(v); }},
+    getAttribute(k) {{ return this.attributes[k] ?? null; }},
+    addEventListener() {{}},
+    removeEventListener() {{}},
+    appendChild(c) {{
+      if (c && c._isFragment) {{ for (const x of c.children) this.appendChild(x); return c; }}
+      c.parentNode = this;
+      this.children.push(c);
+      return c;
+    }},
+    remove() {{
+      if (this.parentNode) {{
+        this.parentNode.children = this.parentNode.children.filter(x => x !== this);
+        this.parentNode = null;
+      }}
+    }},
+    replaceChildren() {{ this.children = []; }},
+    focus() {{ document.activeElement = this; }},
+    querySelector(sel) {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    getBoundingClientRect() {{ return {{ width: 320, height: 240, left: 0, top: 0 }}; }},
+    classList: {{ add(){{}}, remove(){{}}, toggle(){{}} }},
+  }};
+  return el;
+}}
+var __stageEl = __makeEl('div');
+var __toastEl = __makeEl('div');
+var location = {{ pathname: '/', hash: '' }};
+var window = {{ innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, addEventListener() {{}} }};
+var document = {{
+  body: __makeEl('body'),
+  activeElement: null,
+  addEventListener() {{}},
+  getElementById(id) {{ return id === 'stage' ? __stageEl : __toastEl; }},
+  createElement(tag) {{ return __makeEl(tag); }},
+  createElementNS(_ns, tag) {{ return __makeEl(tag); }},
+  createDocumentFragment() {{ return {{ _isFragment: true, children: [], appendChild(c) {{ this.children.push(c); return c; }} }}; }},
+  querySelectorAll() {{ return []; }},
+}};
+var localStorage = {{ getItem() {{ return null; }}, setItem() {{}}, removeItem() {{}} }};
+var sessionStorage = {{ getItem() {{ return null; }}, setItem() {{}} }};
+var navigator = {{}};
+function setTimeout() {{ return 0; }}
+function clearTimeout() {{}}
+function requestAnimationFrame(fn) {{ fn(); return 1; }}
+{runtime_js}
+bundle = JSON.parse(__bundleRaw);
+signals = JSON.parse(JSON.stringify(bundle.signals));
+initProgramCaches();
+initPersisted();
+renderStage();
+
+const clearsAfterMount = __innerHtmlClears;
+const staticBefore = mountedNodes.get('#N_static');
+const countBefore = mountedNodes.get('#N_count_lbl');
+const inpBefore = mountedNodes.get('#N_inp');
+const btnBefore = mountedNodes.get('#N_btn');
+const optBefore = mountedNodes.get('#N_opt');
+document.activeElement = inpBefore;
+
+// Reactive update on #S_count -> must NOT clear stage.innerHTML or recreate siblings/input
+setSignalSafe('#S_count', 42);
+renderStage();
+
+const clearsAfterReactive = __innerHtmlClears;
+const staticAfter = mountedNodes.get('#N_static');
+const countAfter = mountedNodes.get('#N_count_lbl');
+const inpAfter = mountedNodes.get('#N_inp');
+const btnAfter = mountedNodes.get('#N_btn');
+const activeSame = document.activeElement === inpBefore;
+
+// Visibility toggle on #S_show -> cleanly unmounts #N_opt
+setSignalSafe('#S_show', false);
+renderStage();
+const optAfterHide = mountedNodes.has('#N_opt');
+
+// Visibility restore on #S_show -> cleanly remounts #N_opt
+setSignalSafe('#S_show', true);
+renderStage();
+const optAfterShow = mountedNodes.has('#N_opt');
+
+__emit(JSON.stringify({{
+  clearsOnMount: clearsAfterMount,
+  clearsOnReactive: clearsAfterReactive - clearsAfterMount,
+  sameStatic: staticBefore === staticAfter,
+  sameCountEl: countBefore === countAfter,
+  sameInp: inpBefore === inpAfter,
+  sameBtn: btnBefore === btnAfter,
+  activeSame,
+  countText: countAfter?.textContent || '',
+  optBefore: !!optBefore,
+  optAfterHide,
+  optAfterShow,
+}}));
+"##
+        );
+        let runner_path = out_dir.join("reconcile.js");
+        fs::write(&runner_path, &runner_js).expect("write runner");
+        let output = Command::new(&js_bin).arg(&runner_path).output().expect("run js");
+        let _ = fs::remove_dir_all(&out_dir);
+        assert!(
+            output.status.success(),
+            "reconciler JS test failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let json_line = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).expect("json");
+        let res: Value = serde_json::from_str(json_line).expect("parse json");
+        assert_eq!(res["clearsOnReactive"], 0, "reactive update must not clear stage.innerHTML: {res}");
+        assert_eq!(res["sameStatic"], true, "unrelated sibling node must keep exact DOM identity: {res}");
+        assert_eq!(res["sameCountEl"], true, "updated TXT node must patch in place: {res}");
+        assert_eq!(res["sameInp"], true, "focused INP must keep exact DOM identity: {res}");
+        assert_eq!(res["sameBtn"], true, "BTN sibling must keep exact DOM identity: {res}");
+        assert_eq!(res["activeSame"], true, "document.activeElement must stay on focused INP: {res}");
+        assert_eq!(res["countText"], "Count: 42 (x2=84)", "computed + signal text must update: {res}");
+        assert_eq!(res["optBefore"], true);
+        assert_eq!(res["optAfterHide"], false, "hidden node must unmount: {res}");
+        assert_eq!(res["optAfterShow"], true, "shown node must remount: {res}");
+    }
+
+    #[test]
+    fn fluid_css_layout_multi_viewport_examples() {
+        let Some((_engine, js_bin)) = find_js_engine() else {
+            return;
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let examples = [
+            "examples/task_tracker_v02.aion",
+            "examples/ui_advanced_v02.aion",
+            "examples/ui_kit_showcase.aion",
+        ];
+        let viewports = [(360, 800), (768, 1024), (1024, 768), (1440, 900), (2560, 1440)];
+        let html = crate::web_build::generate_prod_html_for_test("TestFluid", "0.2.0+1", "0.2.0");
+        let runtime_js = extract_web_script(&html).expect("extract web script");
+
+        let out_dir = std::env::temp_dir().join(format!("aion_fluid_vp_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        fs::create_dir_all(&out_dir).expect("mkdir");
+
+        for ex_rel in examples {
+            let ex_path = root.join(ex_rel);
+            let prog = aion_parser::parse_file_with_includes(&ex_path)
+                .unwrap_or_else(|e| panic!("parse {ex_rel}: {e:?}"));
+            let lowered = aion_ir::LoweredProgram::for_ui_target(&prog)
+                .unwrap_or_else(|e| panic!("lower {ex_rel}: {e:?}"));
+            let prog = lowered.as_program();
+            let sigs = aion_runtime_ui::SignalStore::from_program(prog);
+            let mut sig_map = serde_json::Map::new();
+            for n in &prog.nodes {
+                if matches!(n.kind, aion_ast::NodeKind::Signal(_) | aion_ast::NodeKind::Computed(_)) {
+                    if let Some(v) = sigs.get(&n.id) {
+                        sig_map.insert(n.id.as_str().to_string(), serde_json::to_value(v).unwrap_or(Value::Null));
+                    }
+                }
+            }
+            let lm = aion_runtime_ui::compute_layout(prog, aion_runtime_ui::Viewport::MOBILE, Some(&sigs)).expect("mobile");
+            let ld = aion_runtime_ui::compute_layout(prog, aion_runtime_ui::Viewport::DESKTOP, Some(&sigs)).expect("desktop");
+            let bundle_path = out_dir.join(format!("{}.json", ex_path.file_stem().unwrap().to_string_lossy()));
+            fs::write(&bundle_path, serde_json::to_string(&json!({
+                "program": prog,
+                "layouts": { "mobile": lm, "desktop": ld },
+                "signals": sig_map,
+                "icons": {},
+            })).unwrap()).expect("write bundle");
+            let bundle_path_js = serde_json::to_string(&bundle_path.display().to_string()).unwrap();
+            let vps_json = serde_json::to_string(&viewports).unwrap();
+
+            let runner_js = format!(
+                r##"
+const __emit = print;
+const __bundleRaw = read({bundle_path_js});
+const __vps = {vps_json};
+function __makeEl(tag) {{
+  return {{
+    tagName: String(tag || 'div').toUpperCase(),
+    className: '',
+    style: {{ setProperty(k,v){{this[k]=v;}}, removeProperty(k){{delete this[k];}} }},
+    dataset: {{}},
+    attributes: {{}},
+    children: [],
+    parentNode: null,
+    textContent: '',
+    value: '',
+    innerHTML: '',
+    setAttribute(k, v) {{ this.attributes[k] = String(v); }},
+    getAttribute(k) {{ return this.attributes[k] ?? null; }},
+    addEventListener() {{}},
+    appendChild(c) {{
+      if (c && c._isFragment) {{ for (const x of c.children) this.appendChild(x); return c; }}
+      c.parentNode = this;
+      this.children.push(c);
+      return c;
+    }},
+    remove() {{}},
+    replaceChildren() {{ this.children = []; }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    getBoundingClientRect() {{ return {{ width: 320, height: 240, left: 0, top: 0 }}; }},
+    classList: {{ add(){{}}, remove(){{}}, toggle(){{}} }},
+  }};
+}}
+var __stageEl = __makeEl('div');
+var __toastEl = __makeEl('div');
+var location = {{ pathname: '/', hash: '' }};
+var window = {{ innerWidth: 1440, innerHeight: 900, devicePixelRatio: 1, addEventListener() {{}} }};
+var document = {{
+  body: __makeEl('body'),
+  activeElement: null,
+  addEventListener() {{}},
+  getElementById(id) {{ return id === 'stage' ? __stageEl : __toastEl; }},
+  createElement(tag) {{ return __makeEl(tag); }},
+  createElementNS(_ns, tag) {{ return __makeEl(tag); }},
+  createDocumentFragment() {{ return {{ _isFragment: true, children: [], appendChild(c) {{ this.children.push(c); return c; }} }}; }},
+  querySelectorAll() {{ return []; }},
+}};
+var localStorage = {{ getItem() {{ return null; }}, setItem() {{}}, removeItem() {{}} }};
+var sessionStorage = {{ getItem() {{ return null; }}, setItem() {{}} }};
+var navigator = {{}};
+function setTimeout() {{ return 0; }}
+function clearTimeout() {{}}
+function requestAnimationFrame(fn) {{ fn(); return 1; }}
+{runtime_js}
+bundle = JSON.parse(__bundleRaw);
+signals = JSON.parse(JSON.stringify(bundle.signals));
+initProgramCaches();
+initPersisted();
+
+const report = [];
+for (const [vw, vh] of __vps) {{
+  window.innerWidth = vw;
+  window.innerHeight = vh;
+  renderStage(true);
+  let flexOrGrid = 0;
+  let absWithoutInset = 0;
+  let rootW = '';
+  for (const [nid, el] of mountedNodes.entries()) {{
+    const ui = programNodeMap[nid];
+    if (!ui) continue;
+    if (ui.widget === 'ROOT') rootW = el.style.width;
+    if (ui.widget === 'ROOT' || ui.widget === 'FLEX' || ui.widget === 'NAV' || ui.widget === 'ROUTER') {{
+      if (el.style.display === 'flex' || el.style.display === 'grid') flexOrGrid++;
+    }}
+    const hasInset = !!(getUiNamedRaw(ui, 'top') || getUiNamedRaw(ui, 'right') || getUiNamedRaw(ui, 'bottom') || getUiNamedRaw(ui, 'left'));
+    if (el.style.position === 'absolute' && !hasInset && ui.widget !== 'MODAL') absWithoutInset++;
+  }}
+  report.push({{ vw, vh, mounted: mountedNodes.size, flexOrGrid, absWithoutInset, rootW }});
+}}
+__emit(JSON.stringify(report));
+"##
+            );
+            let runner_path = out_dir.join(format!("vp_{}.js", ex_path.file_stem().unwrap().to_string_lossy()));
+            fs::write(&runner_path, &runner_js).expect("write runner");
+            let output = Command::new(&js_bin).arg(&runner_path).output().expect("run js");
+            assert!(
+                output.status.success(),
+                "fluid layout test failed for {ex_rel}:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let json_line = stdout.lines().rev().find(|l| l.trim_start().starts_with('[')).expect("json");
+            let rows: Vec<Value> = serde_json::from_str(json_line).expect("parse json");
+            assert_eq!(rows.len(), 5, "{ex_rel}: expected 5 viewport reports");
+            for r in rows {
+                assert!(r["mounted"].as_u64().unwrap_or(0) > 0, "{ex_rel} mounted empty: {r}");
+                assert!(r["flexOrGrid"].as_u64().unwrap_or(0) > 0, "{ex_rel} must use CSS flex/grid: {r}");
+                assert_eq!(r["absWithoutInset"], 0, "{ex_rel} must not use rigid position:absolute without insets: {r}");
+                assert_eq!(r["rootW"], "100%", "{ex_rel} ROOT must be fluid width:100%: {r}");
+            }
+        }
+        let _ = fs::remove_dir_all(&out_dir);
     }
 }
