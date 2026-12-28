@@ -3738,7 +3738,7 @@ message Invoice {
         // Hito 30: fluid native SwiftUI containers (BTN renders children, FLEX supports @tap/border/shadow, MODAL deduplicated)
         assert!(ios_tmpl.contains("struct AionFluidNodeView: View"));
         assert!(ios_tmpl.contains("case \"BTN\":"));
-        assert!(ios_tmpl.contains("onTapGesture { store.handleTap(ui) }"));
+        assert!(ios_tmpl.contains("onTapGesture { store.handleNodeClick(ui) }"));
         assert!(ios_tmpl.contains("filter { (store.nodeMap[$0]?[\"widget\"] as? String) != \"MODAL\" }"));
         // Hito 31: a11y, i18n, async on_401 completion (also after while loop), UIActivityViewController Share Sheet
         assert!(ios_tmpl.contains(".accessibilityLabel("));

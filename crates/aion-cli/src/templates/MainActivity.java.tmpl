@@ -1317,24 +1317,6 @@ public class MainActivity extends Activity {
                         flexLL.setOnClickListener(v -> handleNodeClick(ui));
                     }
                     view = flexTarget;
-                } else if ("ROOT".equals(widget) || "NAV".equals(widget)) {
-                    LinearLayout ll = new LinearLayout(this);
-                    boolean isNav = "NAV".equals(widget);
-                    ll.setOrientation(isNav ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-                    if (isNav) {
-                        ll.setGravity(Gravity.CENTER_VERTICAL);
-                        String navBg = getUiString(args, "bg", 2, null);
-                        if (navBg != null) ll.setBackgroundColor(parseColorSafe(resolveColor(navBg, "#0F172A"), Color.DKGRAY));
-                    } else {
-                        int rPadAll = Math.round(getUiFloat(args, "pad", -1, 0f) * density);
-                        int rPadX = Math.round(getUiFloat(args, "pad_x", 0, rPadAll / density) * density);
-                        int rPadY = Math.round(getUiFloat(args, "pad_y", 1, rPadAll / density) * density);
-                        ll.setPadding(rPadX, rPadY, rPadX, rPadY);
-                        String rootBg = getUiString(args, "bg", 4, null);
-                        if (rootBg != null) ll.setBackgroundColor(parseColorSafe(resolveColor(rootBg, "#F8FAFC"), Color.WHITE));
-                    }
-                    containerInnerMap.put(id, ll);
-                    view = ll;
                 } else {
                     FrameLayout fallbackBox = new FrameLayout(this);
                     containerInnerMap.put(id, fallbackBox);

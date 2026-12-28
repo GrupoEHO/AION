@@ -2935,7 +2935,7 @@ struct AionFluidNodeView: View {
                     return false
                 }()
                 let btnView = Button(action: {
-                    if !isDis { store.handleTap(ui) }
+                    if !isDis { store.handleNodeClick(ui) }
                 }) {
                     HStack(spacing: 6) {
                         ForEach(childrenIds, id: \.self) { cid in
@@ -3017,7 +3017,7 @@ struct AionFluidNodeView: View {
                 .shadow(color: shadowRad > 0 ? Color.black.opacity(0.10) : Color.clear, radius: shadowRad, x: 0, y: shadowRad > 0 ? 2 : 0)
                 .opacity(opacity)
                 let tappable: AnyView = hasTap
-                    ? AnyView(inner.contentShape(Rectangle()).onTapGesture { store.handleTap(ui) })
+                    ? AnyView(inner.contentShape(Rectangle()).onTapGesture { store.handleNodeClick(ui) })
                     : AnyView(inner)
                 let maybeScrolled: AnyView = scroll
                     ? AnyView(ScrollView(isRow ? .horizontal : .vertical) { tappable })
