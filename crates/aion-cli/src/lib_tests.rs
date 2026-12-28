@@ -3213,7 +3213,11 @@ CREATE TABLE IF NOT EXISTS notes (
         let dyn_start = html
             .find("function renderDynamicNode(")
             .expect("renderDynamicNode missing from bundle");
-        let dyn_slice = &html[dyn_start..html.len().min(dyn_start + 6500)];
+        let dyn_end = html[dyn_start..]
+            .find("let lastRenderW =")
+            .map(|rel| dyn_start + rel)
+            .unwrap_or_else(|| html.len().min(dyn_start + 9000));
+        let dyn_slice = &html[dyn_start..dyn_end];
         assert!(
             dyn_slice.contains("span.style.textOverflow = 'ellipsis';"),
             "TXT in renderDynamicNode must support ellipsis:true"
@@ -3233,6 +3237,21 @@ CREATE TABLE IF NOT EXISTS notes (
         assert!(
             dyn_slice.contains("btn.style.justifyContent = 'center';"),
             "BTN in renderDynamicNode must center horizontally"
+        );
+        assert!(
+            dyn_slice.contains("btn.style.boxSizing = 'border-box';"),
+            "BTN in renderDynamicNode must set boxSizing border-box"
+        );
+        assert!(
+            dyn_slice.contains("const wArg = getUiNamedRaw(ui, 'w');")
+                && dyn_slice.contains("if (wArg?.arg_kind === 'percent') btn.style.width = wArg.value + '%';")
+                && dyn_slice.contains("const hArg = getUiNamedRaw(ui, 'h');")
+                && dyn_slice.contains("if (hArg?.arg_kind === 'percent') btn.style.height = hArg.value + '%';"),
+            "BTN in renderDynamicNode must resolve percent w/h via getUiNamedRaw"
+        );
+        assert!(
+            dyn_slice.contains("btn.style.flexGrow = String(Number(growArg));"),
+            "BTN in renderDynamicNode must support grow"
         );
         assert!(
             dyn_slice.contains("div.style.background = bg || 'transparent';"),
@@ -3271,6 +3290,206 @@ CREATE TABLE IF NOT EXISTS notes (
             html.contains("function defaultValForSignal(sigId)"),
             "web runtime must include defaultValForSignal for Proto3 undefined safety"
         );
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn list_dynamic_btn_percent_sizing_and_box_sizing_regression() {
+        let src = r##"
+#M_Card:Card{id:str, title:str}
+#S_cards:list<#M_Card> = [{id:"1", title:"Uno"}]
+#S_picked:str = ""
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, w:100%, bind:#S_cards]{#N_card_row}
+#N_card_row:FLEX[dir:col, gap:8, w:100%]{#N_btn_full, #N_row_split, #N_btn_def}
+#N_btn_full:BTN[w:100%, h:48, pad_x:12, r:8, bg:#2563EB]{#N_lbl_full} @tap->#S_picked=item.id
+#N_lbl_full:TXT[size:14, weight:600, color:#FFFFFF]{"{item.title}"}
+#N_row_split:FLEX[dir:row, gap:8, w:100%, h:44]{#N_btn_half, #N_btn_grow}
+#N_btn_half:BTN[w:50%, h:100%, r:8, bg:#16A34A]{#N_lbl_half} @tap->#S_picked=item.id
+#N_lbl_half:TXT[size:13, weight:600, color:#FFFFFF]{"Mitad"}
+#N_btn_grow:BTN[w:0, h:40, grow:1, r:8, bg:#475569]{#N_lbl_grow} @tap->#S_picked=item.id
+#N_lbl_grow:TXT[size:13, weight:600, color:#FFFFFF]{"Grow"}
+#N_btn_def:BTN[bg:#0F172A, r:6]{#N_lbl_def} @tap->#S_picked=item.id
+#N_lbl_def:TXT[size:12, weight:500, color:#FFFFFF]{"Def"}
+"##;
+        let prog = parse_program(src).expect("dynamic BTN percent program must parse");
+        let reg = build_registry(None).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "unexpected diagnostics: {:?}", rep.diagnostics);
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "aion_dyn_btn_pct_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out_dir);
+        let res = crate::web_build::build_web_bundle(
+            &prog,
+            &crate::web_build::WebBuildOptions {
+                out_dir: out_dir.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(res.ok);
+
+        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        let dyn_start = html
+            .find("function renderDynamicNode(")
+            .expect("renderDynamicNode missing from prod bundle");
+        let dyn_slice = &html[dyn_start..html.len().min(dyn_start + 6500)];
+        assert!(
+            !dyn_slice.contains("btn.style.width = (getUiArg(ui, 'w', 0) ?? 90) + 'px';\n        btn.style.height"),
+            "BTN must not unconditionally append 'px' to getUiArg('w') / getUiArg('h')"
+        );
+        assert!(
+            dyn_slice.contains("if (wArg?.arg_kind === 'percent') btn.style.width = wArg.value + '%';"),
+            "prod BTN must apply percent width"
+        );
+        assert!(
+            dyn_slice.contains("if (hArg?.arg_kind === 'percent') btn.style.height = hArg.value + '%';"),
+            "prod BTN must apply percent height"
+        );
+        assert!(
+            dyn_slice.contains("btn.style.boxSizing = 'border-box';"),
+            "prod BTN must set border-box sizing"
+        );
+        assert!(
+            dyn_slice.contains("btn.style.flexGrow = String(Number(growArg));"),
+            "prod BTN must apply flexGrow when grow is set"
+        );
+
+        let shell = include_str!("templates/web_shell.html");
+        let shell_start = shell
+            .find("function renderDynamicNode(")
+            .expect("renderDynamicNode missing from web_shell.html");
+        let shell_slice = &shell[shell_start..shell.len().min(shell_start + 6500)];
+        assert!(
+            shell_slice.contains("if (wArg?.arg_kind === 'percent') btn.style.width = wArg.value + '%';")
+                && shell_slice.contains("if (hArg?.arg_kind === 'percent') btn.style.height = hArg.value + '%';")
+                && shell_slice.contains("btn.style.boxSizing = 'border-box';")
+                && shell_slice.contains("btn.style.flexGrow = String(Number(growArg));"),
+            "web_shell.html BTN must mirror prod percent sizing, border-box, and grow"
+        );
+
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn regression_ring_in_list_modulo_txt_grow_mutex_visible_and_i64_fmt_date() {
+        let src = r##"
+#M_Metric:Metric{id:str, title:str, pct:f64, col:str, track:str, lbl:str, ok:bool, a:bool, b:bool}
+#S_a:i32 = 10
+#S_b:i32 = 5
+#S_zero:i32 = 0
+#S_mod_res:i32 = 0
+#S_mod_zero:i32 = 99
+#S_rows:list<#M_Metric> = [{id:"m1", title:"CPU", pct:75.0, col:"#16A34A", track:"#E2E8F0", lbl:"75%", ok:true, a:true, b:false}]
+#C_mod_12:i32 = (#S_a + #S_b) % 12
+#C_ts_date:str = FMT_DATE(1798466979000, "YYYY-MM-DD HH:mm")
+#C_now_month:str = FMT_DATE(NOW(), "MM")
+#C_now_val:f64 = NOW()
+#ACT_calc_mod {
+  #S_mod_res = (#S_a + #S_b) % 12;
+  #S_mod_zero = #S_a % #S_zero
+}
+
+#N_root:ROOT[pad:12, w:100%, h:100%, bg:#F8FAFC]{#N_list, #N_btn_calc}
+#N_btn_calc:BTN[w:120, h:36, r:6, bg:#2563EB]{#N_btn_lbl} @tap->RUN(#ACT_calc_mod)
+#N_btn_lbl:TXT[size:12, weight:600, color:#FFFFFF]{"Calc"}
+#N_list:LIST[dir:col, gap:8, w:100%, h:300, bind:#S_rows]{#N_row}
+#N_row:FLEX[dir:row, align:center, gap:8, w:100%, h:60]{#N_ring, #N_info}
+#N_ring:RING[size:48, thickness:6, track:item.track, fill:item.col, bind:item.pct, label:item.lbl]
+#N_info:FLEX[dir:col, gap:0, w:0, grow:1, h:38]{#N_head_row, #N_ok_txt, #N_bad_txt}
+#N_head_row:FLEX[dir:row, align:center, gap:6, w:100%, h:18]{#N_title_grow, #N_badge}
+#N_title_grow:TXT[size:12, weight:600, color:#0F172A, grow:1, w:0]{"{item.title}"}
+#N_badge:TXT[size:10, weight:600, color:#16A34A]{"OK"}
+#N_ok_txt:TXT[size:10, weight:500, color:#16A34A, visible:item.ok]{"En rango"}
+#N_bad_txt:TXT[size:10, weight:500, color:#DC2626, visible:!item.ok]{"Excedido"}
+"##;
+        let prog = parse_program(src).expect("regression program must parse");
+        let reg = build_registry(None).unwrap();
+        let rep = check_program(&prog, &reg);
+        assert!(
+            rep.ok,
+            "expected zero errors (no E_SYNTAX, E_UNKNOWN_UI_PROP, or false E_UI_OVERFLOW), got: {:?}",
+            rep.diagnostics
+        );
+
+        // Verify sim with explicit deterministic `now`
+        let (sim_res, failed) = crate::sim::run_sim(
+            &prog,
+            &serde_json::json!({
+                "now": 1798466979000i64,
+                "steps": [
+                    { "tap": "#N_btn_calc" }
+                ],
+                "assert": {
+                    "#C_mod_12": 3,
+                    "#S_mod_res": 3,
+                    "#S_mod_zero": 0,
+                    "#C_now_month": "12",
+                    "#C_ts_date": "2026-12-28 14:09"
+                }
+            }),
+        )
+        .expect("run_sim must succeed");
+        assert!(!failed, "sim assertions failed: {sim_res}");
+        assert_eq!(sim_res["signals"]["#C_now_val"].as_f64().unwrap_or(0.0), 1798466979000.0);
+
+        // Verify sim without `now` still returns a real current unix ms (> 0)
+        let (sim_real, real_failed) = crate::sim::run_sim(&prog, &serde_json::json!({})).expect("run_sim real clock");
+        assert!(!real_failed);
+        assert!(
+            sim_real["signals"]["#C_now_val"].as_f64().unwrap_or(0.0) > 1_700_000_000_000.0,
+            "NOW() without explicit `now` must return current system time, got: {}",
+            sim_real["signals"]["#C_now_val"]
+        );
+
+        // Verify non-exclusive visible siblings STILL trigger E_UI_OVERFLOW when combined height exceeds container
+        let non_excl_src = r##"
+#M_Row:Row{a:bool, b:bool}
+#S_rows:list<#M_Row> = [{a:true, b:true}]
+#N_root:ROOT[w:100%, h:100%]{#N_list}
+#N_list:LIST[dir:col, w:100%, h:200, bind:#S_rows]{#N_box}
+#N_box:FLEX[dir:col, gap:0, w:100%, h:38]{#N_t1, #N_t2, #N_t3}
+#N_t1:TXT[size:12, weight:600, color:#0F172A]{"Uno"}
+#N_t2:TXT[size:12, weight:500, color:#16A34A, visible:item.a]{"Dos"}
+#N_t3:TXT[size:12, weight:500, color:#DC2626, visible:item.b]{"Tres"}
+"##;
+        let ne_prog = parse_program(non_excl_src).expect("non-exclusive program parses");
+        let ne_rep = check_program(&ne_prog, &reg);
+        assert!(
+            ne_rep.diagnostics.iter().any(|d| d.code == "E_UI_OVERFLOW"),
+            "non-exclusive visible siblings must still report E_UI_OVERFLOW, got: {:?}",
+            ne_rep.diagnostics
+        );
+
+        // Verify preview with `now` succeeds and renders RING label
+        let (pv, pv_failed) = crate::preview::run_preview(
+            Some(&prog),
+            None,
+            &serde_json::json!({ "viewport": "desktop", "now": "2026-12-28T14:09:39Z" }),
+        )
+        .expect("preview must succeed");
+        assert!(!pv_failed, "preview failed: {pv}");
+
+        // Verify prod web bundle includes RING dynamic branch and TXT grow handling
+        let out_dir = std::env::temp_dir().join(format!("aion_reg_all_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        let res = crate::web_build::build_web_bundle(
+            &prog,
+            &crate::web_build::WebBuildOptions {
+                out_dir: out_dir.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(res.ok);
+        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        assert!(html.contains("if (ui.widget === 'RING')"), "prod renderDynamicNode must handle RING");
+        assert!(html.contains("case 'Mod':"), "prod JS evalExpr must handle Mod");
+        assert!(html.contains("span.style.flexGrow = String(Number(growArg));"), "prod dynamic TXT must handle grow");
         let _ = fs::remove_dir_all(&out_dir);
     }
 

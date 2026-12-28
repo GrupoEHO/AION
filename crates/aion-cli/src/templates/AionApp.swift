@@ -361,6 +361,16 @@ final class AionStore: ObservableObject {
         return max(0, min(100, n))
     }
 
+    func evalItemExpr(_ expr: [String: Any]?, item: Any?, index: Int?) -> Any {
+        evalExpr(expr, res: nil, item: item, index: index)
+    }
+
+    func asDouble(_ v: Any?) -> Double {
+        guard let v = v else { return 0 }
+        if let n = v as? NSNumber { return n.doubleValue }
+        return Double("\(v)") ?? 0
+    }
+
     func startTicks() {
         timers.forEach { $0.invalidate() }
         timers = []
@@ -2375,6 +2385,7 @@ final class AionStore: ObservableObject {
                 case "Sub": return numOut(ln - rn, l, r)
                 case "Mul": return numOut(ln * rn, l, r)
                 case "Div": return rn != 0 ? numOut(ln / rn, l, r) : 0
+                case "Mod": return rn != 0 ? numOut(ln.truncatingRemainder(dividingBy: rn), l, r) : 0
                 case "Eq":
                     if let lb = isStrictBool(l), let rb = isStrictBool(r) { return lb == rb }
                     if isStrictBool(l) == nil, isStrictBool(r) == nil, l is NSNumber, r is NSNumber { return ln == rn }
@@ -3347,9 +3358,11 @@ struct AionDynamicRowView: View {
             let w = Int(store.uiFloat(args, "weight", 1, 400))
             let hex = store.resolveColor(store.uiString(args, "color", 2, "#0F172A"), "#0F172A")
             let tpl = ((bodyDict?["value"] as? [String: Any])?["template"] as? String) ?? ""
+            let grow = store.uiFloat(args, "grow", -1, 0)
             Text(store.resolveText(tpl, item: item))
                 .font(.system(size: fs, weight: w >= 600 ? .bold : .regular))
                 .foregroundColor(Color(aionHex: hex))
+                .frame(maxWidth: grow > 0 ? .infinity : nil, alignment: .leading)
         } else if widget == "ICON" {
             let sz = store.uiFloat(args, "size", 0, 18) * scale
             let hex = store.resolveColor(store.uiString(args, "color", 1, "#0F172A"), "#0F172A")
@@ -3365,6 +3378,12 @@ struct AionDynamicRowView: View {
         } else if widget == "BTN" {
             let bw = store.uiFloat(args, "w", 0, 80) * scale
             let bh = store.uiFloat(args, "h", 1, 32) * scale
+            let wArg = store.uiArgObj(args, "w", 0)
+            let hArg = store.uiArgObj(args, "h", 1)
+            let wIsPct = (wArg?["arg_kind"] as? String) == "percent"
+            let hIsPct = (hArg?["arg_kind"] as? String) == "percent"
+            let wFull = wIsPct && ((wArg?["value"] as? NSNumber)?.doubleValue ?? 0) >= 99.5
+            let hFull = hIsPct && ((hArg?["value"] as? NSNumber)?.doubleValue ?? 0) >= 99.5
             let r = store.uiFloat(args, "r", 2, 6) * scale
             let bg = store.resolveColor(store.uiString(args, "bg", 3, "#2563EB"), "#2563EB")
             let borderRaw = store.uiStringOpt(args, "border", -1)
@@ -3383,9 +3402,62 @@ struct AionDynamicRowView: View {
                         AionDynamicRowView(store: store, tplId: first, item: item, index: index, scale: scale)
                     }
                 }
-                .frame(width: bw, height: bh)
+                .frame(width: wIsPct ? nil : bw, height: hIsPct ? nil : bh)
+                .frame(maxWidth: wFull ? .infinity : nil, maxHeight: hFull ? .infinity : nil)
             }
             .buttonStyle(.plain)
+        } else if widget == "RING" {
+            let sz = store.uiFloat(args, "size", 0, 48) * scale
+            let thick = store.uiFloat(args, "thickness", 1, 6) * scale
+            let trackRaw = store.uiArgObj(args, "track", 2)
+            let trackHex: String = {
+                if let r = trackRaw, (r["arg_kind"] as? String) == "expr", let ex = r["value"] as? [String: Any] {
+                    return store.resolveColor(store.stringifyValue(store.evalItemExpr(ex, item: item, index: index)), "#E2E8F0")
+                }
+                return store.resolveColor(store.uiString(args, "track", 2, "#E2E8F0"), "#E2E8F0")
+            }()
+            let fillRaw = store.uiArgObj(args, "fill", 3) ?? store.uiArgObj(args, "color", -1)
+            let fillHex: String = {
+                if let r = fillRaw, (r["arg_kind"] as? String) == "expr", let ex = r["value"] as? [String: Any] {
+                    return store.resolveColor(store.stringifyValue(store.evalItemExpr(ex, item: item, index: index)), "#2563EB")
+                }
+                return store.resolveColor(store.uiString(args, "fill", 3, store.uiString(args, "color", -1, "#2563EB")), "#2563EB")
+            }()
+            let bindObj = store.uiArgObj(args, "bind", 4)
+            let pctVal: Double = {
+                if let b = bindObj {
+                    if (b["arg_kind"] as? String) == "expr", let ex = b["value"] as? [String: Any] {
+                        return max(0, min(100, store.asDouble(store.evalItemExpr(ex, item: item, index: index))))
+                    }
+                    if let n = b["value"] as? NSNumber { return max(0, min(100, n.doubleValue)) }
+                    if let s = b["value"] as? String { return store.pct(s) }
+                }
+                return 0
+            }()
+            let lblObj = store.uiArgObj(args, "label", -1)
+            let lblTxt: String = {
+                guard let l = lblObj else { return "" }
+                if (l["arg_kind"] as? String) == "expr", let ex = l["value"] as? [String: Any] {
+                    return store.stringifyValue(store.evalItemExpr(ex, item: item, index: index))
+                }
+                if let s = l["value"] as? String { return store.resolveText(s, item: item) }
+                return ""
+            }()
+            ZStack {
+                Circle().stroke(Color(aionHex: trackHex), lineWidth: thick)
+                Circle()
+                    .trim(from: 0, to: CGFloat(pctVal / 100.0))
+                    .stroke(Color(aionHex: fillHex), style: StrokeStyle(lineWidth: thick))
+                    .rotationEffect(.degrees(-90))
+                if !lblTxt.isEmpty {
+                    Text(lblTxt)
+                        .font(.system(size: max(10, sz * 0.24), weight: .semibold))
+                        .foregroundColor(Color(aionHex: "#0F172A"))
+                }
+            }
+            .padding(thick / 2)
+            .frame(width: sz, height: sz)
+            .allowsHitTesting(false)
         } else {
             let dir = store.uiString(args, "dir", 0, "row")
             let isCol = (dir == "v" || dir == "col")

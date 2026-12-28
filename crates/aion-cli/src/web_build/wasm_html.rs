@@ -941,6 +941,15 @@ pub(super) fn generate_wasm_index_html(
         const u8 = aionToUint8Array(data);
         const fname = String(filename || (data && typeof data === 'object' && data.name) || 'download');
         const mimeType = String(mime || (data && typeof data === 'object' && data.mime) || 'application/octet-stream');
+        if (window.ipc && typeof window.ipc.postMessage === 'function') {{
+          let bin = '';
+          const step = 0x8000;
+          for (let i = 0; i < u8.length; i += step) {{
+            bin += String.fromCharCode.apply(null, u8.subarray(i, i + step));
+          }}
+          window.ipc.postMessage(JSON.stringify({{ aion_download: true, name: fname, mime: mimeType, data_b64: btoa(bin) }}));
+          return;
+        }}
         const blob = new Blob([u8], {{ type: mimeType }});
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -1614,6 +1623,7 @@ pub(super) fn generate_wasm_index_html(
           case 'Sub': return (Number(l) || 0) - (Number(r) || 0);
           case 'Mul': return (Number(l) || 0) * (Number(r) || 0);
           case 'Div': return Number(r) ? (Number(l) / Number(r)) : 0;
+          case 'Mod': return Number(r) ? (Number(l) % Number(r)) : 0;
           case 'Eq': return l === r;
           case 'Ne': return l !== r;
           case 'Lt': return Number(l) < Number(r);
@@ -2139,13 +2149,23 @@ pub(super) fn generate_wasm_index_html(
         span.style.fontSize = (getUiArg(ui, 'size', 0) ?? 14) + 'px';
         span.style.fontWeight = String(getUiArg(ui, 'weight', 1) ?? 400);
         span.style.color = resolveColor(getUiArg(ui, 'color', 2), '#0F172A', itemCtx);
+        const growArg = getUiArg(ui, 'grow', null);
+        if (growArg !== undefined && growArg !== null && Number(growArg) > 0) {{
+          span.style.flexGrow = String(Number(growArg));
+          span.style.flexShrink = '1';
+          span.style.minWidth = '0';
+        }}
         const wArg = getUiNamedRaw(ui, 'w');
         if (wArg) {{
           span.style.display = 'inline-block';
           span.style.boxSizing = 'border-box';
-          span.style.flexShrink = '0';
-          if (wArg.arg_kind === 'percent') span.style.width = wArg.value + '%';
-          else if (typeof wArg.value === 'number') span.style.width = wArg.value + 'px';
+          if (wArg.arg_kind === 'percent') {{
+            span.style.width = wArg.value + '%';
+            if (!(Number(growArg) > 0)) span.style.flexShrink = '0';
+          }} else if (typeof wArg.value === 'number') {{
+            span.style.width = wArg.value + 'px';
+            if (!(wArg.value === 0 && Number(growArg) > 0) && !(Number(growArg) > 0)) span.style.flexShrink = '0';
+          }}
         }}
         const maxWArg = getUiNamedRaw(ui, 'max_w');
         if (maxWArg && typeof maxWArg.value === 'number') {{
@@ -2199,9 +2219,24 @@ pub(super) fn generate_wasm_index_html(
         btn.style.display = 'inline-flex';
         btn.style.alignItems = 'center';
         btn.style.justifyContent = 'center';
+        btn.style.boxSizing = 'border-box';
         btn.style.flexShrink = '0';
-        btn.style.width = (getUiArg(ui, 'w', 0) ?? 90) + 'px';
-        btn.style.height = (getUiArg(ui, 'h', 1) ?? 32) + 'px';
+        const growArg = getUiArg(ui, 'grow', null);
+        if (growArg !== undefined && growArg !== null && Number(growArg) > 0) {{
+          btn.style.flexGrow = String(Number(growArg));
+          btn.style.flexShrink = '1';
+          btn.style.minWidth = '0';
+        }}
+        const wArg = getUiNamedRaw(ui, 'w');
+        if (wArg?.arg_kind === 'percent') btn.style.width = wArg.value + '%';
+        else if (wArg && typeof wArg.value === 'number') {{
+          btn.style.width = wArg.value + 'px';
+          if (wArg.value === 0 && Number(growArg) > 0) btn.style.flexShrink = '1';
+        }} else btn.style.width = (getUiArg(ui, 'w', 0) ?? 90) + 'px';
+        const hArg = getUiNamedRaw(ui, 'h');
+        if (hArg?.arg_kind === 'percent') btn.style.height = hArg.value + '%';
+        else if (hArg && typeof hArg.value === 'number') btn.style.height = hArg.value + 'px';
+        else btn.style.height = (getUiArg(ui, 'h', 1) ?? 32) + 'px';
         btn.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
         const isDisabled = applyBtnStyle(btn, ui, itemCtx);
         btn.onclick = (ev) => {{ ev.stopPropagation(); if (!isDisabled) runNodeEvent(ui, 'tap', itemCtx); }};
@@ -2210,6 +2245,54 @@ pub(super) fn generate_wasm_index_html(
           if (c) btn.appendChild(c);
         }}
         return btn;
+      }}
+      if (ui.widget === 'RING') {{
+        const size = Number(getUiArg(ui, 'size', 0) ?? 120);
+        const thick = Number(getUiArg(ui, 'thickness', 1) ?? 10);
+        const track = resolveColor(getUiArg(ui, 'track', 2), '#E2E8F0', itemCtx);
+        const fillC = resolveColor(getUiArg(ui, 'fill', 3) ?? getUiArg(ui, 'color', null), '#2563EB', itemCtx);
+        const bindArg = getUiArg(ui, 'bind', 4);
+        let rawPct = 0;
+        if (bindArg && typeof bindArg === 'object' && bindArg.kind) rawPct = evalExpr(bindArg, null, signals, itemCtx);
+        else if (typeof bindArg === 'string' && (bindArg.startsWith('#S') || bindArg.startsWith('#C'))) rawPct = sigVal(bindArg);
+        else if (typeof bindArg === 'number') rawPct = bindArg;
+        const pct = clampPct(rawPct);
+        const el = document.createElement('div');
+        el.className = 'aion-node aion-ring';
+        el.style.position = 'relative';
+        el.style.display = 'inline-flex';
+        el.style.alignItems = 'center';
+        el.style.justifyContent = 'center';
+        el.style.width = size + 'px';
+        el.style.height = size + 'px';
+        el.style.flexShrink = '0';
+        el.style.pointerEvents = 'none';
+        el.style.borderRadius = '50%';
+        const arc = document.createElement('div');
+        arc.style.position = 'absolute';
+        arc.style.inset = '0';
+        arc.style.borderRadius = '50%';
+        arc.style.background = 'conic-gradient(' + fillC + ' ' + (pct * 3.6) + 'deg, ' + track + ' 0)';
+        const mask = 'radial-gradient(farthest-side, transparent calc(100% - ' + thick + 'px), #000 calc(100% - ' + thick + 'px))';
+        arc.style.webkitMask = mask;
+        arc.style.mask = mask;
+        el.appendChild(arc);
+        const lblRaw = getUiArg(ui, 'label', null);
+        if (lblRaw !== undefined && lblRaw !== null && lblRaw !== '') {{
+          const lblTxt = (typeof lblRaw === 'object' && lblRaw.kind)
+            ? String(evalExpr(lblRaw, null, signals, itemCtx) ?? '')
+            : resolveText(String(lblRaw), signals, itemCtx);
+          if (lblTxt) {{
+            const sp = document.createElement('span');
+            sp.style.position = 'relative';
+            sp.style.fontSize = Math.max(10, Math.round(size * 0.24)) + 'px';
+            sp.style.fontWeight = '600';
+            sp.style.color = resolveThemeTokenColor('text') || '#0F172A';
+            sp.textContent = lblTxt;
+            el.appendChild(sp);
+          }}
+        }}
+        return el;
       }}
       const div = document.createElement('div');
       div.style.display = 'flex';
@@ -2941,17 +3024,42 @@ pub(super) fn generate_wasm_index_html(
           el.appendChild(fill);
         }} else if (ui.widget === 'RING') {{
           el = document.createElement('div');
-          el.className = 'aion-node';
+          el.className = 'aion-node aion-ring';
+          el.style.position = 'relative';
+          el.style.display = 'inline-flex';
+          el.style.alignItems = 'center';
+          el.style.justifyContent = 'center';
           el.style.pointerEvents = 'none';
           el.style.borderRadius = '50%';
           const thick = getUiArg(ui, 'thickness', 1) ?? 10;
-          const track = getUiArg(ui, 'track', 2) ?? '#E2E8F0';
-          const fillC = getUiArg(ui, 'fill', 3) ?? '#2563EB';
-          const pct = clampPct(sigVal(getUiArg(ui, 'bind', 4)));
-          el.style.background = 'conic-gradient(' + fillC + ' ' + (pct * 3.6) + 'deg, ' + track + ' 0)';
+          const track = resolveColor(getUiArg(ui, 'track', 2), '#E2E8F0');
+          const fillC = resolveColor(getUiArg(ui, 'fill', 3) ?? getUiArg(ui, 'color', null), '#2563EB');
+          const bindArg = getUiArg(ui, 'bind', 4);
+          const pct = clampPct((bindArg && typeof bindArg === 'object' && bindArg.kind) ? evalExpr(bindArg, null, signals, null) : sigVal(bindArg));
+          const arc = document.createElement('div');
+          arc.style.position = 'absolute';
+          arc.style.inset = '0';
+          arc.style.borderRadius = '50%';
+          arc.style.background = 'conic-gradient(' + fillC + ' ' + (pct * 3.6) + 'deg, ' + track + ' 0)';
           const mask = 'radial-gradient(farthest-side, transparent calc(100% - ' + thick + 'px), #000 calc(100% - ' + thick + 'px))';
-          el.style.webkitMask = mask;
-          el.style.mask = mask;
+          arc.style.webkitMask = mask;
+          arc.style.mask = mask;
+          el.appendChild(arc);
+          const lblRaw = getUiArg(ui, 'label', null);
+          if (lblRaw !== undefined && lblRaw !== null && lblRaw !== '') {{
+            const lblTxt = (typeof lblRaw === 'object' && lblRaw.kind)
+              ? String(evalExpr(lblRaw, null, signals, null) ?? '')
+              : resolveText(String(lblRaw), signals, null);
+            if (lblTxt) {{
+              const sp = document.createElement('span');
+              sp.style.position = 'relative';
+              sp.style.fontSize = Math.max(10, Math.round((Number(getUiArg(ui, 'size', 0) ?? 120)) * 0.24)) + 'px';
+              sp.style.fontWeight = '600';
+              sp.style.color = resolveThemeTokenColor('text') || '#0F172A';
+              sp.textContent = lblTxt;
+              el.appendChild(sp);
+            }}
+          }}
         }} else if (/\.(LineChart|AreaChart|BarChart|HorizontalBarChart|PieChart|DonutChart|GaugeChart|ScatterChart|RadarChart|SparklineChart)$/.test(ui.widget)) {{
           const chartType = ui.widget.split('.').pop();
           const dataArg = getUiArg(ui, 'data', 2);
@@ -3441,7 +3549,8 @@ pub(super) fn generate_wasm_index_html(
                 const swipeable = !isRow && !isWrap && (swipeStart || swipeEnd);
                 const tplUi = nodeMap[tplId];
                 const tplBox = layout.boxes[tplId];
-                const explicitItemSize = Number(isRow ? getUiArg(tplUi, 'w', null) : getUiArg(tplUi, 'h', null)) || 0;
+                const itemSizeRaw = isRow ? getUiNamedRaw(tplUi, 'w') : getUiNamedRaw(tplUi, 'h');
+                const explicitItemSize = itemSizeRaw?.arg_kind === 'percent' ? 0 : (Number(isRow ? getUiArg(tplUi, 'w', null) : getUiArg(tplUi, 'h', null)) || 0);
                 let rawItemSize = explicitItemSize || Number(isRow ? tplBox?.width : tplBox?.height) || 0;
                 const scrollAncForList = findScrollAncestor(id);
                 const sAncBox = scrollAncForList ? layout.boxes[scrollAncForList] : null;
@@ -3890,6 +3999,11 @@ pub(super) fn generate_wasm_index_html(
               el.style.flexShrink = '1';
               el.style.minWidth = '0';
               if (growVal > 0) el.style.flexGrow = String(growVal);
+            }} else if (growVal > 0) {{
+              el.style.width = 'auto';
+              el.style.flexGrow = String(growVal);
+              el.style.flexShrink = '1';
+              el.style.minWidth = '0';
             }} else {{
               el.style.width = 'auto';
               el.style.flexShrink = '0';

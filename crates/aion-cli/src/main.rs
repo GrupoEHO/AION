@@ -230,6 +230,7 @@ fn main() {
             let mut screen: Option<String> = None;
             let mut seed_json: Option<String> = None;
             let mut steps_json: Option<String> = None;
+            let mut now_override: Option<String> = None;
             let mut output_path: Option<String> = None;
             let mut target_url: Option<String> = None;
             let mut device: Option<String> = None;
@@ -264,6 +265,10 @@ fn main() {
                     }
                     "--steps" if i + 1 < args.len() => {
                         steps_json = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--now" if i + 1 < args.len() => {
+                        now_override = Some(args[i + 1].clone());
                         i += 2;
                     }
                     "--out" | "-o" if i + 1 < args.len() => {
@@ -317,6 +322,13 @@ fn main() {
                 }
                 if let Some(v) = device {
                     obj.insert("device".to_string(), serde_json::Value::String(v));
+                }
+                if let Some(v) = now_override {
+                    if let Ok(n) = v.trim().parse::<f64>() {
+                        obj.insert("now".to_string(), serde_json::json!(n));
+                    } else {
+                        obj.insert("now".to_string(), serde_json::Value::String(v));
+                    }
                 }
                 if let Some(raw) = seed_json {
                     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|e| {

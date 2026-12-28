@@ -11,6 +11,29 @@ use serde_json::{json, Value};
 
 mod view;
 
+/// Resolves an optional deterministic `now` override (unix ms number or UTC ISO-8601 string).
+/// Falls back to current UTC system time in milliseconds when omitted.
+pub(crate) fn resolve_sim_now_ms(val: Option<&Value>) -> Result<f64, String> {
+    match val {
+        None | Some(Value::Null) => {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as f64)
+                .unwrap_or(0.0);
+            Ok(ms)
+        }
+        Some(Value::Number(n)) => n
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| format!("invalid `now` numeric timestamp `{n}`")),
+        Some(Value::String(s)) => aion_runtime_ui::parse_now_ms_str(s)
+            .ok_or_else(|| format!("invalid `now` timestamp `{s}`: expected unix ms or ISO-8601 date")),
+        Some(other) => Err(format!(
+            "invalid `now` value `{other}`: expected unix ms number or ISO-8601 string"
+        )),
+    }
+}
+
 /// Deterministic headless simulator for AION UI state, computed `#C` signals, `#ACT` actions,
 /// guard blocks, `@init`, `@tap`, `@change`, `@tick`, and assertions.
 pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String> {
@@ -22,7 +45,8 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
     })?;
     let expanded = lowered.into_program();
 
-    let mut signals = SignalStore::from_program(&expanded);
+    let now_ms = resolve_sim_now_ms(args.get("now"))?;
+    let mut signals = SignalStore::from_program_with_now(&expanded, Some(now_ms));
     let mut signal_types: BTreeMap<NodeId, AionType> = BTreeMap::new();
     let mut active_route: Option<NodeId> = None;
     let mut sqlite_dbs: BTreeMap<String, SqlitePlugin> = BTreeMap::new();
@@ -863,6 +887,7 @@ impl<'a> SimContext<'a> {
                     BinaryOp::Sub => json!(lf - rf),
                     BinaryOp::Mul => json!(lf * rf),
                     BinaryOp::Div => json!(if rf != 0.0 { lf / rf } else { 0.0 }),
+                    BinaryOp::Mod => json!(if rf != 0.0 && rf.is_finite() { let rem = lf % rf; if rem.is_finite() { rem } else { 0.0 } } else { 0.0 }),
                     BinaryOp::Eq => json!(l == r || (l.is_number() && r.is_number() && (lf - rf).abs() < 1e-12)),
                     BinaryOp::Ne => json!(l != r && !(l.is_number() && r.is_number() && (lf - rf).abs() < 1e-12)),
                     BinaryOp::Lt => json!(lf < rf),
@@ -2086,7 +2111,8 @@ pub fn run_ui_test_steps(
     })?;
     let expanded = lowered.into_program();
 
-    let mut signals = SignalStore::from_program(&expanded);
+    let now_ms = resolve_sim_now_ms(None)?;
+    let mut signals = SignalStore::from_program_with_now(&expanded, Some(now_ms));
     let mut signal_types: BTreeMap<NodeId, AionType> = BTreeMap::new();
     let mut active_route: Option<NodeId> = None;
     let mut sqlite_dbs: BTreeMap<String, SqlitePlugin> = BTreeMap::new();

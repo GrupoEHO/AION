@@ -311,6 +311,9 @@ fn tool_definitions() -> Value {
                         "type": "object",
                         "description": "Optional initial `#S_*` signal overrides to preload before executing steps."
                     },
+                    "now": {
+                        "description": "Optional deterministic clock timestamp for `NOW()` as unix milliseconds (number) or UTC ISO-8601 string (e.g. \"2026-12-28T14:00:00Z\"). Defaults to current UTC system time."
+                    },
                     "screen": {
                         "type": "string",
                         "description": "Optional initial active `#N_*` screen inside a `ROUTER` to preload before executing steps."
@@ -353,6 +356,7 @@ fn tool_definitions() -> Value {
                     "theme": { "type": "string", "enum": ["light", "dark"], "description": "Optional #THEME mode override." },
                     "screen": { "type": "string", "description": "Optional initial `#N_*` screen inside a ROUTER to preload." },
                     "seed": { "type": "object", "description": "Optional `#S_*` initial values to preload before rendering." },
+                    "now": { "description": "Optional deterministic clock timestamp for `NOW()` as unix milliseconds (number) or UTC ISO-8601 string. Defaults to current UTC system time." },
                     "steps": { "type": "array", "items": { "type": "object" }, "description": "Optional navigation/interaction steps (same format as `aion_sim`) to replay before rendering." },
                     "assert": { "type": "object", "description": "Optional assertions checked after replay." },
                     "ext_mocks": { "type": "object", "description": "Optional `#EXT` mock replies for headless replay." },

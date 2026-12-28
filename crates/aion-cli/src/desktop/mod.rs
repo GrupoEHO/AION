@@ -502,13 +502,14 @@ pub fn build_desktop_app(
     }
 
     // 3. Write standalone Cargo.toml with `[workspace]` isolation and deduplicated dependencies.
-    let mut base_deps: Vec<(&str, &str)> = vec![("tao", "\"0.30\""), ("wry", "\"0.47\"")];
+    let mut base_deps: Vec<(&str, &str)> = vec![
+        ("tao", "\"0.30\""),
+        ("wry", "\"0.47\""),
+        ("serde_json", "\"1.0\""),
+        ("rfd", "\"0.15\""),
+    ];
     if desktop_ipc {
         base_deps.push(("serde", "{ version = \"1.0\", features = [\"derive\"] }"));
-        base_deps.push(("serde_json", "\"1.0\""));
-    }
-    if has_desktop_ext {
-        base_deps.push(("rfd", "\"0.15\""));
     }
     if has_sqlite_ext && desktop_ipc {
         base_deps.push((
@@ -690,6 +691,64 @@ strip = true
         ""
     };
 
+    // Recursively embed all files under assets/ext/** with proper MIME types so web #EXT modules
+    // (e.g. /ext/aion/csv/1.0.0/web/index.js) load cleanly instead of hitting the index.html fallback.
+    let mut ext_files: Vec<(String, String)> = Vec::new();
+    fn collect_ext_files(dir: &Path, assets_root: &Path, out: &mut Vec<(String, String)>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        let mut sorted: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        sorted.sort();
+        for p in sorted {
+            if p.is_dir() {
+                collect_ext_files(&p, assets_root, out);
+            } else if p.is_file() {
+                if let Ok(rel) = p.strip_prefix(assets_root) {
+                    let rel_posix = rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().to_string())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    out.push((format!("/{rel_posix}"), rel_posix));
+                }
+            }
+        }
+    }
+    let ext_assets_dir = assets_dir.join("ext");
+    if ext_assets_dir.is_dir() {
+        collect_ext_files(&ext_assets_dir, &assets_dir, &mut ext_files);
+    }
+    let mut ext_consts = String::new();
+    let mut ext_routes = String::new();
+    for (idx, (url_path, rel_posix)) in ext_files.iter().enumerate() {
+        let mime = match Path::new(rel_posix)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("js" | "mjs") => "application/javascript; charset=utf-8",
+            Some("wasm") => "application/wasm",
+            Some("json" | "webmanifest") => "application/json; charset=utf-8",
+            Some("css") => "text/css; charset=utf-8",
+            Some("svg") => "image/svg+xml",
+            Some("png") => "image/png",
+            Some("jpg" | "jpeg") => "image/jpeg",
+            Some("html" | "htm") => "text/html; charset=utf-8",
+            Some("txt" | "proto" | "csv") => "text/plain; charset=utf-8",
+            _ => "application/octet-stream",
+        };
+        let escaped_url = url_path.replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped_rel = rel_posix.replace('\\', "\\\\").replace('"', "\\\"");
+        ext_consts.push_str(&format!(
+            "const EXT_ASSET_{idx}: &[u8] = include_bytes!(\"../assets/{escaped_rel}\");\n"
+        ));
+        ext_routes.push_str(&format!(
+            "                \"{escaped_url}\" => (\"{mime}\", EXT_ASSET_{idx}),\n"
+        ));
+    }
+
     let main_rs = format!(
         r#"#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -705,7 +764,56 @@ const INDEX_HTML: &[u8] = include_bytes!("../assets/index.html");
 const BUNDLE_JSON: &[u8] = include_bytes!("../assets/aion_bundle.json");
 const VERSION_JSON: &[u8] = include_bytes!("../assets/version.json");
 const SCHEMA_PROTO: &[u8] = include_bytes!("../assets/schema.proto");
-{wasm_consts}
+{wasm_consts}{ext_consts}
+fn decode_base64(input: &str) -> Vec<u8> {{
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {{
+        let val = match b {{
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => continue,
+        }};
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {{
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }}
+    }}
+    out
+}}
+
+fn handle_desktop_download_ipc(body: &str) {{
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {{
+        return;
+    }};
+    if val.get("aion_download").and_then(|v| v.as_bool()) != Some(true) {{
+        return;
+    }}
+    let raw_name = val.get("name").and_then(|v| v.as_str()).unwrap_or("export.csv");
+    let safe_name = std::path::Path::new(raw_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("export.csv");
+    let bytes = if let Some(b64) = val.get("data_b64").and_then(|v| v.as_str()) {{
+        decode_base64(b64)
+    }} else if let Some(text) = val.get("text").and_then(|v| v.as_str()) {{
+        text.as_bytes().to_vec()
+    }} else {{
+        return;
+    }};
+    if let Some(path) = rfd::FileDialog::new().set_file_name(safe_name).save_file() {{
+        let _ = std::fs::write(path, bytes);
+    }}
+}}
+
 #[cfg(target_os = "windows")]
 const APP_URL: &str = "http://aion.localhost/index.html";
 #[cfg(not(target_os = "windows"))]
@@ -727,13 +835,16 @@ fn main() -> wry::Result<()> {{
                 "/aion_bundle.json" => ("application/json; charset=utf-8", BUNDLE_JSON),
                 "/version.json" => ("application/json; charset=utf-8", VERSION_JSON),
                 "/schema.proto" => ("text/plain; charset=utf-8", SCHEMA_PROTO),
-{wasm_routes}                _ => ("text/html; charset=utf-8", INDEX_HTML),
+{wasm_routes}{ext_routes}                _ => ("text/html; charset=utf-8", INDEX_HTML),
             }};
             Response::builder()
                 .status(200)
                 .header(CONTENT_TYPE, mime)
                 .body(Cow::Borrowed(body))
                 .unwrap()
+        }})
+        .with_ipc_handler(|req| {{
+            handle_desktop_download_ipc(req.body());
         }}){init_script_chain}
         .with_url(APP_URL);
 

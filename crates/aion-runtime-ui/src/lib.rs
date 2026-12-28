@@ -20,7 +20,7 @@ pub use renderer::{
     RectInstance, RenderPrimitive, TextShaper, ViewportUniform, WgpuRectPipeline,
     ROUNDED_RECT_WGSL,
 };
-pub use signals::{SignalStore, SignalValue};
+pub use signals::{parse_now_ms_str, SignalStore, SignalValue};
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum UiError {

@@ -100,6 +100,7 @@ fn split_top_level_node_chunks(
                     | Token::Minus
                     | Token::Star
                     | Token::Slash
+                    | Token::Percent
                     | Token::AndAnd
                     | Token::OrOr
                     | Token::EqEq

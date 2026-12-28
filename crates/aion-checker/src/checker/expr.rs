@@ -333,7 +333,13 @@ impl<'a> Checker<'a> {
         api_ctx: Option<&ApiNode>,
     ) -> AionType {
         match &expr.kind {
-            ExprKind::Int(_) => AionType::I32,
+            ExprKind::Int(n) => {
+                if i32::try_from(*n).is_ok() {
+                    AionType::I32
+                } else {
+                    AionType::I64
+                }
+            }
             ExprKind::Float(_) => AionType::F64,
             ExprKind::Str(_) => AionType::Str,
             ExprKind::Bool(_) => AionType::Bool,
@@ -801,6 +807,8 @@ impl<'a> Checker<'a> {
                                     actual,
                                     AionType::Str
                                         | AionType::I32
+                                        | AionType::I64
+                                        | AionType::U64
                                         | AionType::F64
                                         | AionType::Ts
                                         | AionType::Any
@@ -811,12 +819,12 @@ impl<'a> Checker<'a> {
                                             "E_TYPE_MISMATCH",
                                             Phase::Checker,
                                             format!(
-                                                "`FMT_DATE` first argument in `{node_id}` expects `str | i32 | f64 | ts`, found `{actual}`"
+                                                "`FMT_DATE` first argument in `{node_id}` expects `str | i32 | i64 | u64 | f64 | ts`, found `{actual}`"
                                             ),
                                             v.span,
                                         )
                                         .with_node_id(node_id)
-                                        .with_expected("str | i32 | f64 | ts")
+                                        .with_expected("str | i32 | i64 | u64 | f64 | ts")
                                         .with_found(actual.to_string()),
                                     );
                                 }
@@ -1831,10 +1839,20 @@ impl<'a> Checker<'a> {
                         }
                     },
                     BinaryOp::Add if lty == AionType::Str || rty == AionType::Str => AionType::Str,
-                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
                         if lty == AionType::F64 || rty == AionType::F64 =>
                     {
                         AionType::F64
+                    }
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
+                        if lty == AionType::I64 || rty == AionType::I64 =>
+                    {
+                        AionType::I64
+                    }
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
+                        if lty == AionType::U64 || rty == AionType::U64 =>
+                    {
+                        AionType::U64
                     }
                     _ => lty,
                 }

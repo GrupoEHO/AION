@@ -252,11 +252,15 @@ fn emit_c_expr(
             if matches!(op, BinaryOp::Coalesce) {
                 return format!("(({l}) ? ({l}) : ({r}))");
             }
+            if matches!(op, BinaryOp::Mod) {
+                return format!("((int64_t)({r}) != 0 ? (int64_t)({l}) % (int64_t)({r}) : 0)");
+            }
             let sym = match op {
                 BinaryOp::Add => "+",
                 BinaryOp::Sub => "-",
                 BinaryOp::Mul => "*",
                 BinaryOp::Div => "/",
+                BinaryOp::Mod => unreachable!(),
                 BinaryOp::Eq => "==",
                 BinaryOp::Ne => "!=",
                 BinaryOp::Lt => "<",
@@ -457,7 +461,7 @@ fn emit_c_stmts(
                     }
                     | ExprKind::Not(_) => "bool",
                     ExprKind::Binary {
-                        op: BinaryOp::Mul | BinaryOp::Div | BinaryOp::Add | BinaryOp::Sub,
+                        op: BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod | BinaryOp::Add | BinaryOp::Sub,
                         ..
                     } => "double",
                     _ => "int32_t",

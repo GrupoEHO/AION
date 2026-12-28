@@ -3646,4 +3646,361 @@ __emit(JSON.stringify({{
         assert_eq!(res["cardAutoParentFlow"], true, "parent FLEX of auto-height card must also be flex flow: {res}");
         assert_eq!(res["listOverscroll"], "auto", "LIST overscrollBehavior must be auto: {res}");
     }
+
+    #[test]
+    fn dynamic_list_btn_percent_sizing_and_grow_in_js() {
+        let Some((engine, js_bin)) = find_js_engine() else {
+            return;
+        };
+        let src = r#"
+#M_Card:Card{ id:str, title:str }
+#S_cards:list<#M_Card> = [{ id: "1", title: "Tarjeta" }]
+#S_picked:str = ""
+
+#N_root:ROOT[w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, w:100%, h:300, bind:#S_cards]{#N_card}
+#N_card:FLEX[dir:col, gap:8, w:100%]{#N_btn_full, #N_row, #N_btn_def}
+#N_btn_full:BTN[w:100%, h:48, pad_x:12, r:8, bg:#2563EB]{#N_lbl_full} @tap->#S_picked=item.id
+#N_lbl_full:TXT[size:14, weight:600, color:#FFFFFF]{"{item.title}"}
+#N_row:FLEX[dir:row, gap:8, w:100%, h:44]{#N_btn_half, #N_btn_grow}
+#N_btn_half:BTN[w:50%, h:100%, r:8, bg:#16A34A]{#N_lbl_half} @tap->#S_picked=item.id
+#N_lbl_half:TXT[size:13, weight:600, color:#FFFFFF]{"Mitad"}
+#N_btn_grow:BTN[w:0, h:40, grow:1, r:8, bg:#475569]{#N_lbl_grow} @tap->#S_picked=item.id
+#N_lbl_grow:TXT[size:13, weight:600, color:#FFFFFF]{"Grow"}
+#N_btn_def:BTN[bg:#0F172A, r:6]{#N_lbl_def} @tap->#S_picked=item.id
+#N_lbl_def:TXT[size:12, weight:500, color:#FFFFFF]{"Def"}
+"#;
+        let prog = aion_parser::parse_program(src).expect("parse dynamic btn pct app");
+        let vp = aion_runtime_ui::Viewport { name: "desktop", width: 800.0, height: 600.0 };
+        let signals = aion_runtime_ui::SignalStore::from_program(&prog);
+        let layout = aion_runtime_ui::compute_layout(&prog, vp, Some(&signals)).expect("compute layout");
+        let wasm_html = crate::web_build::generate_wasm_html_for_test("TestBtnPct", "0.2.0+1", "0.2.0");
+        let script_start = wasm_html.find("<script type=\"module\">").expect("module script") + "<script type=\"module\">".len();
+        let script_end = wasm_html.rfind("</script>").expect("script end");
+        let full_script = &wasm_html[script_start..script_end];
+        let after_import = full_script.find("const APP_VERSION").expect("after import");
+        let iife_pos = full_script.rfind("(async () =>").expect("iife");
+        let runtime_js = &full_script[after_import..iife_pos];
+
+        let out_dir = std::env::temp_dir().join(format!("aion_dyn_btn_pct_js_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        fs::create_dir_all(&out_dir).expect("mkdir");
+        let bundle_json = serde_json::to_string(&json!({
+            "program": prog,
+            "layout": layout,
+            "signals": {
+                "#S_cards": [{ "id": "1", "title": "Tarjeta" }],
+                "#S_picked": ""
+            }
+        }))
+        .expect("serialize bundle");
+        let bundle_path = out_dir.join("bundle.json");
+        fs::write(&bundle_path, &bundle_json).expect("write bundle");
+        let bundle_path_js = serde_json::to_string(&bundle_path.display().to_string()).unwrap();
+        let io_preamble = match engine {
+            JsEngine::Jsc => format!("const __emit = print;\nconst __bundleRaw = read({bundle_path_js});"),
+            JsEngine::Node => format!("const __emit = console.log;\nconst __bundleRaw = require('fs').readFileSync({bundle_path_js}, 'utf8');"),
+        };
+
+        let runner_js = format!(
+            r##"
+{io_preamble}
+function __makeEl(tag) {{
+  return {{
+    tagName: String(tag || 'div').toUpperCase(),
+    className: '',
+    style: {{ setProperty(k, v) {{ this[k] = v; }} }},
+    dataset: {{}},
+    attributes: {{}},
+    children: [],
+    parentNode: null,
+    textContent: '',
+    innerHTML: '',
+    scrollTop: 0,
+    scrollLeft: 0,
+    clientWidth: 800,
+    clientHeight: 600,
+    offsetWidth: 120,
+    offsetHeight: 48,
+    setAttribute(k, v) {{ this.attributes[k] = String(v); }},
+    getAttribute(k) {{ return this.attributes[k] ?? null; }},
+    removeAttribute(k) {{ delete this.attributes[k]; }},
+    addEventListener() {{}},
+    appendChild(ch) {{
+      if (ch && ch._isFragment) {{
+        for (const c of ch.children) {{ c.parentNode = this; this.children.push(c); }}
+        ch.children = [];
+        return ch;
+      }}
+      if (ch) {{ ch.parentNode = this; this.children.push(ch); }}
+      return ch;
+    }},
+    replaceChildren(...nodes) {{
+      this.children = [];
+      for (const n of nodes) this.appendChild(n);
+    }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    remove() {{}},
+  }};
+}}
+var __stageEl = __makeEl('div');
+var __toastEl = __makeEl('div');
+var location = {{ pathname: '/', hash: '' }};
+var window = {{ innerWidth: 800, innerHeight: 600, devicePixelRatio: 1, addEventListener() {{}} }};
+var document = {{
+  body: __makeEl('body'),
+  activeElement: null,
+  addEventListener() {{}},
+  getElementById(id) {{ return id === 'stage' ? __stageEl : __toastEl; }},
+  createElement(tag) {{ return __makeEl(tag); }},
+  createElementNS(_ns, tag) {{ return __makeEl(tag); }},
+  createDocumentFragment() {{ return {{ _isFragment: true, children: [], appendChild(c) {{ this.children.push(c); return c; }} }}; }},
+}};
+var localStorage = {{ getItem() {{ return null; }}, setItem() {{}}, removeItem() {{}} }};
+var sessionStorage = {{ getItem() {{ return null; }}, setItem() {{}} }};
+var navigator = {{}};
+var requestAnimationFrame = (fn) => {{ fn(); return 1; }};
+{runtime_js}
+const __parsed = JSON.parse(__bundleRaw);
+bundle = {{ program: __parsed.program, icons: {{}} }};
+const __layoutJson = JSON.stringify(__parsed.layout);
+const __signalsJson = JSON.stringify(__parsed.signals);
+wasmApp = {{
+  signals_json() {{ return __signalsJson; }},
+  compute_layout_json() {{ return __layoutJson; }},
+  set_active_computed() {{}},
+}};
+initRuntimeCaches();
+renderStage();
+const btns = [];
+(function walk(el) {{
+  if (el.tagName === 'BUTTON') btns.push(el);
+  for (const c of (el.children || [])) walk(c);
+}})(__stageEl);
+__emit(JSON.stringify(btns.map(b => ({{
+  text: (b.children[0]?.textContent || ''),
+  width: b.style.width,
+  height: b.style.height,
+  boxSizing: b.style.boxSizing,
+  padding: b.style.padding,
+  flexGrow: b.style.flexGrow,
+  flexShrink: b.style.flexShrink,
+  minWidth: b.style.minWidth,
+}}))));
+"##
+        );
+        let runner_path = out_dir.join("check_btn_pct.js");
+        fs::write(&runner_path, &runner_js).expect("write runner");
+        let output = Command::new(&js_bin).arg(&runner_path).output().expect("run js");
+        let _ = fs::remove_dir_all(&out_dir);
+        assert!(
+            output.status.success(),
+            "dynamic BTN percent JS test failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let json_line = stdout.lines().rev().find(|l| l.trim_start().starts_with('[')).expect("json array");
+        let btns: Vec<Value> = serde_json::from_str(json_line).expect("parse json");
+        let by_text = |t: &str| btns.iter().find(|b| b["text"] == t).unwrap_or_else(|| panic!("missing btn {t}: {btns:?}"));
+
+        let full = by_text("Tarjeta");
+        assert_eq!(full["width"], "100%", "BTN[w:100%] must emit width:100% (not 100px): {full}");
+        assert_eq!(full["height"], "48px", "BTN[h:48] must emit height:48px: {full}");
+        assert_eq!(full["boxSizing"], "border-box", "BTN must set boxSizing:border-box: {full}");
+        assert_eq!(full["padding"], "0px 12px", "BTN[pad_x:12] must emit padding:0px 12px: {full}");
+        assert_eq!(full["flexShrink"], "0", "BTN without grow must keep flexShrink:0: {full}");
+
+        let half = by_text("Mitad");
+        assert_eq!(half["width"], "50%", "BTN[w:50%] must emit width:50%: {half}");
+        assert_eq!(half["height"], "100%", "BTN[h:100%] must emit height:100%: {half}");
+        assert_eq!(half["boxSizing"], "border-box", "half BTN must set boxSizing:border-box: {half}");
+
+        let grow = by_text("Grow");
+        assert_eq!(grow["width"], "0px", "BTN[w:0, grow:1] must emit width:0px: {grow}");
+        assert_eq!(grow["height"], "40px", "BTN[h:40] must emit height:40px: {grow}");
+        assert_eq!(grow["flexGrow"], "1", "BTN[grow:1] must emit flexGrow:1: {grow}");
+        assert_eq!(grow["flexShrink"], "1", "BTN[grow:1] must emit flexShrink:1: {grow}");
+        assert_eq!(grow["minWidth"], "0", "BTN[grow:1] must emit minWidth:0: {grow}");
+
+        let def = by_text("Def");
+        assert_eq!(def["width"], "90px", "BTN without w must fall back to 90px: {def}");
+        assert_eq!(def["height"], "32px", "BTN without h must fall back to 32px: {def}");
+        assert_eq!(def["boxSizing"], "border-box", "default BTN must set boxSizing:border-box: {def}");
+    }
+
+    #[test]
+    fn dynamic_list_ring_and_txt_grow_in_js() {
+        let Some((engine, js_bin)) = find_js_engine() else {
+            return;
+        };
+        let src = r##"
+#M_Metric:Metric{ id:str, title:str, pct:f64, col:str, track:str, lbl:str }
+#S_rows:list<#M_Metric> = [{ id: "1", title: "Progreso", pct: 75.0, col: "#16A34A", track: "#E2E8F0", lbl: "75%" }]
+#C_mod_ok:i32 = (10 + 5) % 12
+#C_mod_zero:i32 = 10 % 0
+
+#N_root:ROOT[w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, w:100%, h:200, bind:#S_rows]{#N_row}
+#N_row:FLEX[dir:row, align:center, gap:8, w:100%, h:60]{#N_ring, #N_title}
+#N_ring:RING[size:48, thickness:6, track:item.track, fill:item.col, bind:item.pct, label:item.lbl]
+#N_title:TXT[size:14, weight:600, color:#0F172A, grow:1, w:0]{"{item.title}"}
+"##;
+        let prog = aion_parser::parse_program(src).expect("parse ring+grow app");
+        let vp = aion_runtime_ui::Viewport { name: "desktop", width: 800.0, height: 600.0 };
+        let signals = aion_runtime_ui::SignalStore::from_program(&prog);
+        let layout = aion_runtime_ui::compute_layout(&prog, vp, Some(&signals)).expect("compute layout");
+        let wasm_html = crate::web_build::generate_wasm_html_for_test("TestRingGrow", "0.2.0+1", "0.2.0");
+        let script_start = wasm_html.find("<script type=\"module\">").expect("module script") + "<script type=\"module\">".len();
+        let script_end = wasm_html.rfind("</script>").expect("script end");
+        let full_script = &wasm_html[script_start..script_end];
+        let after_import = full_script.find("const APP_VERSION").expect("after import");
+        let iife_pos = full_script.rfind("(async () =>").expect("iife");
+        let runtime_js = &full_script[after_import..iife_pos];
+
+        let out_dir = std::env::temp_dir().join(format!("aion_dyn_ring_js_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        fs::create_dir_all(&out_dir).expect("mkdir");
+        let bundle_json = serde_json::to_string(&json!({
+            "program": prog,
+            "layout": layout,
+            "signals": {
+                "#S_rows": [{ "id": "1", "title": "Progreso", "pct": 75.0, "col": "#16A34A", "track": "#E2E8F0", "lbl": "75%" }],
+                "#C_mod_ok": 3,
+                "#C_mod_zero": 0
+            }
+        }))
+        .expect("serialize bundle");
+        let bundle_path = out_dir.join("bundle.json");
+        fs::write(&bundle_path, &bundle_json).expect("write bundle");
+        let bundle_path_js = serde_json::to_string(&bundle_path.display().to_string()).unwrap();
+        let io_preamble = match engine {
+            JsEngine::Jsc => format!("const __emit = print;\nconst __bundleRaw = read({bundle_path_js});"),
+            JsEngine::Node => format!("const __emit = console.log;\nconst __bundleRaw = require('fs').readFileSync({bundle_path_js}, 'utf8');"),
+        };
+
+        let runner_js = format!(
+            r##"
+{io_preamble}
+function __makeEl(tag) {{
+  return {{
+    tagName: String(tag || 'div').toUpperCase(),
+    className: '',
+    style: {{ setProperty(k, v) {{ this[k] = v; }} }},
+    dataset: {{}},
+    attributes: {{}},
+    children: [],
+    parentNode: null,
+    textContent: '',
+    innerHTML: '',
+    scrollTop: 0,
+    scrollLeft: 0,
+    clientWidth: 800,
+    clientHeight: 600,
+    offsetWidth: 48,
+    offsetHeight: 48,
+    setAttribute(k, v) {{ this.attributes[k] = String(v); }},
+    getAttribute(k) {{ return this.attributes[k] ?? null; }},
+    removeAttribute(k) {{ delete this.attributes[k]; }},
+    addEventListener() {{}},
+    appendChild(ch) {{
+      if (ch && ch._isFragment) {{
+        for (const c of ch.children) {{ c.parentNode = this; this.children.push(c); }}
+        ch.children = [];
+        return ch;
+      }}
+      if (ch) {{ ch.parentNode = this; this.children.push(ch); }}
+      return ch;
+    }},
+    replaceChildren(...nodes) {{
+      this.children = [];
+      for (const n of nodes) this.appendChild(n);
+    }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    remove() {{}},
+  }};
+}}
+var __stageEl = __makeEl('div');
+var __toastEl = __makeEl('div');
+var location = {{ pathname: '/', hash: '' }};
+var window = {{ innerWidth: 800, innerHeight: 600, devicePixelRatio: 1, addEventListener() {{}} }};
+var document = {{
+  body: __makeEl('body'),
+  activeElement: null,
+  addEventListener() {{}},
+  getElementById(id) {{ return id === 'stage' ? __stageEl : __toastEl; }},
+  createElement(tag) {{ return __makeEl(tag); }},
+  createElementNS(_ns, tag) {{ return __makeEl(tag); }},
+  createDocumentFragment() {{ return {{ _isFragment: true, children: [], appendChild(c) {{ this.children.push(c); return c; }} }}; }},
+}};
+var localStorage = {{ getItem() {{ return null; }}, setItem() {{}}, removeItem() {{}} }};
+var sessionStorage = {{ getItem() {{ return null; }}, setItem() {{}} }};
+var navigator = {{}};
+var requestAnimationFrame = (fn) => {{ fn(); return 1; }};
+{runtime_js}
+const __parsed = JSON.parse(__bundleRaw);
+bundle = {{ program: __parsed.program, icons: {{}} }};
+const __layoutJson = JSON.stringify(__parsed.layout);
+const __signalsJson = JSON.stringify(__parsed.signals);
+wasmApp = {{
+  signals_json() {{ return __signalsJson; }},
+  compute_layout_json() {{ return __layoutJson; }},
+  set_active_computed() {{}},
+}};
+initRuntimeCaches();
+renderStage();
+let ringEl = null;
+let growTxt = null;
+(function walk(el) {{
+  if (el.className && el.className.includes('aion-ring')) ringEl = el;
+  if (el.tagName === 'SPAN' && el.textContent === 'Progreso') growTxt = el;
+  for (const c of (el.children || [])) walk(c);
+}})(__stageEl);
+const modRes = evalExpr({{ kind: {{ expr_kind: 'binary', value: {{ op: 'Mod', left: {{ kind: {{ expr_kind: 'int', value: 15 }} }}, right: {{ kind: {{ expr_kind: 'int', value: 12 }} }} }} }} }}, null, {{}}, null);
+const modZero = evalExpr({{ kind: {{ expr_kind: 'binary', value: {{ op: 'Mod', left: {{ kind: {{ expr_kind: 'int', value: 15 }} }}, right: {{ kind: {{ expr_kind: 'int', value: 0 }} }} }} }} }}, null, {{}}, null);
+__emit(JSON.stringify({{
+  ringFound: !!ringEl,
+  ringW: ringEl?.style.width,
+  ringH: ringEl?.style.height,
+  ringBg: ringEl?.children[0]?.style.background,
+  ringMask: ringEl?.children[0]?.style.mask,
+  ringLabel: ringEl?.children[1]?.textContent,
+  txtFound: !!growTxt,
+  txtFlexGrow: growTxt?.style.flexGrow,
+  txtFlexShrink: growTxt?.style.flexShrink,
+  txtMinWidth: growTxt?.style.minWidth,
+  txtWidth: growTxt?.style.width,
+  modRes,
+  modZero,
+}}));
+"##
+        );
+        let runner_path = out_dir.join("check_ring_grow.js");
+        fs::write(&runner_path, &runner_js).expect("write runner");
+        let output = Command::new(&js_bin).arg(&runner_path).output().expect("run js");
+        let _ = fs::remove_dir_all(&out_dir);
+        assert!(
+            output.status.success(),
+            "dynamic RING + TXT grow JS test failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let json_line = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).expect("json");
+        let res: Value = serde_json::from_str(json_line).expect("parse json");
+        assert_eq!(res["ringFound"], true, "RING must render inside LIST: {res}");
+        assert_eq!(res["ringW"], "48px", "RING width: {res}");
+        assert_eq!(res["ringH"], "48px", "RING height: {res}");
+        assert_eq!(res["ringBg"], "conic-gradient(#16A34A 270deg, #E2E8F0 0)", "RING conic-gradient from item.*: {res}");
+        assert_eq!(res["ringLabel"], "75%", "RING centered label from item.*: {res}");
+        assert_eq!(res["txtFound"], true, "grow TXT must render: {res}");
+        assert_eq!(res["txtFlexGrow"], "1", "TXT flexGrow: {res}");
+        assert_eq!(res["txtFlexShrink"], "1", "TXT flexShrink: {res}");
+        assert_eq!(res["txtMinWidth"], "0", "TXT minWidth: {res}");
+        assert_eq!(res["txtWidth"], "0px", "TXT width:0px: {res}");
+        assert_eq!(res["modRes"], 3, "JS Mod 15 % 12 must be 3: {res}");
+        assert_eq!(res["modZero"], 0, "JS Mod 15 % 0 must be 0: {res}");
+    }
 }

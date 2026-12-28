@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="934" viewBox="0 0 1440 934">
+<defs>
+<clipPath id="aion-viewport"><rect x="0" y="0" width="1440" height="900" /></clipPath>
+</defs>
+<rect x="0" y="0" width="1440" height="934" fill="#0F172A" />
+<rect x="0" y="0" width="1440" height="34" fill="#1E293B" />
+<circle cx="16" cy="17" r="5" fill="#EF4444" /><circle cx="32" cy="17" r="5" fill="#F59E0B" /><circle cx="48" cy="17" r="5" fill="#22C55E" />
+<text x="720.0" y="21" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="11" fill="#94A3B8">AION Web Preview · desktop (1440×900)</text>
+<g clip-path="url(#aion-viewport)" transform="translate(0,34.0)">
+<rect x="0" y="0" width="1440" height="900" fill="#FFFFFF" />
+<rect x="0.0" y="0.0" width="1440.0" height="900.0" rx="0.0" fill="#F8FAFC" />
+<circle cx="36.0" cy="42.0" r="21.0" fill="none" stroke="#E2E8F0" stroke-width="6.0" />
+<circle cx="36.0" cy="42.0" r="21.0" fill="none" stroke="#2563EB" stroke-width="6.0" stroke-dasharray="0.0 131.9" stroke-linecap="round" transform="rotate(-90 36.0 42.0)" />
+<text x="68.0" y="36.8" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="12.0" font-weight="600" fill="#0F172A">CPU</text>
+<text x="1417.0" y="35.6" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="10.0" font-weight="600" fill="#16A34A">OK</text>
+<text x="68.0" y="51.1" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="10.0" font-weight="500" fill="#16A34A">En rango</text>
+<text x="68.0" y="26.6" text-anchor="start" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="10.0" font-weight="500" fill="#DC2626">Excedido</text>
+<rect x="12.0" y="852.0" width="120.0" height="36.0" rx="6.0" fill="#2563EB" />
+<text x="72.0" y="874.3" text-anchor="middle" font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="12.0" font-weight="600" fill="#FFFFFF">Calc</text>
+</g>
+</svg>

@@ -278,6 +278,7 @@ fn expr_parser<'a>(src: &'a str) -> impl Parser<Token, Expr, Error = Simple<Toke
                 choice((
                     just(Token::Star).to(BinaryOp::Mul),
                     just(Token::Slash).to(BinaryOp::Div),
+                    just(Token::Percent).to(BinaryOp::Mod),
                 ))
                 .then(unary)
                 .repeated(),
@@ -876,6 +877,30 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             .ignore_then(just(Token::Dot))
             .ignore_then(ident_parser())
             .map(UiArg::ThemeToken),
+        select! { Token::Ident(s) if s == "item" => s }
+            .then(
+                just(Token::Dot)
+                    .ignore_then(ident_parser())
+                    .repeated()
+                    .at_least(1),
+            )
+            .map_with_span(move |(root, fields), range| {
+                let span = to_span(src, range);
+                let mut expr = Expr {
+                    kind: ExprKind::Ident(root),
+                    span,
+                };
+                for field in fields {
+                    expr = Expr {
+                        kind: ExprKind::Member {
+                            object: Box::new(expr),
+                            field,
+                        },
+                        span,
+                    };
+                }
+                UiArg::Expr(expr)
+            }),
         ident_parser()
             .delimited_by(just(Token::LBrace), just(Token::RBrace))
             .map(UiArg::Ident),

@@ -629,7 +629,7 @@ impl<'a> CodegenCtx<'a> {
                         RType::I32
                     }
                 }
-                BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
+                BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
                     let lt = self.infer_expr_type(left, locals, in_fields);
                     let rt = self.infer_expr_type(right, locals, in_fields);
                     if lt == RType::F64 || rt == RType::F64 {
@@ -1085,6 +1085,7 @@ impl<'a> CodegenCtx<'a> {
                         | BinaryOp::Sub
                         | BinaryOp::Mul
                         | BinaryOp::Div
+                        | BinaryOp::Mod
                         | BinaryOp::Lt
                         | BinaryOp::Le
                         | BinaryOp::Gt
@@ -1143,11 +1144,19 @@ impl<'a> CodegenCtx<'a> {
                         "{{ let __lv = serde_json::json!({lc}); if __lv.is_null() {{ {rc} }} else {{ serde_json::from_value(__lv).unwrap_or_else(|_| {rc}) }} }}"
                     ));
                 }
+                if matches!(op, BinaryOp::Mod) {
+                    return Ok(if matches!(num_target, Some(RType::F64)) {
+                        format!("{{ let __r = {rc}; if __r == 0.0 {{ 0.0 }} else {{ {lc} % __r }} }}")
+                    } else {
+                        format!("{{ let __r = {rc}; if __r == 0 {{ 0 }} else {{ {lc} % __r }} }}")
+                    });
+                }
                 let sym = match op {
                     BinaryOp::Add => "+",
                     BinaryOp::Sub => "-",
                     BinaryOp::Mul => "*",
                     BinaryOp::Div => "/",
+                    BinaryOp::Mod => unreachable!(),
                     BinaryOp::Eq => "==",
                     BinaryOp::Ne => "!=",
                     BinaryOp::Lt => "<",

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use aion_ast::{Expr, ExprKind, NodeId, NodeKind, Program, UiArg, UiBody, UiNode};
+use aion_ast::{BinaryOp, Expr, ExprKind, NodeId, NodeKind, Program, UiArg, UiBody, UiNode};
 use serde::{Deserialize, Serialize};
 use taffy::prelude::*;
 use taffy::{Overflow, Point};
@@ -263,6 +263,7 @@ pub fn compute_layout(
         };
 
         let mut child_taffy_ids = Vec::new();
+        let mut child_pairs: Vec<(NodeId, taffy::NodeId)> = Vec::new();
         if let UiBody::Children(children) = &ui.body {
             for ch in children {
                 parent_map.insert(ch.clone(), node_id.clone());
@@ -279,11 +280,16 @@ pub fn compute_layout(
                     visiting,
                 )? {
                     child_taffy_ids.push(ch_tid);
+                    child_pairs.push((ch.clone(), ch_tid));
                 }
             }
         }
 
         let (mut style, scrollable) = ui_node_to_style(ui, signals, viewport);
+        if child_pairs.len() >= 2 && matches!(ui.widget.as_str(), "ROOT" | "FLEX" | "LIST") {
+            let is_row = matches!(style.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
+            collapse_exclusive_visible_siblings(&child_pairs, ui_nodes, taffy, is_row);
+        }
         let is_scroll_x = ui.widget == "FLEX" && ui.has_flag("scroll_x");
         let parent_ui = parent_map
             .get(node_id)
@@ -786,7 +792,7 @@ fn ui_node_to_style(
             let explicit_w_px = arg_as_f32(responsive_named(ui, "w_mobile", "w_tablet", "w_desktop", viewport))
                 .or_else(|| arg_as_f32(ui.get_named("w")));
 
-            let (width, est_height, shrink) = if is_wrap {
+            let (width, est_height, mut shrink) = if is_wrap {
                 let bound_px = explicit_w_px
                     .or(max_w_px)
                     .unwrap_or_else(|| (viewport.width - 32.0).max(120.0));
@@ -804,16 +810,31 @@ fn ui_node_to_style(
                 (w_dim, line_height, 1.0)
             } else {
                 let w_dim = explicit_w.unwrap_or_else(|| {
-                    let capped = match max_w_px {
-                        Some(mw) => raw_width.min(mw),
-                        None => raw_width,
-                    };
-                    length(capped)
+                    if opt_grow > 0.0 {
+                        auto()
+                    } else {
+                        let capped = match max_w_px {
+                            Some(mw) => raw_width.min(mw),
+                            None => raw_width,
+                        };
+                        length(capped)
+                    }
                 });
                 (w_dim, line_height, 0.0)
             };
+            let min_w = if opt_grow > 0.0 {
+                shrink = 1.0;
+                length(0.0_f32)
+            } else {
+                auto()
+            };
             let style = Style {
+                flex_grow: opt_grow,
                 flex_shrink: shrink,
+                min_size: Size {
+                    width: min_w,
+                    height: auto(),
+                },
                 size: Size {
                     width,
                     height: length(est_height),
@@ -1153,6 +1174,237 @@ fn expr_uses_item_or_index(expr: &Expr) -> bool {
         }
         ExprKind::Not(inner) => expr_uses_item_or_index(inner),
         _ => false,
+    }
+}
+
+fn expr_eq_ignore_span(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
+        (ExprKind::Float(x), ExprKind::Float(y)) => (x - y).abs() < f64::EPSILON,
+        (ExprKind::Str(x), ExprKind::Str(y)) => x == y,
+        (ExprKind::Bool(x), ExprKind::Bool(y)) => x == y,
+        (ExprKind::Null, ExprKind::Null) => true,
+        (ExprKind::Ident(x), ExprKind::Ident(y)) => x == y,
+        (ExprKind::NodeRef(x), ExprKind::NodeRef(y)) => x == y,
+        (
+            ExprKind::Member {
+                object: o1,
+                field: f1,
+            },
+            ExprKind::Member {
+                object: o2,
+                field: f2,
+            },
+        ) => f1 == f2 && expr_eq_ignore_span(o1, o2),
+        (ExprKind::Not(x), ExprKind::Not(y)) => expr_eq_ignore_span(x, y),
+        (
+            ExprKind::Binary {
+                op: op1,
+                left: l1,
+                right: r1,
+            },
+            ExprKind::Binary {
+                op: op2,
+                left: l2,
+                right: r2,
+            },
+        ) => op1 == op2 && expr_eq_ignore_span(l1, l2) && expr_eq_ignore_span(r1, r2),
+        _ => false,
+    }
+}
+
+fn is_const_literal_expr(e: &Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Null
+    )
+}
+
+fn are_visible_exprs_exclusive(a: &Expr, b: &Expr) -> bool {
+    // 1. Direct negation: `x` vs `!x`
+    if let ExprKind::Not(inner) = &a.kind {
+        if expr_eq_ignore_span(inner, b) {
+            return true;
+        }
+    }
+    if let ExprKind::Not(inner) = &b.kind {
+        if expr_eq_ignore_span(inner, a) {
+            return true;
+        }
+    }
+    // 2. Opposite comparisons or equality to distinct literals
+    if let (
+        ExprKind::Binary {
+            op: op1,
+            left: l1,
+            right: r1,
+        },
+        ExprKind::Binary {
+            op: op2,
+            left: l2,
+            right: r2,
+        },
+    ) = (&a.kind, &b.kind)
+    {
+        if expr_eq_ignore_span(l1, l2) && expr_eq_ignore_span(r1, r2) {
+            if matches!(
+                (op1, op2),
+                (BinaryOp::Eq, BinaryOp::Ne)
+                    | (BinaryOp::Ne, BinaryOp::Eq)
+                    | (BinaryOp::Lt, BinaryOp::Ge)
+                    | (BinaryOp::Ge, BinaryOp::Lt)
+                    | (BinaryOp::Le, BinaryOp::Gt)
+                    | (BinaryOp::Gt, BinaryOp::Le)
+            ) {
+                return true;
+            }
+        }
+        if *op1 == BinaryOp::Eq
+            && *op2 == BinaryOp::Eq
+            && expr_eq_ignore_span(l1, l2)
+            && is_const_literal_expr(r1)
+            && is_const_literal_expr(r2)
+            && !expr_eq_ignore_span(r1, r2)
+        {
+            return true;
+        }
+    }
+    // 3. Conjunctions: `(c && x)` vs `(c && !x)`
+    if let ExprKind::Binary {
+        op: BinaryOp::And,
+        left: l1,
+        right: r1,
+    } = &a.kind
+    {
+        if are_visible_exprs_exclusive(l1, b) || are_visible_exprs_exclusive(r1, b) {
+            return true;
+        }
+    }
+    if let ExprKind::Binary {
+        op: BinaryOp::And,
+        left: l2,
+        right: r2,
+    } = &b.kind
+    {
+        if are_visible_exprs_exclusive(a, l2) || are_visible_exprs_exclusive(a, r2) {
+            return true;
+        }
+    }
+    false
+}
+
+fn lp_px(lp: LengthPercentage) -> f32 {
+    match lp {
+        LengthPercentage::Length(v) => v,
+        LengthPercentage::Percent(_) => 0.0,
+    }
+}
+
+fn estimate_taffy_main_axis(taffy: &TaffyTree<()>, tid: taffy::NodeId, is_row: bool) -> f32 {
+    let Ok(style) = taffy.style(tid) else {
+        return 0.0;
+    };
+    if style.display == Display::None {
+        return 0.0;
+    }
+    let dim = if is_row {
+        style.size.width
+    } else {
+        style.size.height
+    };
+    if let Dimension::Length(len) = dim {
+        return len;
+    }
+    let Ok(children) = taffy.children(tid) else {
+        return 0.0;
+    };
+    let child_is_row = matches!(
+        style.flex_direction,
+        FlexDirection::Row | FlexDirection::RowReverse
+    );
+    let pad = if is_row {
+        lp_px(style.padding.left) + lp_px(style.padding.right)
+    } else {
+        lp_px(style.padding.top) + lp_px(style.padding.bottom)
+    };
+    if child_is_row == is_row {
+        let gap = if is_row {
+            lp_px(style.gap.width)
+        } else {
+            lp_px(style.gap.height)
+        };
+        let mut total = 0.0_f32;
+        let mut visible_count = 0_usize;
+        for ch in children {
+            let sz = estimate_taffy_main_axis(taffy, ch, is_row);
+            if sz > 0.0 {
+                total += sz;
+                visible_count += 1;
+            }
+        }
+        pad + total + gap * visible_count.saturating_sub(1) as f32
+    } else {
+        let mut max_sz = 0.0_f32;
+        for ch in children {
+            max_sz = max_sz.max(estimate_taffy_main_axis(taffy, ch, is_row));
+        }
+        pad + max_sz
+    }
+}
+
+fn collapse_exclusive_visible_siblings(
+    child_pairs: &[(NodeId, taffy::NodeId)],
+    ui_nodes: &HashMap<NodeId, &UiNode>,
+    taffy: &mut TaffyTree<()>,
+    is_row: bool,
+) {
+    let mut hidden = vec![false; child_pairs.len()];
+    let vis_exprs: Vec<Option<&Expr>> = child_pairs
+        .iter()
+        .map(|(cid, _)| {
+            ui_nodes.get(cid).and_then(|u| match u.get_named("visible") {
+                Some(UiArg::Expr(e)) if expr_uses_item_or_index(e) => Some(e),
+                _ => None,
+            })
+        })
+        .collect();
+
+    for i in 0..child_pairs.len() {
+        if hidden[i] {
+            continue;
+        }
+        let Some(ei) = vis_exprs[i] else {
+            continue;
+        };
+        if taffy.style(child_pairs[i].1).map(|s| s.display) == Ok(Display::None) {
+            hidden[i] = true;
+            continue;
+        }
+        for j in (i + 1)..child_pairs.len() {
+            if hidden[j] {
+                continue;
+            }
+            let Some(ej) = vis_exprs[j] else {
+                continue;
+            };
+            if taffy.style(child_pairs[j].1).map(|s| s.display) == Ok(Display::None) {
+                hidden[j] = true;
+                continue;
+            }
+            if are_visible_exprs_exclusive(ei, ej) {
+                let si = estimate_taffy_main_axis(taffy, child_pairs[i].1, is_row);
+                let sj = estimate_taffy_main_axis(taffy, child_pairs[j].1, is_row);
+                let drop_idx = if sj > si { i } else { j };
+                if let Ok(mut st) = taffy.style(child_pairs[drop_idx].1).cloned() {
+                    st.display = Display::None;
+                    let _ = taffy.set_style(child_pairs[drop_idx].1, st);
+                }
+                hidden[drop_idx] = true;
+                if drop_idx == i {
+                    break;
+                }
+            }
+        }
     }
 }
 

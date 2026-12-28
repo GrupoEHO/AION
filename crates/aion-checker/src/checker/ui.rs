@@ -756,6 +756,8 @@ impl<'a> Checker<'a> {
                                     }));
                                 }
                                 self.diagnostics.push(diag);
+                            } else if let UiArg::Expr(expr) = value.as_ref() {
+                                let _ = self.eval_expr(node.id.as_str(), expr, &ui_locals, None);
                             } else if key == "shadow" {
                                 let sval = match value.as_ref() {
                                     UiArg::Ident(s) | UiArg::Str(s) => Some(s.as_str()),

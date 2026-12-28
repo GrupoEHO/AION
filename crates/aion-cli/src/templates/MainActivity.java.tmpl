@@ -1505,7 +1505,74 @@ public class MainActivity extends Activity {
             JSONObject bodyVal = body != null ? body.optJSONObject("value") : null;
             String tpl = bodyVal != null ? bodyVal.optString("template", "") : "";
             tv.setText(resolveText(tpl, item));
+            float grow = getUiFloat(args, "grow", -1, 0f);
+            if (grow > 0f) {
+                tv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, grow));
+            }
             return tv;
+        }
+        if ("RING".equals(w)) {
+            int sz = Math.max(16, Math.round(getUiFloat(args, "size", 0, 48f) * currentScale));
+            float thick = getUiFloat(args, "thickness", 1, 6f) * currentScale;
+            JSONObject trackObj = getUiArgObj(args, "track", 2);
+            String trackHex = (trackObj != null && "expr".equals(trackObj.optString("arg_kind")))
+                ? resolveColor(String.valueOf(evalExpr(trackObj.optJSONObject("value"), null, item, index)), "#E2E8F0")
+                : resolveColor(getUiString(args, "track", 2, "#E2E8F0"), "#E2E8F0");
+            JSONObject fillObj = getUiArgObj(args, "fill", 3);
+            if (fillObj == null) fillObj = getUiArgObj(args, "color", -1);
+            String fillHex = (fillObj != null && "expr".equals(fillObj.optString("arg_kind")))
+                ? resolveColor(String.valueOf(evalExpr(fillObj.optJSONObject("value"), null, item, index)), "#2563EB")
+                : resolveColor(getUiString(args, "fill", 3, getUiString(args, "color", -1, "#2563EB")), "#2563EB");
+            JSONObject bindObj = getUiArgObj(args, "bind", 4);
+            double pctVal = 0.0;
+            if (bindObj != null) {
+                if ("expr".equals(bindObj.optString("arg_kind"))) {
+                    pctVal = toNum(evalExpr(bindObj.optJSONObject("value"), null, item, index));
+                } else if (bindObj.has("value")) {
+                    Object bv = bindObj.opt("value");
+                    pctVal = (bv instanceof String && (((String) bv).startsWith("#S") || ((String) bv).startsWith("#C")))
+                        ? toNum(signals.get((String) bv))
+                        : toNum(bv);
+                }
+            }
+            final float clampedPct = (float) Math.max(0.0, Math.min(100.0, pctVal));
+            final int trackColor = parseColorSafe(trackHex, Color.LTGRAY);
+            final int fillColor = parseColorSafe(fillHex, Color.BLUE);
+            FrameLayout wrap = new FrameLayout(this);
+            View arc = new View(this) {
+                final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                @Override protected void onDraw(Canvas c) {
+                    float t = Math.max(1f, thick);
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(t);
+                    p.setStrokeCap(Paint.Cap.ROUND);
+                    float side = Math.min(getWidth(), getHeight());
+                    float l = (getWidth() - side) / 2f + t / 2f;
+                    float tp = (getHeight() - side) / 2f + t / 2f;
+                    RectF rf = new RectF(l, tp, l + side - t, tp + side - t);
+                    p.setColor(trackColor);
+                    c.drawArc(rf, 0f, 360f, false, p);
+                    p.setColor(fillColor);
+                    c.drawArc(rf, -90f, 360f * clampedPct / 100f, false, p);
+                }
+            };
+            wrap.addView(arc, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            JSONObject lblObj = getUiArgObj(args, "label", -1);
+            if (lblObj != null) {
+                String lblTxt = "expr".equals(lblObj.optString("arg_kind"))
+                    ? String.valueOf(evalExpr(lblObj.optJSONObject("value"), null, item, index))
+                    : resolveText(lblObj.optString("value", ""), item);
+                if (lblTxt != null && !lblTxt.isEmpty()) {
+                    TextView ltv = new TextView(this);
+                    ltv.setText(lblTxt);
+                    ltv.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(10f, sz * 0.24f));
+                    ltv.setTypeface(null, Typeface.BOLD);
+                    ltv.setTextColor(0xFF0F172A);
+                    wrap.addView(ltv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+                }
+            }
+            wrap.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
+            return wrap;
         }
         if ("ICON".equals(w)) {
             int sz = Math.max(12, Math.round(getUiFloat(args, "size", 0, 18f) * currentScale));
@@ -1521,8 +1588,16 @@ public class MainActivity extends Activity {
             String bdRaw = getUiString(args, "border", -1, null);
             String bdHex = bdRaw != null ? resolveColor(bdRaw, null) : null;
             float rPx = getUiFloat(args, "r", 2, 6f) * currentScale;
-            int btnW = Math.round(getUiFloat(args, "w", 0, 0f) * currentScale);
-            int btnH = Math.round(getUiFloat(args, "h", 1, 0f) * currentScale);
+            JSONObject bwObj = getUiArgObj(args, "w", 0);
+            JSONObject bhObj = getUiArgObj(args, "h", 1);
+            boolean bwPct = bwObj != null && "percent".equals(bwObj.optString("arg_kind"));
+            boolean bhPct = bhObj != null && "percent".equals(bhObj.optString("arg_kind"));
+            boolean bwFull = bwPct && bwObj.optDouble("value", 0) >= 99.5;
+            boolean bhFull = bhPct && bhObj.optDouble("value", 0) >= 99.5;
+            int btnW = bwFull ? LinearLayout.LayoutParams.MATCH_PARENT : (bwPct ? 0 : Math.round(getUiFloat(args, "w", 0, 0f) * currentScale));
+            int btnH = bhFull ? LinearLayout.LayoutParams.MATCH_PARENT : (bhPct ? 0 : Math.round(getUiFloat(args, "h", 1, 0f) * currentScale));
+            boolean hasBtnW = bwFull || btnW > 0;
+            boolean hasBtnH = bhFull || btnH > 0;
             String firstChildId = null;
             if (body != null && "children".equals(body.optString("body_kind"))) {
                 JSONArray ch = body.optJSONArray("value");
@@ -1550,10 +1625,10 @@ public class MainActivity extends Activity {
                         box.addView(inner, flp);
                     }
                 }
-                if (btnW > 0 || btnH > 0) {
+                if (hasBtnW || hasBtnH) {
                     box.setLayoutParams(new LinearLayout.LayoutParams(
-                        btnW > 0 ? btnW : LinearLayout.LayoutParams.WRAP_CONTENT,
-                        btnH > 0 ? btnH : LinearLayout.LayoutParams.WRAP_CONTENT
+                        hasBtnW ? btnW : LinearLayout.LayoutParams.WRAP_CONTENT,
+                        hasBtnH ? btnH : LinearLayout.LayoutParams.WRAP_CONTENT
                     ));
                 }
                 box.setOnClickListener(v -> runNodeEvent(ui, "tap", item, index));
@@ -1576,10 +1651,10 @@ public class MainActivity extends Activity {
                     b.setText(resolveText(lblVal.optString("template", ""), item));
                 }
             }
-            if (btnW > 0 || btnH > 0) {
+            if (hasBtnW || hasBtnH) {
                 b.setLayoutParams(new LinearLayout.LayoutParams(
-                    btnW > 0 ? btnW : LinearLayout.LayoutParams.WRAP_CONTENT,
-                    btnH > 0 ? btnH : LinearLayout.LayoutParams.WRAP_CONTENT
+                    hasBtnW ? btnW : LinearLayout.LayoutParams.WRAP_CONTENT,
+                    hasBtnH ? btnH : LinearLayout.LayoutParams.WRAP_CONTENT
                 ));
             }
             b.setOnClickListener(v -> runNodeEvent(ui, "tap", item, index));
@@ -3447,6 +3522,7 @@ public class MainActivity extends Activity {
                 case "Sub": return numOut(ln - rn, l, r);
                 case "Mul": return numOut(ln * rn, l, r);
                 case "Div": return rn != 0 ? numOut(ln / rn, l, r) : (Object) Integer.valueOf(0);
+                case "Mod": return rn != 0 ? numOut(ln % rn, l, r) : (Object) Integer.valueOf(0);
                 case "Eq":
                     if (l instanceof Boolean && r instanceof Boolean) return ((Boolean) l).equals(r);
                     return (l instanceof Number && r instanceof Number) ? ln == rn : String.valueOf(l).equals(String.valueOf(r));

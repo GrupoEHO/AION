@@ -1636,11 +1636,17 @@ fn eval_binary(op: BinaryOp, l: ExtValue, r: ExtValue) -> Result<ExtValue, Runti
         (BinaryOp::Div, ExtValue::I32(a), ExtValue::I32(b)) if b != 0 => {
             Ok(ExtValue::I32(a / b))
         }
+        (BinaryOp::Mod, ExtValue::I32(a), ExtValue::I32(b)) => {
+            Ok(ExtValue::I32(if b != 0 { a.checked_rem(b).unwrap_or(0) } else { 0 }))
+        }
         (BinaryOp::Add, ExtValue::F64(a), ExtValue::F64(b)) => Ok(ExtValue::F64(a + b)),
         (BinaryOp::Sub, ExtValue::F64(a), ExtValue::F64(b)) => Ok(ExtValue::F64(a - b)),
         (BinaryOp::Mul, ExtValue::F64(a), ExtValue::F64(b)) => Ok(ExtValue::F64(a * b)),
         (BinaryOp::Div, ExtValue::F64(a), ExtValue::F64(b)) if b != 0.0 => {
             Ok(ExtValue::F64(a / b))
+        }
+        (BinaryOp::Mod, ExtValue::F64(a), ExtValue::F64(b)) => {
+            Ok(ExtValue::F64(if b != 0.0 && b.is_finite() { let r = a % b; if r.is_finite() { r } else { 0.0 } } else { 0.0 }))
         }
         (BinaryOp::Add, ExtValue::I32(a), ExtValue::F64(b)) => Ok(ExtValue::F64(a as f64 + b)),
         (BinaryOp::Add, ExtValue::F64(a), ExtValue::I32(b)) => Ok(ExtValue::F64(a + b as f64)),
@@ -1653,6 +1659,12 @@ fn eval_binary(op: BinaryOp, l: ExtValue, r: ExtValue) -> Result<ExtValue, Runti
         }
         (BinaryOp::Div, ExtValue::F64(a), ExtValue::I32(b)) if b != 0 => {
             Ok(ExtValue::F64(a / b as f64))
+        }
+        (BinaryOp::Mod, ExtValue::I32(a), ExtValue::F64(b)) => {
+            Ok(ExtValue::F64(if b != 0.0 && b.is_finite() { let r = a as f64 % b; if r.is_finite() { r } else { 0.0 } } else { 0.0 }))
+        }
+        (BinaryOp::Mod, ExtValue::F64(a), ExtValue::I32(b)) => {
+            Ok(ExtValue::F64(if b != 0 { let r = a % b as f64; if r.is_finite() { r } else { 0.0 } } else { 0.0 }))
         }
         (BinaryOp::Add, ExtValue::Str(a), b) => {
             Ok(ExtValue::Str(format!("{a}{}", ext_value_to_string(&b))))

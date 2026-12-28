@@ -89,16 +89,27 @@ pub struct SignalStore {
     stale_computed: BTreeSet<NodeId>,
     subscribers: BTreeMap<NodeId, BTreeSet<NodeId>>,
     dirty_nodes: BTreeSet<NodeId>,
+    now_ms: Option<f64>,
 }
 
 impl SignalStore {
     pub fn from_program(program: &Program) -> Self {
+        Self::from_program_with_now(program, None)
+    }
+
+    pub fn from_program_with_now(program: &Program, now_ms: Option<f64>) -> Self {
         let mut store = Self::default();
+        store.now_ms = now_ms;
 
         for node in &program.nodes {
             match &node.kind {
                 NodeKind::Signal(sig) => {
-                    let initial = eval_signal_expr(&sig.init, &store.values, &BTreeMap::new());
+                    let initial = eval_signal_expr_with_now(
+                        &sig.init,
+                        &store.values,
+                        &BTreeMap::new(),
+                        store.now_ms,
+                    );
                     store.values.insert(node.id.clone(), initial);
                     store.subscribers.entry(node.id.clone()).or_default();
                 }
@@ -167,13 +178,24 @@ impl SignalStore {
         self.computed_exprs.contains_key(signal_id)
     }
 
+    /// Returns the injected deterministic clock timestamp in unix ms, if set.
+    pub fn now_ms(&self) -> Option<f64> {
+        self.now_ms
+    }
+
+    /// Sets the deterministic clock timestamp in unix ms (used by `NOW()`) and recomputes derived signals.
+    pub fn set_now_ms(&mut self, now_ms: Option<f64>) {
+        self.now_ms = now_ms;
+        let _ = self.recompute_all();
+    }
+
     /// Evaluates an expression against current `#S` and `#C` signal values plus local bindings.
     pub fn eval_expr(
         &self,
         expr: &Expr,
         locals: &BTreeMap<String, SignalValue>,
     ) -> SignalValue {
-        eval_signal_expr(expr, &self.values, locals)
+        eval_signal_expr_with_now(expr, &self.values, locals, self.now_ms)
     }
 
     /// Updates `signal_id`, recomputes only dependent active `#C` computed signals, and marks
@@ -477,7 +499,9 @@ impl SignalStore {
                 let Some(expr) = self.computed_exprs.get(cid) else {
                     continue;
                 };
-                let next_val = eval_signal_expr_cow(expr, &self.values, &empty).into_owned();
+                let next_val =
+                    eval_signal_expr_cow_with_now(expr, &self.values, &empty, self.now_ms)
+                        .into_owned();
                 let is_diff = self.values.get(cid) != Some(&next_val);
                 if is_diff {
                     self.values.insert(cid.clone(), next_val);
@@ -507,7 +531,9 @@ impl SignalStore {
                 let Some(expr) = self.computed_exprs.get(cid) else {
                     continue;
                 };
-                let next_val = eval_signal_expr_cow(expr, &self.values, &empty).into_owned();
+                let next_val =
+                    eval_signal_expr_cow_with_now(expr, &self.values, &empty, self.now_ms)
+                        .into_owned();
                 let prev = self.values.get(cid);
                 if prev != Some(&next_val) {
                     self.values.insert(cid.clone(), next_val);
@@ -844,7 +870,16 @@ pub fn eval_signal_expr(
     values: &BTreeMap<NodeId, SignalValue>,
     locals: &BTreeMap<String, SignalValue>,
 ) -> SignalValue {
-    eval_signal_expr_cow(expr, values, locals).into_owned()
+    eval_signal_expr_cow_with_now(expr, values, locals, None).into_owned()
+}
+
+pub fn eval_signal_expr_with_now(
+    expr: &Expr,
+    values: &BTreeMap<NodeId, SignalValue>,
+    locals: &BTreeMap<String, SignalValue>,
+    now_ms: Option<f64>,
+) -> SignalValue {
+    eval_signal_expr_cow_with_now(expr, values, locals, now_ms).into_owned()
 }
 
 struct BorrowedArgs<'b, 'a>(&'b [Cow<'a, SignalValue>]);
@@ -893,8 +928,23 @@ pub fn eval_signal_expr_cow<'a>(
     values: &'a BTreeMap<NodeId, SignalValue>,
     locals: &'a BTreeMap<String, SignalValue>,
 ) -> Cow<'a, SignalValue> {
+    eval_signal_expr_cow_with_now(expr, values, locals, None)
+}
+
+pub fn eval_signal_expr_cow_with_now<'a>(
+    expr: &Expr,
+    values: &'a BTreeMap<NodeId, SignalValue>,
+    locals: &'a BTreeMap<String, SignalValue>,
+    now_ms: Option<f64>,
+) -> Cow<'a, SignalValue> {
     match &expr.kind {
-        ExprKind::Int(n) => Cow::Owned(SignalValue::I32(*n as i32)),
+        ExprKind::Int(n) => {
+            if let Ok(i) = i32::try_from(*n) {
+                Cow::Owned(SignalValue::I32(i))
+            } else {
+                Cow::Owned(SignalValue::F64(*n as f64))
+            }
+        }
         ExprKind::Float(f) => Cow::Owned(SignalValue::F64(*f)),
         ExprKind::Str(s) => Cow::Owned(SignalValue::Str(s.clone())),
         ExprKind::Bool(b) => Cow::Owned(SignalValue::Bool(*b)),
@@ -910,7 +960,7 @@ pub fn eval_signal_expr_cow<'a>(
         ExprKind::List(items) => Cow::Owned(SignalValue::List(
             items
                 .iter()
-                .map(|i| eval_signal_expr_cow(i, values, locals).into_owned())
+                .map(|i| eval_signal_expr_cow_with_now(i, values, locals, now_ms).into_owned())
                 .collect(),
         )),
         ExprKind::Object(entries) => {
@@ -918,7 +968,7 @@ pub fn eval_signal_expr_cow<'a>(
             for (k, v) in entries {
                 m.insert(
                     k.clone(),
-                    eval_signal_expr_cow(v, values, locals).into_owned(),
+                    eval_signal_expr_cow_with_now(v, values, locals, now_ms).into_owned(),
                 );
             }
             Cow::Owned(SignalValue::Map(m))
@@ -929,7 +979,7 @@ pub fn eval_signal_expr_cow<'a>(
                     return Cow::Owned(SignalValue::Str(field.clone()));
                 }
             }
-            match eval_signal_expr_cow(object, values, locals) {
+            match eval_signal_expr_cow_with_now(object, values, locals, now_ms) {
                 Cow::Borrowed(SignalValue::Map(m)) => m
                     .get(field)
                     .map(Cow::Borrowed)
@@ -944,7 +994,7 @@ pub fn eval_signal_expr_cow<'a>(
             if let ExprKind::Ident(fname) = &callee.kind {
                 let cow_args: Vec<Cow<'a, SignalValue>> = args
                     .iter()
-                    .map(|a| eval_signal_expr_cow(a, values, locals))
+                    .map(|a| eval_signal_expr_cow_with_now(a, values, locals, now_ms))
                     .collect();
                 if fname == "FILTER_CONTAINS" {
                     let query = cow_args
@@ -980,37 +1030,37 @@ pub fn eval_signal_expr_cow<'a>(
                     return Cow::Owned(SignalValue::List(Vec::new()));
                 }
                 let eval_args = BorrowedArgs(&cow_args);
-                return Cow::Owned(eval_stdlib_call_owned(fname.as_str(), &eval_args));
+                return Cow::Owned(eval_stdlib_call_owned(fname.as_str(), &eval_args, now_ms));
             }
             Cow::Owned(SignalValue::Null)
         }
         ExprKind::Binary { op, left, right } => {
             if matches!(op, BinaryOp::Coalesce) {
-                let lv = eval_signal_expr_cow(left, values, locals);
+                let lv = eval_signal_expr_cow_with_now(left, values, locals, now_ms);
                 return if matches!(lv.as_ref(), SignalValue::Null) {
-                    eval_signal_expr_cow(right, values, locals)
+                    eval_signal_expr_cow_with_now(right, values, locals, now_ms)
                 } else {
                     lv
                 };
             }
             if matches!(op, BinaryOp::And) {
-                let lv = eval_signal_expr_cow(left, values, locals);
+                let lv = eval_signal_expr_cow_with_now(left, values, locals, now_ms);
                 if !lv.is_truthy() {
                     return Cow::Owned(SignalValue::Bool(false));
                 }
-                let rv = eval_signal_expr_cow(right, values, locals);
+                let rv = eval_signal_expr_cow_with_now(right, values, locals, now_ms);
                 return Cow::Owned(SignalValue::Bool(rv.is_truthy()));
             }
             if matches!(op, BinaryOp::Or) {
-                let lv = eval_signal_expr_cow(left, values, locals);
+                let lv = eval_signal_expr_cow_with_now(left, values, locals, now_ms);
                 if lv.is_truthy() {
                     return Cow::Owned(SignalValue::Bool(true));
                 }
-                let rv = eval_signal_expr_cow(right, values, locals);
+                let rv = eval_signal_expr_cow_with_now(right, values, locals, now_ms);
                 return Cow::Owned(SignalValue::Bool(rv.is_truthy()));
             }
-            let lv = eval_signal_expr_cow(left, values, locals);
-            let rv = eval_signal_expr_cow(right, values, locals);
+            let lv = eval_signal_expr_cow_with_now(left, values, locals, now_ms);
+            let rv = eval_signal_expr_cow_with_now(right, values, locals, now_ms);
             let res = match op {
                 BinaryOp::Coalesce | BinaryOp::And | BinaryOp::Or => unreachable!(),
                 BinaryOp::Add => {
@@ -1050,6 +1100,23 @@ pub fn eval_signal_expr_cow<'a>(
                         SignalValue::F64(lv.as_f64().unwrap_or(0.0) / denom)
                     }
                 }
+                BinaryOp::Mod => {
+                    if let (SignalValue::I32(a), SignalValue::I32(b)) = (lv.as_ref(), rv.as_ref()) {
+                        if *b == 0 {
+                            SignalValue::I32(0)
+                        } else {
+                            SignalValue::I32(a.checked_rem(*b).unwrap_or(0))
+                        }
+                    } else {
+                        let denom = rv.as_f64().unwrap_or(0.0);
+                        if denom == 0.0 || !denom.is_finite() {
+                            SignalValue::F64(0.0)
+                        } else {
+                            let rem = lv.as_f64().unwrap_or(0.0) % denom;
+                            SignalValue::F64(if rem.is_finite() { rem } else { 0.0 })
+                        }
+                    }
+                }
                 BinaryOp::Eq => SignalValue::Bool(signal_eq(lv.as_ref(), rv.as_ref())),
                 BinaryOp::Ne => SignalValue::Bool(!signal_eq(lv.as_ref(), rv.as_ref())),
                 BinaryOp::Lt => SignalValue::Bool(match (lv.as_ref(), rv.as_ref()) {
@@ -1072,29 +1139,33 @@ pub fn eval_signal_expr_cow<'a>(
             Cow::Owned(res)
         }
         ExprKind::Not(inner) => {
-            Cow::Owned(SignalValue::Bool(!eval_signal_expr_cow(inner, values, locals).is_truthy()))
+            Cow::Owned(SignalValue::Bool(!eval_signal_expr_cow_with_now(inner, values, locals, now_ms).is_truthy()))
         }
         ExprKind::Ternary {
             cond,
             then_expr,
             else_expr,
         } => {
-            if eval_signal_expr_cow(cond, values, locals).is_truthy() {
-                eval_signal_expr_cow(then_expr, values, locals)
+            if eval_signal_expr_cow_with_now(cond, values, locals, now_ms).is_truthy() {
+                eval_signal_expr_cow_with_now(then_expr, values, locals, now_ms)
             } else {
-                eval_signal_expr_cow(else_expr, values, locals)
+                eval_signal_expr_cow_with_now(else_expr, values, locals, now_ms)
             }
         }
     }
 }
 
-fn eval_stdlib_call_owned(fname: &str, eval_args: &BorrowedArgs<'_, '_>) -> SignalValue {
+fn eval_stdlib_call_owned(
+    fname: &str,
+    eval_args: &BorrowedArgs<'_, '_>,
+    now_ms: Option<f64>,
+) -> SignalValue {
     match fname {
                     "UID" => {
                         let id = UID_COUNTER.fetch_add(1, Ordering::Relaxed);
                         return SignalValue::Str(format!("id_{id}"));
                     }
-                    "NOW" => return SignalValue::F64(0.0),
+                    "NOW" => return SignalValue::F64(now_ms.unwrap_or(0.0)),
                     "FMT_TIME" => {
                         let total = eval_args
                             .first()
@@ -1806,6 +1877,51 @@ fn format_money_us(amt: f64, sym: &str) -> String {
     } else {
         format!("{sym}{grouped}.{frac_part}")
     }
+}
+
+/// Parses a unix millisecond timestamp (e.g. `"1798466979000"`) or UTC ISO-8601 date/datetime
+/// (e.g. `"2026-12-28"` or `"2026-12-28T14:30:00Z"`) into unix milliseconds.
+pub fn parse_now_ms_str(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(ms) = trimmed.parse::<f64>() {
+        if ms.is_finite() {
+            return Some(ms);
+        }
+    }
+    let (date_part, time_part) = trimmed
+        .split_once('T')
+        .or_else(|| trimmed.split_once(' '))
+        .unwrap_or((trimmed, ""));
+    let mut d = date_part.split('-');
+    let y: i64 = d.next()?.parse().ok()?;
+    let m: i64 = d.next()?.parse().ok()?;
+    let day_str = d.next()?;
+    let day: i64 = day_str.get(..2).unwrap_or(day_str).parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let clean_time = time_part
+        .trim_end_matches('Z')
+        .split('.')
+        .next()
+        .unwrap_or("");
+    let mut t = clean_time.split(':');
+    let hh: i64 = t.next().and_then(|s| if s.is_empty() { None } else { s.parse().ok() }).unwrap_or(0);
+    let mm: i64 = t.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let ss: i64 = t.next().and_then(|s| s.get(..2).unwrap_or(s).parse().ok()).unwrap_or(0);
+    // Howard Hinnant days-from-civil algorithm (UTC)
+    let y_adj = y - if m <= 2 { 1 } else { 0 };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = (y_adj - era * 400) as u64;
+    let mp = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * mp + 2) / 5 + (day as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    let secs = days * 86_400 + hh * 3600 + mm * 60 + ss;
+    Some((secs as f64) * 1000.0)
 }
 
 fn format_iso_date(raw: &str, fmt: &str) -> String {

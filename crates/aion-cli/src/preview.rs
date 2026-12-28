@@ -155,6 +155,9 @@ pub fn render_preview_result(
         if let Some(assert) = args.get("assert") {
             obj.insert("assert".to_string(), assert.clone());
         }
+        if let Some(now) = args.get("now") {
+            obj.insert("now".to_string(), now.clone());
+        }
     }
 
     // If `theme: "dark" | "light"` was requested, also seed the #THEME mode signal unless explicitly overridden.
@@ -190,8 +193,9 @@ pub fn render_preview_result(
     })?;
     let expanded = lowered.into_program();
 
+    let now_ms = crate::sim::resolve_sim_now_ms(args.get("now")).ok();
     // Hydrate a SignalStore from the simulated signal snapshot so `#C_*` and interpolations match.
-    let mut signals = SignalStore::from_program(&expanded);
+    let mut signals = SignalStore::from_program_with_now(&expanded, now_ms);
     if let Some(sig_map) = sim_payload.get("signals").and_then(Value::as_object) {
         for (name, val) in sig_map {
             let id = NodeId::new(name);
@@ -1224,6 +1228,7 @@ impl<'a> SvgCtx<'a> {
                     .unwrap_or_else(|| "#E2E8F0".to_string());
                 let fill = self
                     .prop_str(node, "fill", None)
+                    .or_else(|| self.prop_str(node, "color", None))
                     .map(|c| self.resolve_color(&c))
                     .unwrap_or_else(|| "#2563EB".to_string());
                 let cx = x + w / 2.0;
@@ -1237,6 +1242,16 @@ impl<'a> SvgCtx<'a> {
                 self.out.push(format!(
                     "<circle cx=\"{cx:.1}\" cy=\"{cy:.1}\" r=\"{r:.1}\" fill=\"none\" stroke=\"{fill}\" stroke-width=\"{thickness:.1}\" stroke-dasharray=\"{dash:.1} {circ:.1}\" stroke-linecap=\"round\" transform=\"rotate(-90 {cx:.1} {cy:.1})\" />"
                 ));
+                if let Some(lbl) = self.prop_str(node, "label", None) {
+                    if !lbl.is_empty() {
+                        let fs = (w.min(h) * 0.24).max(10.0);
+                        let safe_lbl = xml_escape(&lbl);
+                        self.out.push(format!(
+                            "<text x=\"{cx:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"system-ui, sans-serif\" font-size=\"{fs:.1}\" font-weight=\"600\" fill=\"#0F172A\">{safe_lbl}</text>",
+                            cy + fs * 0.35
+                        ));
+                    }
+                }
             }
             "CANVAS" => {
                 self.push_box_rect(node, x, y, w, h, "#0F172A", 0.0);
