@@ -155,6 +155,8 @@ pub struct WebBuildResult {
     pub wasm: bool,
     pub out_dir: String,
     pub index_html_path: String,
+    pub runtime_js_path: String,
+    pub runtime_css_path: String,
     pub bundle_json_path: String,
     pub version_json_path: String,
     pub proto_path: String,
@@ -260,12 +262,21 @@ pub fn build_web_bundle(
     let version_json_path = opts.out_dir.join("version.json");
     let proto_path = opts.out_dir.join("schema.proto");
     let index_html_path = opts.out_dir.join("index.html");
+    let runtime_js_path = opts.out_dir.join("aion_runtime.js");
+    let runtime_css_path = opts.out_dir.join("aion_runtime.css");
 
     fs::write(&bundle_json_path, &bundle_json)
         .map_err(|e| format!("write aion_bundle.json: {e}"))?;
     fs::write(&version_json_path, &version_json)
         .map_err(|e| format!("write version.json: {e}"))?;
     fs::write(&proto_path, &proto).map_err(|e| format!("write schema.proto: {e}"))?;
+
+    let runtime_js = build_runtime_js(opts.wasm, &full_version, &cache_tag, opts.release);
+    let runtime_css = web_runtime_core_css();
+    fs::write(&runtime_js_path, &runtime_js)
+        .map_err(|e| format!("write aion_runtime.js: {e}"))?;
+    fs::write(&runtime_css_path, runtime_css)
+        .map_err(|e| format!("write aion_runtime.css: {e}"))?;
 
     let (html, wasm_path, wasm_size_bytes) = if opts.wasm {
         let (wp, wsize) = compile_wasm_runtime(&opts.out_dir, opts.release)?;
@@ -288,13 +299,15 @@ pub fn build_web_bundle(
         .filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
         .unwrap_or("en");
     let html = html.replacen("<html lang=\"en\">", &format!("<html lang=\"{lang_attr}\">"), 1);
-    let html = apply_pwa_assets(&opts.out_dir, &opts.app_name, html);
+    let html = apply_pwa_assets(&opts.out_dir, &opts.app_name, &cache_tag, html);
     fs::write(&index_html_path, &html).map_err(|e| format!("write index.html: {e}"))?;
 
     let total_size_bytes = bundle_json.len() as u64
         + version_json.len() as u64
         + proto.len() as u64
         + html.len() as u64
+        + runtime_js.len() as u64
+        + runtime_css.len() as u64
         + wasm_size_bytes.unwrap_or(0);
 
     Ok(WebBuildResult {
@@ -307,6 +320,8 @@ pub fn build_web_bundle(
         wasm: opts.wasm,
         out_dir: opts.out_dir.display().to_string(),
         index_html_path: index_html_path.display().to_string(),
+        runtime_js_path: runtime_js_path.display().to_string(),
+        runtime_css_path: runtime_css_path.display().to_string(),
         bundle_json_path: bundle_json_path.display().to_string(),
         version_json_path: version_json_path.display().to_string(),
         proto_path: proto_path.display().to_string(),
@@ -585,6 +600,55 @@ pub(crate) fn web_runtime_core_css() -> &'static str {
 
 pub(crate) fn web_runtime_core_js() -> &'static str {
     include_str!("../templates/web_runtime/core.js")
+}
+
+pub(crate) fn web_runtime_adapter_prod_js() -> &'static str {
+    include_str!("../templates/web_runtime/adapter_prod.js")
+}
+
+pub(crate) fn web_runtime_adapter_wasm_js() -> &'static str {
+    include_str!("../templates/web_runtime/adapter_wasm.js")
+}
+
+/// Light, regex/URL-safe whitespace and standalone comment stripping for `--release` builds.
+pub(crate) fn minify_js_light(src: &str) -> String {
+    let mut out = String::with_capacity(src.len() * 3 / 4);
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("//") {
+            continue;
+        }
+        out.push_str(trimmed);
+        out.push('\n');
+    }
+    out
+}
+
+/// Assembles the standalone `aion_runtime.js` from the single shared core + ext runtime + target adapter.
+pub(crate) fn build_runtime_js(
+    wasm: bool,
+    full_version: &str,
+    cache_tag: &str,
+    release: bool,
+) -> String {
+    let adapter = if wasm {
+        web_runtime_adapter_wasm_js()
+    } else {
+        web_runtime_adapter_prod_js()
+    }
+    .replace("__AION_FULL_VERSION__", full_version)
+    .replace("__AION_CACHE_TAG__", cache_tag);
+    let combined = format!(
+        "{}\n{}\n{}",
+        web_runtime_core_js(),
+        client_ext_runtime_js(),
+        adapter
+    );
+    if release {
+        minify_js_light(&combined)
+    } else {
+        combined
+    }
 }
 
 pub(crate) fn client_ext_runtime_js() -> &'static str {

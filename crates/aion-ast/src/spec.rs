@@ -1389,6 +1389,34 @@ pub const STD_UI_COMPONENTS: &[StdUiComponentSpec] = &[
         accepts_slot: true,
         description: "Virtualized responsive GridView.builder-style container bound to a list<#M_...> signal with automatic windowing.",
     },
+    StdUiComponentSpec {
+        name: "UiCenteredView",
+        category: "layout",
+        signature: "UiCenteredView[max_w:440, pad_mobile:16, pad_desktop:24, gap:14, bg:#F8FAFC]{#N_content...}",
+        accepts_slot: true,
+        description: "Scrollable full-viewport wrapper centering a bounded max_w column (great for auth/onboarding forms).",
+    },
+    StdUiComponentSpec {
+        name: "UiSectionCard",
+        category: "surfaces",
+        signature: "UiSectionCard[title:\"\", subtitle:\"\", actions:#N_actions?, bg:#FFFFFF, border:#E2E8F0, shadow:sm, pad:20, r:14, gap:14]{#N_body...}",
+        accepts_slot: true,
+        description: "Elevated section card with responsive title/subtitle header, optional #SLOT_actions, and #SLOT body.",
+    },
+    StdUiComponentSpec {
+        name: "UiFormRow",
+        category: "layout",
+        signature: "UiFormRow[gap:12, align:center]{#N_field1, #N_field2}",
+        accepts_slot: true,
+        description: "Responsive form row stacking vertically on mobile (dir_mobile:col) and horizontally on desktop (dir_desktop:row).",
+    },
+    StdUiComponentSpec {
+        name: "UiModalForm",
+        category: "surfaces",
+        signature: "UiModalForm[open:#S_open, title:str, footer:#N_footer?, w_mobile:92%, w_desktop:480, max_w:480, h:420, pad:24, gap:14]{#N_fields...}",
+        accepts_slot: true,
+        description: "Centered modal dialog with header title, scrollable #SLOT body, and optional footer slot.",
+    },
 ];
 
 /// Builds the single-source-of-truth specification JSON served by MCP `aion_spec`.

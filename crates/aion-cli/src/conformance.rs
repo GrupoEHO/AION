@@ -1081,38 +1081,46 @@ fn run_web_batch(
 }
 
 fn extract_web_script(html: &str) -> Result<String, String> {
-    let start = html
-        .find("<script>")
-        .ok_or_else(|| "index.html missing <script>".to_string())?
-        + "<script>".len();
-    let end = html
-        .rfind("</script>")
-        .ok_or_else(|| "index.html missing </script>".to_string())?;
-    let raw = &html[start..end];
-    // Strip the browser auto-boot call at the end so the harness controls scenario loading.
-    let cut = raw
+    let raw_full = if html.contains("src=\"./aion_runtime.js") {
+        crate::web_build::build_runtime_js(false, "0.2.0+1", "0.2.0-1", false)
+    } else {
+        let start = html
+            .find("<script>")
+            .ok_or_else(|| "index.html missing <script>".to_string())?
+            + "<script>".len();
+        let end = html
+            .rfind("</script>")
+            .ok_or_else(|| "index.html missing </script>".to_string())?;
+        html[start..end].to_string()
+    };
+    let cut = raw_full
         .rfind("\naionBootProd();")
-        .or_else(|| raw.rfind("\naionBootWasm();"))
-        .or_else(|| raw.rfind("(async () => {"))
+        .or_else(|| raw_full.rfind("\naionBootWasm();"))
+        .or_else(|| raw_full.rfind("(async () => {"))
         .ok_or_else(|| "index.html script missing boot call".to_string())?;
-    Ok(raw[..cut].to_string())
+    Ok(raw_full[..cut].to_string())
 }
 
+#[cfg(test)]
 fn extract_wasm_script(html: &str) -> Result<String, String> {
-    let start = html
-        .find("<script type=\"module\">")
-        .ok_or_else(|| "wasm html missing <script type=\"module\">".to_string())?
-        + "<script type=\"module\">".len();
-    let end = html
-        .rfind("</script>")
-        .ok_or_else(|| "wasm html missing </script>".to_string())?;
-    let raw = &html[start..end];
-    let cut = raw
+    let raw_full = if html.contains("src=\"./aion_runtime.js") {
+        crate::web_build::build_runtime_js(true, "0.2.0+1", "0.2.0-1", false)
+    } else {
+        let start = html
+            .find("<script type=\"module\">")
+            .ok_or_else(|| "wasm html missing <script type=\"module\">".to_string())?
+            + "<script type=\"module\">".len();
+        let end = html
+            .rfind("</script>")
+            .ok_or_else(|| "wasm html missing </script>".to_string())?;
+        html[start..end].to_string()
+    };
+    let cut = raw_full
         .rfind("\naionBootWasm();")
-        .or_else(|| raw.rfind("(async () =>"))
-        .unwrap_or(raw.len());
+        .or_else(|| raw_full.rfind("(async () =>"))
+        .unwrap_or(raw_full.len());
     let mut out = String::with_capacity(cut);
-    for line in raw[..cut].lines() {
+    for line in raw_full[..cut].lines() {
         if line.trim_start().starts_with("import ") {
             continue;
         }
@@ -4135,24 +4143,32 @@ const inpAfter = mountedNodes.get('#N_inp');
 const btnAfter = mountedNodes.get('#N_btn');
 const activeSame = document.activeElement === inpBefore;
 
-// Visibility toggle on #S_show -> cleanly unmounts #N_opt
+// Visibility toggle on #S_show -> surgical unmount WITHOUT clearing stage.innerHTML
 setSignalSafe('#S_show', false);
 renderStage();
 const optAfterHide = mountedNodes.has('#N_opt');
+const clearsAfterHide = __innerHtmlClears - clearsAfterMount;
+const activeAfterHide = document.activeElement === inpBefore;
 
-// Visibility restore on #S_show -> cleanly remounts #N_opt
+// Visibility restore on #S_show -> surgical remount WITHOUT clearing stage.innerHTML
 setSignalSafe('#S_show', true);
 renderStage();
 const optAfterShow = mountedNodes.has('#N_opt');
+const clearsAfterShow = __innerHtmlClears - clearsAfterMount;
+const activeAfterShow = document.activeElement === inpBefore;
 
 __emit(JSON.stringify({{
   clearsOnMount: clearsAfterMount,
   clearsOnReactive: clearsAfterReactive - clearsAfterMount,
+  clearsAfterHide,
+  clearsAfterShow,
   sameStatic: staticBefore === staticAfter,
   sameCountEl: countBefore === countAfter,
   sameInp: inpBefore === inpAfter,
   sameBtn: btnBefore === btnAfter,
   activeSame,
+  activeAfterHide,
+  activeAfterShow,
   countText: countAfter?.textContent || '',
   optBefore: !!optBefore,
   optAfterHide,
@@ -4174,15 +4190,201 @@ __emit(JSON.stringify({{
         let json_line = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).expect("json");
         let res: Value = serde_json::from_str(json_line).expect("parse json");
         assert_eq!(res["clearsOnReactive"], 0, "reactive update must not clear stage.innerHTML: {res}");
+        assert_eq!(res["clearsAfterHide"], 0, "visible:false must surgically unmount without clearing stage.innerHTML: {res}");
+        assert_eq!(res["clearsAfterShow"], 0, "visible:true must surgically remount without clearing stage.innerHTML: {res}");
         assert_eq!(res["sameStatic"], true, "unrelated sibling node must keep exact DOM identity: {res}");
         assert_eq!(res["sameCountEl"], true, "updated TXT node must patch in place: {res}");
         assert_eq!(res["sameInp"], true, "focused INP must keep exact DOM identity: {res}");
         assert_eq!(res["sameBtn"], true, "BTN sibling must keep exact DOM identity: {res}");
         assert_eq!(res["activeSame"], true, "document.activeElement must stay on focused INP: {res}");
+        assert_eq!(res["activeAfterHide"], true, "focus must survive visible:false: {res}");
+        assert_eq!(res["activeAfterShow"], true, "focus must survive visible:true: {res}");
         assert_eq!(res["countText"], "Count: 42 (x2=84)", "computed + signal text must update: {res}");
         assert_eq!(res["optBefore"], true);
         assert_eq!(res["optAfterHide"], false, "hidden node must unmount: {res}");
         assert_eq!(res["optAfterShow"], true, "shown node must remount: {res}");
+    }
+
+    #[test]
+    fn reconciler_short_signal_ids_modal_surgical_and_router_screen_title() {
+        let Some((_engine, js_bin)) = find_js_engine() else {
+            return;
+        };
+        let src = r#"
+#S0:i32 = 3
+#S1:bool = false
+#C0:i32 = #S0 * 10
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_router, #N_modal}
+#N_router:ROUTER[initial:#N_home]{#N_home, #N_settings}
+#N_home:FLEX[dir:col, gap:8, title:"Inicio"]{ #N_val, #N_sib }
+#N_val:TXT[size:14, weight:600, color:#0F172A]{"S0={#S0} C0={#C0}"}
+#N_sib:TXT[size:14, weight:400, color:#334155]{"Sibling"}
+#N_settings:FLEX[dir:col, gap:8, title:"Configuracion"]{ #N_stxt }
+#N_stxt:TXT[size:14, weight:500, color:#0F172A]{"Settings"}
+#N_modal:MODAL[open:#S1, sheet:center]{ #N_dlg }
+#N_dlg:FLEX[dir:col, pad:16, bg:#FFFFFF, r:12, w:300]{ #N_mtxt }
+#N_mtxt:TXT[size:14, weight:600, color:#0F172A]{"Dialog"}
+"#;
+        let prog = aion_parser::parse_program(src).expect("parse short-id app");
+        let sigs = aion_runtime_ui::SignalStore::from_program(&prog);
+        let lm = aion_runtime_ui::compute_layout(&prog, aion_runtime_ui::Viewport::MOBILE, Some(&sigs)).expect("mobile");
+        let ld = aion_runtime_ui::compute_layout(&prog, aion_runtime_ui::Viewport::DESKTOP, Some(&sigs)).expect("desktop");
+        let html = crate::web_build::generate_prod_html_for_test("MyApp", "0.2.0+1", "0.2.0");
+        let runtime_js = extract_web_script(&html).expect("extract web script");
+
+        let out_dir = std::env::temp_dir().join(format!("aion_short_id_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        fs::create_dir_all(&out_dir).expect("mkdir");
+        let bundle_path = out_dir.join("bundle.json");
+        fs::write(&bundle_path, serde_json::to_string(&json!({
+            "appName": "MyApp",
+            "program": prog,
+            "layouts": { "mobile": lm, "desktop": ld },
+            "signals": { "#S0": 3, "#S1": false, "#C0": 30 }
+        })).unwrap()).expect("write bundle");
+        let bundle_path_js = serde_json::to_string(&bundle_path.display().to_string()).unwrap();
+
+        let runner_js = format!(
+            r##"
+const __emit = print;
+const __bundleRaw = read({bundle_path_js});
+let __clears = 0;
+function __makeEl(tag) {{
+  let _inner = '';
+  return {{
+    tagName: String(tag || 'div').toUpperCase(),
+    className: '',
+    style: {{ setProperty(k,v){{this[k]=v;}}, removeProperty(k){{delete this[k];}} }},
+    dataset: {{}},
+    attributes: {{}},
+    children: [],
+    parentNode: null,
+    textContent: '',
+    value: '',
+    set innerHTML(v) {{ if (v === '') __clears++; _inner = v; this.children = []; }},
+    get innerHTML() {{ return _inner; }},
+    setAttribute(k, v) {{ this.attributes[k] = String(v); }},
+    getAttribute(k) {{ return this.attributes[k] ?? null; }},
+    addEventListener() {{}},
+    removeEventListener() {{}},
+    appendChild(c) {{
+      if (c && c._isFragment) {{ for (const x of c.children) this.appendChild(x); return c; }}
+      c.parentNode = this;
+      this.children.push(c);
+      return c;
+    }},
+    insertBefore(c, ref) {{
+      c.parentNode = this;
+      const i = this.children.indexOf(ref);
+      if (i >= 0) this.children.splice(i, 0, c);
+      else this.children.push(c);
+      return c;
+    }},
+    remove() {{
+      if (this.parentNode) {{
+        this.parentNode.children = this.parentNode.children.filter(x => x !== this);
+        this.parentNode = null;
+      }}
+    }},
+    replaceChildren() {{ this.children = []; }},
+    focus() {{ document.activeElement = this; }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    getBoundingClientRect() {{ return {{ width: 320, height: 240, left: 0, top: 0 }}; }},
+    classList: {{ add(){{}}, remove(){{}}, toggle(){{}} }},
+  }};
+}}
+var __stageEl = __makeEl('div');
+var __toastEl = __makeEl('div');
+var location = {{ pathname: '/', hash: '', search: '' }};
+var window = {{ innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, location, history: {{ pushState() {{}} }}, addEventListener() {{}} }};
+var document = {{
+  title: 'MyApp',
+  body: __makeEl('body'),
+  activeElement: null,
+  addEventListener() {{}},
+  getElementById(id) {{ return id === 'stage' ? __stageEl : __toastEl; }},
+  createElement(tag) {{ return __makeEl(tag); }},
+  createElementNS(_ns, tag) {{ return __makeEl(tag); }},
+  createDocumentFragment() {{ return {{ _isFragment: true, children: [], appendChild(c) {{ this.children.push(c); return c; }} }}; }},
+  querySelectorAll() {{ return []; }},
+}};
+var localStorage = {{ getItem() {{ return null; }}, setItem() {{}}, removeItem() {{}} }};
+var sessionStorage = {{ getItem() {{ return null; }}, setItem() {{}} }};
+var navigator = {{}};
+function setTimeout() {{ return 0; }}
+function clearTimeout() {{}}
+function requestAnimationFrame(fn) {{ fn(); return 1; }}
+{runtime_js}
+bundle = JSON.parse(__bundleRaw);
+signals = JSON.parse(JSON.stringify(bundle.signals));
+initProgramCaches();
+initPersisted();
+renderStage();
+
+const clearsMount = __clears;
+const sibBefore = mountedNodes.get('#N_sib');
+const titleInit = document.title;
+
+// 1. Short ID #S0 -> #C0 reactive update (no innerHTML clear)
+setSignalSafe('#S0', 7);
+renderStage();
+const shortText = mountedNodes.get('#N_val')?.textContent || '';
+const clearsAfterS0 = __clears - clearsMount;
+const sibSameAfterS0 = mountedNodes.get('#N_sib') === sibBefore;
+
+// 2. MODAL open/close surgical mount/unmount (no innerHTML clear)
+setSignalSafe('#S1', true);
+renderStage();
+const modalOpenMounted = mountedNodes.has('#N_modal');
+const clearsAfterModalOpen = __clears - clearsMount;
+setSignalSafe('#S1', false);
+renderStage();
+const modalCloseMounted = mountedNodes.has('#N_modal');
+const clearsAfterModalClose = __clears - clearsMount;
+const sibSameAfterModal = mountedNodes.get('#N_sib') === sibBefore;
+
+// 3. FLEX[title:"..."] updates document.title on navigateTo
+navigateTo('#N_settings');
+const titleAfterNav = document.title;
+
+__emit(JSON.stringify({{
+  titleInit,
+  titleAfterNav,
+  shortText,
+  clearsAfterS0,
+  sibSameAfterS0,
+  modalOpenMounted,
+  clearsAfterModalOpen,
+  modalCloseMounted,
+  clearsAfterModalClose,
+  sibSameAfterModal,
+}}));
+"##
+        );
+        let runner_path = out_dir.join("short_id.js");
+        fs::write(&runner_path, &runner_js).expect("write runner");
+        let output = Command::new(&js_bin).arg(&runner_path).output().expect("run js");
+        let _ = fs::remove_dir_all(&out_dir);
+        assert!(
+            output.status.success(),
+            "short-id/modal/title JS test failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let json_line = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).expect("json");
+        let res: Value = serde_json::from_str(json_line).expect("parse json");
+        assert_eq!(res["titleInit"], "MyApp · Inicio", "initial screen FLEX[title] must set document.title: {res}");
+        assert_eq!(res["titleAfterNav"], "MyApp · Configuracion", "navigateTo must use target FLEX[title]: {res}");
+        assert_eq!(res["shortText"], "S0=7 C0=70", "short IDs #S0/#C0 must reconcile incrementally: {res}");
+        assert_eq!(res["clearsAfterS0"], 0, "short ID update must not clear stage.innerHTML: {res}");
+        assert_eq!(res["sibSameAfterS0"], true, "sibling identity preserved on #S0 update: {res}");
+        assert_eq!(res["modalOpenMounted"], true, "MODAL must mount when open:true: {res}");
+        assert_eq!(res["clearsAfterModalOpen"], 0, "opening MODAL must not clear stage.innerHTML: {res}");
+        assert_eq!(res["modalCloseMounted"], false, "MODAL must unmount when open:false: {res}");
+        assert_eq!(res["clearsAfterModalClose"], 0, "closing MODAL must not clear stage.innerHTML: {res}");
+        assert_eq!(res["sibSameAfterModal"], true, "sibling identity preserved across MODAL toggle: {res}");
     }
 
     #[test]

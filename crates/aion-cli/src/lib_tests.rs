@@ -319,19 +319,27 @@
         assert!(res.ok);
         assert_eq!(res.mode, "release");
         assert!(tmp.join("index.html").is_file());
+        assert!(tmp.join("aion_runtime.js").is_file());
+        assert!(tmp.join("aion_runtime.css").is_file());
         assert!(tmp.join("aion_bundle.json").is_file());
         assert!(tmp.join("version.json").is_file());
         assert!(tmp.join("manifest.webmanifest").is_file());
         assert!(tmp.join("sw.js").is_file());
         let html_pwa = fs::read_to_string(tmp.join("index.html")).unwrap();
-        assert!(html_pwa.contains("aionIdbPut"));
-        assert!(html_pwa.contains("aionApplyHashQueryParams"));
-        assert!(html_pwa.contains("aria-modal"));
+        let rt_js = fs::read_to_string(tmp.join("aion_runtime.js")).unwrap();
+        let sw_js = fs::read_to_string(tmp.join("sw.js")).unwrap();
+        assert!(html_pwa.contains("./aion_runtime.css?v=1.2.3-14"));
+        assert!(html_pwa.contains("./aion_runtime.js?v=1.2.3-14"));
+        assert!(sw_js.contains("./aion_runtime.js?v=1.2.3-14"));
+        assert!(sw_js.contains("./aion_runtime.css?v=1.2.3-14"));
+        assert!(rt_js.contains("aionIdbPut"));
+        assert!(rt_js.contains("aionApplyHashQueryParams"));
+        assert!(rt_js.contains("aria-modal"));
         assert!(html_pwa.contains("manifest.webmanifest"));
         assert!(html_pwa.contains("navigator.serviceWorker.register"));
         assert!(tmp.join("schema.proto").is_file());
 
-        let html = fs::read_to_string(tmp.join("index.html")).unwrap();
+        let html = rt_js;
         assert!(html.contains("aion_bundle.json?v=1.2.3-14"));
         assert!(html.contains("version.json"));
 
@@ -372,7 +380,7 @@ entry = "app.aion"
         let res = crate::web_build::build_web_bundle(&prog, &opts).unwrap();
         assert!(res.ok);
 
-        let html = fs::read_to_string(tmp.join("index.html")).unwrap();
+        let html = format!("{}\n{}\n{}", fs::read_to_string(tmp.join("index.html")).unwrap(), fs::read_to_string(tmp.join("aion_runtime.css")).unwrap(), fs::read_to_string(tmp.join("aion_runtime.js")).unwrap());
         assert!(
             !html.contains("window.addEventListener('resize', renderStage)"),
             "resize must not unconditionally call renderStage() and wipe focused inputs"
@@ -399,14 +407,15 @@ entry = "app.aion"
         let res = crate::web_build::build_web_bundle(&prog, &opts).unwrap();
         assert!(res.ok);
 
-        let html = fs::read_to_string(tmp.join("index.html")).unwrap();
+        let html = format!("{}\n{}\n{}", fs::read_to_string(tmp.join("index.html")).unwrap(), fs::read_to_string(tmp.join("aion_runtime.css")).unwrap(), fs::read_to_string(tmp.join("aion_runtime.js")).unwrap());
         assert!(html.contains("function _pbPrim(ty)"));
         assert!(html.contains("function _pbModelRef(ty)"));
         assert!(html.contains("function _pbListType(ty)"));
         assert!(html.contains("ty.model_ref || ty.ModelRef || null"));
         assert!(html.contains("ty.list || ty.List || null"));
         assert!(
-            html.contains("const nodeMap = isProto\n              ? Object.fromEntries(((bundle && bundle.program && bundle.program.nodes) || []).map(n => [n.id, n.kind]))"),
+            html.contains("const nodeMap = isProto")
+                && html.contains("? Object.fromEntries(((bundle && bundle.program && bundle.program.nodes) || []).map(n => [n.id, n.kind]))"),
             "runNodeEvent must build nodeMap in scope before calling encodeProtoMessage/decodeProtoMessage"
         );
         assert!(!html.contains("ty.model_ref &&"));
@@ -1228,7 +1237,7 @@ entry = "app.aion"
         )
         .unwrap();
         assert!(res.ok);
-        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        let html = format!("{}\n{}\n{}", fs::read_to_string(out_dir.join("index.html")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.css")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.js")).unwrap());
         assert!(html.contains("function getUiArg("));
         assert!(html.contains("function hasUiFlag("));
         assert!(html.contains("applyBorderStyle("));
@@ -1294,7 +1303,7 @@ entry = "app.aion"
         )
         .unwrap();
         assert!(res.ok);
-        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        let html = format!("{}\n{}\n{}", fs::read_to_string(out_dir.join("index.html")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.css")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.js")).unwrap());
         assert!(html.contains("function resolveColor("));
         assert!(html.contains("function applyTxtStyle("));
         assert!(html.contains("width: 100%; height: 100%; min-height: 100vh;"));
@@ -1359,7 +1368,7 @@ entry = "app.aion"
         )
         .unwrap();
         assert!(res.ok);
-        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        let html = format!("{}\n{}\n{}", fs::read_to_string(out_dir.join("index.html")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.css")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.js")).unwrap());
         assert!(html.contains("function aionFmtDate("));
         assert!(html.contains("function aionClipboard("));
         assert!(html.contains("k === 'ternary'"));
@@ -1566,7 +1575,7 @@ entry = "app.aion"
         // Initial #C_double value must be populated in bundle.signals
         assert_eq!(bundle_json["signals"]["#C_double"], json!(4));
         // Generated index.html must support recomputeComputedSignals, block, and RUN
-        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        let html = format!("{}\n{}\n{}", fs::read_to_string(out_dir.join("index.html")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.css")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.js")).unwrap());
         assert!(html.contains("function recomputeComputedSignals()"));
         assert!(html.contains("const computedGraph = {"));
         assert!(html.contains("function markDirtyPersist("));
@@ -2268,7 +2277,7 @@ entry = "app.aion"
             web_bundle["extPlugins"]["auth"]["entry"],
             "ext/aion/fb-hybrid-demo/1.0.0/web/fb_auth.js"
         );
-        let web_html = fs::read_to_string(web_out.join("index.html")).unwrap();
+        let web_html = format!("{}\n{}\n{}", fs::read_to_string(web_out.join("index.html")).unwrap(), fs::read_to_string(web_out.join("aion_runtime.css")).unwrap(), fs::read_to_string(web_out.join("aion_runtime.js")).unwrap());
         assert!(web_html.contains("invokeClientExt("));
         assert!(web_html.contains("invokeWasmClientExt("));
         assert!(web_html.contains("triggerErrHandler("));
@@ -2763,7 +2772,7 @@ entry = "app.aion"
             },
         )
         .unwrap();
-        let html = fs::read_to_string(web_out.join("index.html")).unwrap();
+        let html = format!("{}\n{}\n{}", fs::read_to_string(web_out.join("index.html")).unwrap(), fs::read_to_string(web_out.join("aion_runtime.css")).unwrap(), fs::read_to_string(web_out.join("aion_runtime.js")).unwrap());
         assert!(html.contains("invokeBuiltInWsExt"));
         assert!(html.contains("moduleId === 'aion/ws'"));
         let _ = fs::remove_dir_all(&tmp);
@@ -3209,7 +3218,7 @@ CREATE TABLE IF NOT EXISTS notes (
         )
         .unwrap();
         assert!(res.ok);
-        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        let html = format!("{}\n{}\n{}", fs::read_to_string(out_dir.join("index.html")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.css")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.js")).unwrap());
         let dyn_start = html
             .find("function renderDynamicNode(")
             .expect("renderDynamicNode missing from bundle");
@@ -3333,7 +3342,7 @@ CREATE TABLE IF NOT EXISTS notes (
         .unwrap();
         assert!(res.ok);
 
-        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        let html = format!("{}\n{}\n{}", fs::read_to_string(out_dir.join("index.html")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.css")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.js")).unwrap());
         let dyn_start = html
             .find("function renderDynamicNode(")
             .expect("renderDynamicNode missing from prod bundle");
@@ -3486,7 +3495,7 @@ CREATE TABLE IF NOT EXISTS notes (
         )
         .unwrap();
         assert!(res.ok);
-        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        let html = format!("{}\n{}\n{}", fs::read_to_string(out_dir.join("index.html")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.css")).unwrap(), fs::read_to_string(out_dir.join("aion_runtime.js")).unwrap());
         assert!(html.contains("if (ui.widget === 'RING')"), "prod renderDynamicNode must handle RING");
         assert!(html.contains("case 'Mod':"), "prod JS evalExpr must handle Mod");
         assert!(html.contains("span.style.flexGrow = String(Number(growArg));"), "prod dynamic TXT must handle grow");
@@ -3546,12 +3555,18 @@ message Invoice {
 
         let prod_html = crate::web_build::generate_prod_html_for_test("TestApp", "1.0.0+1", "0.1.0");
         let wasm_html = crate::web_build::generate_wasm_html_for_test("TestApp", "1.0.0+1", "0.1.0");
+        let prod_js = crate::web_build::build_runtime_js(false, "1.0.0+1", "1.0.0-1", false);
+        let wasm_js = crate::web_build::build_runtime_js(true, "1.0.0+1", "1.0.0-1", false);
         let dev_html = crate::web::render_dev_shell_html();
 
-        for (label, html) in [("prod", &prod_html), ("wasm", &wasm_html), ("dev", &dev_html)] {
-            assert!(html.contains(core_js), "{label} HTML must embed exact shared core.js");
-            assert!(html.contains(ext_js), "{label} HTML must embed exact shared ext_runtime.js");
-            assert!(html.contains(core_css), "{label} HTML must embed exact shared core.css");
+        assert!(prod_html.contains("./aion_runtime.css?v=1.0.0+1"));
+        assert!(prod_html.contains("<script src=\"./aion_runtime.js?v=1.0.0+1\"></script>"));
+        assert!(wasm_html.contains("./aion_runtime.css?v=1.0.0+1"));
+        assert!(wasm_html.contains("<script type=\"module\" src=\"./aion_runtime.js?v=1.0.0+1\"></script>"));
+
+        for (label, js) in [("prod", &prod_js), ("wasm", &wasm_js), ("dev", &dev_html)] {
+            assert!(js.contains(core_js), "{label} runtime must share exact core.js");
+            assert!(js.contains(ext_js), "{label} runtime must share exact ext_runtime.js");
             for sym in [
                 "function evalExpr(",
                 "const computedGraph = {",
@@ -3564,15 +3579,19 @@ message Invoice {
                 "function invokeClientExt(",
                 "function initRouters(",
             ] {
-                assert!(html.contains(sym), "{label} HTML missing shared symbol: {sym}");
+                assert!(js.contains(sym), "{label} runtime missing shared symbol: {sym}");
             }
         }
-        assert!(prod_html.contains("const AION_RUNTIME_MODE = 'prod';"));
-        assert!(wasm_html.contains("const AION_RUNTIME_MODE = 'wasm';"));
-        assert!(wasm_html.contains("AionWasmApp"));
+        assert!(dev_html.contains(core_css), "dev HTML must embed exact shared core.css");
+        assert!(prod_js.contains("const AION_RUNTIME_MODE = 'prod';"));
+        assert!(wasm_js.contains("const AION_RUNTIME_MODE = 'wasm';"));
+        assert!(wasm_js.contains("AionWasmApp"));
         assert!(dev_html.contains("const AION_RUNTIME_MODE = 'dev';"));
         assert!(dev_html.contains("EventSource('/__aion/events')"));
-        }
+        let min_js = crate::web_build::build_runtime_js(false, "1.0.0+1", "1.0.0-1", true);
+        assert!(min_js.len() < prod_js.len(), "release build_runtime_js should be lightly minified");
+        assert!(min_js.contains("https://") || !core_js.contains("https://"), "minify_js_light must preserve URLs");
+    }
 
     #[test]
     fn mobile_release_hardens_cleartext_and_ats_but_debug_keeps_them() {
@@ -3653,7 +3672,7 @@ message Invoice {
         assert_eq!(bundle["lang"], "en");
         assert_eq!(bundle["routing"], "hash");
         assert!(bundle["sourceMap"]["#N_h"].as_u64().unwrap_or(0) > 0);
-        let html = fs::read_to_string(tmp.join("index.html")).unwrap();
+        let html = format!("{}\n{}\n{}", fs::read_to_string(tmp.join("index.html")).unwrap(), fs::read_to_string(tmp.join("aion_runtime.css")).unwrap(), fs::read_to_string(tmp.join("aion_runtime.js")).unwrap());
         assert!(html.contains("<html lang=\"en\">"));
         assert!(html.contains("aionT('no_results')"));
         assert!(!html.contains("'Sin resultados'"));

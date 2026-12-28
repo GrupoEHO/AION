@@ -163,7 +163,7 @@
         assert!(embedded_rs.contains("aion://localhost"));
         assert!(embedded_rs.contains("aion_sqlite_open("));
 
-        assert!(html.contains("window.__AION_API_BASE_URL__"));
+        assert!(fs::read_to_string(tmp.join("assets/aion_runtime.js")).unwrap().contains("window.__AION_API_BASE_URL__"));
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -310,7 +310,7 @@
         assert!(main_rs.contains("window.__AION_DESKTOP_IPC__"));
         assert!(ipc_rs.contains("rfd::FileDialog::new()"));
         assert!(ipc_rs.contains("validate_desktop_fs_path"));
-        assert!(html.contains("invokeDesktopExt("));
+        assert!(fs::read_to_string(tmp.join("assets/aion_runtime.js")).unwrap().contains("invokeDesktopExt("));
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -397,7 +397,7 @@
         };
         let res = build_desktop_app(&prog, &opts).expect("build_desktop_app");
         assert!(res.ok);
-        let html = fs::read_to_string(tmp.join("assets/index.html")).unwrap();
+        let html = fs::read_to_string(tmp.join("assets/aion_runtime.js")).unwrap();
         assert!(html.contains("startKeyShortcuts()"));
         assert!(html.contains("eventToKeyCombo("));
         assert!(html.contains("addEventListener('contextmenu'"));

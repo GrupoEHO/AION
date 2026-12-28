@@ -513,8 +513,21 @@ function aionReportError(err, ctx) {
       } catch (_) {}
       return null;
     }
+    function aionUpdateDocTitle(screenId) {
+      if (typeof document === 'undefined') return;
+      const screenUi = screenId ? (programNodeMap[screenId] || bundle?.program?.nodes?.find(x => x.id === screenId)?.kind) : null;
+      const rawTitle = screenUi ? getUiArg(screenUi, 'title', null) : null;
+      const resolved = (rawTitle !== null && rawTitle !== undefined && rawTitle !== '')
+        ? resolveText(String(rawTitle), null).trim()
+        : '';
+      const screenTitle = resolved || aionScreenSlug(screenId);
+      if (screenTitle) {
+        document.title = (bundle?.appName ? bundle.appName + ' · ' : '') + screenTitle;
+      }
+    }
     let __aionHistoryBound = false;
     function initRouters() {
+      let initialTitleScreen = null;
       for (const n of bundle.program.nodes) {
         const ui = n.kind;
         if (ui?.node_type === 'ui' && ui.widget === 'ROUTER') {
@@ -522,7 +535,11 @@ function aionReportError(err, ctx) {
           const fromHash = aionResolveScreenFromHash(children);
           const initial = fromHash || getUiArg(ui, 'initial', 0) || children[0];
           if (initial && !(n.id in activeScreens)) activeScreens[n.id] = initial;
+          if (!initialTitleScreen && activeScreens[n.id]) initialTitleScreen = activeScreens[n.id];
         }
+      }
+      if (initialTitleScreen) {
+        try { aionUpdateDocTitle(initialTitleScreen); } catch (_) {}
       }
       if (!__aionHistoryBound && typeof window !== 'undefined' && window.addEventListener) {
         __aionHistoryBound = true;
@@ -609,9 +626,9 @@ function aionReportError(err, ctx) {
                     window.history.pushState({ aionScreen: targetId }, '', nextHash);
                   }
                 }
-                document.title = (bundle.appName ? bundle.appName + ' · ' : '') + aionScreenSlug(targetId);
               } catch (_) {}
             }
+            try { aionUpdateDocTitle(targetId); } catch (_) {}
             renderStage();
             const screenUi = bundle.program.nodes.find(x => x.id === targetId)?.kind;
             if (screenUi) runNodeEvent(screenUi, 'init', null);
@@ -2289,14 +2306,21 @@ function aionReportError(err, ctx) {
     let mountedViewportKey = "";
     let depGraphProgramRef = null;
     let aionLastRenderedRouters = Object.create(null);
+    let aionLastFlowContainers = new Set();
+    let aionLastScrollContainers = new Set();
 
     function aionCollectSigRefs(val, out) {
       if (val === null || val === undefined) return;
       if (typeof val === "string") {
         if (!val.includes("#S") && !val.includes("#C")) return;
-        const re = /#(?:S|C)_[A-Za-z0-9_]+/g;
+        const re = /#(?:S|C)[A-Za-z0-9_]*/g;
         let m;
-        while ((m = re.exec(val)) !== null) out.add(m[0]);
+        while ((m = re.exec(val)) !== null) {
+          const id = m[0];
+          if (id.startsWith("#CFG") || id.startsWith("#CMP")) continue;
+          if (typeof programNodeMap !== "undefined" && Object.keys(programNodeMap).length > 0 && !(id in programNodeMap)) continue;
+          out.add(id);
+        }
         return;
       }
       if (Array.isArray(val)) {
@@ -2305,11 +2329,13 @@ function aionReportError(err, ctx) {
       }
       if (typeof val === "object") {
         if (val.expr_kind === "node_ref" && typeof val.value === "string") {
-          if (val.value.startsWith("#S") || val.value.startsWith("#C")) out.add(val.value);
+          const id = val.value;
+          if ((id.startsWith("#S") || id.startsWith("#C")) && !id.startsWith("#CFG") && !id.startsWith("#CMP")) out.add(id);
           return;
         }
         if (val.arg_kind === "node_ref" && typeof val.value === "string") {
-          if (val.value.startsWith("#S") || val.value.startsWith("#C")) out.add(val.value);
+          const id = val.value;
+          if ((id.startsWith("#S") || id.startsWith("#C")) && !id.startsWith("#CFG") && !id.startsWith("#CMP")) out.add(id);
           return;
         }
         const vals = Object.values(val);
@@ -2440,7 +2466,8 @@ function aionReportError(err, ctx) {
       const el = mountedNodes.get(id);
       if (el && typeof el.remove === "function") el.remove();
       mountedNodes.delete(id);
-      mountedMeta.delete(id);
+      const prevMeta = mountedMeta.get(id);
+      mountedMeta.set(id, { visible: false, widget: nodeMap?.[id]?.widget || prevMeta?.widget || null, parent: prevMeta?.parent || null });
       const ui = nodeMap?.[id];
       if (ui?.body?.body_kind === "children" && Array.isArray(ui.body.value)) {
         for (const cid of ui.body.value) {
@@ -2597,7 +2624,7 @@ function aionReportError(err, ctx) {
         } else {
           const opts = extractSelectOptions(ui);
           const matched = opts.find(o => o.value === curVal);
-          const ph = getUiArg(ui, "placeholder", null) || (ui.body?.body_kind === "text" ? (ui.body.value?.template || "Buscar...") : "Buscar...");
+          const ph = getUiArg(ui, "placeholder", null) || (ui.body?.body_kind === "text" ? (ui.body.value?.template || aionT('search_placeholder')) : aionT('search_placeholder'));
           const nextLbl = matched ? resolveText(matched.label, null) : (curVal || ph);
           if (el.children && el.children[0] && el.children[0].textContent !== nextLbl) {
             el.children[0].textContent = nextLbl;
@@ -2760,84 +2787,22 @@ function aionReportError(err, ctx) {
       }
       initRouters();
 
-      // Incremental DOM Reconciliation (Hito 25): avoid stage.innerHTML = "" on reactive updates
       const canReconcile = !forceRemount
         && mountedNodes.size > 0
         && mountedProgramRef === bundle.program
         && mountedViewportKey === vpKey
         && !aionRoutersChanged()
         && (!stage.children || stage.children.length > 0);
-      if (canReconcile) {
-        const changed = aionCollectDirtySignals();
-        const dirtyNodes = new Set();
-        for (const sigId of changed) {
-          const subs = signalSubscribers.get(sigId);
-          if (subs) {
-            for (const nid of subs) dirtyNodes.add(nid);
-          }
-        }
-        let needsStructuralRemount = false;
-        for (const nid of dirtyNodes) {
-          const ui = nodeMap[nid];
-          if (!ui) continue;
-          const nowVis = isNodeVisible(nid, nodeMap, parentMap);
-          const meta = mountedMeta.get(nid);
-          const wasVis = meta ? meta.visible : mountedNodes.has(nid);
-          if (nowVis !== wasVis) {
-            needsStructuralRemount = true;
-            break;
-          }
-          if (!nowVis) continue;
-          const el = mountedNodes.get(nid);
-          if (!el) {
-            needsStructuralRemount = true;
-            break;
-          }
-          if (!aionPatchNodeInPlace(nid, ui, el, layout)) {
-            needsStructuralRemount = true;
-            break;
-          }
-        }
-        if (!needsStructuralRemount) {
-          // Keep any template text synced even if mutated outside graph
-          if (changed.size > 0 && typeof aionAfterSignalsUI === 'function') aionAfterSignalsUI();
-          aionSnapshotSignals();
-          return;
-        }
-      }
-
-      // Full mount / structural remount (first render, route change, visibility flip, breakpoint change, or Hot Reload)
-      const prevActive = document.activeElement;
-      const focusSnapshot = (prevActive && prevActive.dataset && prevActive.dataset.aionId)
-        ? {
-            id: prevActive.dataset.aionId,
-            start: typeof prevActive.selectionStart === 'number' ? prevActive.selectionStart : null,
-            end: typeof prevActive.selectionEnd === 'number' ? prevActive.selectionEnd : null
-          }
-        : null;
-      aionClearMounted();
-      dirtySignals.clear();
-      const isDevShell = (typeof AION_RUNTIME_MODE !== 'undefined' && AION_RUNTIME_MODE === 'dev');
-      if (isDevShell) {
-        stage.style.width = vp.width + 'px';
-        stage.style.height = vp.height + 'px';
-      } else {
-        stage.style.width = '100%';
-        stage.style.height = '100%';
-      }
-      const prevOpenModals = openModalIds;
-      const nextOpenModals = new Set();
-      openModalIds = nextOpenModals;
-      stage.innerHTML = '';
-
-
 
       const elMap = {};
       const postMountHooks = [];
-      const scrollContainers = new Set();
-      const flowContainers = new Set();
+      const scrollContainers = canReconcile ? new Set(aionLastScrollContainers) : new Set();
+      const flowContainers = canReconcile ? new Set(aionLastFlowContainers) : new Set();
       const hasDynListOrRouter = Object.create(null);
       const needsFlowSubtree = Object.create(null);
+      const prevOpenModals = openModalIds;
+      const nextOpenModals = canReconcile ? new Set(openModalIds) : new Set();
+
       const getResponsiveRaw = (u, mob, tab, desk, fb) => {
         if (vw < 600) return getUiNamedRaw(u, mob) ?? getUiNamedRaw(u, fb);
         if (vw <= 1100) return getUiNamedRaw(u, tab) ?? getUiNamedRaw(u, desk) ?? getUiNamedRaw(u, fb);
@@ -2870,7 +2835,7 @@ function aionReportError(err, ctx) {
           }
         }
       }
-      for (const fid of layout.paint_order) {
+      if (!canReconcile) for (const fid of layout.paint_order) {
         const u = nodeMap[fid];
         if (!u || u.node_type !== 'ui') continue;
         if (u.widget === 'ROOT' || u.widget === 'FLEX' || u.widget === 'NAV' || u.widget === 'ROUTER' || u.widget === 'MODAL') {
@@ -2977,11 +2942,12 @@ function aionReportError(err, ctx) {
         return null;
       }
 
-      for (const id of layout.paint_order) {
+
+      function mountSingleNode(id, insertOrdered) {
         const box = layout.boxes[id];
         const ui = nodeMap[id];
-        if (!box || !ui || ui.node_type !== 'ui') continue;
-        if (!isNodeVisible(id, nodeMap, parentMap)) continue;
+        if (!box || !ui || ui.node_type !== 'ui') return false;
+        if (!isNodeVisible(id, nodeMap, parentMap)) return false;
 
         let el;
         if (ui.widget === 'BTN') {
@@ -3308,13 +3274,13 @@ function aionReportError(err, ctx) {
           el.style.background = '#E2E8F0';
           el.alt = String(getUiArg(ui, 'alt', null) ?? '');
           if (ui.body?.body_kind === 'text') {
-            el.src = (typeof wasmApp !== 'undefined' && wasmApp) ? resolveText(ui.body.value.template, currentSignals(), null) : resolveText(ui.body.value.template, null);
+            el.src = resolveText(ui.body.value.template, null);
           }
         } else if (ui.widget === 'ICON') {
           const size = getUiArg(ui, 'size', 0) ?? 24;
           const color = resolveColor(getUiArg(ui, 'color', 1), '#0F172A');
           const name = ui.body?.body_kind === 'text'
-            ? ((typeof wasmApp !== 'undefined' && wasmApp) ? resolveText(ui.body.value.template, currentSignals(), null) : resolveText(ui.body.value.template, null)).trim()
+            ? resolveText(ui.body.value.template, null).trim()
             : '';
           const d = (bundle.icons && bundle.icons[name]) || '';
           el = document.createElement('div');
@@ -4472,7 +4438,23 @@ function aionReportError(err, ctx) {
             || ui.widget === 'MODAL'
             || (ui.events || []).some(ev => ev.event === 'tap' || ev.event === 'change' || ev.event === 'drag' || ev.event === 'hover' || ev.event === 'context');
           if (isInteractiveNode) el.style.pointerEvents = 'auto';
-          elMap[flowParent].appendChild(el);
+          const pEl = elMap[flowParent];
+          let inserted = false;
+          if (insertOrdered && typeof pEl.insertBefore === 'function' && parentUi?.body?.body_kind === 'children' && Array.isArray(parentUi.body.value)) {
+            const sibs = parentUi.body.value;
+            const myIdx = sibs.indexOf(id);
+            if (myIdx >= 0) {
+              for (let si = myIdx + 1; si < sibs.length; si++) {
+                const nextEl = elMap[sibs[si]];
+                if (nextEl && nextEl.parentNode === pEl) {
+                  pEl.insertBefore(el, nextEl);
+                  inserted = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (!inserted) pEl.appendChild(el);
         } else {
           const hasExplicitInset = !!(getUiNamedRaw(ui, 'top') || getUiNamedRaw(ui, 'right') || getUiNamedRaw(ui, 'bottom') || getUiNamedRaw(ui, 'left'));
           const zRaw = getUiNamedRaw(ui, 'z');
@@ -4518,7 +4500,141 @@ function aionReportError(err, ctx) {
         elMap[id] = el;
         mountedNodes.set(id, el);
         mountedMeta.set(id, { visible: true, widget: ui.widget, parent: parentMap[id] || null });
+      
+        return true;
       }
+
+      // Incremental DOM Reconciliation (Hito 25): avoid stage.innerHTML = "" on reactive updates,
+      // including surgical mount/unmount for visible: and MODAL open: toggles.
+      if (canReconcile) {
+        for (const [mid, mel] of mountedNodes.entries()) elMap[mid] = mel;
+        openModalIds = nextOpenModals;
+        const changed = aionCollectDirtySignals();
+        const dirtyNodes = new Set();
+        for (const sigId of changed) {
+          const subs = signalSubscribers.get(sigId);
+          if (subs) {
+            for (const nid of subs) dirtyNodes.add(nid);
+          }
+        }
+        let needsStructuralRemount = false;
+        const toMount = [];
+        for (const nid of dirtyNodes) {
+          const ui = nodeMap[nid];
+          if (!ui) continue;
+          const nowVis = isNodeVisible(nid, nodeMap, parentMap);
+          const meta = mountedMeta.get(nid);
+          const wasVis = meta ? meta.visible : mountedNodes.has(nid);
+          if (nowVis !== wasVis) {
+            if (!nowVis) {
+              if (mountedNodes.has(nid)) aionDisposeSubtree(nid, nodeMap);
+              delete elMap[nid];
+              nextOpenModals.delete(nid);
+              mountedMeta.set(nid, { visible: false, widget: ui.widget, parent: parentMap[nid] || null });
+            } else {
+              toMount.push(nid);
+            }
+            continue;
+          }
+          if (!nowVis) continue;
+          const el = mountedNodes.get(nid);
+          if (!el) {
+            toMount.push(nid);
+            continue;
+          }
+          if (!aionPatchNodeInPlace(nid, ui, el, layout)) {
+            needsStructuralRemount = true;
+            break;
+          }
+        }
+        if (!needsStructuralRemount && toMount.length > 0) {
+          const mountSet = new Set(toMount);
+          // Expand any newly shown subtree to include visible descendants in paint order
+          const collectVisSubtree = (rootId, outSet) => {
+            outSet.add(rootId);
+            const rUi = nodeMap[rootId];
+            if (rUi?.body?.body_kind === 'children' && Array.isArray(rUi.body.value)) {
+              for (const cid of rUi.body.value) {
+                if (isNodeVisible(cid, nodeMap, parentMap) && !mountedNodes.has(cid)) {
+                  collectVisSubtree(cid, outSet);
+                }
+              }
+            }
+          };
+          const fullMountSet = new Set();
+          for (const nid of mountSet) {
+            if (mountedNodes.has(nid)) continue;
+            const ui = nodeMap[nid];
+            const pId = parentMap[nid];
+            const parentReady = (ui?.widget === 'MODAL') || !pId || mountedNodes.has(pId) || mountSet.has(pId);
+            if (!parentReady) {
+              needsStructuralRemount = true;
+              break;
+            }
+            collectVisSubtree(nid, fullMountSet);
+          }
+          if (!needsStructuralRemount) {
+            for (const pid of layout.paint_order) {
+              if (!fullMountSet.has(pid)) continue;
+              if (mountedNodes.has(pid)) continue;
+              const isSubtreeRoot = mountSet.has(pid);
+              mountSingleNode(pid, isSubtreeRoot);
+            }
+            for (let hi = 0; hi < postMountHooks.length; hi++) postMountHooks[hi]();
+          }
+        }
+        if (!needsStructuralRemount) {
+          aionLastFlowContainers = flowContainers;
+          aionLastScrollContainers = scrollContainers;
+          if (changed.size > 0 && typeof aionAfterSignalsUI === 'function') aionAfterSignalsUI();
+          aionSnapshotSignals();
+          return;
+        }
+      }
+
+      // Full mount / structural remount (first render, route change, breakpoint change, or Hot Reload)
+      const prevActive = document.activeElement;
+      const focusSnapshot = (prevActive && prevActive.dataset && prevActive.dataset.aionId)
+        ? {
+            id: prevActive.dataset.aionId,
+            start: typeof prevActive.selectionStart === 'number' ? prevActive.selectionStart : null,
+            end: typeof prevActive.selectionEnd === 'number' ? prevActive.selectionEnd : null
+          }
+        : null;
+      aionClearMounted();
+      dirtySignals.clear();
+      flowContainers.clear();
+      scrollContainers.clear();
+      for (const fid of layout.paint_order) {
+        const u = nodeMap[fid];
+        if (!u || u.node_type !== 'ui') continue;
+        if (u.widget === 'ROOT' || u.widget === 'FLEX' || u.widget === 'NAV' || u.widget === 'ROUTER' || u.widget === 'MODAL') {
+          flowContainers.add(fid);
+        }
+        if (u.widget === 'MODAL') continue;
+        scanFlowFlags(fid);
+      }
+      const isDevShell = (typeof AION_RUNTIME_MODE !== 'undefined' && AION_RUNTIME_MODE === 'dev');
+      if (isDevShell) {
+        stage.style.width = vp.width + 'px';
+        stage.style.height = vp.height + 'px';
+      } else {
+        stage.style.width = '100%';
+        stage.style.height = '100%';
+      }
+      const fullOpenModals = new Set();
+      openModalIds = fullOpenModals;
+      nextOpenModals.clear();
+      stage.innerHTML = '';
+      for (const k of Object.keys(elMap)) delete elMap[k];
+      postMountHooks.length = 0;
+
+      for (const id of layout.paint_order) {
+        mountSingleNode(id, false);
+      }
+      aionLastFlowContainers = new Set(flowContainers);
+      aionLastScrollContainers = new Set(scrollContainers);
+      openModalIds = nextOpenModals;
       for (let hi = 0; hi < postMountHooks.length; hi++) postMountHooks[hi]();
       mountedProgramRef = bundle.program;
       mountedViewportKey = vpKey;

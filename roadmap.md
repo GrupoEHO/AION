@@ -254,3 +254,37 @@
 ## Hito 23: Modularización Final de `server_build` y `desktop.rs` `[COMPLETADO]`
 - [x] **23.1 Dividir `server_build/mod.rs`:** Separado en `server_build/mod.rs` (2,307 líneas, emisor AST/handlers), `server_build/analysis.rs` (599 líneas, escaneo estático y `Cargo.toml`), `server_build/bundle.rs` (2,143 líneas, ensamblado de servidor y runtime) y `server_build/tests.rs` (225 líneas).
 - [x] **23.2 Dividir `desktop.rs`:** Separado en `desktop/mod.rs` (907 líneas), `desktop/ipc.rs` (1,158 líneas, puente IPC nativo), `desktop/packaging.rs` (419 líneas, `.app`/`.icns`/`.dmg`/`.deb`/Inno `.iss`) y `desktop/tests.rs` (664 líneas), reutilizando `codegen_util::xml_escape`.
+
+---
+
+## Hito 24: Unificación del Runtime Web (Fuente Única de Verdad JS) `[COMPLETADO]`
+- [x] **24.1 Núcleo JS/CSS compartido en `crates/aion-cli/src/templates/web_runtime/`:** Lógica común extraída a `core.js`, `core.css` y `ext_runtime.js` (embebidos vía `include_str!`), reduciendo `prod_html.rs`, `wasm_html.rs` y `web_shell.html` a adaptadores delgados (`adapter_prod.js`, `adapter_wasm.js`, `adapter_dev.js`).
+- [x] **24.2 Externalización y caché en `aion build web`:** Emisión de `aion_runtime.js` (con strip ligero seguro en `--release`) y `aion_runtime.css` referenciados con `?v={cache_tag}`, precacheados en `sw.js` (`pwa.rs`), embebidos y servidos por `desktop/mod.rs`, y verificados por `web_runtime_single_source_of_truth_parity`.
+
+---
+
+## Hito 25: Reconciliador Incremental de DOM (Cero `stage.innerHTML = ''`) `[COMPLETADO]`
+- [x] **25.1 Grafo de suscripciones `#S*` / `#C*` → `#N*`:** `aionCollectSigRefs` (con soporte para IDs con y sin guion bajo como `#S0`/`#C0` excluyendo `#CFG`/`#CMP`) y `ensureNodeDependencyGraph` precalculan qué nodos UI dependen de cada señal incluyendo dependencias computadas transitivas.
+- [x] **25.2 Reconciliación quirúrgica por `NodeId` (`mountedNodes`):** Actualización *in-place* de atributos, estilos, `textContent`, `INP`, `SEL`, `SW`, `PROG`, `RING`, `IMG`, `ICON`, `CANVAS` y `LIST`, más montaje/desmontaje quirúrgico de subárboles al alternar `visible:` o `MODAL[open:]` sin ejecutar `stage.innerHTML = ''`.
+- [x] **25.3 Verificación en JavaScriptCore:** Tests automatizados confirmando identidad DOM de hermanos (`nodeA === nodeA_after`), foco intacto en `INP`, alternancia quirúrgica de `visible:`/`MODAL`, soporte `#S0`/`#C0` y benchmark de 10,000 filas (< 1 ms por actualización reactiva).
+
+---
+
+## Hito 26: Layout Fluido CSS Nativo en Web y Desktop `[COMPLETADO]`
+- [x] **26.1 Motor CSS Flex/Grid directo desde `aion-ir`:** `ROOT`, `FLEX`, `LIST`, `NAV`, `ROUTER` y `MODAL` renderizan con CSS Flexbox/Grid nativo (`display: flex|grid`, `gap`, `padding`, `flex-grow`, `min-width: 0`, `max-width`, `cols_mobile|tablet|desktop`, `dir_mobile|tablet|desktop`) sin escalado rígido `sx`/`sy`; `taffy` permanece intacto en `aion-checker` y `aion preview`.
+- [x] **26.2 Posicionamiento explícito y `CANVAS` HiDPI:** Insets explícitos (`top`, `right`, `bottom`, `left`, `z`) usan `position: absolute` únicamente cuando el nodo los declara, y `CANVAS` se redimensiona de forma reactiva vía `ResizeObserver`.
+- [x] **26.3 Verificación multi-viewport:** `fluid_css_layout_multi_viewport_examples` valida `examples/task_tracker_v02.aion`, `examples/ui_advanced_v02.aion` y `examples/ui_kit_showcase.aion` en `360x800`, `768x1024`, `1024x768`, `1440x900` y `2560x1440`.
+
+---
+
+## Hito 27: Accesibilidad Semántica (WCAG AA), i18n y Enrutamiento Web Limpio `[COMPLETADO]`
+- [x] **27.1 Semántica HTML y props opcionales:** Soporte validado en `aion-checker` y `aion_spec` para `role:h1|h2|h3|h4|p|label` y `for:#N_id` en `TXT`, `alt:str` en `IMG`, `aria_label:str` en `BTN`/`INP`/`SEL`/`SW`, advertencia no bloqueante `W_A11Y_MISSING_ALT`, y enlace automático `<label for>` en `UiTextField`, `UiDateField` y `UiDropdown`.
+- [x] **27.2 i18n base:** Lectura de `lang` (default `"en"`) para `<html lang="...">` y diccionario `[i18n]` en `aion.toml` (`aionT(...)`) eliminando textos hardcodeados en `core.js` (`SEL` searchable) y `ext_runtime.js`.
+- [x] **27.3 Enrutamiento History API opt-in y `<title>` dinámico:** Soporte `routing = "hash" | "history"` en `aion.toml` con sincronización de query params y `document.title` dinámico usando `FLEX[title:"..."]` (fallback a `aionScreenSlug`).
+
+---
+
+## Hito 28: Endurecimiento Móvil (Android + iOS) y Observabilidad Frontend `[COMPLETADO]`
+- [x] **28.1 Seguridad de transporte en Release:** `android.rs` emite `android:usesCleartextTraffic="false"` en `--release` (manteniendo `true` solo en `--debug`, `dev_server_url` o loopback/`10.0.2.2`); `ios.rs` omite `NSAllowsArbitraryLoads` en `--release` usando `NSAllowsLocalNetworking`.
+- [x] **28.2 Trazabilidad de errores:** Tabla `sourceMap` (`node_id -> line`) y hook global `aionReportError` (`window.__aionLastError` / `window.onaionerror`) reportando `node_id`, `event`, `action` y línea fuente.
+- [x] **28.3 Validación de producción y paridad de spec:** Sincronizados `UiCenteredView`, `UiSectionCard`, `UiFormRow` y `UiModalForm` en `STD_UI_COMPONENTS` (`spec.rs`); `cargo test --workspace`, `aion conformance` en los 4 targets (`sim`, `web`, `android`, `ios`) y builds `--release` de `web`, `desktop`, `android` e `ios` verificados en verde.

@@ -1,7 +1,3 @@
-use super::{client_ext_runtime_js, web_runtime_core_css, web_runtime_core_js};
-
-const ADAPTER_WASM_JS: &str = include_str!("../templates/web_runtime/adapter_wasm.js");
-
 pub(super) fn generate_wasm_index_html(
     app_name: &str,
     full_version: &str,
@@ -12,12 +8,6 @@ pub(super) fn generate_wasm_index_html(
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
-    let core_css = web_runtime_core_css();
-    let core_js = web_runtime_core_js();
-    let ext_js = client_ext_runtime_js();
-    let adapter_js = ADAPTER_WASM_JS
-        .replace("__AION_FULL_VERSION__", full_version)
-        .replace("__AION_CACHE_TAG__", cache_tag);
     let favicon = super::AION_FAVICON_DATA_URI;
 
     format!(
@@ -33,18 +23,12 @@ pub(super) fn generate_wasm_index_html(
   <meta name="aion-sdk" content="{aion_version}" />
   <title>{safe_title}</title>
   <link rel="icon" type="image/png" href="{favicon}" />
-  <style>
-{core_css}
-  </style>
+  <link rel="stylesheet" href="./aion_runtime.css?v={cache_tag}" />
 </head>
 <body>
   <div id="stage"></div>
   <div id="toast"></div>
-  <script type="module">
-{core_js}
-{ext_js}
-{adapter_js}
-  </script>
+  <script type="module" src="./aion_runtime.js?v={cache_tag}"></script>
 </body>
 </html>
 "##

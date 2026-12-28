@@ -14,7 +14,7 @@ pub(super) fn copy_dir_files(src: &Path, dst: &Path) {
     }
 }
 
-pub(super) fn apply_pwa_assets(out_dir: &Path, app_name: &str, mut html: String) -> String {
+pub(super) fn apply_pwa_assets(out_dir: &Path, app_name: &str, cache_tag: &str, mut html: String) -> String {
     let icons_src = Path::new("assets/icons");
     let pwa_src = Path::new("assets/pwa");
 
@@ -46,31 +46,34 @@ pub(super) fn apply_pwa_assets(out_dir: &Path, app_name: &str, mut html: String)
         }
     }
     if !has_sw {
-        let sw_js = r#"const AION_CACHE = 'aion-static-v1';
-self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(AION_CACHE).then((c) => c.addAll(['/'])).catch(() => {}));
+        let sw_js = format!(
+            r#"const AION_CACHE = 'aion-static-{cache_tag}';
+const AION_PRECACHE = ['/', './aion_runtime.js?v={cache_tag}', './aion_runtime.css?v={cache_tag}'];
+self.addEventListener('install', (e) => {{
+  e.waitUntil(caches.open(AION_CACHE).then((c) => c.addAll(AION_PRECACHE)).catch(() => {{}}));
   self.skipWaiting();
-});
-self.addEventListener('activate', (e) => {
+}});
+self.addEventListener('activate', (e) => {{
   e.waitUntil(self.clients.claim());
-});
-self.addEventListener('fetch', (e) => {
+}});
+self.addEventListener('fetch', (e) => {{
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
   if (url.pathname.startsWith('/v1/') || url.pathname.startsWith('/__aion/')) return;
-  if (/\.(wasm|js|css|png|jpg|jpeg|svg|ico|woff2?)$/i.test(url.pathname)) {
+  if (/\.(wasm|js|css|png|jpg|jpeg|svg|ico|woff2?)$/i.test(url.pathname)) {{
     e.respondWith(
-      caches.match(e.request).then((hit) => hit || fetch(e.request).then((res) => {
+      caches.match(e.request).then((hit) => hit || fetch(e.request).then((res) => {{
         const clone = res.clone();
-        caches.open(AION_CACHE).then((c) => c.put(e.request, clone)).catch(() => {});
+        caches.open(AION_CACHE).then((c) => c.put(e.request, clone)).catch(() => {{}});
         return res;
-      }))
+      }}))
     );
     return;
-  }
+  }}
   e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
-});
-"#;
+}});
+"#
+        );
         if fs::write(out_dir.join("sw.js"), sw_js).is_ok() {
             has_sw = true;
         }

@@ -761,6 +761,8 @@ use wry::http::{{header::CONTENT_TYPE, Response}};
 use wry::WebViewBuilder;
 
 const INDEX_HTML: &[u8] = include_bytes!("../assets/index.html");
+const RUNTIME_JS: &[u8] = include_bytes!("../assets/aion_runtime.js");
+const RUNTIME_CSS: &[u8] = include_bytes!("../assets/aion_runtime.css");
 const BUNDLE_JSON: &[u8] = include_bytes!("../assets/aion_bundle.json");
 const VERSION_JSON: &[u8] = include_bytes!("../assets/version.json");
 const SCHEMA_PROTO: &[u8] = include_bytes!("../assets/schema.proto");
@@ -833,6 +835,8 @@ fn main() -> wry::Result<()> {{
             let (mime, body): (&str, &'static [u8]) = match path {{
                 "/" | "/index.html" => ("text/html; charset=utf-8", INDEX_HTML),
                 "/aion_bundle.json" => ("application/json; charset=utf-8", BUNDLE_JSON),
+                "/aion_runtime.js" => ("application/javascript; charset=utf-8", RUNTIME_JS),
+                "/aion_runtime.css" => ("text/css; charset=utf-8", RUNTIME_CSS),
                 "/version.json" => ("application/json; charset=utf-8", VERSION_JSON),
                 "/schema.proto" => ("text/plain; charset=utf-8", SCHEMA_PROTO),
 {wasm_routes}{ext_routes}                _ => ("text/html; charset=utf-8", INDEX_HTML),
