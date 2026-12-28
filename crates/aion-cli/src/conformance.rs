@@ -3434,4 +3434,216 @@ __emit(JSON.stringify({{ ids }}));
         assert!(ids.contains(&"#C_form_ready".to_string()), "must include transitive #ACT #C_form_ready, got {ids:?}");
         assert!(!ids.contains(&"#C_other_only".to_string()), "must exclude inactive screen #C_other_only, got {ids:?}");
     }
+
+    #[test]
+    fn wasm_modal_and_flex_flow_layout_and_list_overscroll() {
+        let Some((engine, js_bin)) = find_js_engine() else {
+            return;
+        };
+        let src = r#"
+#M_Row:Row{ id:str, name:str }
+#S_open:bool = true
+#S_rows:list<#M_Row> = [{ id: "1", name: "Uno" }, { id: "2", name: "Dos" }]
+
+#N_root:ROOT[w:100%, h:100%, bg:#F8FAFC]{#N_page, #N_list, #N_modal}
+#N_page:FLEX[dir:col, w:100%, gap:12, pad:16, scroll:true]{#N_card_auto, #N_card_below}
+#N_card_auto:FLEX[dir:col, w:100%, pad:16, gap:8, bg:#FFFFFF, r:12]{#N_card_txt}
+#N_card_txt:TXT[size:14, weight:400, color:#0F172A, wrap:true]{"Texto largo envuelto dentro de tarjeta auto-height"}
+#N_card_below:FLEX[dir:col, w:100%, h:48, bg:#FFFFFF, r:12]{#N_below_lbl}
+#N_below_lbl:TXT[size:14, weight:600, color:#0F172A]{"Debajo"}
+
+#N_list:LIST[dir:v, gap:6, w:100%, h:180, bind:#S_rows]{#N_row_tpl}
+#N_row_tpl:FLEX[dir:row, w:100%, h:40, pad:8]{#N_row_txt}
+#N_row_txt:TXT[size:13, weight:400, color:#0F172A]{"{item.name}"}
+
+#N_modal:MODAL[open:#S_open, sheet:center]{#N_dlg}
+#N_dlg:FLEX[dir:col, w:460, pad:24, gap:14, bg:#FFFFFF, r:16]{#N_dlg_title, #N_dlg_desc, #N_dlg_foot}
+#N_dlg_title:TXT[size:18, weight:700, color:#0F172A]{"Confirmar"}
+#N_dlg_desc:TXT[size:14, weight:400, color:#475569, wrap:true]{"Mensaje largo que debe ajustar la altura del modal automaticamente sin h fijo ni scroll interno"}
+#N_dlg_foot:FLEX[dir:row, justify:end, gap:10, w:100%]{#N_dlg_ok}
+#N_dlg_ok:BTN[w:120, h:40, r:8, bg:#2563EB]{#N_dlg_ok_lbl}
+#N_dlg_ok_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Aceptar"}
+"#;
+        let prog = aion_parser::parse_program(src).expect("parse modal flow app");
+        let vp = aion_runtime_ui::Viewport { name: "desktop", width: 1280.0, height: 800.0 };
+        let signals = aion_runtime_ui::SignalStore::from_program(&prog);
+        let layout = aion_runtime_ui::compute_layout(&prog, vp, Some(&signals)).expect("compute layout");
+        let wasm_html = crate::web_build::generate_wasm_html_for_test("TestFlow", "0.2.0+1", "0.2.0");
+        let script_start = wasm_html.find("<script type=\"module\">").expect("module script") + "<script type=\"module\">".len();
+        let script_end = wasm_html.rfind("</script>").expect("script end");
+        let full_script = &wasm_html[script_start..script_end];
+        let after_import = full_script.find("const APP_VERSION").expect("after import");
+        let iife_pos = full_script.rfind("(async () =>").expect("iife");
+        let runtime_js = &full_script[after_import..iife_pos];
+
+        let out_dir = std::env::temp_dir().join(format!("aion_modal_flow_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        fs::create_dir_all(&out_dir).expect("mkdir");
+        let bundle_json = serde_json::to_string(&json!({
+            "program": prog,
+            "layout": layout,
+            "signals": {
+                "#S_open": true,
+                "#S_rows": [
+                    { "id": "1", "name": "Uno" },
+                    { "id": "2", "name": "Dos" }
+                ]
+            },
+        }))
+        .unwrap();
+        let bundle_path = out_dir.join("bundle.json");
+        fs::write(&bundle_path, &bundle_json).expect("write bundle");
+        let bundle_path_js = serde_json::to_string(&bundle_path.display().to_string()).unwrap();
+        let io_preamble = match engine {
+            JsEngine::Jsc => format!("const __emit = print;\nconst __bundleRaw = read({bundle_path_js});"),
+            JsEngine::Node => format!("const __emit = console.log;\nconst __bundleRaw = require('fs').readFileSync({bundle_path_js}, 'utf8');"),
+        };
+
+        let runner_js = format!(
+            r##"
+{io_preamble}
+function __makeEl(tag) {{
+  const el = {{
+    tagName: String(tag || 'div').toUpperCase(),
+    className: '',
+    style: {{ setProperty(k, v) {{ this[k] = v; }} }},
+    dataset: {{}},
+    attributes: {{}},
+    children: [],
+    parentNode: null,
+    textContent: '',
+    innerHTML: '',
+    scrollTop: 0,
+    scrollLeft: 0,
+    clientWidth: 1280,
+    clientHeight: 800,
+    offsetWidth: 120,
+    offsetHeight: 40,
+    setAttribute(k, v) {{ this.attributes[k] = String(v); }},
+    getAttribute(k) {{ return this.attributes[k] ?? null; }},
+    removeAttribute(k) {{ delete this.attributes[k]; }},
+    addEventListener() {{}},
+    appendChild(ch) {{
+      if (ch && ch._isFragment) {{
+        for (const c of ch.children) {{ c.parentNode = this; this.children.push(c); }}
+        ch.children = [];
+        return ch;
+      }}
+      if (ch) {{ ch.parentNode = this; this.children.push(ch); }}
+      return ch;
+    }},
+    replaceChildren(...nodes) {{
+      this.children = [];
+      for (const n of nodes) this.appendChild(n);
+    }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    remove() {{}},
+  }};
+  return el;
+}}
+var __stageEl = __makeEl('div');
+var __toastEl = __makeEl('div');
+var location = {{ pathname: '/flow', hash: '' }};
+var window = {{ innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, addEventListener() {{}} }};
+var document = {{
+  body: __makeEl('body'),
+  activeElement: null,
+  addEventListener() {{}},
+  getElementById(id) {{ return id === 'stage' ? __stageEl : __toastEl; }},
+  createElement(tag) {{ return __makeEl(tag); }},
+  createElementNS(_ns, tag) {{ return __makeEl(tag); }},
+  createDocumentFragment() {{ return {{ _isFragment: true, children: [], appendChild(c) {{ this.children.push(c); return c; }} }}; }},
+}};
+var localStorage = {{ getItem() {{ return null; }}, setItem() {{}}, removeItem() {{}} }};
+var sessionStorage = {{ getItem() {{ return null; }}, setItem() {{}} }};
+var navigator = {{}};
+var requestAnimationFrame = (fn) => {{ fn(); return 1; }};
+{runtime_js}
+const __parsed = JSON.parse(__bundleRaw);
+bundle = {{ program: __parsed.program, icons: {{}} }};
+const __layoutJson = JSON.stringify(__parsed.layout);
+const __signalsJson = JSON.stringify(__parsed.signals);
+wasmApp = {{
+  signals_json() {{ return __signalsJson; }},
+  compute_layout_json() {{ return __layoutJson; }},
+  set_active_computed() {{}},
+}};
+initRuntimeCaches();
+renderStage();
+
+function findBy(root, pred) {{
+  if (pred(root)) return root;
+  for (const c of (root.children || [])) {{
+    const hit = findBy(c, pred);
+    if (hit) return hit;
+  }}
+  return null;
+}}
+const modalEl = findBy(__stageEl, e => e.getAttribute('role') === 'dialog');
+const dlgEl = modalEl ? modalEl.children[0] : null;
+const dlgDescEl = dlgEl ? dlgEl.children[1] : null;
+const dlgFootEl = dlgEl ? dlgEl.children[2] : null;
+const dlgBtnEl = dlgFootEl ? dlgFootEl.children[0] : null;
+const cardAutoEl = findBy(__stageEl, e => e.style.display === 'flex' && e.style.height === 'auto' && e.style.position === 'relative' && e !== dlgEl && e !== dlgFootEl);
+const listEl = findBy(__stageEl, e => e.getAttribute('role') === 'listbox');
+
+__emit(JSON.stringify({{
+  modalDisplay: modalEl?.style.display,
+  modalJustify: modalEl?.style.justifyContent,
+  modalAlign: modalEl?.style.alignItems,
+  dlgInModal: !!(dlgEl && dlgEl.parentNode === modalEl),
+  dlgPos: dlgEl?.style.position,
+  dlgHeight: dlgEl?.style.height,
+  dlgWidth: dlgEl?.style.width,
+  dlgDisplay: dlgEl?.style.display,
+  dlgDir: dlgEl?.style.flexDirection,
+  descInDlg: !!(dlgDescEl && dlgDescEl.parentNode === dlgEl),
+  descHeight: dlgDescEl?.style.height,
+  descDisplay: dlgDescEl?.style.display,
+  descWhiteSpace: dlgDescEl?.style.whiteSpace,
+  footInDlg: !!(dlgFootEl && dlgFootEl.parentNode === dlgEl),
+  footDir: dlgFootEl?.style.flexDirection,
+  footJustify: dlgFootEl?.style.justifyContent,
+  btnInFoot: !!(dlgBtnEl && dlgBtnEl.parentNode === dlgFootEl),
+  cardAutoFound: !!cardAutoEl,
+  cardAutoParentFlow: cardAutoEl?.parentNode?.style.display === 'flex',
+  listOverscroll: listEl?.style.overscrollBehavior,
+}}));
+"##
+        );
+        let runner_path = out_dir.join("check_modal_flow.js");
+        fs::write(&runner_path, &runner_js).expect("write runner");
+        let output = Command::new(&js_bin).arg(&runner_path).output().expect("run js");
+        let _ = fs::remove_dir_all(&out_dir);
+        assert!(
+            output.status.success(),
+            "modal flow JS test failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let json_line = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).expect("json");
+        let res: Value = serde_json::from_str(json_line).expect("parse json");
+        assert_eq!(res["modalDisplay"], "flex", "MODAL must be flex container: {res}");
+        assert_eq!(res["modalJustify"], "center", "MODAL center justify: {res}");
+        assert_eq!(res["modalAlign"], "center", "MODAL center align: {res}");
+        assert_eq!(res["dlgInModal"], true, "dialog FLEX must mount inside MODAL: {res}");
+        assert_eq!(res["dlgPos"], "relative", "dialog FLEX must be position:relative: {res}");
+        assert_eq!(res["dlgHeight"], "auto", "dialog FLEX without h: must have height:auto: {res}");
+        assert_eq!(res["dlgWidth"], "460px", "dialog FLEX width preserved: {res}");
+        assert_eq!(res["dlgDisplay"], "flex", "dialog FLEX display:flex: {res}");
+        assert_eq!(res["dlgDir"], "column", "dialog FLEX dir:column: {res}");
+        assert_eq!(res["descInDlg"], true, "wrapped TXT must mount inside dialog FLEX: {res}");
+        assert_eq!(res["descHeight"], "auto", "wrapped TXT must have height:auto: {res}");
+        assert_eq!(res["descDisplay"], "block", "wrapped TXT must be display:block: {res}");
+        assert_eq!(res["descWhiteSpace"], "normal", "wrapped TXT must wrap: {res}");
+        assert_eq!(res["footInDlg"], true, "footer FLEX must mount inside dialog FLEX: {res}");
+        assert_eq!(res["footDir"], "row", "footer FLEX dir:row: {res}");
+        assert_eq!(res["footJustify"], "flex-end", "footer FLEX justify:flex-end: {res}");
+        assert_eq!(res["btnInFoot"], true, "BTN must mount inside footer FLEX: {res}");
+        assert_eq!(res["cardAutoFound"], true, "outer auto-height FLEX with wrapped TXT must use flow layout: {res}");
+        assert_eq!(res["cardAutoParentFlow"], true, "parent FLEX of auto-height card must also be flex flow: {res}");
+        assert_eq!(res["listOverscroll"], "auto", "LIST overscrollBehavior must be auto: {res}");
+    }
 }

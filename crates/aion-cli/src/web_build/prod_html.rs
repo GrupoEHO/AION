@@ -57,6 +57,8 @@ pub(super) fn generate_prod_index_html(
     .aion-inp-wrap > .aion-inp:focus + .aion-inp-lbl, .aion-inp-wrap > .aion-inp:not(:placeholder-shown) + .aion-inp-lbl {{ top: 0; transform: translateY(-50%); font-size: 11px; font-weight: 600; background: var(--aion-inp-bg, #FFFFFF); }}
     .aion-inp-wrap > .aion-inp:focus + .aion-inp-lbl {{ color: var(--aion-focus-border, #2563EB); }}
     .aion-sel {{ border: 1px solid #CBD5E1; padding: 0 10px; color: #0F172A; font-size: 14px; outline: none; cursor: pointer; }}
+    .aion-search-inp::placeholder {{ color: var(--aion-search-ph, #64748B); }}
+    .aion-search-inp:focus {{ border-color: var(--aion-focus-border, #2563EB) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--aion-focus-border, #2563EB) 22%, transparent); }}
     .aion-txt {{ white-space: nowrap; pointer-events: none; }}
     #toast {{ position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #0F172A; color: #F8FAFC; padding: 10px 18px; border-radius: 8px; display: none; font-size: 14px; z-index: 99; box-shadow: 0 10px 25px rgba(0,0,0,.25); }}
   </style>
@@ -2270,6 +2272,121 @@ pub(super) fn generate_prod_index_html(
       const elMap = {{}};
       const postMountHooks = [];
       const scrollContainers = new Set();
+      const flowContainers = new Set();
+      const hasDynListOrRouter = Object.create(null);
+      const needsFlowSubtree = Object.create(null);
+      const getResponsiveRaw = (u, mob, tab, desk, fb) => {{
+        if (vw < 600) return getUiNamedRaw(u, mob) ?? getUiNamedRaw(u, fb);
+        if (vw <= 1100) return getUiNamedRaw(u, tab) ?? getUiNamedRaw(u, desk) ?? getUiNamedRaw(u, fb);
+        return getUiNamedRaw(u, desk) ?? getUiNamedRaw(u, fb);
+      }};
+      const dimToCss = (raw) => {{
+        if (!raw) return null;
+        if (raw.arg_kind === 'percent') return raw.value + '%';
+        if (typeof raw.value === 'number') return raw.value + 'px';
+        return null;
+      }};
+      function scanFlowFlags(nid) {{
+        if (nid in hasDynListOrRouter) return;
+        hasDynListOrRouter[nid] = false;
+        needsFlowSubtree[nid] = false;
+        const u = nodeMap[nid];
+        if (!u || u.node_type !== 'ui') return;
+        if (u.widget === 'ROUTER' || (u.widget === 'LIST' && getDynamicListSig(u))) {{
+          hasDynListOrRouter[nid] = true;
+        }}
+        if ((u.widget === 'TXT' && hasUiFlag(u, 'wrap')) || (u.widget === 'FLEX' && hasUiFlag(u, 'wrap'))) {{
+          needsFlowSubtree[nid] = true;
+        }}
+        if (u.body?.body_kind === 'children') {{
+          for (const cid of u.body.value) {{
+            if (!layout.boxes[cid]) continue;
+            scanFlowFlags(cid);
+            if (hasDynListOrRouter[cid]) hasDynListOrRouter[nid] = true;
+            if (needsFlowSubtree[cid]) needsFlowSubtree[nid] = true;
+          }}
+        }}
+      }}
+      for (const fid of layout.paint_order) {{
+        const u = nodeMap[fid];
+        if (!u || u.node_type !== 'ui') continue;
+        if (u.widget === 'MODAL') {{
+          flowContainers.add(fid);
+          continue;
+        }}
+        scanFlowFlags(fid);
+        if (u.widget === 'FLEX' && !getUiNamedRaw(u, 'h') && !hasUiFlag(u, 'scroll') && !hasUiFlag(u, 'scroll_x') && needsFlowSubtree[fid] && !hasDynListOrRouter[fid]) {{
+          flowContainers.add(fid);
+          let anc = parentMap[fid];
+          while (anc) {{
+            const aUi = nodeMap[anc];
+            if (!aUi || aUi.widget !== 'FLEX' || hasDynListOrRouter[anc]) break;
+            flowContainers.add(anc);
+            anc = parentMap[anc];
+          }}
+        }}
+      }}
+      function applyFlowContainerStyle(el, u) {{
+        if (u.widget === 'MODAL') {{
+          const mSheet = getUiArg(u, 'sheet', null) || 'center';
+          el.style.display = 'flex';
+          if (mSheet === 'bottom') {{
+            el.style.flexDirection = 'column';
+            el.style.justifyContent = 'flex-end';
+            el.style.alignItems = 'center';
+          }} else if (mSheet === 'right') {{
+            el.style.flexDirection = 'row';
+            el.style.justifyContent = 'flex-end';
+            el.style.alignItems = 'stretch';
+          }} else {{
+            el.style.flexDirection = 'column';
+            el.style.justifyContent = 'center';
+            el.style.alignItems = 'center';
+          }}
+          return;
+        }}
+        if (u.widget === 'FLEX') {{
+          el.style.boxSizing = 'border-box';
+          const colsRaw = getResponsiveRaw(u, 'cols_mobile', 'cols_tablet', 'cols_desktop', 'cols');
+          const cols = colsRaw && Number(colsRaw.value) > 0 ? Math.round(Number(colsRaw.value)) : 0;
+          const dirVal = getResponsiveRaw(u, 'dir_mobile', 'dir_tablet', 'dir_desktop', 'dir')?.value ?? getUiArg(u, 'dir', 0);
+          const isRow = dirVal === 'h' || dirVal === 'row';
+          if (cols > 0) {{
+            el.style.display = 'grid';
+            el.style.gridTemplateColumns = `repeat(${{cols}}, minmax(0, 1fr))`;
+            el.style.alignContent = 'start';
+          }} else {{
+            el.style.display = 'flex';
+            el.style.flexDirection = isRow ? 'row' : 'column';
+            if (hasUiFlag(u, 'wrap')) el.style.flexWrap = 'wrap';
+          }}
+          const j = getUiArg(u, 'justify', 1);
+          el.style.justifyContent = (j === 'c' || j === 'center') ? 'center'
+            : (j === 'e' || j === 'end') ? 'flex-end'
+            : (j === 'sb' || j === 'space_between') ? 'space-between'
+            : (j === 'sa' || j === 'space_around') ? 'space-around'
+            : 'flex-start';
+          const al = getUiArg(u, 'align', 2);
+          el.style.alignItems = (al === 'c' || al === 'center') ? 'center'
+            : (al === 'e' || al === 'end') ? 'flex-end'
+            : (al === 'st' || al === 'stretch') ? 'stretch'
+            : 'flex-start';
+          const gapPx = Number(getUiArg(u, 'gap', 3) ?? 0) || 0;
+          el.style.gap = gapPx + 'px';
+          const padAll = Number(getResponsiveRaw(u, 'pad_mobile', 'pad_tablet', 'pad_desktop', 'pad')?.value ?? getUiArg(u, 'pad', null) ?? 0) || 0;
+          const padX = Number(getUiArg(u, 'pad_x', null) ?? padAll) || 0;
+          const padY = Number(getUiArg(u, 'pad_y', null) ?? padAll) || 0;
+          el.style.padding = padY + 'px ' + padX + 'px';
+          return;
+        }}
+        if (u.widget === 'NAV') {{
+          el.style.display = 'flex';
+          el.style.flexDirection = 'row';
+          el.style.justifyContent = 'space-around';
+          el.style.alignItems = 'center';
+          el.style.boxSizing = 'border-box';
+        }}
+      }}
       function findScrollAncestor(id) {{
         let cur = parentMap[id];
         while (cur) {{
@@ -2389,12 +2506,25 @@ pub(super) fn generate_prod_index_html(
         }} else if (ui.widget === 'SEL' || ui.widget === 'SELECT') {{
           const boundSig = getUiArg(ui, 'bind', 4);
           const radius = getUiArg(ui, 'r', 2) ?? 6;
-          const bg = resolveColor(getUiArg(ui, 'bg', 3), '#FFFFFF');
-          const selColor = resolveColor(getUiArg(ui, 'color', null), '#0F172A');
+          const bg = resolveColor(getUiArg(ui, 'bg', 3), null) || resolveThemeTokenColor('input_bg') || '#FFFFFF';
+          const selColor = resolveColor(getUiArg(ui, 'color', null), null) || resolveThemeTokenColor('text') || '#0F172A';
+          const selBorder = resolveColor(getUiArg(ui, 'border', null), null) || resolveThemeTokenColor('border') || '#CBD5E1';
           const isSearchable = getUiArg(ui, 'searchable', null) === true;
-          const opts = extractSelectOptions(ui);
+          let opts = extractSelectOptions(ui);
           const curVal = boundSig ? String(signals[boundSig] ?? '') : '';
           if (isSearchable) {{
+            const popBg = resolveColor(getUiArg(ui, 'pop_bg', null), null) || resolveThemeTokenColor('surface') || bg || '#FFFFFF';
+            const popBorder = resolveColor(getUiArg(ui, 'pop_border', null), null) || selBorder || '#CBD5E1';
+            const popInputBg = resolveThemeTokenColor('input_bg') || resolveThemeTokenColor('surface_alt') || bg || '#F8FAFC';
+            const popText = selColor || resolveThemeTokenColor('text') || '#0F172A';
+            const popMuted = resolveThemeTokenColor('text_muted') || '#64748B';
+            const popHoverBg = resolveColor(getUiArg(ui, 'hover_bg', null), null) || resolveThemeTokenColor('pill_bg') || resolveThemeTokenColor('surface_alt') || '#F1F5F9';
+            const popAccent = resolveColor(getUiArg(ui, 'active_color', null), null) || resolveThemeTokenColor('accent') || '#1D4ED8';
+            const popActiveBg = resolveColor(getUiArg(ui, 'active_bg', null), null) || resolveThemeTokenColor('pill_bg') || `color-mix(in srgb, ${{popAccent}} 18%, transparent)`;
+            const popFocus = resolveColor(getUiArg(ui, 'focus_border', null), null) || popAccent;
+            const searchBindSig = getUiArg(ui, 'search_bind', null);
+            const hasSearchEv = (ui.events || []).some(ev => ev.event === 'search');
+            const searchDebounce = Math.max(0, Number(getUiArg(ui, 'debounce_ms', null) ?? 250));
             el = document.createElement('button');
             el.type = 'button';
             el.className = 'aion-node aion-sel';
@@ -2406,39 +2536,86 @@ pub(super) fn generate_prod_index_html(
             el.style.justifyContent = 'space-between';
             el.style.padding = '0 10px';
             el.style.cursor = 'pointer';
-            el.style.border = '1px solid #CBD5E1';
+            el.style.textAlign = 'left';
+            el.style.border = '1px solid ' + selBorder;
             applyBorderStyle(el, getUiArg(ui, 'border', null));
             applyShadowStyle(el, getUiArg(ui, 'shadow', null));
             const placeholder = getUiArg(ui, 'placeholder', null) || (ui.body?.body_kind === 'text' ? (ui.body.value?.template || 'Buscar...') : 'Buscar...');
             const matched = opts.find(o => o.value === curVal);
-            el.textContent = (matched ? resolveText(matched.label, null) : (curVal || placeholder)) + ' ▾';
+            const lblSpan = document.createElement('span');
+            lblSpan.style.overflow = 'hidden';
+            lblSpan.style.textOverflow = 'ellipsis';
+            lblSpan.style.whiteSpace = 'nowrap';
+            lblSpan.textContent = matched ? resolveText(matched.label, null) : (curVal || placeholder);
+            if (!matched && !curVal) lblSpan.style.color = popMuted;
+            const caret = document.createElement('span');
+            caret.textContent = '▾';
+            caret.style.marginLeft = '8px';
+            caret.style.color = popMuted;
+            caret.style.flexShrink = '0';
+            el.appendChild(lblSpan);
+            el.appendChild(caret);
             el.addEventListener('click', ev => {{
               ev.stopPropagation();
               document.querySelectorAll('.aion-search-pop').forEach(p => p.remove());
+              opts = extractSelectOptions(ui);
+              const liveCurVal = boundSig ? String(signals[boundSig] ?? '') : '';
               const rect = el.getBoundingClientRect();
               const pop = document.createElement('div');
               pop.className = 'aion-search-pop';
-              pop.style.cssText = 'position:fixed;z-index:99999;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:10px;box-shadow:0 12px 32px rgba(15,23,42,.18);padding:8px;display:flex;flex-direction:column;gap:6px;';
-              pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 240) - 8)) + 'px';
-              pop.style.top = Math.min(rect.bottom + 4, window.innerHeight - 280) + 'px';
-              pop.style.width = Math.max(rect.width, 240) + 'px';
+              const popW = Math.max(rect.width, 240);
+              pop.style.cssText = `position:fixed;z-index:99999;background:${{popBg}};color:${{popText}};border:1px solid ${{popBorder}};border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.35);padding:8px;display:flex;flex-direction:column;gap:6px;`;
+              pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - popW - 8)) + 'px';
+              pop.style.top = Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 280)) + 'px';
+              pop.style.width = popW + 'px';
               const searchInp = document.createElement('input');
               searchInp.type = 'text';
+              searchInp.className = 'aion-search-inp';
               searchInp.placeholder = placeholder;
-              searchInp.style.cssText = 'width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #CBD5E1;border-radius:6px;font-size:13px;outline:none;color:#0F172A;background:#F8FAFC;';
+              searchInp.style.cssText = `width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid ${{popBorder}};border-radius:6px;font-size:13px;outline:none;color:${{popText}};background:${{popInputBg}};`;
+              searchInp.style.setProperty('--aion-search-ph', popMuted);
+              searchInp.style.setProperty('--aion-focus-border', popFocus);
               const listBox = document.createElement('div');
               listBox.style.cssText = 'max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;';
-              const closePop = () => {{ pop.remove(); document.removeEventListener('click', onDocClick); }};
+              let debounceTimer = null;
+              let searchSeq = 0;
+              const onKeyDown = ke => {{ if (ke.key === 'Escape') closePop(); }};
+              const closePop = () => {{
+                if (debounceTimer) {{ clearTimeout(debounceTimer); debounceTimer = null; }}
+                searchSeq++;
+                pop.remove();
+                document.removeEventListener('click', onDocClick);
+                document.removeEventListener('keydown', onKeyDown);
+              }};
               const onDocClick = e2 => {{ if (!pop.contains(e2.target) && e2.target !== el) closePop(); }};
-              const renderMatches = q => {{
+              const renderMatches = (q, isLoading) => {{
                 listBox.innerHTML = '';
+                if (isLoading) {{
+                  const ld = document.createElement('div');
+                  ld.textContent = 'Buscando...';
+                  ld.style.cssText = `padding:6px 10px;font-size:12px;color:${{popMuted}};text-align:center;`;
+                  listBox.appendChild(ld);
+                }}
                 const needle = String(q || '').trim().toLowerCase();
                 const allMatches = needle ? opts.filter(o => o.label.toLowerCase().includes(needle) || o.value.toLowerCase().includes(needle)) : opts;
                 const cap = 100;
-                for (const o of allMatches.slice(0, cap)) {{
+                const slice = allMatches.slice(0, cap);
+                if (slice.length === 0) {{
+                  if (!isLoading) {{
+                    const empty = document.createElement('div');
+                    empty.textContent = 'Sin resultados';
+                    empty.style.cssText = `padding:10px;font-size:12px;color:${{popMuted}};text-align:center;`;
+                    listBox.appendChild(empty);
+                  }}
+                  return;
+                }}
+                for (const o of slice) {{
+                  const isSel = o.value === liveCurVal;
                   const row = document.createElement('div');
                   row.textContent = resolveText(o.label, null);
-                  row.style.cssText = 'padding:7px 10px;border-radius:6px;font-size:13px;cursor:pointer;color:#0F172A;' + (o.value === curVal ? 'background:#EFF6FF;font-weight:600;color:#1D4ED8;' : '');
+                  row.style.cssText = `padding:7px 10px;border-radius:6px;font-size:13px;cursor:pointer;color:${{isSel ? popAccent : popText}};` + (isSel ? `background:${{popActiveBg}};font-weight:600;` : '');
+                  row.addEventListener('mouseenter', () => {{ if (!isSel) row.style.background = popHoverBg; }});
+                  row.addEventListener('mouseleave', () => {{ if (!isSel) row.style.background = 'transparent'; }});
                   row.addEventListener('click', async () => {{
                     closePop();
                     if (boundSig) {{
@@ -2455,18 +2632,43 @@ pub(super) fn generate_prod_index_html(
                   listBox.appendChild(row);
                 }}
               }};
-              searchInp.addEventListener('input', () => renderMatches(searchInp.value));
+              searchInp.addEventListener('input', () => {{
+                const q = searchInp.value;
+                renderMatches(q, hasSearchEv);
+                if (searchBindSig) {{
+                  signals[searchBindSig] = coerceVal(searchBindSig, q);
+                  markComputedDirty(searchBindSig);
+                  recomputeComputedSignals();
+                }}
+                if (hasSearchEv) {{
+                  if (debounceTimer) clearTimeout(debounceTimer);
+                  const seq = ++searchSeq;
+                  debounceTimer = setTimeout(async () => {{
+                    debounceTimer = null;
+                    if (searchBindSig) {{
+                      signals[searchBindSig] = coerceVal(searchBindSig, q);
+                      markComputedDirty(searchBindSig);
+                      recomputeComputedSignals();
+                    }}
+                    await runNodeEvent(ui, 'search', null);
+                    if (!pop.isConnected || seq !== searchSeq) return;
+                    opts = extractSelectOptions(ui);
+                    renderMatches(searchInp.value, false);
+                  }}, searchDebounce);
+                }}
+              }});
               pop.appendChild(searchInp);
               pop.appendChild(listBox);
               document.body.appendChild(pop);
-              renderMatches('');
-              setTimeout(() => {{ searchInp.focus(); document.addEventListener('click', onDocClick); }}, 0);
+              renderMatches('', false);
+              setTimeout(() => {{ searchInp.focus(); document.addEventListener('click', onDocClick); document.addEventListener('keydown', onKeyDown); }}, 0);
             }});
           }} else {{
             el = document.createElement('select');
             el.className = 'aion-node aion-sel';
             el.style.borderRadius = radius + 'px';
             el.style.background = bg;
+            el.style.border = '1px solid ' + selBorder;
             if (selColor) el.style.color = selColor;
             applyBorderStyle(el, getUiArg(ui, 'border', null));
             applyShadowStyle(el, getUiArg(ui, 'shadow', null));
@@ -3160,7 +3362,7 @@ pub(super) fn generate_prod_index_html(
                   el.style.overflowY = 'auto';
                   el.style.overflowX = 'hidden';
                 }}
-                el.style.overscrollBehavior = 'contain';
+                el.style.overscrollBehavior = 'auto';
                 el.style.contain = 'layout paint';
               }}
               const gapPx = Number(getUiArg(ui, 'gap', 1) ?? 8);
@@ -3561,23 +3763,165 @@ pub(super) fn generate_prod_index_html(
           }});
         }}
 
-        const scrollAnc = findScrollAncestor(id);
-        if (scrollAnc) {{
-          const sBox = layout.boxes[scrollAnc];
-          el.style.left = ((box.x - sBox.x) * sx) + 'px';
-          el.style.top = (box.y - sBox.y) + 'px';
-          el.style.width = (box.width * sx) + 'px';
-          el.style.height = box.height + 'px';
-          elMap[scrollAnc].appendChild(el);
+        const flowParent = parentMap[id] && flowContainers.has(parentMap[id]) && elMap[parentMap[id]] ? parentMap[id] : null;
+        if (flowParent && (ui.widget === 'FLEX' || ui.widget === 'BTN' || ui.widget === 'NAV' || ui.widget === 'MODAL' || (ui.widget === 'LIST' && !getDynamicListSig(ui)))) {{
+          flowContainers.add(id);
+        }}
+        if (flowContainers.has(id)) {{
+          applyFlowContainerStyle(el, ui);
+        }}
+        if (flowParent) {{
+          const parentUi = nodeMap[flowParent];
+          const parentIsModal = parentUi?.widget === 'MODAL';
+          const parentModalSheet = parentIsModal ? (getUiArg(parentUi, 'sheet', null) || 'center') : null;
+          const parentDir = parentUi?.widget === 'FLEX'
+            ? (getResponsiveRaw(parentUi, 'dir_mobile', 'dir_tablet', 'dir_desktop', 'dir')?.value ?? getUiArg(parentUi, 'dir', 0))
+            : (parentUi?.widget === 'NAV' || parentUi?.widget === 'BTN' ? 'row' : 'col');
+          const parentIsRow = parentDir === 'h' || parentDir === 'row';
+          const hasInset = !!(getUiNamedRaw(ui, 'top') || getUiNamedRaw(ui, 'right') || getUiNamedRaw(ui, 'bottom') || getUiNamedRaw(ui, 'left'));
+          if (hasInset) {{
+            el.style.position = 'absolute';
+            const tR = getUiNamedRaw(ui, 'top'), rR = getUiNamedRaw(ui, 'right'), bR = getUiNamedRaw(ui, 'bottom'), lR = getUiNamedRaw(ui, 'left');
+            if (tR) el.style.top = dimToCss(tR) || '';
+            if (rR) el.style.right = dimToCss(rR) || '';
+            if (bR) el.style.bottom = dimToCss(bR) || '';
+            if (lR) el.style.left = dimToCss(lR) || '';
+          }} else {{
+            el.style.position = 'relative';
+          }}
+          const growVal = Number(getUiArg(ui, 'grow', null) ?? 0) || 0;
+          const wRaw = getResponsiveRaw(ui, 'w_mobile', 'w_tablet', 'w_desktop', 'w');
+          const hRaw = getUiNamedRaw(ui, 'h');
+          const maxWRaw = getUiNamedRaw(ui, 'max_w');
+          const minWRaw = getUiNamedRaw(ui, 'min_w');
+          if (maxWRaw) el.style.maxWidth = dimToCss(maxWRaw) || '';
+          if (minWRaw) el.style.minWidth = dimToCss(minWRaw) || '';
+          if (ui.widget === 'FLEX' && hasUiFlag(ui, 'center')) {{
+            el.style.marginLeft = 'auto';
+            el.style.marginRight = 'auto';
+          }}
+          if (wRaw) {{
+            const cssW = dimToCss(wRaw);
+            if (wRaw.arg_kind !== 'percent' && wRaw.value === 0 && growVal > 0 && parentIsRow) {{
+              el.style.width = '0px';
+              el.style.flexGrow = String(growVal);
+              el.style.flexShrink = '1';
+              el.style.minWidth = '0';
+            }} else {{
+              if (cssW) el.style.width = cssW;
+              if (growVal > 0 && parentIsRow) {{
+                el.style.flexGrow = String(growVal);
+                el.style.flexShrink = '1';
+                el.style.minWidth = '0';
+              }} else if (wRaw.arg_kind !== 'percent') {{
+                el.style.flexShrink = '0';
+              }}
+            }}
+          }} else if (ui.widget === 'TXT') {{
+            if (hasUiFlag(ui, 'wrap') || hasUiFlag(ui, 'ellipsis')) {{
+              el.style.width = parentIsRow ? 'auto' : '100%';
+              el.style.flexShrink = '1';
+              el.style.minWidth = '0';
+              if (growVal > 0) el.style.flexGrow = String(growVal);
+            }} else {{
+              el.style.width = 'auto';
+              el.style.flexShrink = '0';
+            }}
+          }} else if (ui.widget === 'FLEX' || ui.widget === 'LIST' || ui.widget === 'NAV' || ui.widget === 'ROUTER') {{
+            if (growVal > 0 && parentIsRow) {{
+              el.style.width = 'auto';
+              el.style.flexGrow = String(growVal);
+              el.style.flexShrink = '1';
+              el.style.minWidth = '0';
+            }} else if (parentIsModal) {{
+              el.style.width = box.width > 0 ? ((box.width * sx) + 'px') : 'auto';
+            }} else {{
+              el.style.width = '100%';
+            }}
+          }} else {{
+            el.style.width = (box.width * sx) + 'px';
+            el.style.flexShrink = growVal > 0 ? '1' : '0';
+            if (growVal > 0) {{
+              el.style.flexGrow = String(growVal);
+              el.style.minWidth = '0';
+            }}
+          }}
+          if (hRaw) {{
+            const cssH = dimToCss(hRaw);
+            if (hRaw.arg_kind !== 'percent' && hRaw.value === 0 && growVal > 0 && !parentIsRow) {{
+              el.style.height = '0px';
+              el.style.flexGrow = String(growVal);
+              el.style.flexShrink = '1';
+              el.style.minHeight = '0';
+            }} else {{
+              if (cssH) el.style.height = cssH;
+              el.style.flexShrink = '0';
+            }}
+          }} else if (ui.widget === 'TXT') {{
+            el.style.height = 'auto';
+            if (hasUiFlag(ui, 'wrap')) {{
+              el.style.display = 'block';
+              el.style.whiteSpace = 'normal';
+              el.style.overflowWrap = 'break-word';
+              el.style.wordBreak = 'break-word';
+              if (getUiArg(ui, 'line_height', null) === undefined) el.style.lineHeight = '1.35';
+            }} else if (getUiArg(ui, 'line_height', null) === undefined) {{
+              el.style.lineHeight = '1.25';
+            }}
+          }} else if (ui.widget === 'FLEX') {{
+            if (parentIsModal && parentModalSheet === 'right') {{
+              el.style.height = '100%';
+            }} else if (growVal > 0 && !parentIsRow) {{
+              el.style.height = 'auto';
+              el.style.flexGrow = String(growVal);
+              el.style.flexShrink = '1';
+              el.style.minHeight = '0';
+            }} else {{
+              el.style.height = 'auto';
+              el.style.flexShrink = '0';
+              if (parentIsModal && !hasUiFlag(ui, 'scroll')) {{
+                el.style.maxHeight = parentModalSheet === 'bottom' ? '90%' : 'calc(100% - 32px)';
+                el.style.overflowY = 'auto';
+                el.style.pointerEvents = 'auto';
+              }}
+            }}
+          }} else if (ui.widget === 'LIST') {{
+            if (hasUiFlag(ui, 'noscroll')) {{
+              el.style.height = 'auto';
+            }} else if (growVal > 0 && !parentIsRow) {{
+              el.style.height = '0px';
+              el.style.flexGrow = String(growVal);
+              el.style.flexShrink = '1';
+              el.style.minHeight = '0';
+            }} else {{
+              el.style.height = box.height > 0 ? (box.height + 'px') : 'auto';
+            }}
+          }} else {{
+            el.style.height = box.height + 'px';
+            el.style.flexShrink = '0';
+          }}
+          if (parentIsModal) el.style.pointerEvents = 'auto';
+          elMap[flowParent].appendChild(el);
         }} else {{
-          const fillH = box.height >= vp.height - 2 || ui.widget === 'ROOT' || ui.widget === 'ROUTER' || ui.widget === 'MODAL' || scrollContainers.has(id) || ui.widget === 'LIST';
-          const topPx = fillH ? (box.y * sy) : box.y;
-          const heightPx = fillH ? Math.max(0, box.height * sy) : box.height;
-          el.style.left = (box.x * sx) + 'px';
-          el.style.top = topPx + 'px';
-          el.style.width = (box.width * sx) + 'px';
-          el.style.height = heightPx + 'px';
-          stage.appendChild(el);
+          const scrollAnc = findScrollAncestor(id);
+          const autoRootFlowH = flowContainers.has(id) && ui.widget === 'FLEX' && !getUiNamedRaw(ui, 'h') && !scrollContainers.has(id);
+          if (scrollAnc) {{
+            const sBox = layout.boxes[scrollAnc];
+            el.style.left = ((box.x - sBox.x) * sx) + 'px';
+            el.style.top = (box.y - sBox.y) + 'px';
+            el.style.width = (box.width * sx) + 'px';
+            el.style.height = autoRootFlowH ? 'auto' : (box.height + 'px');
+            elMap[scrollAnc].appendChild(el);
+          }} else {{
+            const fillH = box.height >= vp.height - 2 || ui.widget === 'ROOT' || ui.widget === 'ROUTER' || ui.widget === 'MODAL' || scrollContainers.has(id) || ui.widget === 'LIST';
+            const topPx = fillH ? (box.y * sy) : box.y;
+            const heightPx = fillH ? Math.max(0, box.height * sy) : box.height;
+            el.style.left = (box.x * sx) + 'px';
+            el.style.top = topPx + 'px';
+            el.style.width = (box.width * sx) + 'px';
+            el.style.height = autoRootFlowH ? 'auto' : (heightPx + 'px');
+            stage.appendChild(el);
+          }}
         }}
         elMap[id] = el;
       }}

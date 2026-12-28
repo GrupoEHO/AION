@@ -345,14 +345,19 @@ pub fn compute_layout(
         // Nested FLEX nodes without an explicit `h:` should size to content (`auto`)
         // instead of forcing `height: 100%`, which previously stretched every sibling
         // card/header/list-row to equal fractions or full list height.
+        // Inside MODAL, only `sheet:right` (full-height drawer) fills parent height;
+        // `sheet:center` and `sheet:bottom` size to content (`auto`).
         if ui.widget == "FLEX" && ui.get_named("h").is_none() {
-            let fills_parent = matches!(
-                parent_widget,
-                None | Some("ROOT") | Some("ROUTER") | Some("MODAL")
-            );
+            let parent_is_right_modal = parent_widget == Some("MODAL")
+                && matches!(
+                    parent_ui.and_then(|p| p.get_arg("sheet", usize::MAX)),
+                    Some(UiArg::Ident(s)) | Some(UiArg::Str(s)) if s == "right"
+                );
+            let fills_parent = matches!(parent_widget, None | Some("ROOT") | Some("ROUTER"))
+                || parent_is_right_modal;
             if !fills_parent {
                 style.size.height = auto();
-                if scrollable && style.flex_grow == 0.0 {
+                if scrollable && style.flex_grow == 0.0 && parent_widget != Some("MODAL") {
                     style.flex_grow = 1.0;
                 }
             }
@@ -1187,4 +1192,96 @@ fn is_ui_visible(ui: &UiNode, signals: Option<&SignalStore>, viewport: Viewport)
         ui.get_named("visible_mobile")
     };
     eval_visible_arg(resp, signals)
+}
+
+#[cfg(test)]
+mod modal_flow_tests {
+    use super::*;
+    use aion_ast::*;
+
+    fn mk_ui(id: &str, widget: &str, args: Vec<UiArg>, body: UiBody) -> FlatNode {
+        FlatNode {
+            id: NodeId::new(id),
+            kind: NodeKind::Ui(UiNode {
+                widget: widget.to_string(),
+                args,
+                body,
+                events: vec![],
+            }),
+            span: Span::default(),
+            source_file: None,
+        }
+    }
+
+    fn named(k: &str, v: UiArg) -> UiArg {
+        UiArg::Named {
+            key: k.to_string(),
+            value: Box::new(v),
+        }
+    }
+
+    #[test]
+    fn modal_center_child_flex_without_h_sizes_to_content_not_full_viewport() {
+        let prog = Program {
+            nodes: vec![
+                mk_ui(
+                    "#N_root",
+                    "ROOT",
+                    vec![named("w", UiArg::Percent(100.0)), named("h", UiArg::Percent(100.0))],
+                    UiBody::Children(vec![NodeId::new("#N_modal_c"), NodeId::new("#N_modal_r")]),
+                ),
+                mk_ui(
+                    "#N_modal_c",
+                    "MODAL",
+                    vec![named("open", UiArg::Bool(true)), named("sheet", UiArg::Ident("center".into()))],
+                    UiBody::Children(vec![NodeId::new("#N_dlg")]),
+                ),
+                mk_ui(
+                    "#N_dlg",
+                    "FLEX",
+                    vec![
+                        named("dir", UiArg::Ident("col".into())),
+                        named("w", UiArg::Int(420)),
+                        named("pad", UiArg::Int(20)),
+                        named("gap", UiArg::Int(12)),
+                    ],
+                    UiBody::Children(vec![NodeId::new("#N_btn")]),
+                ),
+                mk_ui(
+                    "#N_btn",
+                    "BTN",
+                    vec![named("w", UiArg::Int(120)), named("h", UiArg::Int(40))],
+                    UiBody::Empty,
+                ),
+                mk_ui(
+                    "#N_modal_r",
+                    "MODAL",
+                    vec![named("open", UiArg::Bool(true)), named("sheet", UiArg::Ident("right".into()))],
+                    UiBody::Children(vec![NodeId::new("#N_drawer")]),
+                ),
+                mk_ui(
+                    "#N_drawer",
+                    "FLEX",
+                    vec![named("dir", UiArg::Ident("col".into())), named("w", UiArg::Int(320))],
+                    UiBody::Empty,
+                ),
+            ],
+        };
+        let vp = Viewport { name: "desktop", width: 1280.0, height: 800.0 };
+        let tree = compute_layout(&prog, vp, None).expect("compute layout");
+        let dlg = tree.boxes.get(&NodeId::new("#N_dlg")).expect("dlg box");
+        let drawer = tree.boxes.get(&NodeId::new("#N_drawer")).expect("drawer box");
+        // Dialog height should be pad_y*2 (40) + btn (40) = 80, NOT 800
+        assert!(
+            dlg.height < 200.0 && dlg.height >= 79.0,
+            "center modal child FLEX without h: must size to content, got {}",
+            dlg.height
+        );
+        // Right drawer without h: should fill full viewport height (800)
+        assert!(
+            (drawer.height - 800.0).abs() < 1.0,
+            "right modal drawer without h: should fill viewport height, got {}",
+            drawer.height
+        );
+    }
 }
