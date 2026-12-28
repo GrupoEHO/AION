@@ -1865,7 +1865,7 @@ public class JSONTokener {
         ),
         (
             "android/util/DisplayMetrics.java",
-            "package android.util;\npublic class DisplayMetrics { public int widthPixels = 390; public int heightPixels = 844; }\n",
+            "package android.util;\npublic class DisplayMetrics { public int widthPixels = 390; public int heightPixels = 844; public float density = 1.0f; }\n",
         ),
         (
             "android/util/TypedValue.java",
@@ -1957,7 +1957,7 @@ public class JSONTokener {
         ),
         (
             "android/view/Gravity.java",
-            "package android.view;\npublic class Gravity { public static final int CENTER = 1; public static final int CENTER_VERTICAL = 2; public static final int START = 4; public static final int TOP = 8; public static final int END = 8388613; }\n",
+            "package android.view;\npublic class Gravity { public static final int CENTER = 1; public static final int CENTER_VERTICAL = 2; public static final int CENTER_HORIZONTAL = 1; public static final int START = 4; public static final int TOP = 8; public static final int BOTTOM = 80; public static final int END = 8388613; }\n",
         ),
         (
             "android/view/MotionEvent.java",
@@ -1985,7 +1985,7 @@ public class JSONTokener {
         ),
         (
             "android/widget/LinearLayout.java",
-            "package android.widget;\nimport android.content.Context;\nimport android.view.ViewGroup;\npublic class LinearLayout extends ViewGroup {\n  public static final int HORIZONTAL = 0; public static final int VERTICAL = 1;\n  public static class LayoutParams extends ViewGroup.LayoutParams { public int leftMargin, rightMargin, topMargin, bottomMargin; public LayoutParams(int w, int h) { super(w, h); } public LayoutParams(int w, int h, float wt) { super(w, h); } }\n  public LinearLayout(Context c) { super(c); }\n  public void setOrientation(int o) {}\n  public void setGravity(int g) {}\n}\n",
+            "package android.widget;\nimport android.content.Context;\nimport android.view.ViewGroup;\npublic class LinearLayout extends ViewGroup {\n  public static final int HORIZONTAL = 0; public static final int VERTICAL = 1;\n  private int orientation = HORIZONTAL;\n  public static class LayoutParams extends ViewGroup.LayoutParams { public int leftMargin, rightMargin, topMargin, bottomMargin; public float weight; public LayoutParams(int w, int h) { super(w, h); } public LayoutParams(int w, int h, float wt) { super(w, h); weight = wt; } }\n  public LinearLayout(Context c) { super(c); }\n  public void setOrientation(int o) { orientation = o; }\n  public int getOrientation() { return orientation; }\n  public void setGravity(int g) {}\n}\n",
         ),
         (
             "android/widget/ScrollView.java",
