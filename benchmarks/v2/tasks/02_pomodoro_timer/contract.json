@@ -1,0 +1,19 @@
+{
+  "elements": {
+    "start_button": "Starts / pauses the countdown",
+    "reset_button": "Resets and stops the countdown",
+    "clock_label": "Remaining time as mm:ss",
+    "percent_label": "Remaining time as a percentage, e.g. 70%",
+    "completion_dialog": "Dialog shown when the countdown reaches zero",
+    "close_dialog_button": "Closes the completion dialog"
+  },
+  "steps": [
+    { "click": "start_button" },
+    { "advance_seconds": 3 }
+  ],
+  "expect": [
+    { "element": "clock_label", "text_contains": "00:07" },
+    { "element": "percent_label", "text_contains": "70%" },
+    { "element": "completion_dialog", "visible": false }
+  ]
+}

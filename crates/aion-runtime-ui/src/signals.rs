@@ -1052,18 +1052,22 @@ pub fn eval_signal_expr_cow<'a>(
                 }
                 BinaryOp::Eq => SignalValue::Bool(signal_eq(lv.as_ref(), rv.as_ref())),
                 BinaryOp::Ne => SignalValue::Bool(!signal_eq(lv.as_ref(), rv.as_ref())),
-                BinaryOp::Lt => {
-                    SignalValue::Bool(lv.as_f64().unwrap_or(0.0) < rv.as_f64().unwrap_or(0.0))
-                }
-                BinaryOp::Le => {
-                    SignalValue::Bool(lv.as_f64().unwrap_or(0.0) <= rv.as_f64().unwrap_or(0.0))
-                }
-                BinaryOp::Gt => {
-                    SignalValue::Bool(lv.as_f64().unwrap_or(0.0) > rv.as_f64().unwrap_or(0.0))
-                }
-                BinaryOp::Ge => {
-                    SignalValue::Bool(lv.as_f64().unwrap_or(0.0) >= rv.as_f64().unwrap_or(0.0))
-                }
+                BinaryOp::Lt => SignalValue::Bool(match (lv.as_ref(), rv.as_ref()) {
+                    (SignalValue::Str(a), SignalValue::Str(b)) => a < b,
+                    _ => lv.as_f64().unwrap_or(0.0) < rv.as_f64().unwrap_or(0.0),
+                }),
+                BinaryOp::Le => SignalValue::Bool(match (lv.as_ref(), rv.as_ref()) {
+                    (SignalValue::Str(a), SignalValue::Str(b)) => a <= b,
+                    _ => lv.as_f64().unwrap_or(0.0) <= rv.as_f64().unwrap_or(0.0),
+                }),
+                BinaryOp::Gt => SignalValue::Bool(match (lv.as_ref(), rv.as_ref()) {
+                    (SignalValue::Str(a), SignalValue::Str(b)) => a > b,
+                    _ => lv.as_f64().unwrap_or(0.0) > rv.as_f64().unwrap_or(0.0),
+                }),
+                BinaryOp::Ge => SignalValue::Bool(match (lv.as_ref(), rv.as_ref()) {
+                    (SignalValue::Str(a), SignalValue::Str(b)) => a >= b,
+                    _ => lv.as_f64().unwrap_or(0.0) >= rv.as_f64().unwrap_or(0.0),
+                }),
             };
             Cow::Owned(res)
         }
@@ -2004,5 +2008,32 @@ mod bi_perf_tests {
         assert_eq!(flushed, vec![NodeId::new("#C_b2")]);
         assert_eq!(store.get(&NodeId::new("#C_b2")), Some(&SignalValue::I32(100)));
         assert_eq!(store.stale_computed_count(), 0);
+    }
+
+    #[test]
+    fn relational_ops_compare_strings_lexicographically() {
+        let values = BTreeMap::new();
+        let locals = BTreeMap::new();
+        let eval = |op: BinaryOp, a: &str, b: &str| {
+            let expr = Expr {
+                kind: ExprKind::Binary {
+                    op,
+                    left: Box::new(Expr {
+                        kind: ExprKind::Str(a.to_string()),
+                        span: Span::default(),
+                    }),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Str(b.to_string()),
+                        span: Span::default(),
+                    }),
+                },
+                span: Span::default(),
+            };
+            eval_signal_expr(&expr, &values, &locals)
+        };
+        assert_eq!(eval(BinaryOp::Lt, "2026-12-22", "2026-12-28"), SignalValue::Bool(true));
+        assert_eq!(eval(BinaryOp::Ge, "2026-12-22", "2026-12-28"), SignalValue::Bool(false));
+        assert_eq!(eval(BinaryOp::Le, "2027-01-04", "2027-01-04"), SignalValue::Bool(true));
+        assert_eq!(eval(BinaryOp::Gt, "2027-01-05", "2027-01-04"), SignalValue::Bool(true));
     }
 }

@@ -1,0 +1,21 @@
+{
+  "steps": [
+    {
+      "event": "init"
+    },
+    {
+      "change": "#N_token_input",
+      "value": "secret-jwt"
+    },
+    {
+      "change": "#N_region_select",
+      "value": "us"
+    }
+  ],
+  "assert": {
+    "value:#N_region_select": "us",
+    "enabled:#N_refresh_button": true,
+    "visible:#N_loading_indicator": false,
+    "storage_not_contains": "secret-jwt"
+  }
+}

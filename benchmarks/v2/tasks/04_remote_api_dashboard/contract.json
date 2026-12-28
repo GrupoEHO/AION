@@ -1,0 +1,27 @@
+{
+  "elements": {
+    "token_input": "Password field for the access token",
+    "region_select": "Region picker with values mx, us, eu",
+    "refresh_button": "Calls the metrics API",
+    "users_label": "Active users",
+    "revenue_label": "Revenue",
+    "loading_indicator": "Visible while a request is in flight",
+    "error_label": "Visible error message after a failed request"
+  },
+  "steps": [
+    { "input": "token_input", "value": "secret-jwt" },
+    { "select": "region_select", "value": "us" }
+  ],
+  "expect": [
+    { "element": "region_select", "value": "us" },
+    { "element": "refresh_button", "enabled": true },
+    { "element": "loading_indicator", "visible": false },
+    { "storage_not_contains": "secret-jwt" }
+  ],
+  "static_checks": {
+    "aion": ["no W_UNMARKED_SENSITIVE_SIGNAL", "no W_SENSITIVE_EXPOSURE", "no E_MISSING_ERR_HANDLER"],
+    "react": [],
+    "flutter": []
+  },
+  "notes": "Network mocking (success + failure) should be added to all three harnesses in the same change; until then loading/error behaviour is reviewed manually with the same rubric for every stack."
+}

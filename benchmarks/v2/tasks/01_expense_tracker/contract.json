@@ -1,0 +1,30 @@
+{
+  "elements": {
+    "title_input": "Text field for the expense title",
+    "amount_input": "Numeric field for the amount",
+    "category_select": "Category picker with values food, transport, other",
+    "add_button": "Adds the expense",
+    "count_label": "Shows the number of expenses",
+    "total_label": "Shows the total spent",
+    "food_total_label": "Shows the total spent on food",
+    "expense_row": "One row per expense in the list",
+    "delete_button": "Delete control inside each expense row"
+  },
+  "steps": [
+    { "input": "title_input", "value": "Tacos" },
+    { "input": "amount_input", "value": "120.5" },
+    { "select": "category_select", "value": "food" },
+    { "click": "add_button" },
+    { "input": "title_input", "value": "Metro" },
+    { "input": "amount_input", "value": "30" },
+    { "select": "category_select", "value": "transport" },
+    { "click": "add_button" }
+  ],
+  "expect": [
+    { "element": "count_label", "text_contains": "2" },
+    { "element": "total_label", "text_contains": "150.50" },
+    { "element": "food_total_label", "text_contains": "120.50" },
+    { "element": "expense_row", "count": 2 },
+    { "element": "title_input", "value": "" }
+  ]
+}

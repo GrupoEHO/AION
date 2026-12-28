@@ -1,0 +1,44 @@
+{
+  "steps": [
+    {
+      "event": "init"
+    },
+    {
+      "change": "#N_title_input",
+      "value": "Tacos"
+    },
+    {
+      "change": "#N_amount_input",
+      "value": "120.5"
+    },
+    {
+      "change": "#N_category_select",
+      "value": "food"
+    },
+    {
+      "tap": "#N_add_button"
+    },
+    {
+      "change": "#N_title_input",
+      "value": "Metro"
+    },
+    {
+      "change": "#N_amount_input",
+      "value": "30"
+    },
+    {
+      "change": "#N_category_select",
+      "value": "transport"
+    },
+    {
+      "tap": "#N_add_button"
+    }
+  ],
+  "assert": {
+    "text_contains:#N_count_label": "2",
+    "text_contains:#N_total_label": "150.50",
+    "text_contains:#N_food_total_label": "120.50",
+    "count:#N_expense_row": 2,
+    "value:#N_title_input": ""
+  }
+}

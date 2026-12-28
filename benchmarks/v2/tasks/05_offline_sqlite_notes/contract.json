@@ -1,0 +1,20 @@
+{
+  "elements": {
+    "note_input": "Text field for a new note",
+    "add_button": "Saves the note",
+    "count_label": "Number of notes",
+    "note_row": "One row per note"
+  },
+  "steps": [
+    { "input": "note_input", "value": "Comprar leche" },
+    { "click": "add_button" },
+    { "click": "add_button" },
+    { "input": "note_input", "value": "Revisar PR" },
+    { "click": "add_button" }
+  ],
+  "expect": [
+    { "element": "count_label", "text_contains": "2" },
+    { "element": "note_row", "count": 2 },
+    { "element": "note_input", "value": "" }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "steps": [
+    {
+      "event": "init"
+    },
+    {
+      "tap": "#N_tab_add"
+    },
+    {
+      "change": "#N_name_input",
+      "value": "Acme Corp"
+    },
+    {
+      "change": "#N_value_input",
+      "value": "5000"
+    },
+    {
+      "tap": "#N_save_button"
+    },
+    {
+      "change": "#N_search_input",
+      "value": "acme"
+    }
+  ],
+  "assert": {
+    "text_contains:#N_total_label": "3",
+    "text_contains:#N_won_label": "1",
+    "count:#N_lead_row": 1,
+    "visible:#N_search_input": true
+  }
+}

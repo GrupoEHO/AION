@@ -1,0 +1,29 @@
+{
+  "steps": [
+    {
+      "event": "init"
+    },
+    {
+      "change": "#N_note_input",
+      "value": "Comprar leche"
+    },
+    {
+      "tap": "#N_add_button"
+    },
+    {
+      "tap": "#N_add_button"
+    },
+    {
+      "change": "#N_note_input",
+      "value": "Revisar PR"
+    },
+    {
+      "tap": "#N_add_button"
+    }
+  ],
+  "assert": {
+    "text_contains:#N_count_label": "2",
+    "count:#N_note_row": 2,
+    "value:#N_note_input": ""
+  }
+}

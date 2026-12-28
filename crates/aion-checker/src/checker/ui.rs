@@ -1401,6 +1401,46 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
+                    if let Some(sb_arg) = ui.get_named("search_bind") {
+                        match sb_arg {
+                            UiArg::NodeRef(sig_id) if sig_id.as_str().starts_with("#S_") => {
+                                if !self.signals.contains_key(sig_id) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_UNKNOWN_NODE",
+                                            Phase::Checker,
+                                            format!(
+                                                "`SEL` `{}` prop `search_bind` references undefined signal `{sig_id}`",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_fix_hint(format!(
+                                            "Declare signal `{sig_id}:str = \"\"` before binding it to `{}`.",
+                                            node.id
+                                        )),
+                                    );
+                                }
+                            }
+                            other => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_TYPE_MISMATCH",
+                                        Phase::Checker,
+                                        format!(
+                                            "`SEL` `{}` prop `search_bind` expects a mutable signal reference `#S_*`",
+                                            node.id
+                                        ),
+                                        node.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("#S_query")
+                                    .with_found(format!("{other:?}")),
+                                );
+                            }
+                        }
+                    }
                     if let Some(opt_arg) = ui.get_named("options") {
                         match opt_arg {
                             UiArg::NodeRef(opt_sig) => {
@@ -1547,7 +1587,7 @@ impl<'a> Checker<'a> {
                     if let Some((alias, wspec)) = ext_widget_ctx {
                         let is_builtin_ev = matches!(
                             handler.event.as_str(),
-                            "err" | "loading" | "init" | "tap" | "change" | "context"
+                            "err" | "loading" | "init" | "tap" | "change" | "search" | "context"
                         ) || handler.event.starts_with("tick")
                             || handler.event.starts_with("key:");
                         if !wspec.events.is_empty()

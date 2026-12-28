@@ -334,7 +334,7 @@ fn tool_definitions() -> Value {
                     },
                     "assert": {
                         "type": "object",
-                        "description": "Expected final values keyed by signal ID (#S_*, #C_*), `fs:<path>`, `desktop_title`/`desktop_width`/`desktop_height`/`desktop_minimized`/`desktop_maximized`/`desktop_fullscreen`/`desktop_always_on_top`/`desktop_quit`, or active_route / beeps / toasts_count / notifications_count."
+                        "description": "Expected final values keyed by signal ID (#S_*, #C_*), `fs:<path>`, `desktop_title`/`desktop_width`/`desktop_height`/`desktop_minimized`/`desktop_maximized`/`desktop_fullscreen`/`desktop_always_on_top`/`desktop_quit`, or active_route / beeps / toasts_count / notifications_count. Rendered-view assertions keyed `<kind>:#N_id` observe what the user would see: `text` (interpolated text, exact), `text_contains` (substring), `value` (bound value of INP/SEL/SW), `visible` (mounted under ROOT, `visible:` true, active ROUTER branch, open MODAL), `enabled` (not `disabled:`), `count` (LIST rows, or rows of a LIST where a row-template node is visible). Nodes inside a LIST row template accept a row suffix, e.g. `text:#N_row_title[2]` (default row 0). `storage_not_contains` takes a string or array of strings and asserts none appear in any persisted (`@persist` non-`@sensitive`) signal value."
                     }
                 }
             }

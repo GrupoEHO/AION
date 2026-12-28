@@ -1,0 +1,26 @@
+{
+  "elements": {
+    "tab_leads": "Navigation item for the Leads screen",
+    "tab_add": "Navigation item for the Add lead screen",
+    "search_input": "Search box on the Leads screen",
+    "total_label": "Total number of leads",
+    "won_label": "Number of Won leads",
+    "lead_row": "One row per visible lead",
+    "name_input": "Lead name field on the Add lead screen",
+    "value_input": "Deal value field on the Add lead screen",
+    "save_button": "Saves the new lead"
+  },
+  "steps": [
+    { "click": "tab_add" },
+    { "input": "name_input", "value": "Acme Corp" },
+    { "input": "value_input", "value": "5000" },
+    { "click": "save_button" },
+    { "input": "search_input", "value": "acme" }
+  ],
+  "expect": [
+    { "element": "total_label", "text_contains": "3" },
+    { "element": "won_label", "text_contains": "1" },
+    { "element": "lead_row", "count": 1 },
+    { "element": "search_input", "visible": true }
+  ]
+}

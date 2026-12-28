@@ -76,5 +76,5 @@ For full properties, `aion/ui` kit, `FLEX` responsive props, `CANVAS` schemas, a
 5. Read the relevant `references/*.md` file for the submodule you are editing.
 6. Run `aion_autofix` / `aion_check` until `ok: true` with `0` errors and `0` `W_POSITIONAL_UI_ARGS` warnings.
 7. Run `aion_test` (for `#TEST:UI`/`#TEST:API`) and `aion_layout_tree` for both `mobile` and `desktop` to confirm zero overflows.
-8. For UI changes, call `aion_preview` (`mode: "render"` or `"capture"`); for `#S`/`#C`/`#ACT`/event/`#JOB:RT` logic changes, run `aion_sim` with `assert`.
+8. For UI changes, call `aion_preview` (`mode: "render"` or `"capture"`); for `#S`/`#C`/`#ACT`/event/`#JOB:RT` logic changes, run `aion_sim` with `assert` (signals like `#C_total`, or rendered-view keys `text:#N_id`, `text_contains:#N_id`, `value:#N_id`, `visible:#N_id`, `enabled:#N_id`, `count:#N_id`, `storage_not_contains`; use `[row]` suffix inside `LIST` row templates, e.g. `text:#N_row_txt[1]`).
 9. **Response Format (TEL — localized to user's language):** Short, direct sentences; active voice; one fact per bullet; zero filler; exact identifiers (`#ID`, file paths, tool names, error codes, verified statuses).

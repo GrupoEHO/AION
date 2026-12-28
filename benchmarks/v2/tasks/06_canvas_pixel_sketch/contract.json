@@ -1,0 +1,23 @@
+{
+  "elements": {
+    "canvas": "The 340x280 drawing area",
+    "blue_button": "Selects the blue brush",
+    "red_button": "Selects the red brush",
+    "green_button": "Selects the green brush",
+    "brush_label": "Current brush color as a hex code",
+    "count_label": "Number of dots painted",
+    "undo_button": "Removes the last dot",
+    "clear_button": "Removes all dots"
+  },
+  "steps": [
+    { "click": "canvas", "x": 40, "y": 60 },
+    { "click": "red_button" },
+    { "drag": "canvas", "x": 80, "y": 90 },
+    { "click": "canvas", "x": 100, "y": 100 },
+    { "click": "undo_button" }
+  ],
+  "expect": [
+    { "element": "count_label", "text_contains": "2" },
+    { "element": "brush_label", "text_contains": "#EF4444" }
+  ]
+}

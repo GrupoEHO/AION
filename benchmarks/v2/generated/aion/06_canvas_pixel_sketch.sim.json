@@ -1,0 +1,32 @@
+{
+  "steps": [
+    {
+      "event": "init"
+    },
+    {
+      "tap": "#N_canvas",
+      "x": 40,
+      "y": 60
+    },
+    {
+      "tap": "#N_red_button"
+    },
+    {
+      "drag": "#N_canvas",
+      "x": 80,
+      "y": 90
+    },
+    {
+      "tap": "#N_canvas",
+      "x": 100,
+      "y": 100
+    },
+    {
+      "tap": "#N_undo_button"
+    }
+  ],
+  "assert": {
+    "text_contains:#N_count_label": "2",
+    "text_contains:#N_brush_label": "#EF4444"
+  }
+}

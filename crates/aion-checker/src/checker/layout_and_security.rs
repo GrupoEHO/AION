@@ -678,6 +678,7 @@ pub(super) fn canonical_ui_prop_alias(key: &str) -> Option<&'static str> {
 pub(super) const BUILTIN_UI_EVENTS: &[&str] = &[
     "tap",
     "change",
+    "search",
     "err",
     "loading",
     "init",
@@ -703,6 +704,7 @@ pub(super) fn canonical_ui_event_alias(event: &str) -> Option<&'static str> {
         "click" | "onclick" | "on_click" | "press" | "onpress" | "on_press" | "ontap"
         | "on_tap" | "touch" => Some("tap"),
         "onchange" | "on_change" | "input" | "oninput" | "on_input" | "update" => Some("change"),
+        "onsearch" | "on_search" => Some("search"),
         "onerror" | "on_error" | "error" | "fail" | "catch" => Some("err"),
         "onload" | "on_load" | "load" | "mount" | "onmount" | "on_mount" | "ready" | "start" => {
             Some("init")

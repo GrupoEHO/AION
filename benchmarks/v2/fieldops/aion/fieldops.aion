@@ -1,0 +1,327 @@
+// FieldOps — Benchmark v2 Edit-Tasks Base App (AION v0.2)
+// Five-screen field-service work-orders app.
+//
+// Planted bug (E3_bug_report):
+//   `#C_done_week_orders` includes orders scheduled on next Monday (`2027-01-04`)
+//   because `#S_week_end` is set to `"2027-01-04"` with an inclusive `<=` comparison.
+
+#SRV_api:REMOTE[url:"https://api.fieldops.example.com", auth:#S_token]
+
+#E_OrderStatus:ENUM{Open, InProgress, Done}
+
+#M_WorkOrder:WorkOrder{
+  id:str,
+  title:str[min_len:2, max_len:100],
+  customer:str,
+  status:#E_OrderStatus[default:#E_OrderStatus.Open],
+  technician_id:str,
+  scheduled_at:str,
+  amount:f64
+}
+
+#M_Technician:Technician{
+  id:str,
+  name:str,
+  active:bool
+}
+
+#API_get_orders:#SRV_api.GET["/v1/orders"] OUT{list<#M_WorkOrder>}
+
+#THEME[mode:#S_dark]{
+  bg: #F8FAFC | #0F172A,
+  surface: #FFFFFF | #1E293B,
+  nav_bg: #0F172A | #020617,
+  primary: #2563EB | #60A5FA,
+  text: #0F172A | #F8FAFC,
+  muted: #64748B | #94A3B8,
+  border: #E2E8F0 | #334155,
+  danger: #DC2626 | #F87171,
+  success: #16A34A | #4ADE80,
+  warning: #D97706 | #FBBF24
+}
+
+// Persistent domain state
+#S_orders:list<#M_WorkOrder> = [
+  {id: "o1", title: "HVAC Calibration", customer: "North Hospital", status: #E_OrderStatus.Open, technician_id: "t1", scheduled_at: "2026-12-29", amount: 450.0},
+  {id: "o2", title: "Pump Seal Replacement", customer: "River Plant", status: #E_OrderStatus.InProgress, technician_id: "t2", scheduled_at: "2026-12-30", amount: 820.5},
+  {id: "o3", title: "Panel Breaker Swap", customer: "Metro Plaza", status: #E_OrderStatus.Done, technician_id: "t1", scheduled_at: "2026-12-28", amount: 310.0},
+  {id: "o4", title: "Chiller Inspection", customer: "Civic Arena", status: #E_OrderStatus.Done, technician_id: "t4", scheduled_at: "2027-01-04", amount: 640.0},
+  {id: "o5", title: "Generator Load Test", customer: "Port Authority", status: #E_OrderStatus.Open, technician_id: "t2", scheduled_at: "2027-01-05", amount: 1200.0},
+  {id: "o6", title: "Sensor Rewire", customer: "Oak Clinic", status: #E_OrderStatus.Done, technician_id: "t3", scheduled_at: "2026-12-22", amount: 195.0}
+] @persist
+
+#S_technicians:list<#M_Technician> = [
+  {id: "t1", name: "Ana Morales", active: true},
+  {id: "t2", name: "Carlos Ruiz", active: true},
+  {id: "t3", name: "Elena Vega", active: false},
+  {id: "t4", name: "Mateo Silva", active: true}
+] @persist
+
+#S_dark:bool = false @persist
+#S_token:str = "" @sensitive
+
+// Deterministic reference week (Mon 2026-12-28 .. Sun 2027-01-03).
+// Planted bug for E3: upper bound includes next Monday (`2027-01-04`).
+#S_week_start:str = "2026-12-28"
+#S_week_end:str = "2027-01-04"
+
+// Filters, sort and sync feedback
+#S_query:str = ""
+#S_status_filter:str = "All"
+#S_sort_by:str = "scheduled_at"
+#S_sync_loading:bool = false
+#S_sync_error:str = ""
+#S_settings_msg:str = ""
+
+// Selected order for detail screen
+#S_selected_id:str = "o1"
+#S_detail_title:str = "HVAC Calibration"
+#S_detail_customer:str = "North Hospital"
+#S_detail_status:str = "Open"
+#S_detail_tech_id:str = "t1"
+#S_detail_tech_name:str = "Ana Morales"
+#S_detail_date:str = "2026-12-29"
+#S_detail_amount:f64 = 450.0
+
+// New order form drafts
+#S_form_title:str = ""
+#S_form_customer:str = ""
+#S_form_status:str = "Open"
+#S_form_tech_id:str = "t1"
+#S_form_date:str = "2026-12-30"
+#S_form_amount:f64 = 0.0
+#S_form_error:str = ""
+
+// Computed KPIs and views
+#C_total_orders:i32 = COUNT(#S_orders)
+#C_open_orders:i32 = COUNT_WHERE(#S_orders, "status", #E_OrderStatus.Open)
+#C_total_amount:f64 = SUM(#S_orders, "amount")
+#C_total_amount_fmt:str = FMT_MONEY(#C_total_amount, "$")
+#C_detail_amount_fmt:str = FMT_MONEY(#S_detail_amount, "$")
+#C_active_technicians:list<#M_Technician> = FILTER(#S_technicians, "active", true)
+#C_tech_count:i32 = COUNT(#S_technicians)
+#C_has_sync_error:bool = #S_sync_error != ""
+#C_has_form_error:bool = #S_form_error != ""
+
+#S_done_this_week:i32 = 2
+
+#C_filtered_by_status:list<#M_WorkOrder> = #S_status_filter == "Open" ? FILTER(#S_orders, "status", #E_OrderStatus.Open) : (#S_status_filter == "InProgress" ? FILTER(#S_orders, "status", #E_OrderStatus.InProgress) : (#S_status_filter == "Done" ? FILTER(#S_orders, "status", #E_OrderStatus.Done) : #S_orders))
+#C_filtered_orders:list<#M_WorkOrder> = FILTER_CONTAINS(#C_filtered_by_status, "title", #S_query)
+#C_sorted_orders:list<#M_WorkOrder> = #S_sort_by == "amount" ? SORT_BY(#C_filtered_orders, "amount", "desc") : SORT_BY(#C_filtered_orders, "scheduled_at", "asc")
+#C_visible_count:i32 = COUNT(#C_sorted_orders)
+
+// Actions
+#ACT_recompute_done_week {
+  let mut count = 0
+  for o in #S_orders {
+    if o.status == #E_OrderStatus.Done {
+      if o.scheduled_at >= #S_week_start && o.scheduled_at <= #S_week_end {
+        count = count + 1
+      }
+    }
+  }
+  #S_done_this_week = count
+}
+
+#ACT_open_detail(order_id:str) {
+  let found = FIND(#S_orders, "id", order_id)
+  if found != null {
+    #S_selected_id = order_id;
+    #S_detail_title = found.title;
+    #S_detail_customer = found.customer;
+    #S_detail_status = TO_STR(found.status);
+    #S_detail_tech_id = found.technician_id;
+    #S_detail_date = found.scheduled_at;
+    #S_detail_amount = found.amount;
+    let tech = FIND(#S_technicians, "id", found.technician_id);
+    if tech != null {
+      #S_detail_tech_name = tech.name
+    } else {
+      #S_detail_tech_name = "Unassigned"
+    }
+  }
+}
+
+#ACT_save_order {
+  let clean_title = TRIM(#S_form_title)
+  let clean_customer = TRIM(#S_form_customer)
+  if LEN(clean_title) < 2 {
+    #S_form_error = "Title must be at least 2 characters"
+  } else {
+    if #S_form_amount <= 0.0 {
+      #S_form_error = "Amount must be greater than 0"
+    } else {
+      let next_status = #S_form_status == "Done" ? #E_OrderStatus.Done : (#S_form_status == "InProgress" ? #E_OrderStatus.InProgress : #E_OrderStatus.Open)
+      PUSH(#S_orders, {
+        id: UID(),
+        title: clean_title,
+        customer: clean_customer == "" ? "General" : clean_customer,
+        status: next_status,
+        technician_id: #S_form_tech_id,
+        scheduled_at: #S_form_date,
+        amount: #S_form_amount
+      });
+      #S_form_title = "";
+      #S_form_customer = "";
+      #S_form_status = "Open";
+      #S_form_amount = 0.0;
+      #S_form_error = "";
+      RUN(#ACT_recompute_done_week)
+    }
+  }
+}
+
+#ACT_reset_data {
+  #S_orders = [];
+  #S_settings_msg = "Local orders cleared";
+  RUN(#ACT_recompute_done_week)
+}
+
+#ACT_sync_done {
+  #S_sync_loading = false;
+  #S_sync_error = "";
+  RUN(#ACT_recompute_done_week)
+}
+
+#ACT_sync_failed {
+  #S_sync_loading = false;
+  #S_sync_error = "Could not load orders from server"
+}
+
+// Root & Navigation Shell
+#N_root:ROOT[pad:0, w:100%, h:100%, bg:theme.bg]{#N_shell} @init->RUN(#ACT_recompute_done_week)
+#N_shell:FLEX[dir:col, justify:start, align:stretch, gap:0]{#N_nav, #N_router}
+#N_nav:NAV[w:100%, h:56, bg:theme.nav_bg, pad_x:12]{#N_nav_orders, #N_nav_new, #N_nav_techs, #N_nav_settings}
+#N_nav_orders:BTN[w:82, h:34, r:6, bg:theme.primary]{#N_nav_orders_lbl} @tap->NAV(#N_orders_screen)
+#N_nav_orders_lbl:TXT[size:12, weight:600, color:#FFFFFF]{"Orders"}
+#N_nav_new:BTN[w:72, h:34, r:6, bg:#334155]{#N_nav_new_lbl} @tap->NAV(#N_new_order_screen)
+#N_nav_new_lbl:TXT[size:12, weight:600, color:#FFFFFF]{"New"}
+#N_nav_techs:BTN[w:96, h:34, r:6, bg:#334155]{#N_nav_techs_lbl} @tap->NAV(#N_technicians_screen)
+#N_nav_techs_lbl:TXT[size:12, weight:600, color:#FFFFFF]{"Technicians"}
+#N_nav_settings:BTN[w:82, h:34, r:6, bg:#334155]{#N_nav_settings_lbl} @tap->NAV(#N_settings_screen)
+#N_nav_settings_lbl:TXT[size:12, weight:600, color:#FFFFFF]{"Settings"}
+
+#N_router:ROUTER[initial:#N_orders_screen, grow:1]{#N_orders_screen, #N_detail_screen, #N_new_order_screen, #N_technicians_screen, #N_settings_screen}
+
+// Screen 1: Work Orders List
+#N_orders_screen:FLEX[dir:col, justify:start, align:stretch, gap:12, pad:16, scroll:true]{#N_orders_hdr, #N_kpis, #N_controls, #N_sync_bar, #N_order_list}
+#N_orders_hdr:FLEX[dir:row, justify:space_between, align:center, gap:8]{#N_orders_title, #N_visible_lbl}
+#N_orders_title:TXT[size:20, weight:700, color:theme.text]{"Work Orders"}
+#N_visible_lbl:TXT[size:12, weight:600, color:theme.muted]{"Showing {#C_visible_count}"}
+
+#N_kpis:FLEX[dir:row, justify:start, align:stretch, gap:8, wrap:true]{#N_kpi_total_box, #N_kpi_open_box, #N_kpi_week_box, #N_kpi_amt_box}
+#N_kpi_total_box:FLEX[dir:col, justify:center, align:start, gap:2, pad:10, w:160, bg:theme.surface, r:10, border:theme.border]{#N_kpi_total_t, #N_kpi_total}
+#N_kpi_total_t:TXT[size:11, weight:600, color:theme.muted]{"Total Orders"}
+#N_kpi_total:TXT[size:18, weight:700, color:theme.text]{"{#C_total_orders}"}
+
+#N_kpi_open_box:FLEX[dir:col, justify:center, align:start, gap:2, pad:10, w:160, bg:theme.surface, r:10, border:theme.border]{#N_kpi_open_t, #N_kpi_open}
+#N_kpi_open_t:TXT[size:11, weight:600, color:theme.muted]{"Open"}
+#N_kpi_open:TXT[size:18, weight:700, color:theme.warning]{"{#C_open_orders}"}
+
+#N_kpi_week_box:FLEX[dir:col, justify:center, align:start, gap:2, pad:10, w:160, bg:theme.surface, r:10, border:theme.border]{#N_kpi_week_t, #N_kpi_done_week}
+#N_kpi_week_t:TXT[size:11, weight:600, color:theme.muted]{"Done this week"}
+#N_kpi_done_week:TXT[size:18, weight:700, color:theme.success]{"{#S_done_this_week}"}
+
+#N_kpi_amt_box:FLEX[dir:col, justify:center, align:start, gap:2, pad:10, w:160, bg:theme.surface, r:10, border:theme.border]{#N_kpi_amt_t, #N_kpi_amount}
+#N_kpi_amt_t:TXT[size:11, weight:600, color:theme.muted]{"Total Value"}
+#N_kpi_amount:TXT[size:18, weight:700, color:theme.primary]{"{#C_total_amount_fmt}"}
+
+#N_controls:FLEX[dir:col, justify:start, align:stretch, gap:8, pad:12, bg:theme.surface, r:10, border:theme.border]{#N_search_input, #N_filter_row}
+#N_search_input:INP[w:100%, h:40, r:8, bg:theme.bg, color:theme.text, border:theme.border, bind:#S_query]{"Search orders..."}
+#N_filter_row:FLEX[dir:row, justify:start, align:center, gap:8, wrap:true]{#N_status_filter, #N_sort_select}
+#N_status_filter:SEL[w:150, h:38, r:8, bg:theme.bg, color:theme.text, border:theme.border, bind:#S_status_filter]{"All|All", "Open|Open", "InProgress|In Progress", "Done|Done"}
+#N_sort_select:SEL[w:150, h:38, r:8, bg:theme.bg, color:theme.text, border:theme.border, bind:#S_sort_by]{"scheduled_at|Scheduled", "amount|Amount"}
+
+#N_sync_bar:FLEX[dir:row, justify:start, align:center, gap:10, wrap:true]{#N_sync_button, #N_sync_loading, #N_sync_error}
+#N_sync_button:BTN[w:140, h:36, r:8, bg:theme.primary]{#N_sync_btn_lbl} @tap->#S_sync_loading=true @tap->CALL(#API_get_orders, {})=>#S_orders=res @loading->#S_sync_loading=true @err->RUN(#ACT_sync_failed) @tap->RUN(#ACT_sync_done)
+#N_sync_btn_lbl:TXT[size:13, weight:600, color:#FFFFFF]{"Sync Orders"}
+#N_sync_loading:TXT[size:12, weight:600, color:theme.primary, visible:#S_sync_loading]{"Loading..."}
+#N_sync_error:TXT[size:12, weight:600, color:theme.danger, visible:#C_has_sync_error]{"{#S_sync_error}"}
+
+#N_order_list:LIST[dir:col, gap:8, bind:#C_sorted_orders, noscroll:true]{#N_order_row}
+#N_order_row:FLEX[dir:col, justify:start, align:stretch, gap:6, pad:12, bg:theme.surface, r:10, border:theme.border]{#N_order_info, #N_order_right}
+#N_order_info:FLEX[dir:col, justify:start, align:start, gap:4, pad_y:2]{#N_order_title, #N_order_meta}
+#N_order_title:TXT[size:14, weight:700, color:theme.text, wrap:true]{"{item.title}"}
+#N_order_meta:TXT[size:12, weight:400, color:theme.muted, wrap:true]{"{item.customer} · {item.status} · {item.scheduled_at}"}
+#N_order_right:FLEX[dir:row, justify:space_between, align:center, gap:8]{#N_order_amt, #N_order_open_btn}
+#N_order_amt:TXT[size:13, weight:700, color:theme.primary]{"{FMT_MONEY(item.amount, \"$\")}"}
+#N_order_open_btn:BTN[w:64, h:32, r:6, bg:theme.bg, border:theme.border]{#N_order_open_lbl} @tap->RUN(#ACT_open_detail, item.id) @tap->NAV(#N_detail_screen)
+#N_order_open_lbl:TXT[size:12, weight:600, color:theme.text]{"Open"}
+
+// Screen 2: Order Detail
+#N_detail_screen:FLEX[dir:col, justify:start, align:stretch, gap:12, pad:16, scroll:true]{#N_detail_card, #N_detail_actions}
+#N_detail_card:FLEX[dir:col, justify:start, align:stretch, gap:8, pad:16, bg:theme.surface, r:12, border:theme.border]{#N_detail_title, #N_detail_customer, #N_detail_status, #N_detail_tech, #N_detail_date, #N_detail_amount}
+#N_detail_title:TXT[size:20, weight:700, color:theme.text]{"{#S_detail_title}"}
+#N_detail_customer:TXT[size:14, weight:500, color:theme.muted]{"Customer: {#S_detail_customer}"}
+#N_detail_status:TXT[size:13, weight:600, color:theme.primary]{"Status: {#S_detail_status}"}
+#N_detail_tech:TXT[size:13, weight:500, color:theme.text]{"Technician: {#S_detail_tech_name}"}
+#N_detail_date:TXT[size:13, weight:500, color:theme.text]{"Scheduled: {#S_detail_date}"}
+#N_detail_amount:TXT[size:16, weight:700, color:theme.success]{"Amount: {#C_detail_amount_fmt}"}
+#N_detail_actions:FLEX[dir:row, justify:start, align:center, gap:8]{#N_detail_back_btn}
+#N_detail_back_btn:BTN[w:110, h:38, r:8, bg:theme.surface, border:theme.border]{#N_detail_back_lbl} @tap->NAV(#N_orders_screen)
+#N_detail_back_lbl:TXT[size:13, weight:600, color:theme.text]{"Back"}
+
+// Screen 3: New Order Form
+#N_new_order_screen:FLEX[dir:col, justify:start, align:stretch, gap:12, pad:16, scroll:true]{#N_form_card}
+#N_form_card:FLEX[dir:col, justify:start, align:stretch, gap:10, pad:16, bg:theme.surface, r:12, border:theme.border]{#N_form_hdr, #N_form_title, #N_form_customer, #N_form_status, #N_form_tech, #N_form_date, #N_form_amount, #N_form_error, #N_form_btns}
+#N_form_hdr:TXT[size:18, weight:700, color:theme.text]{"New Work Order"}
+#N_form_title:INP[w:100%, h:42, r:8, bg:theme.bg, color:theme.text, border:theme.border, bind:#S_form_title]{"Order title"}
+#N_form_customer:INP[w:100%, h:42, r:8, bg:theme.bg, color:theme.text, border:theme.border, bind:#S_form_customer]{"Customer"}
+#N_form_status:SEL[w:100%, h:42, r:8, bg:theme.bg, color:theme.text, border:theme.border, bind:#S_form_status]{"Open|Open", "InProgress|In Progress", "Done|Done"}
+#N_form_tech:SEL[w:100%, h:42, r:8, bg:theme.bg, color:theme.text, border:theme.border, bind:#S_form_tech_id, options:#C_active_technicians, value_field:"id", label_field:"name"]
+#N_form_date:INP[w:100%, h:42, r:8, bg:theme.bg, color:theme.text, border:theme.border, bind:#S_form_date]{"YYYY-MM-DD"}
+#N_form_amount:INP[w:100%, h:42, r:8, bg:theme.bg, color:theme.text, border:theme.border, type:number, bind:#S_form_amount]{"Amount"}
+#N_form_error:TXT[size:12, weight:600, color:theme.danger, visible:#C_has_form_error]{"{#S_form_error}"}
+#N_form_btns:FLEX[dir:row, justify:start, align:center, gap:8]{#N_form_save_btn, #N_form_cancel_btn}
+#N_form_save_btn:BTN[w:120, h:40, r:8, bg:theme.primary]{#N_form_save_lbl} @tap->RUN(#ACT_save_order) @tap if #S_form_error == "" -> NAV(#N_orders_screen)
+#N_form_save_lbl:TXT[size:13, weight:600, color:#FFFFFF]{"Save Order"}
+#N_form_cancel_btn:BTN[w:100, h:40, r:8, bg:theme.bg, border:theme.border]{#N_form_cancel_lbl} @tap->NAV(#N_orders_screen)
+#N_form_cancel_lbl:TXT[size:13, weight:600, color:theme.text]{"Cancel"}
+
+// Screen 4: Technicians List
+#N_technicians_screen:FLEX[dir:col, justify:start, align:stretch, gap:12, pad:16, scroll:true]{#N_techs_title, #N_tech_list}
+#N_techs_title:TXT[size:20, weight:700, color:theme.text]{"Technicians ({#C_tech_count})"}
+#N_tech_list:LIST[dir:col, gap:8, bind:#S_technicians, noscroll:true]{#N_tech_row}
+#N_tech_row:FLEX[dir:row, justify:space_between, align:center, gap:8, pad:12, bg:theme.surface, r:10, border:theme.border]{#N_tech_name, #N_tech_status}
+#N_tech_name:TXT[size:14, weight:600, color:theme.text]{"{item.name}"}
+#N_tech_status:TXT[size:12, weight:600, color:theme.muted]{"Active: {item.active}"}
+
+// Screen 5: Settings
+#N_settings_screen:FLEX[dir:col, justify:start, align:stretch, gap:12, pad:16, scroll:true]{#N_settings_card}
+#N_settings_card:FLEX[dir:col, justify:start, align:stretch, gap:12, pad:16, bg:theme.surface, r:12, border:theme.border]{#N_settings_hdr, #N_dark_row, #N_token_lbl, #N_settings_token_input, #N_settings_server, #N_settings_reset_btn, #N_settings_saved_label}
+#N_settings_hdr:TXT[size:18, weight:700, color:theme.text]{"Settings"}
+#N_dark_row:FLEX[dir:row, justify:space_between, align:center, gap:8]{#N_dark_lbl, #N_settings_dark_sw}
+#N_dark_lbl:TXT[size:14, weight:500, color:theme.text]{"Dark mode"}
+#N_settings_dark_sw:SW[w:48, h:28, off:theme.border, on:theme.primary, bind:#S_dark]
+#N_token_lbl:TXT[size:13, weight:500, color:theme.muted]{"API Access Token (memory only)"}
+#N_settings_token_input:INP[w:100%, h:40, r:8, bg:theme.bg, color:theme.text, border:theme.border, type:password, bind:#S_token]{"Bearer token"}
+#N_settings_server:TXT[size:12, weight:400, color:theme.muted]{"Server: https://api.fieldops.example.com"}
+#N_settings_reset_btn:BTN[w:150, h:38, r:8, bg:theme.danger]{#N_settings_reset_lbl} @tap->RUN(#ACT_reset_data)
+#N_settings_reset_lbl:TXT[size:13, weight:600, color:#FFFFFF]{"Clear Orders"}
+#N_settings_saved_label:TXT[size:12, weight:600, color:theme.success]{"{#S_settings_msg}"}
+
+// Regression tests (run with `aion test benchmarks/v2/fieldops/aion/fieldops.aion`)
+#TEST_fieldops_regression:UI {
+  assert #C_total_orders == 6
+  assert #C_open_orders == 2
+  assert #S_done_this_week == 2
+  change #N_search_input = "HVAC"
+  assert #C_visible_count == 1
+  change #N_search_input = ""
+  change #N_status_filter = "Done"
+  assert #C_visible_count == 3
+  change #N_status_filter = "All"
+  tap #N_nav_new
+  change #N_form_title = "x"
+  tap #N_form_save_btn
+  assert #C_total_orders == 6
+  assert #C_has_form_error
+  change #N_form_title = "Valve Check"
+  change #N_form_customer = "West Lab"
+  change #N_form_amount = 275.0
+  tap #N_form_save_btn
+  assert #C_total_orders == 7
+  assert #C_open_orders == 3
+  tap #N_nav_techs
+  assert #C_tech_count == 4
+}

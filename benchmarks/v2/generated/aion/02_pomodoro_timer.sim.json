@@ -1,0 +1,18 @@
+{
+  "steps": [
+    {
+      "event": "init"
+    },
+    {
+      "tap": "#N_start_button"
+    },
+    {
+      "tick": 3
+    }
+  ],
+  "assert": {
+    "text_contains:#N_clock_label": "00:07",
+    "text_contains:#N_percent_label": "70%",
+    "visible:#N_completion_dialog": false
+  }
+}

@@ -9,6 +9,8 @@ use aion_ext_sqlite::SqlitePlugin;
 use aion_runtime_ui::{SignalStore, SignalValue};
 use serde_json::{json, Value};
 
+mod view;
+
 /// Deterministic headless simulator for AION UI state, computed `#C` signals, `#ACT` actions,
 /// guard blocks, `@init`, `@tap`, `@change`, `@tick`, and assertions.
 pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String> {
@@ -129,7 +131,43 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
 
     if let Some(assert_obj) = args.get("assert").and_then(Value::as_object) {
         for (key, expected_val) in assert_obj {
+            if key == "storage_not_contains" {
+                let needles: Vec<String> = match expected_val {
+                    Value::String(s) => vec![s.clone()],
+                    Value::Array(arr) => arr
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect(),
+                    other => vec![other.to_string()],
+                };
+                let mut leaked: Vec<String> = Vec::new();
+                for sig_name in &persisted_signals {
+                    if let Some(val) = ctx.signals.get(&NodeId::new(sig_name.as_str())) {
+                        let serialized = serde_json::to_string(val).unwrap_or_default();
+                        if needles.iter().any(|n| !n.is_empty() && serialized.contains(n.as_str()))
+                        {
+                            leaked.push(sig_name.clone());
+                        }
+                    }
+                }
+                let ok_storage = leaked.is_empty();
+                let entry = json!({
+                    "key": key,
+                    "expected": expected_val,
+                    "actual": leaked
+                });
+                if ok_storage {
+                    passed_assertions.push(entry);
+                } else {
+                    failed_assertions.push(entry);
+                }
+                continue;
+            }
+            let view_key = view::parse_view_key(key);
             let actual_val = match key.as_str() {
+                _ if view_key.is_some() => {
+                    ctx.eval_view_assertion(view_key.as_ref().expect("checked is_some"))
+                }
                 "active_route" => ctx
                     .active_route
                     .as_ref()
@@ -173,7 +211,17 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
                     }
                 }
             };
-            if json_values_match(&actual_val, expected_val) {
+            let matched = match (&view_key, &actual_val) {
+                (Some(vk), Value::String(actual)) if vk.kind == "text_contains" => {
+                    let needle = match expected_val {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    actual.contains(needle.as_str())
+                }
+                _ => json_values_match(&actual_val, expected_val),
+            };
+            if matched {
                 passed_assertions.push(json!({
                     "key": key,
                     "expected": expected_val,
