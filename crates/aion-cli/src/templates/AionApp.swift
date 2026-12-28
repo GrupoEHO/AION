@@ -2,6 +2,7 @@
 // Changes here will be overwritten on the next `aion build ios`.
 // Fix your `.aion` source instead (or the AION generator in `crates/aion-cli/src/ios.rs` if it is a runtime bug).
 import SwiftUI
+import Combine
 import Foundation
 import UIKit
 import AudioToolbox
@@ -98,7 +99,61 @@ final class AionExtRegistry {
 }
 
 final class AionStore: ObservableObject {
-    @Published var signals: [String: Any] = [:]
+    // Hito 29: Granular signal storage (avoids global @Published blast radius)
+    var signals: [String: Any] = [:]
+    private var signalVersions: [String: Int] = [:]
+    private var signalSubjects: [String: PassthroughSubject<Void, Never>] = [:]
+    @Published private(set) var layoutRevision: Int = 0
+    private var computedDeps: [String: Set<String>] = [:]
+    private var computedRevDeps: [String: Set<String>] = [:]
+    private var computedTopoOrder: [String] = []
+    private var computedById: [String: [String: Any]] = [:]
+    private var dirtyComputed: Set<String> = []
+    private var computedGraphReady: Bool = false
+    private var dirtyPersistedSignals: Set<String> = []
+    private var persistWorkItem: DispatchWorkItem? = nil
+    var i18nMap: [String: String] = [:]
+    var devServerUrl: String = ""
+    private var devReloadVersion: Int = 0
+    private var devReloadTimer: Timer? = nil
+
+    func signalPublisher(for id: String) -> AnyPublisher<Void, Never> {
+        if let existing = signalSubjects[id] { return existing.eraseToAnyPublisher() }
+        let s = PassthroughSubject<Void, Never>()
+        signalSubjects[id] = s
+        return s.eraseToAnyPublisher()
+    }
+
+    func notifySignalChanged(_ id: String) {
+        signalVersions[id, default: 0] &+= 1
+        signalSubjects[id]?.send()
+        markSignalDirty(id)
+    }
+
+    func aionT(_ key: String) -> String {
+        if let custom = i18nMap[key], !custom.isEmpty { return custom }
+        switch key {
+        case "search_placeholder": return "Search..."
+        case "close": return "Close"
+        case "loading": return "Loading..."
+        case "saved_prefix": return "Saved: "
+        case "save_error": return "Failed to save file"
+        case "no_results": return "No results"
+        default: return key
+        }
+    }
+
+    func itemStableKey(_ elem: Any, index: Int) -> String {
+        if let dict = elem as? [String: Any] {
+            for k in ["id", "key", "uuid", "_id"] {
+                if let v = dict[k] {
+                    let s = stringifyValue(v)
+                    if !s.isEmpty && s != "null" { return s }
+                }
+            }
+        }
+        return "idx_\(index)"
+    }
     @Published var activeScreens: [String: String] = [:]
     var navHistory: [String] = []
     @Published var toastMessage: String? = nil
@@ -176,6 +231,17 @@ final class AionStore: ObservableObject {
         if let env = root["clientEnv"] as? [String: String] {
             clientEnv = env
         }
+        i18nMap = (root["i18n"] as? [String: String]) ?? [:]
+        if let dsu = root["devServerUrl"] as? String {
+            devServerUrl = dsu
+        }
+        computedDeps.removeAll()
+        computedRevDeps.removeAll()
+        computedTopoOrder.removeAll()
+        computedById.removeAll()
+        dirtyComputed.removeAll()
+        computedGraphReady = false
+        dirtyPersistedSignals.removeAll()
 
         if let program = root["program"] as? [String: Any],
            let nodes = program["nodes"] as? [[String: Any]] {
@@ -223,7 +289,9 @@ final class AionStore: ObservableObject {
             }
         }
 
+        buildComputedGraph()
         recomputeComputedSignals()
+        startDevHotReload()
 
         if let layout = root["layout"] as? [String: Any] {
             if let vp = layout["viewport"] as? [String: Any] {
@@ -311,20 +379,143 @@ final class AionStore: ObservableObject {
         return true
     }
 
-    func recomputeComputedSignals() {
-        guard !computedNodes.isEmpty else { return }
-        let maxPasses = min(computedNodes.count + 1, 8)
-        for _ in 0..<maxPasses {
-            var changed = false
-            for item in computedNodes {
-                let nextVal = evalExpr(item.expr, res: nil, item: nil, index: nil)
-                if !valuesEqual(signals[item.id], nextVal) {
-                    signals[item.id] = nextVal
-                    changed = true
+    private func collectSignalRefs(_ node: Any?, into out: inout Set<String>) {
+        guard let node = node else { return }
+        if let s = node as? String {
+            guard s.contains("#S") || s.contains("#C") else { return }
+            let ns = s as NSString
+            let matches = Self.interpRegex.matches(in: s, range: NSRange(location: 0, length: ns.length))
+            for m in matches where m.numberOfRanges > 1 {
+                let id = ns.substring(with: m.range(at: 1))
+                if !id.hasPrefix("#CFG") && !id.hasPrefix("#CMP") { out.insert(id) }
+            }
+        } else if let arr = node as? [Any] {
+            for el in arr { collectSignalRefs(el, into: &out) }
+        } else if let dict = node as? [String: Any] {
+            if (dict["expr_kind"] as? String) == "node_ref",
+               let ref = dict["value"] as? String,
+               (ref.hasPrefix("#S") || ref.hasPrefix("#C")),
+               !ref.hasPrefix("#CFG"), !ref.hasPrefix("#CMP") {
+                out.insert(ref)
+                return
+            }
+            for (_, v) in dict { collectSignalRefs(v, into: &out) }
+        }
+    }
+
+    private func buildComputedGraph() {
+        computedDeps.removeAll()
+        computedRevDeps.removeAll()
+        computedTopoOrder.removeAll()
+        computedById.removeAll()
+        dirtyComputed.removeAll()
+        var inDegree: [String: Int] = [:]
+        for item in computedNodes {
+            computedById[item.id] = item.expr
+            inDegree[item.id] = 0
+        }
+        for (cid, expr) in computedById {
+            var deps = Set<String>()
+            collectSignalRefs(expr, into: &deps)
+            deps.remove(cid)
+            computedDeps[cid] = deps
+            for d in deps {
+                computedRevDeps[d, default: []].insert(cid)
+                if computedById[d] != nil {
+                    inDegree[cid, default: 0] += 1
                 }
             }
-            if !changed { break }
         }
+        var queue = inDegree.filter { $0.value == 0 }.map { $0.key }
+        while !queue.isEmpty {
+            let cur = queue.removeFirst()
+            computedTopoOrder.append(cur)
+            if let dependents = computedRevDeps[cur] {
+                for dep in dependents where computedById[dep] != nil {
+                    let next = (inDegree[dep] ?? 1) - 1
+                    inDegree[dep] = next
+                    if next == 0 { queue.append(dep) }
+                }
+            }
+        }
+        if computedTopoOrder.count < computedById.count {
+            for cid in computedById.keys where !computedTopoOrder.contains(cid) {
+                computedTopoOrder.append(cid)
+            }
+        }
+        dirtyComputed = Set(computedTopoOrder)
+        computedGraphReady = true
+    }
+
+    func markSignalDirty(_ sigId: String) {
+        markDirtyPersist(sigId)
+        if !computedGraphReady { buildComputedGraph() }
+        var stack = [sigId]
+        var seen = Set<String>()
+        while !stack.isEmpty {
+            let cur = stack.removeLast()
+            guard let dependents = computedRevDeps[cur] else { continue }
+            for cid in dependents where !seen.contains(cid) {
+                seen.insert(cid)
+                dirtyComputed.insert(cid)
+                stack.append(cid)
+            }
+        }
+    }
+
+    func recomputeComputedSignals() {
+        guard !computedNodes.isEmpty else { return }
+        if !computedGraphReady { buildComputedGraph() }
+        let fullPass = dirtyComputed.isEmpty
+        var anyChanged = false
+        for cid in computedTopoOrder {
+            if !fullPass && !dirtyComputed.contains(cid) { continue }
+            guard let expr = computedById[cid] else { continue }
+            let nextVal = evalExpr(expr, res: nil, item: nil, index: nil)
+            if !valuesEqual(signals[cid], nextVal) {
+                signals[cid] = nextVal
+                signalVersions[cid, default: 0] &+= 1
+                signalSubjects[cid]?.send()
+                anyChanged = true
+            }
+        }
+        dirtyComputed.removeAll()
+        if anyChanged {
+            objectWillChange.send()
+        }
+    }
+
+    func startDevHotReload() {
+        #if canImport(UIKit)
+        guard !devServerUrl.isEmpty, devReloadTimer == nil else { return }
+        devReloadTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
+            guard let self = self, !self.devServerUrl.isEmpty,
+                  let pollUrl = URL(string: "\(self.devServerUrl)/__aion/dev/poll?since=\(self.devReloadVersion)") else { return }
+            URLSession.shared.dataTask(with: pollUrl) { data, _, _ in
+                guard let data = data,
+                      let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let changed = obj["changed"] as? Bool, changed,
+                      let ver = (obj["version"] as? NSNumber)?.intValue else { return }
+                let restart = (obj["restart"] as? Bool) ?? false
+                let bUrlStr = "\(self.devServerUrl)/__aion/dev/bundle.json"
+                guard let bUrl = URL(string: bUrlStr) else { return }
+                URLSession.shared.dataTask(with: bUrl) { bData, _, _ in
+                    guard let bData = bData else { return }
+                    DispatchQueue.main.async {
+                        self.devReloadVersion = ver
+                        let prevSigs = restart ? [:] : self.signals
+                        self.loadBundleData(bData, usePersistence: false, startTimers: true)
+                        if !restart {
+                            for (k, v) in prevSigs { self.signals[k] = v }
+                            self.recomputeComputedSignals()
+                        }
+                        self.layoutRevision &+= 1
+                        self.objectWillChange.send()
+                    }
+                }.resume()
+            }.resume()
+        }
+        #endif
     }
 
     private func isStrictBool(_ v: Any) -> Bool? {
@@ -519,9 +710,25 @@ final class AionStore: ObservableObject {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(outName)
         do {
             try bytes.write(to: url)
-            showToast("Guardado: \(outName)")
+            #if canImport(UIKit)
+            DispatchQueue.main.async {
+                if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                   let rootVC = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController {
+                    var top = rootVC
+                    while let presented = top.presentedViewController { top = presented }
+                    let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                    if let pop = activity.popoverPresentationController {
+                        pop.sourceView = top.view
+                        pop.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
+                        pop.permittedArrowDirections = []
+                    }
+                    top.present(activity, animated: true)
+                }
+            }
+            #endif
+            showToast(aionT("saved_prefix") + outName)
         } catch {
-            showToast("Error al guardar archivo")
+            showToast(aionT("save_error"))
         }
     }
 
@@ -823,15 +1030,44 @@ final class AionStore: ObservableObject {
         }
     }
 
-    func savePersistedSignals() {
-        guard persistenceEnabled else { return }
-        for id in persistedSignals {
-            guard let val = signals[id] else { continue }
+    func markDirtyPersist(_ id: String) {
+        guard persistenceEnabled, persistedSignals.contains(id) else { return }
+        dirtyPersistedSignals.insert(id)
+        persistWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.flushPersistedSignals()
+        }
+        persistWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    func flushPersistedSignals() {
+        guard persistenceEnabled, !dirtyPersistedSignals.isEmpty else { return }
+        let keys = dirtyPersistedSignals
+        dirtyPersistedSignals.removeAll()
+        for id in keys {
+            guard let val = signals[id] else {
+                UserDefaults.standard.removeObject(forKey: "aion_persist:" + id)
+                continue
+            }
             if let data = try? JSONSerialization.data(withJSONObject: val, options: .fragmentsAllowed),
                let str = String(data: data, encoding: .utf8) {
                 UserDefaults.standard.set(str, forKey: "aion_persist:" + id)
             }
         }
+    }
+
+    func savePersistedSignals() {
+        guard persistenceEnabled else { return }
+        if dirtyPersistedSignals.isEmpty {
+            dirtyPersistedSignals = persistedSignals
+        }
+        persistWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.flushPersistedSignals()
+        }
+        persistWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
     func dynamicListSignal(_ ui: [String: Any]) -> String? {
@@ -1019,8 +1255,10 @@ final class AionStore: ObservableObject {
 
     func setSignal(_ id: String, value: Any) {
         signals[id] = coerceSignalValue(id, value)
+        notifySignalChanged(id)
         recomputeComputedSignals()
         savePersistedSignals()
+        objectWillChange.send()
     }
 
     func extractSelectOptions(_ ui: [String: Any]) -> [(value: String, label: String)] {
@@ -1218,7 +1456,7 @@ final class AionStore: ObservableObject {
         return ""
     }
 
-    private func runActionChain(ui: [String: Any], events: [[String: Any]], chain: [[String: Any]], startIdx: Int, item: Any?, index: Int?, allowLoading: Bool) {
+    private func runActionChain(ui: [String: Any], events: [[String: Any]], chain: [[String: Any]], startIdx: Int, item: Any?, index: Int?, allowLoading: Bool, onComplete: (() -> Void)? = nil) {
         var mutChain = chain
         var idx = startIdx
         while idx < mutChain.count {
@@ -1780,13 +2018,14 @@ final class AionStore: ObservableObject {
                            (actNode["node_type"] as? String) == "action",
                            let actList = actNode["actions"] as? [[String: Any]] {
                             let expanded = actList.flatMap { self.expandActionList($0, depth: 0) }
-                            self.runActionChain(ui: ui, events: events, chain: expanded, startIdx: 0, item: item, index: index, allowLoading: false)
-                            var newAuth = auth
-                            if let ap = srvAuthProp, (ap.hasPrefix("#S") || ap.hasPrefix("#C")) {
-                                let tok = self.signalString(ap)
-                                if !tok.isEmpty { newAuth = "Bearer " + tok }
+                            self.runActionChain(ui: ui, events: events, chain: expanded, startIdx: 0, item: item, index: index, allowLoading: false) {
+                                var newAuth = auth
+                                if let ap = srvAuthProp, (ap.hasPrefix("#S") || ap.hasPrefix("#C")) {
+                                    let tok = self.signalString(ap)
+                                    if !tok.isEmpty { newAuth = "Bearer " + tok }
+                                }
+                                performTask(auth: newAuth, retried401: true)
                             }
-                            performTask(auth: newAuth, retried401: true)
                             return
                         }
                         let ct = (httpResp?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
@@ -1823,7 +2062,9 @@ final class AionStore: ObservableObject {
                             self.savePersistedSignals()
                         }
                         if nextIdx < chain.count {
-                            self.runActionChain(ui: ui, events: events, chain: chain, startIdx: nextIdx, item: item, index: index, allowLoading: allowLoading)
+                            self.runActionChain(ui: ui, events: events, chain: chain, startIdx: nextIdx, item: item, index: index, allowLoading: allowLoading, onComplete: onComplete)
+                        } else {
+                            onComplete?()
                         }
                     }
                 }.resume()
@@ -2537,24 +2778,31 @@ struct AionStageView: View {
                     .foregroundColor(.red)
                     .padding()
             } else {
-                GeometryReader { geo in
-                    let scaleX = geo.size.width / max(1, store.viewportWidth)
-                    let scaleY = geo.size.height / max(1, store.viewportHeight)
-                    let scale = min(scaleX, scaleY)
-
-                    ZStack(alignment: .topLeading) {
-                        ForEach(store.paintOrder, id: \.self) { id in
-                            if store.isNodeVisible(id),
-                               let box = store.boxes[id],
-                               let ui = store.nodeMap[id],
-                               (ui["node_type"] as? String) == "ui" {
-                                AionNodeView(store: store, ui: ui, scale: scale)
-                                    .frame(width: box.width * scaleX, height: box.height * scaleY)
-                                    .position(
-                                        x: (box.x + box.width / 2) * scaleX,
-                                        y: (box.y + box.height / 2) * scaleY
-                                    )
+                ZStack(alignment: .topLeading) {
+                    if let rootId = store.paintOrder.first(where: { (store.nodeMap[$0]?["widget"] as? String) == "ROOT" }),
+                       let rootUi = store.nodeMap[rootId] {
+                        AionFluidNodeView(store: store, nodeId: rootId, ui: rootUi)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(store.paintOrder.filter { (store.parentMap[$0] ?? "").isEmpty }, id: \.self) { id in
+                                    if store.isNodeVisible(id),
+                                       let ui = store.nodeMap[id],
+                                       (ui["node_type"] as? String) == "ui",
+                                       (ui["widget"] as? String) != "MODAL" {
+                                        AionFluidNodeView(store: store, nodeId: id, ui: ui)
+                                    }
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                    }
+                    // Overlays and MODALs keep explicit ZStack layering
+                    ForEach(store.paintOrder.filter { (store.nodeMap[$0]?["widget"] as? String) == "MODAL" }, id: \.self) { mid in
+                        if store.isNodeVisible(mid), let mui = store.nodeMap[mid] {
+                            AionFluidNodeView(store: store, nodeId: mid, ui: mui)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }
                 }
@@ -2577,6 +2825,133 @@ struct AionStageView: View {
         }
         .onOpenURL { url in
             store.handleDeepLink(url)
+        }
+    }
+}
+
+
+struct AionFluidNodeView: View {
+    @ObservedObject var store: AionStore
+    let nodeId: String
+    let ui: [String: Any]
+
+    private var childrenIds: [String] {
+        guard let body = ui["body"] as? [String: Any],
+              (body["body_kind"] as? String) == "children",
+              let ch = body["value"] as? [String] else { return [] }
+        return ch
+    }
+
+    var body: some View {
+        let widget = (ui["widget"] as? String) ?? ""
+        let args = (ui["args"] as? [[String: Any]]) ?? []
+        let ariaLabel = store.uiStringOpt(args, "aria_label", -1) ?? store.uiStringOpt(args, "alt", -1)
+        let role = store.uiStringOpt(args, "role", -1)
+        let isHeading = ["h1", "h2", "h3", "h4"].contains(role ?? "")
+        let content: AnyView = {
+            switch widget {
+            case "ROOT":
+                let padX = store.uiFloat(args, "pad_x", 0, store.uiFloat(args, "pad", -1, 0))
+                let padY = store.uiFloat(args, "pad_y", 1, store.uiFloat(args, "pad", -1, 0))
+                return AnyView(
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(childrenIds, id: \.self) { cid in
+                            if store.isNodeVisible(cid), let cui = store.nodeMap[cid] {
+                                AionFluidNodeView(store: store, nodeId: cid, ui: cui)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, padX)
+                    .padding(.vertical, padY)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                )
+            case "ROUTER":
+                let active = store.activeScreens[nodeId] ?? childrenIds.first
+                if let aid = active, store.isNodeVisible(aid), let aui = store.nodeMap[aid] {
+                    return AnyView(
+                        AionFluidNodeView(store: store, nodeId: aid, ui: aui)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    )
+                }
+                return AnyView(EmptyView())
+            case "MODAL":
+                return AnyView(
+                    ZStack {
+                        Color.black.opacity(0.45).ignoresSafeArea()
+                        VStack {
+                            ForEach(childrenIds, id: \.self) { cid in
+                                if store.isNodeVisible(cid), let cui = store.nodeMap[cid] {
+                                    AionFluidNodeView(store: store, nodeId: cid, ui: cui)
+                                }
+                            }
+                        }
+                    }
+                )
+            case "FLEX":
+                let dir = store.uiString(args, "dir", 0, "col")
+                let isRow = (dir == "h" || dir == "row")
+                let gap = store.uiFloat(args, "gap", 3, 0)
+                let pad = store.uiFloat(args, "pad", -1, 0)
+                let padX = store.uiFloat(args, "pad_x", -1, pad)
+                let padY = store.uiFloat(args, "pad_y", -1, pad)
+                let scroll = store.hasUiFlag(args, "scroll")
+                let bg = store.uiStringOpt(args, "bg", -1).map { Color(aionHex: store.resolveColor($0, "#00000000")) }
+                let radius = store.uiFloat(args, "r", -1, 0)
+                let inner = Group {
+                    if isRow {
+                        HStack(spacing: gap) {
+                            ForEach(childrenIds, id: \.self) { cid in
+                                if store.isNodeVisible(cid), let cui = store.nodeMap[cid] {
+                                    AionFluidNodeView(store: store, nodeId: cid, ui: cui)
+                                }
+                            }
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: gap) {
+                            ForEach(childrenIds, id: \.self) { cid in
+                                if store.isNodeVisible(cid), let cui = store.nodeMap[cid] {
+                                    AionFluidNodeView(store: store, nodeId: cid, ui: cui)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, padX)
+                .padding(.vertical, padY)
+                .background(bg ?? Color.clear)
+                .cornerRadius(radius)
+                if scroll {
+                    return AnyView(ScrollView(isRow ? .horizontal : .vertical) { inner })
+                }
+                return AnyView(inner)
+            case "NAV":
+                let bg = Color(aionHex: store.resolveColor(store.uiString(args, "bg", 2, "#0F172A"), "#0F172A"))
+                return AnyView(
+                    HStack {
+                        ForEach(childrenIds, id: \.self) { cid in
+                            if store.isNodeVisible(cid), let cui = store.nodeMap[cid] {
+                                AionFluidNodeView(store: store, nodeId: cid, ui: cui)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 8)
+                    .background(bg)
+                )
+            default:
+                return AnyView(AionNodeView(store: store, ui: ui, scale: 1.0))
+            }
+        }()
+        if let lbl = ariaLabel, !lbl.isEmpty {
+            if isHeading {
+                content.accessibilityLabel(store.resolveText(lbl)).accessibilityAddTraits(.isHeader)
+            } else {
+                content.accessibilityLabel(store.resolveText(lbl))
+            }
+        } else if isHeading {
+            content.accessibilityAddTraits(.isHeader)
+        } else {
+            content
         }
     }
 }
@@ -3035,7 +3410,7 @@ struct AionNodeView: View {
             let textCol = store.resolveColor(store.uiString(args, "color", -1, "#0F172A"), "#0F172A")
             let boundSig = store.uiStringOpt(args, "bind", 4)
             let isSearchable = store.uiString(args, "searchable", -1, "false").lowercased() == "true"
-            let placeholder = store.uiString(args, "placeholder", -1, "Buscar...")
+            let placeholder = store.uiString(args, "placeholder", -1, store.aionT("search_placeholder"))
             let options = store.extractSelectOptions(ui)
             let curVal = boundSig.map { store.signalString($0) } ?? ""
             let curLabel = options.first(where: { $0.value == curVal })?.label ?? (curVal.isEmpty ? placeholder : curVal)
@@ -3224,15 +3599,17 @@ struct AionNodeView: View {
                 ScrollView(isHoriz ? .horizontal : .vertical) {
                     if isHoriz {
                         LazyHStack(spacing: store.uiFloat(args, "gap", 1, 8) * scale) {
-                            ForEach(Array(items.enumerated()), id: \.offset) { idx, elem in
-                                AionDynamicRowView(store: store, tplId: tplId, item: elem, index: idx, scale: scale)
+                            ForEach(Array(items.enumerated()).map { (key: store.itemStableKey($0.element, index: $0.offset), idx: $0.offset, elem: $0.element) }, id: \.key) { entry in
+                                AionDynamicRowView(store: store, tplId: tplId, item: entry.elem, index: entry.idx, scale: scale)
                             }
                         }
                     } else {
                         let swipeStart = store.uiStringOpt(args, "swipe_start", -1)
                         let swipeEnd = store.uiStringOpt(args, "swipe_end", -1)
                         LazyVStack(spacing: store.uiFloat(args, "gap", 1, 8) * scale) {
-                            ForEach(Array(items.enumerated()), id: \.offset) { idx, elem in
+                            ForEach(Array(items.enumerated()).map { (key: store.itemStableKey($0.element, index: $0.offset), idx: $0.offset, elem: $0.element) }, id: \.key) { entry in
+                                let idx = entry.idx
+                                let elem = entry.elem
                                 if swipeStart != nil || swipeEnd != nil {
                                     AionSwipeRowView(store: store, tplId: tplId, startId: swipeStart, endId: swipeEnd, item: elem, index: idx, scale: scale)
                                 } else {
@@ -3674,7 +4051,7 @@ struct AionSearchableSelectView: View {
                 HStack {
                     TextField(placeholder, text: $query)
                         .textFieldStyle(RoundedBorderTextFieldStyle())
-                    Button("Cerrar") { showSheet = false }
+                    Button(store.aionT("close")) { showSheet = false }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 16)

@@ -10,6 +10,7 @@ pub mod esp32;
 pub mod ext_pkg;
 pub mod import;
 pub mod ios;
+pub mod ios_dev;
 pub mod lsp;
 pub mod mcp;
 pub mod migrate;

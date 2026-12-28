@@ -305,6 +305,8 @@ fn build_android_bundle_payload_with_plugins(
         "extServices": plugin_bundle.service_classes,
         "sqliteAliases": plugin_bundle.sqlite_aliases,
         "clientEnv": project_meta.client_env,
+        "lang": project_meta.lang.clone().unwrap_or_else(|| "en".to_string()),
+        "i18n": project_meta.i18n,
         "layout": layout,
         "proto": proto,
     });

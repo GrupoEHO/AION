@@ -1187,17 +1187,47 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
         }
         "dev" => {
-            if args.len() < 3 || args[2] != "android" {
+            if args.len() >= 3 && args[2] == "ios" {
+                let file_path = args
+                    .get(3)
+                    .filter(|s| !s.starts_with('-'))
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("app.aion"));
+                let dev_port = find_flag(&args, "--dev-port")
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .unwrap_or(8788);
+                let out_dir = find_flag(&args, "--out")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("build/ios-dev"));
+                let opts = aion_cli::ios_dev::IosDevOptions {
+                    file_path,
+                    dev_port,
+                    bundle_id: find_flag(&args, "--bundle-id")
+                        .unwrap_or_else(|| "com.aion.app".to_string()),
+                    app_name: find_flag(&args, "--name")
+                        .unwrap_or_else(|| "AION App".to_string()),
+                    api_base_url: find_flag(&args, "--api-base-url"),
+                    out_dir,
+                    ext_dir: ext_dir.clone(),
+                    generate_only: args.iter().any(|a| a == "--generate-only"),
+                };
+                let rt = tokio::runtime::Runtime::new().unwrap();
+                if let Err(err) = rt.block_on(aion_cli::ios_dev::run_ios_dev(opts)) {
+                    eprintln!("{err}");
+                    process::exit(1);
+                }
+            } else if args.len() < 3 || args[2] != "android" {
                 eprintln!(
-                    "Usage: aion dev android [file.aion] [-d|--device <serial|avd>] [--dev-port <port>] [--app-id <id>] [--name <name>] [--api-base-url <url>] [--out <dir>]"
+                    "Usage: aion dev <android|ios> [file.aion] [-d|--device <serial|avd>] [--dev-port <port>] [--app-id|--bundle-id <id>] [--name <name>] [--api-base-url <url>] [--out <dir>]"
                 );
                 process::exit(2);
-            }
-            let dev_opts = parse_android_dev_options(&args, 3, &manifests_dir, ext_dir.as_deref());
-            let rt = tokio::runtime::Runtime::new().unwrap();
-            if let Err(err) = rt.block_on(run_android_dev(dev_opts)) {
-                eprintln!("{err}");
-                process::exit(1);
+            } else {
+                let dev_opts = parse_android_dev_options(&args, 3, &manifests_dir, ext_dir.as_deref());
+                let rt = tokio::runtime::Runtime::new().unwrap();
+                if let Err(err) = rt.block_on(run_android_dev(dev_opts)) {
+                    eprintln!("{err}");
+                    process::exit(1);
+                }
             }
         }
         "run" => {

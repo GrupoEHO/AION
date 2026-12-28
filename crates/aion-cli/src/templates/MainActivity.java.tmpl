@@ -48,6 +48,10 @@ import android.widget.Spinner;
 import android.widget.Switch;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.util.LruCache;
+import android.content.ContentValues;
+import android.provider.MediaStore;
+import android.net.Uri;
 import java.util.Locale;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -135,6 +139,24 @@ public class MainActivity extends Activity {
     private String devServerUrl = "";
     private volatile boolean devReloadRunning = false;
     private long devReloadVersion = 0L;
+    private final Map<String, String> i18nMap = new HashMap<>();
+    private final Map<String, Set<String>> computedDeps = new HashMap<>();
+    private final Map<String, Set<String>> computedRevDeps = new HashMap<>();
+    private final List<String> computedTopoOrder = new ArrayList<>();
+    private final Set<String> dirtyComputed = new HashSet<>();
+    private final Map<String, JSONObject> computedById = new HashMap<>();
+    private boolean computedGraphReady = false;
+    private final Set<String> dirtyPersistedSignals = new HashSet<>();
+    private boolean persistFlushScheduled = false;
+    private static final long PERSIST_DEBOUNCE_MS = 250L;
+    private final Runnable persistFlushRunnable = this::flushPersistedSignals;
+    private final LruCache<String, Bitmap> imageMemoryCache = new LruCache<String, Bitmap>(
+        Math.min(16 * 1024, Math.max(2 * 1024, (int)(Runtime.getRuntime().maxMemory() / 1024L / 8L)))
+    ) {
+        @Override protected int sizeOf(String key, Bitmap bmp) {
+            return Math.max(1, bmp.getByteCount() / 1024);
+        }
+    };
 
     private static class TextBinding {
         final TextView view;
@@ -155,6 +177,7 @@ public class MainActivity extends Activity {
             JSONObject initialBundle = new JSONObject(jsonText);
             devServerUrl = initialBundle.optString("devServerUrl", "");
             applyBundle(initialBundle, false, false);
+            registerBackDispatcher();
             startDevHotReload();
         } catch (Exception e) {
             TextView err = new TextView(this);
@@ -177,6 +200,22 @@ public class MainActivity extends Activity {
         persistedSignals.clear();
         signalTypes.clear();
         computedNodes.clear();
+        computedDeps.clear();
+        computedRevDeps.clear();
+        computedTopoOrder.clear();
+        dirtyComputed.clear();
+        computedById.clear();
+        computedGraphReady = false;
+        dirtyPersistedSignals.clear();
+        i18nMap.clear();
+        JSONObject i18nObj = bundle.optJSONObject("i18n");
+        if (i18nObj != null) {
+            Iterator<String> ik = i18nObj.keys();
+            while (ik.hasNext()) {
+                String k = ik.next();
+                i18nMap.put(k, i18nObj.optString(k, ""));
+            }
+        }
         nodeMap.clear();
         parentMap.clear();
         activeScreens.clear();
@@ -603,7 +642,7 @@ public class MainActivity extends Activity {
                     pickerBtn.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
                     int padH = Math.max(10, Math.round(12f * scale));
                     pickerBtn.setPadding(padH, 0, padH, 0);
-                    final String placeholder = getUiString(args, "placeholder", -1, "Buscar...");
+                    final String placeholder = getUiString(args, "placeholder", -1, aionT("search_placeholder"));
                     Runnable applySearchSel = () -> {
                         pickerBtn.setBackground(makeBoxDrawable(
                             resolveColor(bgRaw, "#FFFFFF"),
@@ -659,7 +698,7 @@ public class MainActivity extends Activity {
                         searchBox.addView(listView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.round(320f * scale)));
                         final android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this)
                             .setView(searchBox)
-                            .setNegativeButton("Cerrar", null)
+                            .setNegativeButton(aionT("close"), null)
                             .create();
                         listView.setOnItemClickListener((parent, itemView, pos, rowId) -> {
                             if (pos >= 0 && pos < filtered.size()) {
@@ -767,12 +806,9 @@ public class MainActivity extends Activity {
                 JSONObject bVal = body != null ? body.optJSONObject("value") : null;
                 String rawUrl = bVal != null ? resolveText(bVal.optString("template", ""), null) : "";
                 if (!rawUrl.isEmpty()) {
-                    executor.execute(() -> {
-                        try (InputStream is = new URL(rawUrl).openStream()) {
-                            Bitmap bmp = BitmapFactory.decodeStream(is);
-                            if (bmp != null) mainHandler.post(() -> iv.setImageBitmap(bmp));
-                        } catch (Exception ignored) {}
-                    });
+                    final int reqW = Math.max(64, Math.round(getUiFloat(args, "w", 0, 256f) * scale));
+                    final int reqH = Math.max(64, Math.round(getUiFloat(args, "h", 1, 256f) * scale));
+                    loadImageCached(rawUrl, reqW, reqH, iv);
                 }
                 view = iv;
             } else if ("ICON".equals(widget)) {
@@ -853,21 +889,75 @@ public class MainActivity extends Activity {
                 final String finalTplId = tplId;
                 final String swipeStartId = isHoriz ? null : getUiString(args, "swipe_start", -1, null);
                 final String swipeEndId = isHoriz ? null : getUiString(args, "swipe_end", -1, null);
+                final Map<String, View> rowViewCache = new HashMap<>();
+                final Map<String, String> rowDataCache = new HashMap<>();
+                final List<String> lastRowKeys = new ArrayList<>();
                 Runnable populate = () -> {
-                    ll.removeAllViews();
                     Object raw = signals.get(listSig);
-                    if (raw instanceof JSONArray && finalTplId != null) {
-                        JSONArray arr = (JSONArray) raw;
-                        for (int idx = 0; idx < arr.length(); idx++) {
-                            Object elem = arr.opt(idx);
-                            View row = buildDynamicRow(finalTplId, elem, idx);
-                            if (row == null) continue;
-                            if (swipeStartId != null || swipeEndId != null) {
-                                row = wrapSwipeRow(row, swipeStartId, swipeEndId, elem, idx);
-                            }
-                            ll.addView(row);
+                    if (!(raw instanceof JSONArray) || finalTplId == null) {
+                        if (ll.getChildCount() > 0) {
+                            ll.removeAllViews();
+                            rowViewCache.clear();
+                            rowDataCache.clear();
+                            lastRowKeys.clear();
+                        }
+                        return;
+                    }
+                    JSONArray arr = (JSONArray) raw;
+                    List<String> nextKeys = new ArrayList<>(arr.length());
+                    List<String> nextSigs = new ArrayList<>(arr.length());
+                    boolean identical = (arr.length() == lastRowKeys.size());
+                    for (int idx = 0; idx < arr.length(); idx++) {
+                        Object elem = arr.opt(idx);
+                        String key = aionItemStableKey(elem, idx);
+                        String dataSig = elem != null ? elem.toString() : "null";
+                        nextKeys.add(key);
+                        nextSigs.add(dataSig);
+                        if (identical && (!key.equals(lastRowKeys.get(idx)) || !dataSig.equals(rowDataCache.get(key)))) {
+                            identical = false;
                         }
                     }
+                    // Unrelated signal update: keep every existing row view, scroll offset, and focus intact.
+                    if (identical) return;
+                    Set<String> keepKeys = new HashSet<>(nextKeys);
+                    Iterator<Map.Entry<String, View>> it = rowViewCache.entrySet().iterator();
+                    while (it.hasNext()) {
+                        Map.Entry<String, View> e = it.next();
+                        if (!keepKeys.contains(e.getKey())) {
+                            ll.removeView(e.getValue());
+                            rowDataCache.remove(e.getKey());
+                            it.remove();
+                        }
+                    }
+                    for (int idx = 0; idx < arr.length(); idx++) {
+                        String key = nextKeys.get(idx);
+                        String dataSig = nextSigs.get(idx);
+                        View existing = rowViewCache.get(key);
+                        String prevSig = rowDataCache.get(key);
+                        View desired = existing;
+                        if (existing == null || !dataSig.equals(prevSig)) {
+                            Object elem = arr.opt(idx);
+                            View built = buildDynamicRow(finalTplId, elem, idx);
+                            if (built == null) continue;
+                            if (swipeStartId != null || swipeEndId != null) {
+                                built = wrapSwipeRow(built, swipeStartId, swipeEndId, elem, idx);
+                            }
+                            if (existing != null) {
+                                int curIdx = ll.indexOfChild(existing);
+                                if (curIdx >= 0) ll.removeViewAt(curIdx);
+                            }
+                            rowViewCache.put(key, built);
+                            rowDataCache.put(key, dataSig);
+                            desired = built;
+                        }
+                        if (ll.indexOfChild(desired) != idx) {
+                            if (desired.getParent() == ll) ll.removeView(desired);
+                            if (idx <= ll.getChildCount()) ll.addView(desired, idx);
+                            else ll.addView(desired);
+                        }
+                    }
+                    lastRowKeys.clear();
+                    lastRowKeys.addAll(nextKeys);
                 };
                 listUpdaters.add(populate);
                 populate.run();
@@ -1226,6 +1316,38 @@ public class MainActivity extends Activity {
                         view.setTag(null);
                     }
                 }
+            }
+            // Hito 31: Accessibility (aria_label, alt, role heading, label-for)
+            String a11yAria = getUiString(args, "aria_label", -1, null);
+            String a11yAlt = getUiString(args, "alt", -1, null);
+            String a11yDesc = (a11yAria != null && !a11yAria.isEmpty()) ? resolveText(a11yAria, null)
+                : ((a11yAlt != null && !a11yAlt.isEmpty()) ? resolveText(a11yAlt, null) : null);
+            if (a11yDesc != null && !a11yDesc.isEmpty()) {
+                view.setContentDescription(a11yDesc);
+            }
+            String a11yRole = getUiString(args, "role", -1, null);
+            if (a11yRole != null && Build.VERSION.SDK_INT >= 28
+                && ("h1".equals(a11yRole) || "h2".equals(a11yRole) || "h3".equals(a11yRole) || "h4".equals(a11yRole))) {
+                view.setAccessibilityHeading(true);
+            }
+            if ("label".equals(a11yRole) && Build.VERSION.SDK_INT >= 17) {
+                final String forId = getUiString(args, "for", -1, null);
+                if (forId != null && forId.startsWith("#")) {
+                    final View lblView = view;
+                    lblView.post(() -> {
+                        View target = viewMap.get(forId);
+                        if (target != null) {
+                            if (target.getId() == View.NO_ID) target.setId(View.generateViewId());
+                            lblView.setLabelFor(target.getId());
+                        }
+                    });
+                }
+            }
+            // Hito 30: Apply fluid native LinearLayout parameters on FLEX containers when inside native flow
+            if ("FLEX".equals(widget) && view instanceof LinearLayout) {
+                LinearLayout fll = (LinearLayout) view;
+                String fDir = getUiString(args, "dir", 0, "col");
+                fll.setOrientation(("h".equals(fDir) || "row".equals(fDir)) ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
             }
             viewMap.put(id, view);
             boxCoords.put(view, new double[]{bx, by, bw, bh});
@@ -1705,14 +1827,39 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    private void savePersistedSignals() {
-        SharedPreferences.Editor ed = getSharedPreferences("aion_persist", MODE_PRIVATE).edit();
-        for (String id : persistedSignals) {
-            Object val = signals.get(id);
-            if (val == null) continue;
-            ed.putString(id, (val instanceof String) ? JSONObject.quote((String) val) : String.valueOf(val));
+    private void markDirtyPersist(String sigId) {
+        if (sigId == null || !persistedSignals.contains(sigId)) return;
+        dirtyPersistedSignals.add(sigId);
+        if (!persistFlushScheduled) {
+            persistFlushScheduled = true;
+            mainHandler.postDelayed(persistFlushRunnable, PERSIST_DEBOUNCE_MS);
         }
+    }
+
+    private void flushPersistedSignals() {
+        persistFlushScheduled = false;
+        if (dirtyPersistedSignals.isEmpty()) return;
+        SharedPreferences.Editor ed = getSharedPreferences("aion_persist", MODE_PRIVATE).edit();
+        for (String id : dirtyPersistedSignals) {
+            Object val = signals.get(id);
+            if (val == null) {
+                ed.remove(id);
+            } else {
+                ed.putString(id, (val instanceof String) ? JSONObject.quote((String) val) : String.valueOf(val));
+            }
+        }
+        dirtyPersistedSignals.clear();
         ed.apply();
+    }
+
+    private void savePersistedSignals() {
+        if (dirtyPersistedSignals.isEmpty()) {
+            dirtyPersistedSignals.addAll(persistedSignals);
+        }
+        if (!persistFlushScheduled) {
+            persistFlushScheduled = true;
+            mainHandler.postDelayed(persistFlushRunnable, PERSIST_DEBOUNCE_MS);
+        }
     }
 
     private Object coerceSignal(String sigId, String raw) {
@@ -2824,7 +2971,7 @@ public class MainActivity extends Activity {
             android.widget.ProgressBar pb = new android.widget.ProgressBar(this);
             card.addView(pb);
             TextView lbl = new TextView(this);
-            lbl.setText("Cargando...");
+            lbl.setText(aionT("loading"));
             lbl.setTextColor(Color.parseColor("#1B365D"));
             lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
             lbl.setTypeface(null, Typeface.BOLD);
@@ -3541,25 +3688,195 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    private void recomputeComputedSignals() {
-        if (computedNodes.isEmpty()) return;
-        int maxPasses = Math.min(computedNodes.size() + 1, 8);
-        for (int pass = 0; pass < maxPasses; pass++) {
-            boolean changed = false;
-            for (JSONObject cn : computedNodes) {
-                String cid = cn.optString("id", "");
-                JSONObject kind = cn.optJSONObject("kind");
-                JSONObject expr = kind != null ? kind.optJSONObject("expr") : null;
-                if (cid.isEmpty() || expr == null) continue;
-                Object next = evalExpr(expr, null, null, -1);
-                Object prev = signals.get(cid);
-                if (!valuesEqual(prev, next)) {
-                    signals.put(cid, next);
-                    changed = true;
+    private void collectSignalRefsJson(Object node, Set<String> out) {
+        if (node == null) return;
+        if (node instanceof String) {
+            String s = (String) node;
+            if (!s.contains("#S") && !s.contains("#C")) return;
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("#(?:S|C)[A-Za-z0-9_]*").matcher(s);
+            while (m.find()) {
+                String id = m.group();
+                if (!id.startsWith("#CFG") && !id.startsWith("#CMP")) out.add(id);
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray a = (JSONArray) node;
+            for (int i = 0; i < a.length(); i++) collectSignalRefsJson(a.opt(i), out);
+        } else if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            if ("node_ref".equals(o.optString("expr_kind"))) {
+                String ref = o.optString("value", "");
+                if ((ref.startsWith("#S") || ref.startsWith("#C")) && !ref.startsWith("#CFG") && !ref.startsWith("#CMP")) {
+                    out.add(ref);
+                }
+                return;
+            }
+            Iterator<String> ks = o.keys();
+            while (ks.hasNext()) collectSignalRefsJson(o.opt(ks.next()), out);
+        }
+    }
+
+    private void buildComputedGraph() {
+        computedDeps.clear();
+        computedRevDeps.clear();
+        computedTopoOrder.clear();
+        computedById.clear();
+        dirtyComputed.clear();
+        Map<String, Integer> inDegree = new HashMap<>();
+        for (JSONObject cn : computedNodes) {
+            String cid = cn.optString("id", "");
+            if (cid.isEmpty()) continue;
+            computedById.put(cid, cn);
+            inDegree.put(cid, 0);
+        }
+        for (Map.Entry<String, JSONObject> entry : computedById.entrySet()) {
+            String cid = entry.getKey();
+            JSONObject kind = entry.getValue().optJSONObject("kind");
+            JSONObject expr = kind != null ? kind.optJSONObject("expr") : null;
+            Set<String> deps = new HashSet<>();
+            collectSignalRefsJson(expr, deps);
+            deps.remove(cid);
+            computedDeps.put(cid, deps);
+            for (String d : deps) {
+                computedRevDeps.computeIfAbsent(d, k -> new HashSet<>()).add(cid);
+                if (computedById.containsKey(d)) {
+                    inDegree.put(cid, inDegree.get(cid) + 1);
                 }
             }
-            if (!changed) break;
         }
+        java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>();
+        for (Map.Entry<String, Integer> e : inDegree.entrySet()) {
+            if (e.getValue() == 0) queue.add(e.getKey());
+        }
+        while (!queue.isEmpty()) {
+            String cur = queue.poll();
+            computedTopoOrder.add(cur);
+            Set<String> dependents = computedRevDeps.get(cur);
+            if (dependents == null) continue;
+            for (String dep : dependents) {
+                if (!computedById.containsKey(dep)) continue;
+                int next = inDegree.get(dep) - 1;
+                inDegree.put(dep, next);
+                if (next == 0) queue.add(dep);
+            }
+        }
+        if (computedTopoOrder.size() < computedById.size()) {
+            for (String cid : computedById.keySet()) {
+                if (!computedTopoOrder.contains(cid)) computedTopoOrder.add(cid);
+            }
+        }
+        dirtyComputed.addAll(computedTopoOrder);
+        computedGraphReady = true;
+    }
+
+    private void markSignalDirty(String sigId) {
+        if (sigId == null || sigId.isEmpty()) return;
+        markDirtyPersist(sigId);
+        if (!computedGraphReady) buildComputedGraph();
+        java.util.ArrayDeque<String> stack = new java.util.ArrayDeque<>();
+        Set<String> seen = new HashSet<>();
+        stack.push(sigId);
+        while (!stack.isEmpty()) {
+            String cur = stack.pop();
+            Set<String> dependents = computedRevDeps.get(cur);
+            if (dependents == null) continue;
+            for (String cid : dependents) {
+                if (seen.add(cid)) {
+                    dirtyComputed.add(cid);
+                    stack.push(cid);
+                }
+            }
+        }
+    }
+
+    private void recomputeComputedSignals() {
+        if (computedNodes.isEmpty()) return;
+        if (!computedGraphReady) buildComputedGraph();
+        boolean fullPass = dirtyComputed.isEmpty();
+        for (String cid : computedTopoOrder) {
+            if (!fullPass && !dirtyComputed.contains(cid)) continue;
+            JSONObject cn = computedById.get(cid);
+            JSONObject kind = cn != null ? cn.optJSONObject("kind") : null;
+            JSONObject expr = kind != null ? kind.optJSONObject("expr") : null;
+            if (expr == null) continue;
+            Object next = evalExpr(expr, null, null, -1);
+            Object prev = signals.get(cid);
+            if (!valuesEqual(prev, next)) {
+                signals.put(cid, next);
+            }
+        }
+        dirtyComputed.clear();
+    }
+
+    private String aionT(String key) {
+        String custom = i18nMap.get(key);
+        if (custom != null && !custom.isEmpty()) return custom;
+        if ("search_placeholder".equals(key)) return "Search...";
+        if ("close".equals(key)) return "Close";
+        if ("loading".equals(key)) return "Loading...";
+        if ("saved_prefix".equals(key)) return "Saved: ";
+        if ("save_error".equals(key)) return "Failed to save file";
+        if ("no_results".equals(key)) return "No results";
+        return key;
+    }
+
+    private String aionItemStableKey(Object elem, int idx) {
+        if (elem instanceof JSONObject) {
+            JSONObject o = (JSONObject) elem;
+            for (String k : new String[]{"id", "key", "uuid", "_id"}) {
+                String v = o.optString(k, "");
+                if (!v.isEmpty() && !"null".equals(v)) return v;
+            }
+        }
+        return "idx_" + idx;
+    }
+
+    private int calculateInSampleSize(BitmapFactory.Options opts, int reqW, int reqH) {
+        int h = opts.outHeight;
+        int w = opts.outWidth;
+        int inSampleSize = 1;
+        if (h > reqH || w > reqW) {
+            int halfH = h / 2;
+            int halfW = w / 2;
+            while ((halfH / inSampleSize) >= reqH && (halfW / inSampleSize) >= reqW) {
+                inSampleSize *= 2;
+            }
+        }
+        return Math.max(1, inSampleSize);
+    }
+
+    private void loadImageCached(String rawUrl, int reqW, int reqH, ImageView iv) {
+        String cacheKey = rawUrl + "@" + reqW + "x" + reqH;
+        Bitmap mem = imageMemoryCache.get(cacheKey);
+        if (mem != null && !mem.isRecycled()) {
+            iv.setImageBitmap(mem);
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                java.io.File cacheDir = new java.io.File(getCacheDir(), "aion_img_cache");
+                if (!cacheDir.exists()) cacheDir.mkdirs();
+                String diskName = Integer.toHexString(rawUrl.hashCode()) + "_" + Math.abs(rawUrl.length()) + ".img";
+                java.io.File diskFile = new java.io.File(cacheDir, diskName);
+                if (!diskFile.exists() || diskFile.length() == 0) {
+                    try (InputStream is = new URL(rawUrl).openStream();
+                         java.io.FileOutputStream fos = new java.io.FileOutputStream(diskFile)) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = is.read(buf)) >= 0) fos.write(buf, 0, n);
+                    }
+                }
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(diskFile.getAbsolutePath(), bounds);
+                BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+                decodeOpts.inSampleSize = calculateInSampleSize(bounds, reqW, reqH);
+                Bitmap bmp = BitmapFactory.decodeFile(diskFile.getAbsolutePath(), decodeOpts);
+                if (bmp != null) {
+                    imageMemoryCache.put(cacheKey, bmp);
+                    mainHandler.post(() -> iv.setImageBitmap(bmp));
+                }
+            } catch (Exception ignored) {}
+        });
     }
 
     private static boolean valuesEqual(Object a, Object b) {
@@ -3605,14 +3922,40 @@ public class MainActivity extends Activity {
             } else if (rawData != null) {
                 bytes = String.valueOf(rawData).getBytes(StandardCharsets.UTF_8);
             }
-            java.io.File outDir = new java.io.File(System.getProperty("java.io.tmpdir", "/tmp"));
+            String safeMime = (mime != null && !mime.isEmpty()) ? mime : "application/octet-stream";
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, outName);
+                cv.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+                cv.put(MediaStore.Downloads.IS_PENDING, 1);
+                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (uri != null) {
+                    try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+                        if (os != null) os.write(bytes);
+                    }
+                    cv.clear();
+                    cv.put(MediaStore.Downloads.IS_PENDING, 0);
+                    getContentResolver().update(uri, cv, null, null);
+                    android.content.Intent share = new android.content.Intent(android.content.Intent.ACTION_SEND);
+                    share.setType(safeMime);
+                    share.putExtra(android.content.Intent.EXTRA_STREAM, uri);
+                    share.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    try {
+                        startActivity(android.content.Intent.createChooser(share, outName));
+                    } catch (Exception ignored) {}
+                    Toast.makeText(MainActivity.this, aionT("saved_prefix") + outName, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+            }
+            java.io.File outDir = new java.io.File(getCacheDir(), "shared");
+            if (!outDir.exists()) outDir.mkdirs();
             java.io.File outFile = new java.io.File(outDir, outName);
             try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
                 fos.write(bytes);
             }
-            Toast.makeText(MainActivity.this, "Guardado: " + outFile.getName(), Toast.LENGTH_SHORT).show();
+            Toast.makeText(MainActivity.this, aionT("saved_prefix") + outFile.getName(), Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
-            Toast.makeText(MainActivity.this, "Error al guardar archivo", Toast.LENGTH_SHORT).show();
+            Toast.makeText(MainActivity.this, aionT("save_error"), Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -4348,8 +4691,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override
-    public void onBackPressed() {
+    private boolean handleAionBack() {
         if (!navHistory.isEmpty()) {
             String prev = navHistory.pop();
             for (Map.Entry<String, JSONObject> e : nodeMap.entrySet()) {
@@ -4363,7 +4705,7 @@ public class MainActivity extends Activity {
                                 if (prev.equals(ch.optString(i))) {
                                     activeScreens.put(e.getKey(), prev);
                                     applyRouterVisibility();
-                                    return;
+                                    return true;
                                 }
                             }
                         }
@@ -4371,12 +4713,33 @@ public class MainActivity extends Activity {
                 }
             }
         }
+        return false;
+    }
+
+    private void registerBackDispatcher() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                () -> {
+                    if (!handleAionBack()) {
+                        finish();
+                    }
+                }
+            );
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (handleAionBack()) return;
         super.onBackPressed();
     }
 
     @Override
     protected void onDestroy() {
         devReloadRunning = false;
+        flushPersistedSignals();
         mainHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }

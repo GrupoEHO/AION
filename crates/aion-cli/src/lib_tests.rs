@@ -3688,3 +3688,66 @@ message Invoice {
         let rep2 = aion_checker::check_program(&missing, &build_registry(None).unwrap());
         assert!(rep2.diagnostics.iter().any(|d| d.code == "W_A11Y_MISSING_ALT"));
     }
+
+    #[test]
+    fn mobile_hitos_29_32_android_and_ios_hardening_parity() {
+        let android_tmpl = include_str!("templates/MainActivity.java.tmpl");
+        // Hito 29: diffed/recycled LIST, topological computed graph, debounced @persist
+        assert!(android_tmpl.contains("rowViewCache"));
+        assert!(android_tmpl.contains("aionItemStableKey("));
+        assert!(android_tmpl.contains("computedTopoOrder"));
+        assert!(android_tmpl.contains("buildComputedGraph()"));
+        assert!(android_tmpl.contains("PERSIST_DEBOUNCE_MS"));
+        assert!(android_tmpl.contains("flushPersistedSignals()"));
+        // Hito 30: fluid LinearLayout handling
+        assert!(android_tmpl.contains("fll.setOrientation("));
+        // Hito 31: a11y, i18n, IMG LruCache + inSampleSize, OnBackInvokedDispatcher, MediaStore/Share Sheet
+        assert!(android_tmpl.contains("setContentDescription("));
+        assert!(android_tmpl.contains("setAccessibilityHeading(true)"));
+        assert!(android_tmpl.contains("setLabelFor("));
+        assert!(android_tmpl.contains("private String aionT("));
+        assert!(!android_tmpl.contains("\"Buscar...\""));
+        assert!(!android_tmpl.contains("\"Cerrar\""));
+        assert!(!android_tmpl.contains("\"Cargando...\""));
+        assert!(!android_tmpl.contains("\"Guardado: \""));
+        assert!(!android_tmpl.contains("\"Error al guardar archivo\""));
+        assert!(android_tmpl.contains("LruCache<String, Bitmap>"));
+        assert!(android_tmpl.contains("inSampleSize"));
+        assert!(android_tmpl.contains("registerOnBackInvokedCallback"));
+        assert!(android_tmpl.contains("MediaStore.Downloads"));
+        assert!(android_tmpl.contains("ACTION_SEND"));
+
+        let ios_tmpl = include_str!("templates/AionApp.swift");
+        // Hito 29: granular Combine subjects, stable LIST IDs, topological computed graph, debounced UserDefaults
+        assert!(ios_tmpl.contains("PassthroughSubject<Void, Never>"));
+        assert!(ios_tmpl.contains("itemStableKey("));
+        assert!(ios_tmpl.contains("computedTopoOrder"));
+        assert!(ios_tmpl.contains("buildComputedGraph()"));
+        assert!(ios_tmpl.contains("markDirtyPersist("));
+        assert!(ios_tmpl.contains("flushPersistedSignals()"));
+        // Hito 30: fluid native SwiftUI containers
+        assert!(ios_tmpl.contains("struct AionFluidNodeView: View"));
+        // Hito 31: a11y, i18n, async on_401 completion, UIActivityViewController Share Sheet
+        assert!(ios_tmpl.contains(".accessibilityLabel("));
+        assert!(ios_tmpl.contains(".accessibilityAddTraits(.isHeader)"));
+        assert!(ios_tmpl.contains("func aionT("));
+        assert!(!ios_tmpl.contains("\"Buscar...\""));
+        assert!(!ios_tmpl.contains("\"Cerrar\""));
+        assert!(!ios_tmpl.contains("\"Guardado: "));
+        assert!(!ios_tmpl.contains("\"Error al guardar archivo\""));
+        assert!(ios_tmpl.contains("onComplete: (() -> Void)? = nil"));
+        assert!(ios_tmpl.contains("UIActivityViewController("));
+        // Hito 32: iOS dev hot reload polling
+        assert!(ios_tmpl.contains("func startDevHotReload()"));
+        assert!(ios_tmpl.contains("/__aion/dev/poll?since="));
+
+        // Verify i18n & lang propagated into Android and iOS bundle payloads
+        let prog = parse_program(EXAMPLE_AION).unwrap();
+        let android_bundle = crate::android::build_android_bundle_payload(&prog, None, None, None).unwrap();
+        assert!(android_bundle.get("i18n").is_some());
+        assert!(android_bundle.get("lang").is_some());
+        let ios_bundle = crate::ios_dev::build_ios_dev_bundle_payload(&prog, None, "http://127.0.0.1:8788").unwrap();
+        assert_eq!(ios_bundle["devServerUrl"], "http://127.0.0.1:8788");
+        assert!(ios_bundle.get("i18n").is_some());
+        assert!(ios_bundle.get("lang").is_some());
+    }

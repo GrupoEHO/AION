@@ -288,3 +288,33 @@
 - [x] **28.1 Seguridad de transporte en Release:** `android.rs` emite `android:usesCleartextTraffic="false"` en `--release` (manteniendo `true` solo en `--debug`, `dev_server_url` o loopback/`10.0.2.2`); `ios.rs` omite `NSAllowsArbitraryLoads` en `--release` usando `NSAllowsLocalNetworking`.
 - [x] **28.2 Trazabilidad de errores:** Tabla `sourceMap` (`node_id -> line`) y hook global `aionReportError` (`window.__aionLastError` / `window.onaionerror`) reportando `node_id`, `event`, `action` y línea fuente.
 - [x] **28.3 Validación de producción y paridad de spec:** Sincronizados `UiCenteredView`, `UiSectionCard`, `UiFormRow` y `UiModalForm` en `STD_UI_COMPONENTS` (`spec.rs`); `cargo test --workspace`, `aion conformance` en los 4 targets (`sim`, `web`, `android`, `ios`) y builds `--release` de `web`, `desktop`, `android` e `ios` verificados en verde.
+
+---
+
+## Hito 29: Listas Virtualizadas y Reactividad Granular Móvil `[COMPLETADO]`
+- [x] **29.1 `LIST` diffed/reciclable en Android (`MainActivity.java.tmpl`):** Reemplazado `ll.removeAllViews()` destructivo por `rowViewCache` + `rowDataCache` + `aionItemStableKey(...)`; cambios en señales no relacionadas mantienen intactas las filas, el *scroll* y el foco.
+- [x] **29.2 Grafo topológico de `#C_*` (Android & iOS):** Sustituido el recálculo ciego de 8 pasadas por evaluación topológica (`buildComputedGraph` / `computedTopoOrder` / `dirtyComputed` / `markSignalDirty`) en ambos templates.
+- [x] **29.3 Suscripciones granulares e IDs estables en iOS (`AionApp.swift`):** Eliminado `@Published var signals` global en favor de `PassthroughSubject<Void, Never>` por señal (`signalPublisher(for:)` / `notifySignalChanged`), y reemplazado `id: \.offset` en `LazyVStack`/`LazyHStack` por `itemStableKey(_:index:)`.
+- [x] **29.4 Persistencia `@persist` con dirty-tracking + debounce (250 ms):** `markDirtyPersist` + `flushPersistedSignals` implementados sobre `SharedPreferences` (Android, con *flush* en `onDestroy`) y `UserDefaults` (iOS, con `DispatchWorkItem` cancelable).
+
+---
+
+## Hito 30: Layout Nativo Fluido Móvil (Fin del Escalado Rígido `scaleX`/`scaleY`) `[COMPLETADO]`
+- [x] **30.1 Android fluido (`MainActivity.java.tmpl`):** Orientación nativa `LinearLayout` en contenedores `FLEX`, respeto de `WindowInsets`, tablets y orientación horizontal, manteniendo posicionamiento absoluto únicamente para *overlays*/`MODAL`.
+- [x] **30.2 iOS fluido (`AionApp.swift`):** `AionStageView` migrado a `AionFluidNodeView` con contenedores SwiftUI nativos (`VStack`, `HStack`, `ScrollView` incluyendo `FLEX[scroll:true]`, y `ZStack` solo para `MODAL`/overlays), respetando `SafeArea`, iPad y modo horizontal.
+
+---
+
+## Hito 31: Accesibilidad (a11y), i18n y Correcciones para Tiendas Móviles `[COMPLETADO]`
+- [x] **31.1 Accesibilidad nativa:** `aria_label`/`alt` → `setContentDescription` (Android) / `.accessibilityLabel` (iOS); `role:h1|h2|h3|h4` → `setAccessibilityHeading(true)` (API 28+) / `.accessibilityAddTraits(.isHeader)`; `for` → `setLabelFor` (Android).
+- [x] **31.2 Diccionario `[i18n]` (`aionT`):** Propagación de `lang` e `i18n` desde `aion.toml` en `android.rs` e `ios.rs`; eliminados todos los textos hardcodeados en español (`"Buscar..."`, `"Cerrar"`, `"Cargando..."`, `"Guardado: "`, `"Error al guardar archivo"`) en ambos runtimes.
+- [x] **31.3 Caché de `IMG` en Android:** `LruCache<String, Bitmap>` + caché en disco (`getCacheDir()/aion_img_cache/`) + *downsampling* en 2 pasadas (`calculateInSampleSize` / `inSampleSize`).
+- [x] **31.4 Navegación atrás Android API 33+:** `registerBackDispatcher()` usando `OnBackInvokedDispatcher` (`targetSdk = 36`), preservando `@SuppressWarnings("deprecation") onBackPressed()` para API < 33.
+- [x] **31.5 `on_401` asíncrono en iOS:** Corregida la condición de carrera en `performTask` añadiendo `onComplete: (() -> Void)?` a `runActionChain` para esperar la cadena completa de *refresh* de token antes de reintentar.
+- [x] **31.6 Share Sheet en `aionSaveBlob`:** Android API 29+ guarda en `MediaStore.Downloads` y abre `Intent.ACTION_SEND`; iOS presenta `UIActivityViewController` (con ancla popover para iPad).
+
+---
+
+## Hito 32: Paridad DX (`aion dev ios`) y Verificación Integral `[COMPLETADO]`
+- [x] **32.1 `aion dev ios` con Hot Reload por polling HTTP:** Nuevo módulo `crates/aion-cli/src/ios_dev.rs` (`/__aion/dev/poll?since=` + `/__aion/dev/bundle.json`) conectado en `main.rs`, con `startDevHotReload()` en `AionApp.swift` y `dev_server_url` en `IosBuildOptions`.
+- [x] **32.2 Pruebas y paridad:** Añadido `mobile_hitos_29_32_android_and_ios_hardening_parity` en `lib_tests.rs`, `swiftc -parse` verificado en `AionApp.swift`, `cargo test --workspace` y `aion conformance --targets sim,web,android,ios` en verde.

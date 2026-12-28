@@ -109,6 +109,8 @@ pub struct IosBuildOptions {
     pub version_name: String,
     pub build_number: u32,
     pub api_base_url: Option<String>,
+    #[serde(default)]
+    pub dev_server_url: Option<String>,
     pub out_dir: PathBuf,
     pub debug: bool,
     pub simulator: bool,
@@ -129,6 +131,7 @@ impl Default for IosBuildOptions {
             version_name: "0.1.0".to_string(),
             build_number: 1,
             api_base_url: None,
+            dev_server_url: None,
             out_dir: PathBuf::from("build/ios"),
             debug: false,
             simulator: false,
@@ -213,7 +216,7 @@ pub fn build_ios_app(
     let icons = aion_ext::collect_program_icons(program, &reg);
     let native_program = crate::native_args::native_program_json(program);
     let project_meta = crate::web_build::ProjectMeta::load_from_dir(Path::new("."));
-    let bundle_payload = json!({
+    let mut bundle_payload = json!({
         "apiBaseUrl": api_base_url,
         "program": native_program,
         "signals": initial_signals,
@@ -221,9 +224,14 @@ pub fn build_ios_app(
         "extServices": plugin_bundle.service_classes,
         "sqliteAliases": plugin_bundle.sqlite_aliases,
         "clientEnv": project_meta.client_env,
+        "lang": project_meta.lang.clone().unwrap_or_else(|| "en".to_string()),
+        "i18n": project_meta.i18n,
         "layout": layout,
         "proto": proto,
     });
+    if let Some(dev_url) = &opts.dev_server_url {
+        bundle_payload["devServerUrl"] = json!(dev_url);
+    }
     let bundle_json_path = src_dir.join("aion_bundle.json");
     fs::write(
         &bundle_json_path,
