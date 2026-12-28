@@ -475,7 +475,7 @@ public class MainActivity extends Activity {
             JSONArray args = ui.optJSONArray("args");
             JSONObject body = ui.optJSONObject("body");
 
-            View view;
+            View view = null;
             int strokePx = Math.max(1, Math.round(1.5f * scale));
             if ("BTN".equals(widget)) {
                 LinearLayout btn = new LinearLayout(this);
@@ -1335,6 +1335,10 @@ public class MainActivity extends Activity {
                     }
                     containerInnerMap.put(id, ll);
                     view = ll;
+                } else {
+                    FrameLayout fallbackBox = new FrameLayout(this);
+                    containerInnerMap.put(id, fallbackBox);
+                    view = fallbackBox;
                 }
             }
 
