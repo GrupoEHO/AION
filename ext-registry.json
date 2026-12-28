@@ -139,6 +139,12 @@
       "latest": "1.0.0",
       "targets": ["c"],
       "summary": "ROS 2 / micro-ROS C99 bridge for joint states, cmd_vel, and odometry in #JOB:RT."
+    },
+    "aion/csv": {
+      "repo": "github.com/GrupoEHO/aion-ext-csv",
+      "latest": "1.0.0",
+      "targets": ["web"],
+      "summary": "RFC 4180 CSV parser, serializer, BOM/Windows-1252 decoder, header validator, formula-injection guard, and client import/export."
     }
   }
 }

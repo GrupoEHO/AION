@@ -1,0 +1,113 @@
+{
+  "abi": 1,
+  "id": "aion/csv",
+  "ver": "1.0.0",
+  "caps": ["ui"],
+  "types": {
+    "CsvHeaderCheck": {
+      "ok": "bool",
+      "missing": "list<str>",
+      "found": "list<str>",
+      "delimiter": "str"
+    },
+    "CsvImportFile": {
+      "cancelled": "bool",
+      "name": "str",
+      "size": "i32",
+      "delimiter": "str",
+      "headers": "list<str>",
+      "rows": "list<map<str,str>>",
+      "row_count": "i32"
+    }
+  },
+  "errs": [
+    "parse_error",
+    "encoding_error",
+    "picker_error",
+    "download_error"
+  ],
+  "fns": {
+    "parse": {
+      "args": [
+        { "n": "text", "t": "str" },
+        { "n": "delimiter", "t": "str", "opt": true },
+        { "n": "normalize_headers", "t": "bool", "opt": true }
+      ],
+      "ret": "list<map<str,str>>",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["parse_error"]
+    },
+    "parse_bytes": {
+      "args": [
+        { "n": "data", "t": "any" },
+        { "n": "delimiter", "t": "str", "opt": true },
+        { "n": "normalize_headers", "t": "bool", "opt": true }
+      ],
+      "ret": "list<map<str,str>>",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["parse_error", "encoding_error"]
+    },
+    "stringify": {
+      "args": [
+        { "n": "rows", "t": "list<any>" },
+        { "n": "headers", "t": "list<str>", "opt": true },
+        { "n": "delimiter", "t": "str", "opt": true },
+        { "n": "include_bom", "t": "bool", "opt": true }
+      ],
+      "ret": "str",
+      "async": false,
+      "scope": ["client"],
+      "errs": []
+    },
+    "validate_headers": {
+      "args": [
+        { "n": "text", "t": "str" },
+        { "n": "required", "t": "list<str>" },
+        { "n": "delimiter", "t": "str", "opt": true }
+      ],
+      "ret": "@CsvHeaderCheck",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["parse_error"]
+    },
+    "template": {
+      "args": [
+        { "n": "headers", "t": "list<str>" },
+        { "n": "sample_row", "t": "list<str>", "opt": true },
+        { "n": "delimiter", "t": "str", "opt": true }
+      ],
+      "ret": "str",
+      "async": false,
+      "scope": ["client"],
+      "errs": []
+    },
+    "pick_and_parse": {
+      "args": [
+        { "n": "accept", "t": "str", "opt": true },
+        { "n": "delimiter", "t": "str", "opt": true },
+        { "n": "normalize_headers", "t": "bool", "opt": true }
+      ],
+      "ret": "@CsvImportFile",
+      "async": true,
+      "scope": ["client"],
+      "errs": ["parse_error", "encoding_error", "picker_error"]
+    },
+    "download": {
+      "args": [
+        { "n": "filename", "t": "str" },
+        { "n": "rows", "t": "list<any>" },
+        { "n": "headers", "t": "list<str>", "opt": true },
+        { "n": "delimiter", "t": "str", "opt": true }
+      ],
+      "ret": "bool",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["download_error"]
+    }
+  },
+  "web": {
+    "entry": "web/index.js"
+  }
+}

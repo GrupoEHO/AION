@@ -38,6 +38,7 @@
     .aion-inp-wrap > .aion-inp:focus + .aion-inp-lbl, .aion-inp-wrap > .aion-inp:not(:placeholder-shown) + .aion-inp-lbl { top: 0; transform: translateY(-50%); font-size: 11px; font-weight: 600; background: var(--aion-inp-bg, #FFFFFF); }
     .aion-inp-wrap > .aion-inp:focus + .aion-inp-lbl { color: var(--aion-focus-border, #2563EB); }
     .aion-sel { border: 1px solid #CBD5E1; padding: 0 10px; color: #0F172A; font-size: 14px; outline: none; cursor: pointer; }
+    .aion-btn, .aion-inp, .aion-inp-wrap, .aion-sel { pointer-events: auto; }
     .aion-search-inp::placeholder { color: var(--aion-search-ph, #64748B); }
     .aion-search-inp:focus { border-color: var(--aion-focus-border, #2563EB) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--aion-focus-border, #2563EB) 22%, transparent); }
     .aion-txt { white-space: nowrap; pointer-events: none; }
@@ -953,7 +954,7 @@
 
 /*__AION_CLIENT_EXT_JS__*/
 
-    async function runNodeEvent(ui, evName, itemCtx) {
+    async function runNodeEvent(ui, evName, itemCtx, skipRender) {
       const handlers = (ui.events || []).filter(e => e.event === evName);
       if (!handlers.length) return;
       const state = { needsRender: false, aborted: false };
@@ -1284,7 +1285,7 @@
       if (state.needsRender) {
         recomputeComputedSignals();
         savePersistedSignals();
-        renderStage();
+        if (!skipRender) renderStage();
       }
     }
 
@@ -1914,7 +1915,7 @@
                       markComputedDirty(searchBindSig);
                       recomputeComputedSignals();
                     }
-                    await runNodeEvent(ui, 'search', null);
+                    await runNodeEvent(ui, 'search', null, true);
                     if (!pop.isConnected || seq !== searchSeq) return;
                     opts = extractSelectOptions(ui);
                     renderMatches(searchInp.value, false);
@@ -3075,7 +3076,14 @@
             el.style.height = box.height + 'px';
             el.style.flexShrink = '0';
           }
-          if (parentIsModal) el.style.pointerEvents = 'auto';
+          const isInteractiveNode = parentIsModal
+            || ui.widget === 'BTN' || ui.widget === 'INP'
+            || ui.widget === 'SEL' || ui.widget === 'SELECT'
+            || ui.widget === 'SW' || ui.widget === 'SWITCH'
+            || ui.widget === 'CANVAS' || ui.widget === 'LIST'
+            || ui.widget === 'MODAL'
+            || (ui.events || []).some(ev => ev.event === 'tap' || ev.event === 'change' || ev.event === 'drag' || ev.event === 'hover' || ev.event === 'context');
+          if (isInteractiveNode) el.style.pointerEvents = 'auto';
           elMap[flowParent].appendChild(el);
         } else {
           const scrollAnc = findScrollAncestor(id);

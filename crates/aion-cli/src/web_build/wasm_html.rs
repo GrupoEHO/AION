@@ -57,6 +57,7 @@ pub(super) fn generate_wasm_index_html(
     .aion-inp-wrap > .aion-inp:focus + .aion-inp-lbl, .aion-inp-wrap > .aion-inp:not(:placeholder-shown) + .aion-inp-lbl {{ top: 0; transform: translateY(-50%); font-size: 11px; font-weight: 600; background: var(--aion-inp-bg, #FFFFFF); }}
     .aion-inp-wrap > .aion-inp:focus + .aion-inp-lbl {{ color: var(--aion-focus-border, #2563EB); }}
     .aion-sel {{ border: 1px solid #CBD5E1; padding: 0 10px; color: #0F172A; font-size: 14px; outline: none; cursor: pointer; }}
+    .aion-btn, .aion-inp, .aion-inp-wrap, .aion-sel {{ pointer-events: auto; }}
     .aion-search-inp::placeholder {{ color: var(--aion-search-ph, #64748B); }}
     .aion-search-inp:focus {{ border-color: var(--aion-focus-border, #2563EB) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--aion-focus-border, #2563EB) 22%, transparent); }}
     .aion-txt {{ white-space: nowrap; pointer-events: none; }}
@@ -89,6 +90,7 @@ pub(super) fn generate_wasm_index_html(
     const tplCache = new Map();
     const selOptionsCache = new Map();
     let activeScreens = {{}};
+    let openModalIds = new Set();
     const STORAGE_PREFIX = 'aion_state:' + (location.pathname || 'root') + ':';
 
     function currentSignals() {{
@@ -1654,7 +1656,7 @@ pub(super) fn generate_wasm_index_html(
 
 {client_ext_js}
 
-    async function runNodeEvent(ui, evName, itemCtx) {{
+    async function runNodeEvent(ui, evName, itemCtx, skipRender) {{
       const handlers = (ui.events || []).filter(e => e.event === evName);
       if (!handlers.length) return;
       const state = {{ needsRender: false, aborted: false }};
@@ -2057,7 +2059,7 @@ pub(super) fn generate_wasm_index_html(
 
       if (state.needsRender) {{
         savePersisted();
-        renderStage();
+        if (!skipRender) renderStage();
       }}
     }}
 
@@ -2326,6 +2328,9 @@ pub(super) fn generate_wasm_index_html(
       activeListControllers.clear();
       stage.style.width = layout.viewport.width + 'px';
       stage.style.height = layout.viewport.height + 'px';
+      const prevOpenModals = openModalIds;
+      const nextOpenModals = new Set();
+      openModalIds = nextOpenModals;
       stage.innerHTML = '';
 
       const nodeMap = Object.keys(programNodeMap).length > 0 ? programNodeMap : (() => {{
@@ -2713,7 +2718,7 @@ pub(super) fn generate_wasm_index_html(
                   debounceTimer = setTimeout(async () => {{
                     debounceTimer = null;
                     if (searchBindSig) setSignalSafe(searchBindSig, coerceVal(searchBindSig, q));
-                    await runNodeEvent(ui, 'search', null);
+                    await runNodeEvent(ui, 'search', null, true);
                     if (!pop.isConnected || seq !== searchSeq) return;
                     opts = extractSelectOptions(ui, currentSignals());
                     renderMatches(searchInp.value, false);
@@ -3364,7 +3369,8 @@ pub(super) fn generate_wasm_index_html(
             el.style.webkitBackdropFilter = 'blur(3px)';
             const mAnim = getUiArg(ui, 'anim', null);
             const mMs = Number(getUiArg(ui, 'anim_ms', null) ?? 200);
-            if (mAnim !== 'none') el.style.animation = `aionFadeIn ${{mMs}}ms ease-out both`;
+            nextOpenModals.add(id);
+            if (mAnim !== 'none' && !prevOpenModals.has(id)) el.style.animation = `aionFadeIn ${{mMs}}ms ease-out both`;
           }}
           if (ui.widget === 'FLEX') {{
             const fBg = resolveColor(getUiArg(ui, 'bg', null), null);
@@ -3961,7 +3967,14 @@ pub(super) fn generate_wasm_index_html(
             el.style.height = box.height + 'px';
             el.style.flexShrink = '0';
           }}
-          if (parentIsModal) el.style.pointerEvents = 'auto';
+          const isInteractiveNode = parentIsModal
+            || ui.widget === 'BTN' || ui.widget === 'INP'
+            || ui.widget === 'SEL' || ui.widget === 'SELECT'
+            || ui.widget === 'SW' || ui.widget === 'SWITCH'
+            || ui.widget === 'CANVAS' || ui.widget === 'LIST'
+            || ui.widget === 'MODAL'
+            || (ui.events || []).some(ev => ev.event === 'tap' || ev.event === 'change' || ev.event === 'drag' || ev.event === 'hover' || ev.event === 'context');
+          if (isInteractiveNode) el.style.pointerEvents = 'auto';
           elMap[flowParent].appendChild(el);
         }} else {{
           const scrollAnc = findScrollAncestor(id);
