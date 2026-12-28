@@ -177,6 +177,7 @@ pub(super) fn generate_wasm_index_html(
         }}
       }}
       const active = new Set();
+      const visitedActions = new Set();
       const scanStr = (s) => {{
         if (typeof s !== 'string') return;
         const re = /#(C[A-Za-z0-9_]*)/g;
@@ -185,14 +186,45 @@ pub(super) fn generate_wasm_index_html(
           if (!m[0].startsWith('#CFG') && !m[0].startsWith('#CMP')) active.add(m[0]);
         }}
       }};
+      const scanActionById = (actId) => {{
+        if (typeof actId !== 'string' || !actId.startsWith('#ACT') || visitedActions.has(actId)) return;
+        visitedActions.add(actId);
+        const actNode = actionMap[actId] || bundle.program.nodes.find(x => x.id === actId && x.kind?.node_type === 'action');
+        if (actNode?.kind) scanExpr(actNode.kind);
+      }};
       const scanExpr = (e) => {{
+        if (typeof e === 'string') {{
+          if (e.includes('#C')) scanStr(e);
+          if (e.startsWith('#ACT')) scanActionById(e);
+          return;
+        }}
         if (!e || typeof e !== 'object') return;
-        if (e.expr_kind === 'node_ref' && typeof e.value === 'string' && e.value.startsWith('#C') && !e.value.startsWith('#CFG') && !e.value.startsWith('#CMP')) {{
-          active.add(e.value);
+        if (e.expr_kind === 'node_ref' && typeof e.value === 'string') {{
+          if (e.value.startsWith('#C') && !e.value.startsWith('#CFG') && !e.value.startsWith('#CMP')) {{
+            active.add(e.value);
+          }} else if (e.value.startsWith('#ACT')) {{
+            scanActionById(e.value);
+          }}
+        }}
+        if (e.action_kind === 'call' && typeof e.api === 'string') {{
+          const apiNode = apiMap[e.api] || nodeMap[e.api];
+          if (apiNode) {{
+            scanExpr(apiNode.props);
+            const srvNode = srvMap[apiNode.srv_ref] || nodeMap[apiNode.srv_ref];
+            if (srvNode) scanExpr(srvNode.props);
+          }}
+        }}
+        if (Array.isArray(e)) {{
+          for (let i = 0; i < e.length; i++) scanExpr(e[i]);
+          return;
         }}
         for (const v of Object.values(e)) {{
-          if (Array.isArray(v)) v.forEach(scanExpr);
-          else if (v && typeof v === 'object') scanExpr(v);
+          if (typeof v === 'string') {{
+            if (v.includes('#C')) scanStr(v);
+            if (v.startsWith('#ACT')) scanActionById(v);
+          }} else if (v && typeof v === 'object') {{
+            scanExpr(v);
+          }}
         }}
       }};
       for (const n of bundle.program.nodes) {{
@@ -210,6 +242,9 @@ pub(super) fn generate_wasm_index_html(
           }} else if (v.arg_kind === 'expr') {{
             scanExpr(v.value?.kind || v.value);
           }}
+        }}
+        if (Array.isArray(n.kind.events) && n.kind.events.length > 0) {{
+          scanExpr(n.kind.events);
         }}
       }}
       return Array.from(active);

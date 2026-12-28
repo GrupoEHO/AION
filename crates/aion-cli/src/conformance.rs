@@ -3339,4 +3339,99 @@ function requestAnimationFrame(fn) {{ fn(); }}
             "live search must update virtual list in-place: {m}"
         );
     }
+
+    #[test]
+    fn wasm_active_computed_scans_events_and_transitive_actions() {
+        let Some((engine, js_bin)) = find_js_engine() else {
+            return;
+        };
+        let src = r#"
+#S_email:str = ""
+#S_other:i32 = 0
+#C_email_valid:bool = CONTAINS(#S_email, "@")
+#C_form_ready:bool = #C_email_valid && LEN(#S_email) > 3
+#C_other_only:i32 = #S_other * 2
+
+#ACT_helper {
+  if #C_form_ready {
+    TOAST("OK")
+  }
+}
+#ACT_submit {
+  RUN(#ACT_helper)
+}
+
+#N_root:ROOT[w:100%, h:100%, bg:#F8FAFC]{#N_router}
+#N_router:ROUTER[initial:#N_scr_login]{#N_scr_login, #N_scr_other}
+#N_scr_login:FLEX[dir:col, gap:8, pad:16]{#N_inp, #N_btn_next}
+#N_inp:INP[w:260, h:40, r:8, bg:#FFFFFF, bind:#S_email]{"Email"}
+#N_btn_next:BTN[w:140, h:40, r:8, bg:#2563EB]{#N_lbl_next}
+  @tap if !#C_email_valid -> TOAST("Email invalido")
+  @tap if #C_email_valid -> RUN(#ACT_submit)
+#N_lbl_next:TXT[size:14, weight:600, color:#FFFFFF]{"Siguiente"}
+
+#N_scr_other:FLEX[dir:col, gap:8, pad:16]{#N_other_txt}
+#N_other_txt:TXT[size:14, weight:500, color:#0F172A]{"Otro: {#C_other_only}"}
+"#;
+        let prog = aion_parser::parse_program(src).expect("parse router app");
+        let wasm_html = crate::web_build::generate_wasm_html_for_test("TestActiveC", "0.2.0+1", "0.2.0");
+        let script_start = wasm_html.find("<script type=\"module\">").expect("module script") + "<script type=\"module\">".len();
+        let script_end = wasm_html.rfind("</script>").expect("script end");
+        let full_script = &wasm_html[script_start..script_end];
+        let after_import = full_script.find("const APP_VERSION").expect("after import");
+        let iife_pos = full_script.rfind("(async () =>").expect("iife");
+        let runtime_js = &full_script[after_import..iife_pos];
+
+        let out_dir = std::env::temp_dir().join(format!("aion_active_c_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        fs::create_dir_all(&out_dir).expect("mkdir");
+        let prog_json = serde_json::to_string(&json!({ "program": prog })).unwrap();
+        let bundle_path = out_dir.join("bundle.json");
+        fs::write(&bundle_path, &prog_json).expect("write bundle");
+        let bundle_path_js = serde_json::to_string(&bundle_path.display().to_string()).unwrap();
+        let io_preamble = match engine {
+            JsEngine::Jsc => format!("const __emit = print;\nconst __bundleRaw = read({bundle_path_js});"),
+            JsEngine::Node => format!("const __emit = console.log;\nconst __bundleRaw = require('fs').readFileSync({bundle_path_js}, 'utf8');"),
+        };
+
+        let runner_js = format!(
+            r##"
+{io_preamble}
+var location = {{ pathname: '/activec', hash: '' }};
+var window = {{ innerWidth: 1280, innerHeight: 800, addEventListener() {{}} }};
+var document = {{ addEventListener() {{}}, activeElement: null }};
+var localStorage = {{ getItem() {{ return null; }}, setItem() {{}}, removeItem() {{}} }};
+var sessionStorage = {{ getItem() {{ return null; }}, setItem() {{}} }};
+var navigator = {{}};
+{runtime_js}
+bundle = JSON.parse(__bundleRaw);
+initRuntimeCaches();
+initRouters();
+const ids = collectActiveComputedIds().sort();
+__emit(JSON.stringify({{ ids }}));
+"##
+        );
+        let runner_path = out_dir.join("check_active_c.js");
+        fs::write(&runner_path, &runner_js).expect("write runner");
+        let output = Command::new(&js_bin).arg(&runner_path).output().expect("run js");
+        let _ = fs::remove_dir_all(&out_dir);
+        assert!(
+            output.status.success(),
+            "active computed JS test failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let json_line = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).expect("json");
+        let res: Value = serde_json::from_str(json_line).expect("parse json");
+        let ids: Vec<String> = res["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert!(ids.contains(&"#C_email_valid".to_string()), "must include event guard #C_email_valid, got {ids:?}");
+        assert!(ids.contains(&"#C_form_ready".to_string()), "must include transitive #ACT #C_form_ready, got {ids:?}");
+        assert!(!ids.contains(&"#C_other_only".to_string()), "must exclude inactive screen #C_other_only, got {ids:?}");
+    }
 }

@@ -295,6 +295,11 @@ pub fn build_web_bundle(
     })
 }
 
+#[cfg(test)]
+pub(crate) fn generate_wasm_html_for_test(app_name: &str, full_version: &str, aion_version: &str) -> String {
+    generate_wasm_index_html(app_name, full_version, full_version, aion_version)
+}
+
 fn backfill_hidden_layout_boxes(
     masked: &mut aion_runtime_ui::LayoutTree,
     unmasked: &aion_runtime_ui::LayoutTree,
