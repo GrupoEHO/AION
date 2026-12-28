@@ -102,7 +102,6 @@ final class AionStore: ObservableObject {
     // Hito 29: Granular signal storage (avoids global @Published blast radius)
     var signals: [String: Any] = [:]
     private var signalVersions: [String: Int] = [:]
-    private var signalSubjects: [String: PassthroughSubject<Void, Never>] = [:]
     @Published private(set) var layoutRevision: Int = 0
     private var computedDeps: [String: Set<String>] = [:]
     private var computedRevDeps: [String: Set<String>] = [:]
@@ -117,17 +116,20 @@ final class AionStore: ObservableObject {
     private var devReloadVersion: Int = 0
     private var devReloadTimer: Timer? = nil
 
-    func signalPublisher(for id: String) -> AnyPublisher<Void, Never> {
-        if let existing = signalSubjects[id] { return existing.eraseToAnyPublisher() }
-        let s = PassthroughSubject<Void, Never>()
-        signalSubjects[id] = s
-        return s.eraseToAnyPublisher()
-    }
-
     func notifySignalChanged(_ id: String) {
         signalVersions[id, default: 0] &+= 1
-        signalSubjects[id]?.send()
         markSignalDirty(id)
+    }
+
+    /// Single canonical mutation entry point for all iOS signal writes:
+    /// updates storage, marks dirty computed/persisted sets, recomputes topo graph,
+    /// schedules debounced UserDefaults flush, and notifies SwiftUI observers.
+    func mutateSignal(_ id: String, value: Any, coerce: Bool = false) {
+        signals[id] = coerce ? coerceSignalValue(id, value) : value
+        notifySignalChanged(id)
+        recomputeComputedSignals()
+        savePersistedSignals()
+        objectWillChange.send()
     }
 
     func aionT(_ key: String) -> String {
@@ -475,7 +477,6 @@ final class AionStore: ObservableObject {
             if !valuesEqual(signals[cid], nextVal) {
                 signals[cid] = nextVal
                 signalVersions[cid, default: 0] &+= 1
-                signalSubjects[cid]?.send()
                 anyChanged = true
             }
         }
@@ -1254,11 +1255,7 @@ final class AionStore: ObservableObject {
     }
 
     func setSignal(_ id: String, value: Any) {
-        signals[id] = coerceSignalValue(id, value)
-        notifySignalChanged(id)
-        recomputeComputedSignals()
-        savePersistedSignals()
-        objectWillChange.send()
+        mutateSignal(id, value: value, coerce: true)
     }
 
     func extractSelectOptions(_ ui: [String: Any]) -> [(value: String, label: String)] {
@@ -1602,9 +1599,7 @@ final class AionStore: ObservableObject {
                     let at = Int((atVal as? NSNumber)?.doubleValue ?? Double("\(atVal)") ?? -1)
                     if at >= 0 && at < cur.count {
                         cur[at] = evalExpr(actArgs[2], res: nil, item: item, index: index)
-                        signals[sigId] = cur
-                        recomputeComputedSignals()
-                        savePersistedSignals()
+                        mutateSignal(sigId, value: cur)
                     }
                     idx += 1
                     continue
@@ -1614,9 +1609,7 @@ final class AionStore: ObservableObject {
                    let sigId = firstKind["value"] as? String {
                     var cur = (signals[sigId] as? [Any]) ?? []
                     cur.append(evalExpr(actArgs[1], res: nil, item: item, index: index))
-                    signals[sigId] = cur
-                    recomputeComputedSignals()
-                    savePersistedSignals()
+                    mutateSignal(sigId, value: cur)
                     idx += 1
                     continue
                 }
@@ -1635,9 +1628,7 @@ final class AionStore: ObservableObject {
                             cur.remove(at: foundIdx)
                         }
                     }
-                    signals[sigId] = cur
-                    recomputeComputedSignals()
-                    savePersistedSignals()
+                    mutateSignal(sigId, value: cur)
                     idx += 1
                     continue
                 }
@@ -1662,9 +1653,7 @@ final class AionStore: ObservableObject {
                             }
                             return el
                         }
-                        signals[sigId] = next
-                        recomputeComputedSignals()
-                        savePersistedSignals()
+                        mutateSignal(sigId, value: next)
                     }
                     idx += 1
                     continue
@@ -1681,9 +1670,7 @@ final class AionStore: ObservableObject {
                             }
                             return true
                         }
-                        signals[sigId] = next
-                        recomputeComputedSignals()
-                        savePersistedSignals()
+                        mutateSignal(sigId, value: next)
                     }
                     idx += 1
                     continue
@@ -1698,9 +1685,7 @@ final class AionStore: ObservableObject {
                     } else {
                         cur.append(val)
                     }
-                    signals[sigId] = cur
-                    recomputeComputedSignals()
-                    savePersistedSignals()
+                    mutateSignal(sigId, value: cur)
                     idx += 1
                     continue
                 }
@@ -1711,9 +1696,7 @@ final class AionStore: ObservableObject {
                     let mapVal = evalExpr(actArgs[2], res: nil, item: item, index: index)
                     var cur = (signals[sigId] as? [String: Any]) ?? [:]
                     cur[mapKey] = mapVal
-                    signals[sigId] = cur
-                    recomputeComputedSignals()
-                    savePersistedSignals()
+                    mutateSignal(sigId, value: cur)
                     idx += 1
                     continue
                 }
@@ -1774,12 +1757,12 @@ final class AionStore: ObservableObject {
                                         ])
                                     }
                                 }
-                                self.signals[sigId] = isMulti ? picked : (picked.first ?? NSNull())
-                                self.recomputeComputedSignals()
-                                self.savePersistedSignals()
+                                self.mutateSignal(sigId, value: isMulti ? picked : (picked.first ?? NSNull()))
                                 self.activeDocPickerDelegate = nil
                                 if nextIdx < mutChain.count {
-                                    self.runActionChain(ui: ui, events: events, chain: mutChain, startIdx: nextIdx, item: item, index: index, allowLoading: allowLoading)
+                                    self.runActionChain(ui: ui, events: events, chain: mutChain, startIdx: nextIdx, item: item, index: index, allowLoading: allowLoading, onComplete: onComplete)
+                                } else {
+                                    onComplete?()
                                 }
                             }
                         }
@@ -1789,9 +1772,7 @@ final class AionStore: ObservableObject {
                         return
                     }
                     #endif
-                    signals[sigId] = isMulti ? [[String: Any]]() : ["name": "", "mime": "application/octet-stream", "bytes": [Int]()]
-                    recomputeComputedSignals()
-                    savePersistedSignals()
+                    mutateSignal(sigId, value: isMulti ? [[String: Any]]() : ["name": "", "mime": "application/octet-stream", "bytes": [Int]()])
                     idx += 1
                     continue
                 }
@@ -1800,13 +1781,11 @@ final class AionStore: ObservableObject {
                     dispatchExtServiceCall(
                         ui: ui, events: events, chain: mutChain, idx: idx,
                         targetSigId: sigId, alias: extCall.alias, method: extCall.method, evArgs: evArgs,
-                        item: item, index: index, allowLoading: allowLoading
+                        item: item, index: index, allowLoading: allowLoading, onComplete: onComplete
                     )
                     return
                 }
-                signals[sigId] = coerceSignalValue(sigId, evalExpr(valExpr, res: nil, item: item, index: index))
-                recomputeComputedSignals()
-                savePersistedSignals()
+                mutateSignal(sigId, value: evalExpr(valExpr, res: nil, item: item, index: index), coerce: true)
                 idx += 1
                 continue
             }
@@ -2057,9 +2036,7 @@ final class AionStore: ObservableObject {
                         if let bind = bindDict,
                            let target = bind["signal"] as? String,
                            let expr = bind["value"] as? [String: Any] {
-                            self.signals[target] = self.evalExpr(expr, res: parsedRes, item: item, index: index)
-                            self.recomputeComputedSignals()
-                            self.savePersistedSignals()
+                            self.mutateSignal(target, value: self.evalExpr(expr, res: parsedRes, item: item, index: index))
                         }
                         if nextIdx < chain.count {
                             self.runActionChain(ui: ui, events: events, chain: chain, startIdx: nextIdx, item: item, index: index, allowLoading: allowLoading, onComplete: onComplete)
@@ -2072,6 +2049,7 @@ final class AionStore: ObservableObject {
             performTask(auth: authHeader, retried401: false)
             return
         }
+        onComplete?()
     }
 
     private func isSqliteAlias(_ alias: String) -> Bool {
@@ -2111,7 +2089,8 @@ final class AionStore: ObservableObject {
         evArgs: [Any],
         item: Any?,
         index: Int?,
-        allowLoading: Bool
+        allowLoading: Bool,
+        onComplete: (() -> Void)? = nil
     ) {
         if allowLoading && events.contains(where: { ($0["event"] as? String) == "loading" }) {
             runNodeEvent(ui, eventName: "loading", item: item, index: index)
@@ -2133,12 +2112,12 @@ final class AionStore: ObservableObject {
                 switch result {
                 case .success(let val):
                     if let sigId = targetSigId, !sigId.isEmpty {
-                        self.signals[sigId] = self.coerceSignalValue(sigId, val)
-                        self.recomputeComputedSignals()
-                        self.savePersistedSignals()
+                        self.mutateSignal(sigId, value: val, coerce: true)
                     }
                     if nextIdx < chain.count {
-                        self.runActionChain(ui: ui, events: events, chain: chain, startIdx: nextIdx, item: item, index: index, allowLoading: allowLoading)
+                        self.runActionChain(ui: ui, events: events, chain: chain, startIdx: nextIdx, item: item, index: index, allowLoading: allowLoading, onComplete: onComplete)
+                    } else {
+                        onComplete?()
                     }
                 case .failure(let err):
                     self.triggerErr(ui: ui, events: events, item: item, index: index, fallback: "Error: \(err.localizedDescription)")
@@ -2834,12 +2813,62 @@ struct AionFluidNodeView: View {
     @ObservedObject var store: AionStore
     let nodeId: String
     let ui: [String: Any]
+    var parentIsRow: Bool = false
 
     private var childrenIds: [String] {
         guard let body = ui["body"] as? [String: Any],
               (body["body_kind"] as? String) == "children",
               let ch = body["value"] as? [String] else { return [] }
+        return ch.filter { (store.nodeMap[$0]?["widget"] as? String) != "MODAL" }
+    }
+
+    private func rawModalChildrenIds() -> [String] {
+        guard let body = ui["body"] as? [String: Any],
+              (body["body_kind"] as? String) == "children",
+              let ch = body["value"] as? [String] else { return [] }
         return ch
+    }
+
+    private func argDim(_ args: [[String: Any]], _ key: String, _ pos: Int) -> (value: CGFloat, isPct: Bool)? {
+        guard let o = store.uiArgObj(args, key, pos) else { return nil }
+        let ak = o["arg_kind"] as? String ?? ""
+        if ak == "percent", let n = (o["value"] as? NSNumber)?.doubleValue {
+            return (CGFloat(n), true)
+        }
+        if ak == "int" || ak == "float", let n = (o["value"] as? NSNumber)?.doubleValue {
+            return (CGFloat(n), false)
+        }
+        return nil
+    }
+
+    private func applyBoxSizing<V: View>(_ v: V, args: [[String: Any]], widget: String) -> AnyView {
+        let wDim = argDim(args, "w", ["BTN", "INP", "SEL", "SELECT", "SW", "SWITCH", "IMG", "PROG", "CANVAS", "NAV"].contains(widget) ? 0 : -1)
+        let hDim = argDim(args, "h", ["BTN", "INP", "SEL", "SELECT", "SW", "SWITCH", "IMG", "PROG", "CANVAS", "NAV"].contains(widget) ? 1 : -1)
+        let growVal = store.uiFloat(args, "grow", -1, 0)
+        var out = AnyView(v)
+        if let w = wDim {
+            if w.isPct && w.value >= 99.0 {
+                out = AnyView(out.frame(maxWidth: .infinity))
+            } else if !w.isPct && w.value > 0 {
+                out = AnyView(out.frame(width: w.value))
+            } else if w.value == 0 && growVal > 0 && parentIsRow {
+                out = AnyView(out.frame(maxWidth: .infinity))
+            }
+        } else if growVal > 0 && parentIsRow {
+            out = AnyView(out.frame(maxWidth: .infinity))
+        }
+        if let h = hDim {
+            if h.isPct && h.value >= 99.0 {
+                out = AnyView(out.frame(maxHeight: .infinity))
+            } else if !h.isPct && h.value > 0 {
+                out = AnyView(out.frame(height: h.value))
+            } else if h.value == 0 && growVal > 0 && !parentIsRow {
+                out = AnyView(out.frame(maxHeight: .infinity))
+            }
+        } else if growVal > 0 && !parentIsRow {
+            out = AnyView(out.frame(maxHeight: .infinity))
+        }
+        return out
     }
 
     var body: some View {
@@ -2848,6 +2877,8 @@ struct AionFluidNodeView: View {
         let ariaLabel = store.uiStringOpt(args, "aria_label", -1) ?? store.uiStringOpt(args, "alt", -1)
         let role = store.uiStringOpt(args, "role", -1)
         let isHeading = ["h1", "h2", "h3", "h4"].contains(role ?? "")
+        let hasTap = ((ui["events"] as? [[String: Any]]) ?? []).contains(where: { ($0["event"] as? String) == "tap" })
+
         let content: AnyView = {
             switch widget {
             case "ROOT":
@@ -2857,7 +2888,7 @@ struct AionFluidNodeView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(childrenIds, id: \.self) { cid in
                             if store.isNodeVisible(cid), let cui = store.nodeMap[cid] {
-                                AionFluidNodeView(store: store, nodeId: cid, ui: cui)
+                                AionFluidNodeView(store: store, nodeId: cid, ui: cui, parentIsRow: false)
                             }
                         }
                     }
@@ -2869,7 +2900,7 @@ struct AionFluidNodeView: View {
                 let active = store.activeScreens[nodeId] ?? childrenIds.first
                 if let aid = active, store.isNodeVisible(aid), let aui = store.nodeMap[aid] {
                     return AnyView(
-                        AionFluidNodeView(store: store, nodeId: aid, ui: aui)
+                        AionFluidNodeView(store: store, nodeId: aid, ui: aui, parentIsRow: false)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     )
                 }
@@ -2879,67 +2910,134 @@ struct AionFluidNodeView: View {
                     ZStack {
                         Color.black.opacity(0.45).ignoresSafeArea()
                         VStack {
-                            ForEach(childrenIds, id: \.self) { cid in
+                            ForEach(rawModalChildrenIds(), id: \.self) { cid in
                                 if store.isNodeVisible(cid), let cui = store.nodeMap[cid] {
-                                    AionFluidNodeView(store: store, nodeId: cid, ui: cui)
+                                    AionFluidNodeView(store: store, nodeId: cid, ui: cui, parentIsRow: false)
                                 }
                             }
                         }
                     }
                 )
+            case "BTN":
+                let radius = store.uiFloat(args, "r", 2, 8)
+                let bgHex = store.resolveColor(store.uiString(args, "bg", 3, "#2563EB"), "#2563EB")
+                let borderHex = store.uiStringOpt(args, "border", -1).map { store.resolveColor($0, "#00000000") }
+                let borderW = store.uiFloat(args, "border_w", -1, borderHex != nil ? 1.5 : 0)
+                let opacity = store.uiFloat(args, "opacity", -1, 1.0)
+                let padX = store.uiFloat(args, "pad_x", -1, 12)
+                let padY = store.uiFloat(args, "pad_y", -1, 0)
+                let shadowKind = store.uiString(args, "shadow", -1, "none")
+                let shadowRad: CGFloat = shadowKind == "lg" ? 12 : (shadowKind == "md" ? 6 : (shadowKind == "sm" ? 3 : 0))
+                let isDis = store.hasUiFlag(args, "disabled") || {
+                    if let d = store.uiStringOpt(args, "disabled", -1), (d.hasPrefix("#S") || d.hasPrefix("#C")) {
+                        return store.truthy(store.signals[d])
+                    }
+                    return false
+                }()
+                let btnView = Button(action: {
+                    if !isDis { store.handleTap(ui) }
+                }) {
+                    HStack(spacing: 6) {
+                        ForEach(childrenIds, id: \.self) { cid in
+                            if store.isNodeVisible(cid), let cui = store.nodeMap[cid] {
+                                AionFluidNodeView(store: store, nodeId: cid, ui: cui, parentIsRow: true)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, padX)
+                    .padding(.vertical, padY)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(aionHex: bgHex))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: radius)
+                            .stroke(borderHex.map { Color(aionHex: $0) } ?? Color.clear, lineWidth: borderW)
+                    )
+                    .cornerRadius(radius)
+                    .shadow(color: shadowRad > 0 ? Color.black.opacity(0.14) : Color.clear, radius: shadowRad, x: 0, y: shadowRad > 0 ? 2 : 0)
+                }
+                .buttonStyle(.plain)
+                .disabled(isDis)
+                .opacity(isDis ? 0.48 : opacity)
+                return applyBoxSizing(btnView, args: args, widget: widget)
             case "FLEX":
                 let dir = store.uiString(args, "dir", 0, "col")
                 let isRow = (dir == "h" || dir == "row")
+                let just = store.uiString(args, "justify", 1, "start")
+                let al = store.uiString(args, "align", 2, "start")
                 let gap = store.uiFloat(args, "gap", 3, 0)
                 let pad = store.uiFloat(args, "pad", -1, 0)
                 let padX = store.uiFloat(args, "pad_x", -1, pad)
                 let padY = store.uiFloat(args, "pad_y", -1, pad)
                 let scroll = store.hasUiFlag(args, "scroll")
-                let bg = store.uiStringOpt(args, "bg", -1).map { Color(aionHex: store.resolveColor($0, "#00000000")) }
+                let bgHex = store.uiStringOpt(args, "bg", -1).map { store.resolveColor($0, "#00000000") }
                 let radius = store.uiFloat(args, "r", -1, 0)
+                let borderHex = store.uiStringOpt(args, "border", -1).map { store.resolveColor($0, "#00000000") }
+                let borderW = store.uiFloat(args, "border_w", -1, borderHex != nil ? 1 : 0)
+                let opacity = store.uiFloat(args, "opacity", -1, 1.0)
+                let shadowKind = store.uiString(args, "shadow", -1, "none")
+                let shadowRad: CGFloat = shadowKind == "lg" ? 12 : (shadowKind == "md" ? 6 : (shadowKind == "sm" ? 3 : 0))
+                let hAlign: HorizontalAlignment = (al == "c" || al == "center") ? .center : ((al == "e" || al == "end") ? .trailing : .leading)
+                let vAlign: VerticalAlignment = (al == "c" || al == "center") ? .center : ((al == "e" || al == "end") ? .bottom : .top)
+                let isCenter = (just == "c" || just == "center")
+                let isEnd = (just == "e" || just == "end")
+                let isSpaceBetween = (just == "sb" || just == "space_between")
                 let inner = Group {
                     if isRow {
-                        HStack(spacing: gap) {
-                            ForEach(childrenIds, id: \.self) { cid in
+                        HStack(alignment: vAlign, spacing: gap) {
+                            if isCenter || isEnd { Spacer(minLength: 0) }
+                            ForEach(Array(childrenIds.enumerated()), id: \.element) { idx, cid in
                                 if store.isNodeVisible(cid), let cui = store.nodeMap[cid] {
-                                    AionFluidNodeView(store: store, nodeId: cid, ui: cui)
+                                    AionFluidNodeView(store: store, nodeId: cid, ui: cui, parentIsRow: true)
+                                    if isSpaceBetween && idx < childrenIds.count - 1 { Spacer(minLength: 0) }
                                 }
                             }
+                            if isCenter { Spacer(minLength: 0) }
                         }
                     } else {
-                        VStack(alignment: .leading, spacing: gap) {
-                            ForEach(childrenIds, id: \.self) { cid in
+                        VStack(alignment: hAlign, spacing: gap) {
+                            if isCenter || isEnd { Spacer(minLength: 0) }
+                            ForEach(Array(childrenIds.enumerated()), id: \.element) { idx, cid in
                                 if store.isNodeVisible(cid), let cui = store.nodeMap[cid] {
-                                    AionFluidNodeView(store: store, nodeId: cid, ui: cui)
+                                    AionFluidNodeView(store: store, nodeId: cid, ui: cui, parentIsRow: false)
+                                    if isSpaceBetween && idx < childrenIds.count - 1 { Spacer(minLength: 0) }
                                 }
                             }
+                            if isCenter { Spacer(minLength: 0) }
                         }
                     }
                 }
                 .padding(.horizontal, padX)
                 .padding(.vertical, padY)
-                .background(bg ?? Color.clear)
+                .background(bgHex.map { Color(aionHex: $0) } ?? Color.clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius)
+                        .stroke(borderHex.map { Color(aionHex: $0) } ?? Color.clear, lineWidth: borderW)
+                )
                 .cornerRadius(radius)
-                if scroll {
-                    return AnyView(ScrollView(isRow ? .horizontal : .vertical) { inner })
-                }
-                return AnyView(inner)
+                .shadow(color: shadowRad > 0 ? Color.black.opacity(0.10) : Color.clear, radius: shadowRad, x: 0, y: shadowRad > 0 ? 2 : 0)
+                .opacity(opacity)
+                let tappable: AnyView = hasTap
+                    ? AnyView(inner.contentShape(Rectangle()).onTapGesture { store.handleTap(ui) })
+                    : AnyView(inner)
+                let maybeScrolled: AnyView = scroll
+                    ? AnyView(ScrollView(isRow ? .horizontal : .vertical) { tappable })
+                    : tappable
+                return applyBoxSizing(maybeScrolled, args: args, widget: widget)
             case "NAV":
                 let bg = Color(aionHex: store.resolveColor(store.uiString(args, "bg", 2, "#0F172A"), "#0F172A"))
-                return AnyView(
-                    HStack {
-                        ForEach(childrenIds, id: \.self) { cid in
-                            if store.isNodeVisible(cid), let cui = store.nodeMap[cid] {
-                                AionFluidNodeView(store: store, nodeId: cid, ui: cui)
-                                    .frame(maxWidth: .infinity)
-                            }
+                let nav = HStack {
+                    ForEach(childrenIds, id: \.self) { cid in
+                        if store.isNodeVisible(cid), let cui = store.nodeMap[cid] {
+                            AionFluidNodeView(store: store, nodeId: cid, ui: cui, parentIsRow: true)
+                                .frame(maxWidth: .infinity)
                         }
                     }
-                    .padding(.vertical, 8)
-                    .background(bg)
-                )
+                }
+                .padding(.vertical, 8)
+                .background(bg)
+                return applyBoxSizing(nav, args: args, widget: widget)
             default:
-                return AnyView(AionNodeView(store: store, ui: ui, scale: 1.0))
+                return applyBoxSizing(AionNodeView(store: store, ui: ui, scale: 1.0), args: args, widget: widget)
             }
         }()
         if let lbl = ariaLabel, !lbl.isEmpty {

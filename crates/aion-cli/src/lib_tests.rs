@@ -3699,8 +3699,16 @@ message Invoice {
         assert!(android_tmpl.contains("buildComputedGraph()"));
         assert!(android_tmpl.contains("PERSIST_DEBOUNCE_MS"));
         assert!(android_tmpl.contains("flushPersistedSignals()"));
+        assert!(android_tmpl.contains("private void mutateSignal(String sigId, Object value)"));
+        // Verify markSignalDirty is actually invoked inside mutateSignal and no dead boxCoords/scaleX/scaleY remain
+        assert!(android_tmpl.matches("markSignalDirty(").count() >= 2, "markSignalDirty must be defined AND invoked");
+        assert!(!android_tmpl.contains("boxCoords"), "dead boxCoords must be removed");
+        assert!(android_tmpl.contains("final LinearLayout flexLL = new LinearLayout(this);"));
+        assert!(android_tmpl.contains("containerInnerMap.put(id, btn);"), "BTN must host its child views inside LinearLayout");
+        assert!(android_tmpl.contains("overlayModalIds.add(id);"), "MODAL must mount exclusively as root overlay");
         // Hito 30: fluid LinearLayout handling
-        assert!(android_tmpl.contains("fll.setOrientation("));
+        assert!(android_tmpl.contains("LinearLayout.HORIZONTAL"));
+        assert!(android_tmpl.contains("LinearLayout.VERTICAL"));
         // Hito 31: a11y, i18n, IMG LruCache + inSampleSize, OnBackInvokedDispatcher, MediaStore/Share Sheet
         assert!(android_tmpl.contains("setContentDescription("));
         assert!(android_tmpl.contains("setAccessibilityHeading(true)"));
@@ -3718,16 +3726,21 @@ message Invoice {
         assert!(android_tmpl.contains("ACTION_SEND"));
 
         let ios_tmpl = include_str!("templates/AionApp.swift");
-        // Hito 29: granular Combine subjects, stable LIST IDs, topological computed graph, debounced UserDefaults
-        assert!(ios_tmpl.contains("PassthroughSubject<Void, Never>"));
+        // Hito 29: unified mutateSignal (zero dead Combine subjects), stable LIST IDs, topological computed graph, debounced UserDefaults
+        assert!(ios_tmpl.contains("func mutateSignal(_ id: String, value: Any, coerce: Bool = false)"));
+        assert!(ios_tmpl.matches("mutateSignal(").count() >= 10, "all iOS action mutations must flow through mutateSignal");
+        assert!(!ios_tmpl.contains("signalPublisher(for:"), "dead signalPublisher must be removed");
         assert!(ios_tmpl.contains("itemStableKey("));
         assert!(ios_tmpl.contains("computedTopoOrder"));
         assert!(ios_tmpl.contains("buildComputedGraph()"));
         assert!(ios_tmpl.contains("markDirtyPersist("));
         assert!(ios_tmpl.contains("flushPersistedSignals()"));
-        // Hito 30: fluid native SwiftUI containers
+        // Hito 30: fluid native SwiftUI containers (BTN renders children, FLEX supports @tap/border/shadow, MODAL deduplicated)
         assert!(ios_tmpl.contains("struct AionFluidNodeView: View"));
-        // Hito 31: a11y, i18n, async on_401 completion, UIActivityViewController Share Sheet
+        assert!(ios_tmpl.contains("case \"BTN\":"));
+        assert!(ios_tmpl.contains("onTapGesture { store.handleTap(ui) }"));
+        assert!(ios_tmpl.contains("filter { (store.nodeMap[$0]?[\"widget\"] as? String) != \"MODAL\" }"));
+        // Hito 31: a11y, i18n, async on_401 completion (also after while loop), UIActivityViewController Share Sheet
         assert!(ios_tmpl.contains(".accessibilityLabel("));
         assert!(ios_tmpl.contains(".accessibilityAddTraits(.isHeader)"));
         assert!(ios_tmpl.contains("func aionT("));
@@ -3736,6 +3749,7 @@ message Invoice {
         assert!(!ios_tmpl.contains("\"Guardado: "));
         assert!(!ios_tmpl.contains("\"Error al guardar archivo\""));
         assert!(ios_tmpl.contains("onComplete: (() -> Void)? = nil"));
+        assert!(ios_tmpl.matches("onComplete?()").count() >= 3, "onComplete must fire after while loop, CALL, PICK_FILE, and dispatchExtServiceCall");
         assert!(ios_tmpl.contains("UIActivityViewController("));
         // Hito 32: iOS dev hot reload polling
         assert!(ios_tmpl.contains("func startDevHotReload()"));
