@@ -6,7 +6,10 @@ license.workspace = true
 
 [dependencies]
 aion-ext.workspace = true
+aes-gcm = "0.10"
 base64 = "0.22"
+getrandom = "0.2"
 hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 sha2 = "0.10"
 subtle = "2"

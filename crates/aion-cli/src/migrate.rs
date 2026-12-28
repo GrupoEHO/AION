@@ -55,7 +55,7 @@ fn sql_type_for(ty: &AionType, dialect: SqlDialect) -> (&'static str, bool) {
             (base, true)
         }
         AionType::Str | AionType::EnumRef(_) => ("TEXT", false),
-        AionType::I32 => match dialect {
+        AionType::I32 | AionType::U32 => match dialect {
             SqlDialect::Sqlite => ("INTEGER", false),
             SqlDialect::Postgres => ("INTEGER", false),
         },

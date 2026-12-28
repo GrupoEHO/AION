@@ -560,7 +560,7 @@
         let rep = aion_checker::check_program(&prog, &reg);
         assert!(rep.ok, "expected 0 errors, got: {:?}", rep.diagnostics);
 
-        let ipc_src = generate_desktop_ipc_module(true, true, true);
+        let ipc_src = generate_desktop_ipc_module(true, true, true, true);
         assert!(ipc_src.contains("os_secret_set"));
         assert!(ipc_src.contains("os_secret_get"));
         assert!(ipc_src.contains("os_secret_del"));
@@ -644,7 +644,7 @@
         let iss = generate_windows_inno_script("Mi App", "mi_app", "0.2.0", "dev.aion.mi-app", Path::new("build/win"));
         assert!(iss.contains("OutputBaseFilename=mi_app-0.2.0-setup"));
 
-        let ipc_src = generate_desktop_ipc_module(true, true, true);
+        let ipc_src = generate_desktop_ipc_module(true, true, true, true);
         assert!(ipc_src.contains("open_window"));
 
         let out_dir = std::env::temp_dir().join(format!("aion_desk_dnd_{}", std::process::id()));

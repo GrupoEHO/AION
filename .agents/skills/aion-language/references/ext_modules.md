@@ -11,7 +11,7 @@ Read this reference whenever declaring, inspecting, installing, editing, mocking
 Shipped inside the `aion` binary (zero download):
 - `aion/http@1.0` — HTTP client (SSRF-protected against loopback/private/metadata IPs; `AION_HTTP_ALLOW_PRIVATE_NET=1` to opt out).
 - `aion/fs@1.0` — Local file & CSV I/O (`AION_FS_ROOT` jailing on servers; see `references/desktop.md`).
-- `aion/crypto@1.0` — Hashing, HMAC, and cryptographic helpers.
+- `aion/crypto@1.0` — Server-only (`scope: ["server"]`) hashing, HMAC-SHA256, PBKDF2-SHA256, AES-256-GCM (Go stdlib compatible), and OS CSPRNG random bytes.
 - `aion/sqlite@1.0` — Embedded local SQLite `.db` with WAL + pagination (overridable per-project with Turso/libSQL WASM via `aion ext install aion/sqlite`; see `references/backend_and_server.md`).
 
 ## 3. Official External Catalog (`ext-registry.json`)
@@ -20,7 +20,7 @@ All external `#EXT` modules live in standalone GitHub repositories (`schema: 1`)
 | Module | Targets | Summary |
 | :--- | :--- | :--- |
 | `aion/dotenv` (`1.0.0`) | `wasm` | Load `.env` files into runtime env and `#CFG` |
-| `aion/mongo` (`1.2.0`) | `wasm` | MongoDB driver (`connect`, `find_one`, `ins`, `upd`, `del`) |
+| `aion/mongo` (`1.3.0`) | `wasm` | MongoDB driver with ExtJSON v2 BSON types, `find_many_opts`, `count`, `find_one_and_update`, `bulk_write`, `aggregate`, `ensure_index`, and ACID transactions (`tx_begin`/`tx_commit`/`tx_rollback`) |
 | `aion/postgres` (`1.0.0`) | `rust` | PostgreSQL pooled SQL driver, pagination, transactions |
 | `aion/redis` (`1.0.0`) | `rust` | Redis cache, counters, pub/sub, job queues |
 | `aion/s3` (`1.0.0`) | `rust` | S3-compatible object storage (AWS, R2, MinIO) & presigned URLs |
@@ -29,7 +29,7 @@ All external `#EXT` modules live in standalone GitHub repositories (`schema: 1`)
 | `aion/firebase-storage` (`1.0.0`) | `wasm` | Firebase Storage upload, download, signed URLs |
 | `aion/fcm` (`1.0.0`) | `wasm` | Firebase Cloud Messaging push notifications |
 | `aion/sqlite` (`1.0.0`) | `wasm` | Optional Turso/libSQL WASM override for built-in SQLite |
-| `aion/pdf` (`1.0.0`) | `wasm` | PDF generation & invoice/report rendering |
+| `aion/pdf` (`1.1.0`) | `wasm`, `web`, `desktop`, `android`, `ios` | Structured corporate PDF rendering (`render_document`) & client `save_or_download`/`print_or_preview` |
 | `aion/sat` (`1.0.0`) | `wasm` | SAT CFDI 4.0 XML signing, CSD/FIEL, PAC utilities |
 | `aion/camera` (`1.0.0`) | `android`, `ios` | CameraX / AVFoundation preview & capture widget |
 | `aion/barcode` (`1.0.0`) | `android`, `ios` | ML Kit / VisionKit barcode & QR scanner widget |

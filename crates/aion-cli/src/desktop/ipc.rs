@@ -2,6 +2,7 @@ pub(super) fn generate_desktop_ipc_module(
     has_desktop_ext: bool,
     has_fs_ext: bool,
     has_sqlite_ext: bool,
+    has_pdf_ext: bool,
 ) -> String {
     let mut src = String::with_capacity(12288);
     src.push_str(
@@ -1007,6 +1008,113 @@ fn write_http_json(mut stream: TcpStream, status: u16, origin: Option<&str>, bod
     let _ = stream.flush();
 }
 
+"#,
+    );
+    if has_pdf_ext {
+        src.push_str(
+            r#"
+fn sanitize_pdf_filename(raw: &str) -> String {
+    let base = Path::new(raw.trim())
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("documento.pdf")
+        .trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    let name = if cleaned.is_empty() { "documento.pdf".to_string() } else { cleaned };
+    if name.to_ascii_lowercase().ends_with(".pdf") {
+        name
+    } else {
+        format!("{name}.pdf")
+    }
+}
+
+fn parse_pdf_bytes_arg(val: Option<&Value>) -> Result<Vec<u8>, String> {
+    let arr = val
+        .and_then(Value::as_array)
+        .ok_or_else(|| "bad_request: missing PDF bytes".to_string())?;
+    if arr.is_empty() {
+        return Err("bad_request: empty PDF bytes".to_string());
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for v in arr {
+        let b = v
+            .as_u64()
+            .and_then(|u| u8::try_from(u).ok())
+            .ok_or_else(|| "bad_request: invalid byte in PDF payload".to_string())?;
+        out.push(b);
+    }
+    Ok(out)
+}
+
+fn open_pdf_in_os_viewer(path: &Path) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("open")
+            .arg(path)
+            .status()
+            .map_err(|e| format!("print_failed: {e}"))?;
+        return Ok(status.success());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path.to_string_lossy()])
+            .status()
+            .map_err(|e| format!("print_failed: {e}"))?;
+        return Ok(status.success());
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let status = std::process::Command::new("xdg-open")
+            .arg(path)
+            .status()
+            .map_err(|e| format!("print_failed: {e}"))?;
+        return Ok(status.success());
+    }
+}
+
+fn dispatch_pdf(method: &str, args: &[Value]) -> Result<Value, String> {
+    let bytes = parse_pdf_bytes_arg(args.first())?;
+    let filename = sanitize_pdf_filename(
+        args.get(1).and_then(Value::as_str).unwrap_or("documento.pdf"),
+    );
+    match method {
+        "save_or_download" => {
+            let picked = rfd::FileDialog::new()
+                .set_file_name(&filename)
+                .add_filter("PDF", &["pdf"])
+                .save_file();
+            let Some(path) = picked else {
+                return Ok(Value::Bool(false));
+            };
+            std::fs::write(&path, &bytes).map_err(|e| format!("save_failed: {e}"))?;
+            Ok(Value::Bool(true))
+        }
+        "print_or_preview" => {
+            let tmp_path = std::env::temp_dir().join(&filename);
+            std::fs::write(&tmp_path, &bytes).map_err(|e| format!("print_failed: {e}"))?;
+            let ok = open_pdf_in_os_viewer(&tmp_path)?;
+            Ok(Value::Bool(ok))
+        }
+        other => Err(format!("unknown aion/pdf client method `{other}`")),
+    }
+}
+"#,
+        );
+    } else {
+        src.push_str(
+            r#"
+fn dispatch_pdf(_method: &str, _args: &[Value]) -> Result<Value, String> {
+    Err("aion/pdf is not enabled".to_string())
+}
+"#,
+        );
+    }
+    src.push_str(
+        r#"
 fn handle_ipc_conn(
     stream: TcpStream,
     expected_token: &str,
@@ -1102,6 +1210,7 @@ fn handle_ipc_conn(
         "aion/desktop" => dispatch_desktop(proxy, &req.method, &req.args, granted),
         "aion/fs" => dispatch_fs(&req.method, &req.args, granted),
         "aion/sqlite" => dispatch_sqlite(dbs, &req.alias, &req.method, &req.args),
+        "aion/pdf" => dispatch_pdf(&req.method, &req.args),
         other => Err(format!("unsupported desktop client `#EXT` module `{other}`")),
     };
 

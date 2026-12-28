@@ -1,0 +1,14 @@
+[package]
+name = "aion-ext-mongo"
+version = "1.3.0"
+edition = "2021"
+license = "MIT"
+description = "Native Rust #EXT plugin for AION: MongoDB wire-protocol driver (mongodb:// and mongodb+srv://) with connection pooling, real BSON/ExtJSON v2, ACID sessions, bulk_write, aggregate, and indexes (aion/mongo@1.3.0)"
+
+[dependencies]
+aion-ext = { path = "../../crates/aion-ext" }
+bson = { version = "2", features = ["chrono-0_4"] }
+futures-util = "0.3"
+mongodb = { version = "3.1", default-features = false, features = ["compat-3-0-0", "rustls-tls", "sync"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }

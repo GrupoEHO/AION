@@ -168,6 +168,7 @@ fn parse_rt_cfg(job: &JobNode) -> RtJobCfg {
 fn c_type(ty: &AionType, models: &BTreeMap<String, &ModelNode>, enums: &BTreeMap<String, &EnumNode>) -> String {
     match ty {
         AionType::I32 | AionType::Ts => "int32_t".to_string(),
+        AionType::U32 => "uint32_t".to_string(),
         AionType::I64 => "int64_t".to_string(),
         AionType::U64 => "uint64_t".to_string(),
         AionType::F64 => "double".to_string(),
@@ -198,6 +199,7 @@ fn is_zero_heap_rt_type(
 ) -> bool {
     match ty {
         AionType::I32
+        | AionType::U32
         | AionType::I64
         | AionType::U64
         | AionType::F64

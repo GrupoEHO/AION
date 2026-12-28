@@ -1,7 +1,7 @@
 {
   "abi": 1,
   "id": "aion/mongo",
-  "ver": "1.2.0",
+  "ver": "1.3.0",
   "caps": ["net", "env"],
   "types": {
     "MongoDoc": {
@@ -9,14 +9,24 @@
     },
     "UpdateResult": {
       "matched": "i32",
-      "modified": "i32"
+      "modified": "i32",
+      "upserted_id": "str"
+    },
+    "BulkWriteResult": {
+      "inserted": "i32",
+      "matched": "i32",
+      "modified": "i32",
+      "deleted": "i32",
+      "upserted": "i32"
     }
   },
   "errs": [
     "connection_failed",
     "timeout",
     "invalid_query",
-    "not_found"
+    "not_found",
+    "duplicate_key",
+    "tx_conflict"
   ],
   "fns": {
     "connect": {
@@ -25,53 +35,161 @@
       ],
       "ret": "void",
       "async": true,
-      "errs": ["connection_failed", "timeout"]
+      "errs": ["connection_failed", "timeout"],
+      "scope": ["server"]
     },
     "find_one": {
       "args": [
         { "n": "collection", "t": "str" },
-        { "n": "filter", "t": "map<str, any>" }
+        { "n": "filter", "t": "map<str, any>" },
+        { "n": "tx_id", "t": "str", "opt": true }
       ],
       "ret": "any",
       "async": true,
-      "errs": ["connection_failed", "timeout", "not_found"]
+      "errs": ["connection_failed", "timeout", "invalid_query", "not_found", "tx_conflict"],
+      "scope": ["server"]
     },
     "find_many": {
       "args": [
         { "n": "collection", "t": "str" },
-        { "n": "filter", "t": "map<str, any>" }
+        { "n": "filter", "t": "map<str, any>" },
+        { "n": "tx_id", "t": "str", "opt": true }
       ],
       "ret": "list<any>",
       "async": true,
-      "errs": ["connection_failed", "timeout", "invalid_query"]
+      "errs": ["connection_failed", "timeout", "invalid_query", "tx_conflict"],
+      "scope": ["server"]
+    },
+    "find_many_opts": {
+      "args": [
+        { "n": "collection", "t": "str" },
+        { "n": "filter", "t": "map<str, any>" },
+        { "n": "opts", "t": "map<str, any>" },
+        { "n": "tx_id", "t": "str", "opt": true }
+      ],
+      "ret": "list<any>",
+      "async": true,
+      "errs": ["connection_failed", "timeout", "invalid_query", "tx_conflict"],
+      "scope": ["server"]
+    },
+    "count": {
+      "args": [
+        { "n": "collection", "t": "str" },
+        { "n": "filter", "t": "map<str, any>" },
+        { "n": "tx_id", "t": "str", "opt": true }
+      ],
+      "ret": "i64",
+      "async": true,
+      "errs": ["connection_failed", "timeout", "invalid_query", "tx_conflict"],
+      "scope": ["server"]
     },
     "ins": {
       "args": [
         { "n": "collection", "t": "str" },
-        { "n": "doc", "t": "map<str, any>" }
+        { "n": "doc", "t": "map<str, any>" },
+        { "n": "tx_id", "t": "str", "opt": true }
       ],
       "ret": "@MongoDoc",
       "async": true,
-      "errs": ["connection_failed", "timeout", "invalid_query"]
+      "errs": ["connection_failed", "timeout", "invalid_query", "duplicate_key", "tx_conflict"],
+      "scope": ["server"]
     },
     "upd": {
       "args": [
         { "n": "collection", "t": "str" },
         { "n": "filter", "t": "map<str, any>" },
-        { "n": "update", "t": "map<str, any>" }
+        { "n": "update", "t": "map<str, any>" },
+        { "n": "tx_id", "t": "str", "opt": true }
       ],
       "ret": "any",
       "async": true,
-      "errs": ["connection_failed", "timeout", "invalid_query", "not_found"]
+      "errs": ["connection_failed", "timeout", "invalid_query", "not_found", "duplicate_key", "tx_conflict"],
+      "scope": ["server"]
     },
     "del": {
       "args": [
         { "n": "collection", "t": "str" },
-        { "n": "filter", "t": "map<str, any>" }
+        { "n": "filter", "t": "map<str, any>" },
+        { "n": "tx_id", "t": "str", "opt": true }
       ],
       "ret": "i32",
       "async": true,
-      "errs": ["connection_failed", "timeout"]
+      "errs": ["connection_failed", "timeout", "invalid_query", "tx_conflict"],
+      "scope": ["server"]
+    },
+    "find_one_and_update": {
+      "args": [
+        { "n": "collection", "t": "str" },
+        { "n": "filter", "t": "map<str, any>" },
+        { "n": "update", "t": "map<str, any>" },
+        { "n": "opts", "t": "map<str, any>" },
+        { "n": "tx_id", "t": "str", "opt": true }
+      ],
+      "ret": "any",
+      "async": true,
+      "errs": ["connection_failed", "timeout", "invalid_query", "not_found", "duplicate_key", "tx_conflict"],
+      "scope": ["server"]
+    },
+    "bulk_write": {
+      "args": [
+        { "n": "collection", "t": "str" },
+        { "n": "ops", "t": "list<map<str, any>>" },
+        { "n": "ordered", "t": "bool" },
+        { "n": "tx_id", "t": "str", "opt": true }
+      ],
+      "ret": "map<str, any>",
+      "async": true,
+      "errs": ["connection_failed", "timeout", "invalid_query", "duplicate_key", "tx_conflict"],
+      "scope": ["server"]
+    },
+    "aggregate": {
+      "args": [
+        { "n": "collection", "t": "str" },
+        { "n": "pipeline", "t": "list<map<str, any>>" },
+        { "n": "tx_id", "t": "str", "opt": true }
+      ],
+      "ret": "list<any>",
+      "async": true,
+      "errs": ["connection_failed", "timeout", "invalid_query", "tx_conflict"],
+      "scope": ["server"]
+    },
+    "ensure_index": {
+      "args": [
+        { "n": "collection", "t": "str" },
+        { "n": "keys", "t": "list<map<str, any>>" },
+        { "n": "opts", "t": "map<str, any>" }
+      ],
+      "ret": "str",
+      "async": true,
+      "errs": ["connection_failed", "timeout", "invalid_query", "duplicate_key"],
+      "scope": ["server"]
+    },
+    "tx_begin": {
+      "args": [
+        { "n": "opts", "t": "map<str, any>", "opt": true }
+      ],
+      "ret": "str",
+      "async": true,
+      "errs": ["connection_failed", "timeout", "tx_conflict"],
+      "scope": ["server"]
+    },
+    "tx_commit": {
+      "args": [
+        { "n": "tx_id", "t": "str" }
+      ],
+      "ret": "void",
+      "async": true,
+      "errs": ["connection_failed", "timeout", "invalid_query", "tx_conflict"],
+      "scope": ["server"]
+    },
+    "tx_rollback": {
+      "args": [
+        { "n": "tx_id", "t": "str" }
+      ],
+      "ret": "void",
+      "async": true,
+      "errs": ["connection_failed", "timeout", "invalid_query"],
+      "scope": ["server"]
     }
   }
 }

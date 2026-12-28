@@ -671,9 +671,10 @@ impl<'a> CodegenCtx<'a> {
                                 return RType::Value;
                             }
                             return match (mod_id.as_str(), field.as_str()) {
-                                ("aion/crypto", "hmac_sha256_hex" | "hmac_sha256_b64" | "sha256_hex") => RType::Str,
+                                ("aion/crypto", "hmac_sha256_hex" | "hmac_sha256_b64" | "sha256_hex" | "encrypt_aes_256_gcm" | "decrypt_aes_256_gcm") => RType::Str,
                                 ("aion/crypto", "verify_hmac_sha256") => RType::Bool,
                                 ("aion/crypto", "assert_hmac_sha256") => RType::Void,
+                                ("aion/crypto", "derive_key_pbkdf2_sha256" | "generate_random_bytes") => RType::Value,
                                 ("aion/fs", "read_text") => RType::Str,
                                 ("aion/fs", "exists") => RType::Bool,
                                 ("aion/fs", "write_text" | "append_line") => RType::Void,

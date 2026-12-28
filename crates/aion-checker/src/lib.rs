@@ -812,6 +812,9 @@ mod tests {
         if let Ok(m_json) = std::fs::read_to_string(base.join("manifests/aion-charts-1.0.0.json")) {
             let _ = reg.register_manifest_json(&m_json);
         }
+        if let Ok(m_json) = std::fs::read_to_string(base.join("manifests/aion-pdf-1.1.0.json")) {
+            let _ = reg.register_manifest_json(&m_json);
+        }
         let mut files_to_check = vec![base.join("stdlib/ui.aion")];
         if let Ok(entries) = std::fs::read_dir(base.join("examples")) {
             for entry in entries.flatten() {
@@ -2294,6 +2297,65 @@ mod tests {
                 .contains("LIST_PUSH(built, item)"),
             "expected PUSH fix_hint to suggest LIST_PUSH, got: {:?}",
             mut_errs[0]
+        );
+    }
+
+    #[test]
+    fn validates_mongo_1_3_0_and_crypto_server_only_signatures() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests");
+        let mut reg = ExtRegistry::new();
+        reg.register_manifest_file(&base.join("aion-mongo-1.3.0.json"))
+            .unwrap();
+        reg.register_manifest_file(&base.join("aion-crypto-1.0.0.json"))
+            .unwrap();
+
+        let src = r#"
+#CFG:ENV{MONGO_URI, ENC_SECRET}
+#EXT:db = "aion/mongo@1.3"
+#EXT:crypto = "aion/crypto@1.0"
+#SRV_main:HTTP[port:8080, proto:on]
+
+#API_ledger:#SRV_main.POST["/v1/ledger"] IN{folio:str, secret:str} OUT{ok:bool} {
+  db.connect(CFG.MONGO_URI)
+  let salt = crypto.generate_random_bytes(16)
+  let key = crypto.derive_key_pbkdf2_sha256(CFG.ENC_SECRET, salt, 10000, 32)
+  let enc = crypto.encrypt_aes_256_gcm(in.secret, key)
+  let dec = crypto.decrypt_aes_256_gcm(enc, key)
+  let digest = crypto.sha256_hex(dec)
+
+  let idx = db.ensure_index("journal", [{field: "folio", dir: 1}], {name: "ux_folio", unique: true})
+  let tx = db.tx_begin()
+  let cnt = db.count("journal", {folio: in.folio}, tx)
+  let page = db.find_many_opts("journal", {}, {sort: {seq: -1}, limit: 20, skip: 0, projection: {folio: 1}}, tx)
+  let seq = db.find_one_and_update("counters", {_id: "poliza"}, {$inc: {seq: 1}}, {upsert: true, return_document: "after"}, tx)
+  let bulk = db.bulk_write("journal", [{insert_one: {document: {folio: in.folio, enc: enc, hash: digest, idx: idx}}}], true, tx)
+  let agg = db.aggregate("journal", [{$match: {folio: in.folio}}], tx)
+  db.tx_commit(tx)
+  {ok: cnt >= 0} -> RET
+}
+"#;
+        let prog = parse_program(src).expect("parse program");
+        let rep = check_program(&prog, &reg);
+        assert!(
+            rep.ok,
+            "expected mongo@1.3 + crypto@1.0 program to pass check, got: {:?}",
+            rep.diagnostics
+        );
+
+        // Calling aion/crypto from client UI node must fail with E_EXT_SERVER_ONLY
+        let client_bad = r#"
+#EXT:crypto = "aion/crypto@1.0"
+#S_out:str = ""
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#FFFFFF]{#N_btn}
+#N_btn:BTN[w:120, h:40, r:8, bg:#2563EB]{#N_lbl} @tap->#S_out=crypto.sha256_hex("abc")
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Hash"}
+"#;
+        let bad_prog = parse_program(client_bad).expect("parse client_bad");
+        let bad_rep = check_program(&bad_prog, &reg);
+        assert!(
+            bad_rep.diagnostics.iter().any(|d| d.code == "E_EXT_SERVER_ONLY"),
+            "expected E_EXT_SERVER_ONLY, got: {:?}",
+            bad_rep.diagnostics
         );
     }
 }

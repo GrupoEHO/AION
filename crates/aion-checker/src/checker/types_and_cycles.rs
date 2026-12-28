@@ -901,7 +901,7 @@ impl<'a> Checker<'a> {
                     "min" | "max" => {
                         if !matches!(
                             base_ty,
-                            AionType::I32 | AionType::I64 | AionType::U64 | AionType::F64 | AionType::Any
+                            AionType::I32 | AionType::U32 | AionType::I64 | AionType::U64 | AionType::F64 | AionType::Any
                         ) {
                             self.diagnostics.push(
                                 Diagnostic::error(
@@ -1723,6 +1723,7 @@ impl<'a> Checker<'a> {
                 && !matches!(
                     fdef.ty,
                     AionType::I32
+                        | AionType::U32
                         | AionType::I64
                         | AionType::U64
                         | AionType::F64

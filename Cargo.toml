@@ -25,6 +25,7 @@ exclude = [
     "plugins/aion-ext-firebase-wasm",
     "plugins/aion-ext-firestore-wasm",
     "plugins/aion-ext-sqlite-wasm",
+    "plugins/aion-ext-mongo",
     "plugins/aion-ext-mongo-wasm",
     "plugins/aion-ext-pdf-wasm",
     "plugins/aion-ext-sat-wasm",

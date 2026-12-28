@@ -158,7 +158,7 @@ fn encode_field(
             write_varint(out, (tag << 3) | 0);
             write_varint(out, n as u64);
         }
-        AionType::U64 => {
+        AionType::U32 | AionType::U64 => {
             let n = val
                 .as_u64()
                 .or_else(|| val.as_i64().map(|i| i as u64))
@@ -228,7 +228,7 @@ fn encode_field(
                             .parse::<i64>()
                             .map(|n| Value::Number(n.into()))
                             .unwrap_or_else(|_| Value::String(k.clone())),
-                        AionType::U64 => k
+                        AionType::U32 | AionType::U64 => k
                             .parse::<u64>()
                             .map(|n| Value::Number(n.into()))
                             .unwrap_or_else(|_| Value::String(k.clone())),
@@ -406,7 +406,7 @@ fn decode_message(
 
 fn default_proto_value(ty: &AionType) -> Value {
     match ty {
-        AionType::I32 | AionType::I64 | AionType::U64 => Value::Number(0.into()),
+        AionType::I32 | AionType::U32 | AionType::I64 | AionType::U64 => Value::Number(0.into()),
         AionType::F64 => serde_json::Number::from_f64(0.0)
             .map(Value::Number)
             .unwrap_or(Value::Null),
@@ -422,6 +422,7 @@ fn decode_varint_value(ty: &AionType, v: u64) -> Value {
     match ty {
         AionType::Bool => Value::Bool(v != 0),
         AionType::I64 | AionType::Ts => Value::Number((v as i64).into()),
+        AionType::U32 => Value::Number((v as u32).into()),
         AionType::U64 => Value::Number(v.into()),
         _ => Value::Number((v as i64 as i32).into()),
     }

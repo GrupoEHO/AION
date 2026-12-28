@@ -7,6 +7,7 @@ use crate::ast::{NodeId, NodePrefix};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AionType {
     I32,
+    U32,
     I64,
     U64,
     F64,
@@ -43,6 +44,7 @@ impl AionType {
         }
         match s {
             "i32" => return Ok(Self::I32),
+            "u32" => return Ok(Self::U32),
             "i64" => return Ok(Self::I64),
             "u64" => return Ok(Self::U64),
             "f64" => return Ok(Self::F64),
@@ -107,7 +109,11 @@ impl AionType {
             return false;
         }
         match (self, expected) {
-            (AionType::I32, AionType::I64)
+            (AionType::I32, AionType::U32)
+            | (AionType::U32, AionType::I64)
+            | (AionType::U32, AionType::U64)
+            | (AionType::U32, AionType::F64)
+            | (AionType::I32, AionType::I64)
             | (AionType::I32, AionType::U64)
             | (AionType::I32, AionType::F64)
             | (AionType::I64, AionType::F64)
@@ -170,6 +176,7 @@ impl fmt::Display for AionType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AionType::I32 => write!(f, "i32"),
+            AionType::U32 => write!(f, "u32"),
             AionType::I64 => write!(f, "i64"),
             AionType::U64 => write!(f, "u64"),
             AionType::F64 => write!(f, "f64"),

@@ -327,6 +327,7 @@ mod tests {
 fn aion_type_to_proto_text(ty: &AionType, model_names: &HashMap<NodeId, String>) -> String {
     match ty {
         AionType::I32 => "int32".to_string(),
+        AionType::U32 => "uint32".to_string(),
         AionType::I64 => "int64".to_string(),
         AionType::U64 => "uint64".to_string(),
         AionType::F64 => "double".to_string(),
@@ -439,6 +440,7 @@ fn scalar_or_msg_type(
 ) -> (field_descriptor_proto::Type, Option<String>) {
     match ty {
         AionType::I32 => (field_descriptor_proto::Type::Int32, None),
+        AionType::U32 => (field_descriptor_proto::Type::Uint32, None),
         AionType::I64 => (field_descriptor_proto::Type::Int64, None),
         AionType::U64 => (field_descriptor_proto::Type::Uint64, None),
         AionType::F64 => (field_descriptor_proto::Type::Double, None),

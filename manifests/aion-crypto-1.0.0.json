@@ -7,7 +7,11 @@
   "errs": [
     "invalid_key",
     "invalid_encoding",
-    "invalid_signature"
+    "invalid_signature",
+    "invalid_key_length",
+    "invalid_input",
+    "decryption_failed",
+    "encryption_failed"
   ],
   "fns": {
     "hmac_sha256_hex": {
@@ -17,7 +21,8 @@
       ],
       "ret": "str",
       "async": false,
-      "errs": ["invalid_key"]
+      "errs": ["invalid_key"],
+      "scope": ["server"]
     },
     "hmac_sha256_b64": {
       "args": [
@@ -26,7 +31,8 @@
       ],
       "ret": "str",
       "async": false,
-      "errs": ["invalid_key"]
+      "errs": ["invalid_key"],
+      "scope": ["server"]
     },
     "verify_hmac_sha256": {
       "args": [
@@ -37,7 +43,8 @@
       ],
       "ret": "bool",
       "async": false,
-      "errs": ["invalid_key", "invalid_encoding"]
+      "errs": ["invalid_key", "invalid_encoding"],
+      "scope": ["server"]
     },
     "assert_hmac_sha256": {
       "args": [
@@ -48,7 +55,8 @@
       ],
       "ret": "void",
       "async": false,
-      "errs": ["invalid_key", "invalid_encoding", "invalid_signature"]
+      "errs": ["invalid_key", "invalid_encoding", "invalid_signature"],
+      "scope": ["server"]
     },
     "sha256_hex": {
       "args": [
@@ -56,7 +64,49 @@
       ],
       "ret": "str",
       "async": false,
-      "errs": []
+      "errs": [],
+      "scope": ["server"]
+    },
+    "derive_key_pbkdf2_sha256": {
+      "args": [
+        { "n": "secret", "t": "str" },
+        { "n": "salt", "t": "bytes" },
+        { "n": "iterations", "t": "u32" },
+        { "n": "key_len", "t": "u32" }
+      ],
+      "ret": "bytes",
+      "async": false,
+      "errs": ["invalid_input"],
+      "scope": ["server"]
+    },
+    "encrypt_aes_256_gcm": {
+      "args": [
+        { "n": "plaintext", "t": "str" },
+        { "n": "key", "t": "bytes" }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["invalid_key_length", "encryption_failed"],
+      "scope": ["server"]
+    },
+    "decrypt_aes_256_gcm": {
+      "args": [
+        { "n": "ciphertext_b64", "t": "str" },
+        { "n": "key", "t": "bytes" }
+      ],
+      "ret": "str",
+      "async": false,
+      "errs": ["invalid_key_length", "invalid_input", "decryption_failed"],
+      "scope": ["server"]
+    },
+    "generate_random_bytes": {
+      "args": [
+        { "n": "len", "t": "u32" }
+      ],
+      "ret": "bytes",
+      "async": false,
+      "errs": ["invalid_input", "encryption_failed"],
+      "scope": ["server"]
     }
   }
 }

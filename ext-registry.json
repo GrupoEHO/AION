@@ -10,9 +10,9 @@
     },
     "aion/mongo": {
       "repo": "github.com/GrupoEHO/aion-ext-mongo",
-      "latest": "1.2.0",
+      "latest": "1.3.0",
       "targets": ["wasm"],
-      "summary": "MongoDB document store driver (connect, find_one, ins, upd, del)."
+      "summary": "MongoDB driver with ExtJSON v2 BSON types, find_many_opts, count, find_one_and_update, bulk_write, aggregate, ensure_index, and ACID transactions."
     },
     "aion/postgres": {
       "repo": "github.com/GrupoEHO/aion-ext-postgres",
@@ -64,9 +64,9 @@
     },
     "aion/pdf": {
       "repo": "github.com/GrupoEHO/aion-ext-pdf",
-      "latest": "1.0.0",
-      "targets": ["wasm"],
-      "summary": "PDF document generation and structured invoice/report rendering."
+      "latest": "1.1.0",
+      "targets": ["wasm", "web", "desktop", "android", "ios"],
+      "summary": "Structured corporate PDF rendering (multi-page, tables, totals, WinAnsi UTF-8, JPEG logo) with client download/print actions."
     },
     "aion/sat": {
       "repo": "github.com/GrupoEHO/aion-ext-sat",

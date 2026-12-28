@@ -1,14 +1,19 @@
 {
   "abi": 1,
   "id": "aion/pdf",
-  "ver": "1.0.0",
+  "ver": "1.1.0",
   "caps": [],
   "types": {},
   "errs": [
     "bad_request",
     "invalid_pdf",
-    "empty_input"
+    "empty_input",
+    "save_failed",
+    "print_failed"
   ],
+  "web": {
+    "client_wasm": true
+  },
   "fns": {
     "create_document": {
       "args": [
@@ -30,6 +35,34 @@
       "ret": "bytes",
       "async": false,
       "errs": ["bad_request"]
+    },
+    "render_document": {
+      "args": [
+        { "n": "spec", "t": "map<str, any>" }
+      ],
+      "ret": "bytes",
+      "async": false,
+      "errs": ["bad_request", "invalid_pdf", "empty_input"]
+    },
+    "save_or_download": {
+      "args": [
+        { "n": "data", "t": "bytes" },
+        { "n": "filename", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "scope": ["client"],
+      "errs": ["bad_request", "save_failed"]
+    },
+    "print_or_preview": {
+      "args": [
+        { "n": "data", "t": "bytes" },
+        { "n": "filename", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "scope": ["client"],
+      "errs": ["bad_request", "print_failed"]
     },
     "page_count": {
       "args": [

@@ -1,0 +1,109 @@
+#EXT:pdf = "aion/pdf@1.1"
+#SRV_api:REMOTE[url:"https://api.example.com", auth:#S_token]
+
+#S_token:str = "" @sensitive
+#S_folio:str = "Q-2026-0042"
+#S_cliente:str = "Industrias del Norte S.A."
+#S_status:str = "Lista para exportar"
+#S_pdf:bytes = []
+#S_exported:bool = false
+
+#ACT_build_quote_pdf {
+  #S_pdf = pdf.render_document({
+    page_size: "A4",
+    margin: 36,
+    theme: {
+      primary: "#0F3D73",
+      accent: "#2563EB",
+      text: "#0F172A",
+      muted: "#64748B",
+      border: "#E2E8F0"
+    },
+    header: {
+      left: {
+        title: "PROMG Ingeniería S.A. de C.V.",
+        subtitle: "Automatización Industrial",
+        lines: ["RFC: PIN010101AAA", "Ciudad de México"]
+      },
+      right: {
+        title: "COTIZACIÓN",
+        subtitle: "Folio: Q-2026-0042",
+        items: [
+          {label: "Fecha", value: "2026-12-28"},
+          {label: "Moneda", value: "MXN"},
+          {label: "TC", value: "1.00"}
+        ]
+      }
+    },
+    blocks: [
+      {
+        type: "kv_grid",
+        title: "Datos del Cliente",
+        columns: 2,
+        items: [
+          {label: "Cliente", value: #S_cliente},
+          {label: "Condiciones", value: "30 días crédito"},
+          {label: "Método de pago", value: "Transferencia SPEI"},
+          {label: "Entrega", value: "5 días hábiles"}
+        ]
+      },
+      {
+        type: "table",
+        title: "Partidas",
+        columns: [
+          {label: "SKU", width_pct: 16, align: "left"},
+          {label: "Descripción", width_pct: 42, align: "left"},
+          {label: "Cant", width_pct: 10, align: "center"},
+          {label: "P. Unit", width_pct: 16, align: "right"},
+          {label: "Importe", width_pct: 16, align: "right"}
+        ],
+        rows: [
+          ["PLC-01", "Controlador lógico programable industrial", "2", "$4,500.00", "$9,000.00"],
+          ["SEN-04", "Sensor inductivo alta precisión", "5", "$600.00", "$3,000.00"]
+        ]
+      },
+      {
+        type: "totals",
+        items: [
+          {label: "Subtotal", value: "$12,000.00"},
+          {label: "Descuento (0%)", value: "$0.00", muted: true},
+          {label: "IVA (16%)", value: "$1,920.00"},
+          {label: "TOTAL MXN", value: "$13,920.00", highlight: true}
+        ]
+      },
+      {
+        type: "text_block",
+        title: "Términos y Condiciones",
+        text: "Precios en MXN más IVA. Vigencia de 15 días naturales.",
+        muted: true
+      }
+    ],
+    footer: {
+      left: "PROMG Ingeniería — Generado con AION",
+      right_template: "Página {page} de {pages}"
+    }
+  })
+}
+
+#ACT_download_pdf {
+  RUN(#ACT_build_quote_pdf)
+  #S_exported = pdf.save_or_download(#S_pdf, "cotizacion_Q-2026-0042.pdf")
+  #S_status = "PDF descargado"
+}
+
+#ACT_preview_pdf {
+  RUN(#ACT_build_quote_pdf)
+  #S_exported = pdf.print_or_preview(#S_pdf, "cotizacion_Q-2026-0042.pdf")
+  #S_status = "Vista de impresión abierta"
+}
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_card}
+#N_card:FLEX[dir:col, justify:start, align:stretch, gap:12, pad:16, bg:#FFFFFF, r:12]{#N_title, #N_sub, #N_actions, #N_status}
+#N_title:TXT[size:20, weight:700, color:#0F172A]{"Cotización {#S_folio}"}
+#N_sub:TXT[size:14, weight:500, color:#475569]{"Cliente: {#S_cliente}"}
+#N_actions:FLEX[dir:row, justify:start, align:center, gap:12]{#N_btn_dl, #N_btn_print}
+#N_btn_dl:BTN[w:150, h:42, r:8, bg:#0F3D73]{#N_lbl_dl} @tap->RUN(#ACT_download_pdf) @err->TOAST("Error descargando PDF")
+#N_lbl_dl:TXT[size:14, weight:600, color:#FFFFFF]{"Descargar PDF"}
+#N_btn_print:BTN[w:150, h:42, r:8, bg:#2563EB]{#N_lbl_print} @tap->RUN(#ACT_preview_pdf) @err->TOAST("Error al imprimir PDF")
+#N_lbl_print:TXT[size:14, weight:600, color:#FFFFFF]{"Imprimir / Ver"}
+#N_status:TXT[size:13, weight:500, color:#64748B]{"{#S_status}"}

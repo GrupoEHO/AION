@@ -805,8 +805,9 @@ impl<'a> Checker<'a> {
                                 let actual = self.eval_expr(node_id, v, locals, api_ctx);
                                 if !matches!(
                                     actual,
-                                    AionType::Str
+                                        AionType::Str
                                         | AionType::I32
+                                        | AionType::U32
                                         | AionType::I64
                                         | AionType::U64
                                         | AionType::F64
@@ -1904,7 +1905,7 @@ impl<'a> Checker<'a> {
                 let else_ty = self.eval_expr(node_id, else_expr, locals, api_ctx);
                 let numeric_pair = matches!(
                     (&then_ty, &else_ty),
-                    (AionType::I32 | AionType::I64 | AionType::U64 | AionType::F64, AionType::I32 | AionType::I64 | AionType::U64 | AionType::F64)
+                    (AionType::I32 | AionType::U32 | AionType::I64 | AionType::U64 | AionType::F64, AionType::I32 | AionType::U32 | AionType::I64 | AionType::U64 | AionType::F64)
                 );
                 if then_ty != AionType::Unknown
                     && then_ty != AionType::Any

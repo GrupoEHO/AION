@@ -493,10 +493,11 @@ pub fn build_desktop_app(
     let has_desktop_ext = program_uses_ext(program, "aion/desktop");
     let has_fs_ext = program_uses_ext(program, "aion/fs");
     let has_sqlite_ext = program_uses_ext(program, "aion/sqlite");
-    let desktop_ipc = has_desktop_ext || has_fs_ext || has_sqlite_ext;
+    let has_pdf_ext = program_uses_ext(program, "aion/pdf");
+    let desktop_ipc = has_desktop_ext || has_fs_ext || has_sqlite_ext || has_pdf_ext;
 
     if desktop_ipc {
-        let ipc_rs = generate_desktop_ipc_module(has_desktop_ext, has_fs_ext, has_sqlite_ext);
+        let ipc_rs = generate_desktop_ipc_module(has_desktop_ext, has_fs_ext, has_sqlite_ext, has_pdf_ext);
         fs::write(src_dir.join("desktop_ipc.rs"), ipc_rs)
             .map_err(|e| format!("failed to write src/desktop_ipc.rs: {e}"))?;
     }

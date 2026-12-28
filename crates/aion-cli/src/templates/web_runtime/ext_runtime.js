@@ -190,11 +190,81 @@
       throw new Error('Unknown aion/ws method: ' + method);
     }
 
+    function _toUint8Array(data) {
+      if (data instanceof Uint8Array) return data;
+      if (Array.isArray(data)) return new Uint8Array(data);
+      if (typeof data === 'string') {
+        try {
+          const bin = atob(data);
+          const out = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+          return out;
+        } catch (_) {
+          return new TextEncoder().encode(data);
+        }
+      }
+      return new Uint8Array(0);
+    }
+
+    async function invokeBuiltInPdfAction(alias, method, evArgs) {
+      const rawBytes = evArgs[0];
+      const filename = String(evArgs[1] ?? 'documento.pdf').trim() || 'documento.pdf';
+      const safeName = filename.toLowerCase().endsWith('.pdf') ? filename : (filename + '.pdf');
+      if (window.__AION_DESKTOP_IPC__?.url) {
+        const arr = rawBytes instanceof Uint8Array ? Array.from(rawBytes) : (Array.isArray(rawBytes) ? rawBytes : Array.from(_toUint8Array(rawBytes)));
+        return await invokeDesktopExt(alias, method, [arr, safeName]);
+      }
+      const bytes = _toUint8Array(rawBytes);
+      if (!bytes.length) {
+        throw new Error('bad_request: empty PDF bytes');
+      }
+      const blob = new Blob([bytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      if (method === 'save_or_download') {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = safeName;
+        a.rel = 'noopener';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        return true;
+      }
+      if (method === 'print_or_preview') {
+        const win = window.open(url, '_blank', 'noopener,noreferrer');
+        if (win) {
+          setTimeout(() => { try { win.focus(); } catch (_) {} }, 250);
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+          return true;
+        }
+        // Popup-blocker fallback: hidden iframe print
+        const iframe = document.createElement('iframe');
+        iframe.style.position = 'fixed';
+        iframe.style.right = '0';
+        iframe.style.bottom = '0';
+        iframe.style.width = '0';
+        iframe.style.height = '0';
+        iframe.style.border = '0';
+        iframe.src = url;
+        iframe.onload = () => {
+          try { iframe.contentWindow.focus(); iframe.contentWindow.print(); } catch (_) {}
+          setTimeout(() => { iframe.remove(); URL.revokeObjectURL(url); }, 60000);
+        };
+        document.body.appendChild(iframe);
+        return true;
+      }
+      throw new Error('Unknown aion/pdf client action: ' + method);
+    }
+
     async function invokeClientExt(alias, method, evArgs) {
       const moduleId = resolveExtModuleId(alias);
       if (!moduleId) return null;
       if (moduleId === 'aion/ws') {
         return await invokeBuiltInWsExt(method, evArgs);
+      }
+      if (moduleId === 'aion/pdf' && (method === 'save_or_download' || method === 'print_or_preview')) {
+        return await invokeBuiltInPdfAction(alias, method, evArgs);
       }
       const globalImpl = window.__AION_EXT__?.[moduleId] || window.__AION_EXT__?.[alias];
       if (globalImpl && typeof globalImpl[method] === 'function') {

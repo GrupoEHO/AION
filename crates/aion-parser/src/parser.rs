@@ -63,6 +63,7 @@ fn type_parser() -> impl Parser<Token, AionType, Error = Simple<Token>> + Clone 
 
         let prim_or_named = select! { Token::Ident(s) if s != "list" && s != "map" && s != "opt" => s }.map(|s| match s.as_str() {
             "i32" => AionType::I32,
+            "u32" => AionType::U32,
             "i64" => AionType::I64,
             "u64" => AionType::U64,
             "f64" => AionType::F64,
