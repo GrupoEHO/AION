@@ -29,9 +29,27 @@
     .aion-inp-wrap.aion-multiline > .aion-inp-lbl { top: 14px; transform: none; }
     .aion-inp-wrap > .aion-inp:focus + .aion-inp-lbl, .aion-inp-wrap > .aion-inp:not(:placeholder-shown) + .aion-inp-lbl { top: 0; transform: translateY(-50%); font-size: 11px; font-weight: 600; background: var(--aion-inp-bg, #FFFFFF); }
     .aion-inp-wrap > .aion-inp:focus + .aion-inp-lbl { color: var(--aion-focus-border, #2563EB); }
-    .aion-sel { border: 1px solid #CBD5E1; padding: 0 10px; color: #0F172A; font-size: 14px; outline: none; cursor: pointer; }
+    .aion-sel { border: 1px solid #CBD5E1; padding: 0 10px; color: #0F172A; font-size: 14px; outline: none; cursor: pointer; min-width: 0; overflow: hidden; transition: border-color .18s ease, box-shadow .18s ease; }
+    .aion-sel:focus-visible, .aion-sel[aria-expanded="true"] { border-color: var(--aion-focus-border, #2563EB) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--aion-focus-border, #2563EB) 22%, transparent); }
+    .aion-sel:disabled { opacity: 0.48; cursor: not-allowed; }
     .aion-btn, .aion-inp, .aion-inp-wrap, .aion-sel { pointer-events: auto; }
     .aion-search-inp::placeholder { color: var(--aion-search-ph, #64748B); }
     .aion-search-inp:focus { border-color: var(--aion-focus-border, #2563EB) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--aion-focus-border, #2563EB) 22%, transparent); }
     .aion-txt { white-space: nowrap; pointer-events: none; }
+    .aion-reorder-row { display: flex; flex-direction: row; align-items: center; gap: 6px; position: relative; min-width: 0; }
+    .aion-reorder-row.aion-dragging { opacity: 0.35; }
+    .aion-reorder-row > .aion-reorder-body { flex: 1 1 auto; min-width: 0; }
+    .aion-drag-handle { display: inline-flex; align-items: center; justify-content: center; width: 28px; min-width: 28px; align-self: stretch; min-height: 32px; color: #64748B; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; border-radius: 6px; flex-shrink: 0; transition: background 120ms ease, color 120ms ease; }
+    .aion-drag-handle:hover { background: rgba(100,116,139,.12); color: #0F172A; }
+    .aion-drag-handle:focus-visible { outline: 2px solid var(--aion-focus-ring, #2563EB); outline-offset: -2px; }
+    .aion-drag-handle:active { cursor: grabbing; }
+    .aion-drag-ghost { position: fixed; pointer-events: none; z-index: 9997; opacity: 0.92; transform: scale(1.02); box-shadow: 0 12px 28px rgba(15,23,42,.22); border-radius: 8px; overflow: hidden; }
+    .aion-drop-indicator { position: fixed; pointer-events: none; z-index: 9998; background: var(--aion-focus-ring, #2563EB); border-radius: 999px; box-shadow: 0 0 0 2px color-mix(in srgb, var(--aion-focus-ring, #2563EB) 22%, transparent); }
+    .aion-drop-indicator::before { content: ""; position: absolute; width: 8px; height: 8px; border-radius: 999px; background: var(--aion-focus-ring, #2563EB); left: -3px; top: 50%; transform: translateY(-50%); }
+    .aion-drop-indicator.aion-drop-indicator-vert::before { left: 50%; top: -3px; transform: translateX(-50%); }
+    body.aion-is-reordering, body.aion-is-reordering * { cursor: grabbing !important; user-select: none !important; -webkit-user-select: none !important; }
+    .aion-tooltip { position: fixed; z-index: 10000; pointer-events: none; max-width: min(300px, calc(100vw - 16px)); padding: 6px 10px; border-radius: 7px; font-size: 12px; font-weight: 500; line-height: 1.35; white-space: pre-line; word-break: break-word; background: var(--aion-tooltip-bg, #0F172A); color: var(--aion-tooltip-fg, #F8FAFC); border: 1px solid var(--aion-tooltip-border, rgba(148,163,184,.25)); box-shadow: 0 8px 24px rgba(15,23,42,.24); opacity: 0; transform: translateY(2px); transition: opacity 120ms ease, transform 120ms ease; }
+    .aion-tooltip.aion-tooltip-visible { opacity: 1; transform: translateY(0); }
+    .aion-tooltip.aion-tooltip-bottom { transform: translateY(-2px); }
+    .aion-tooltip.aion-tooltip-bottom.aion-tooltip-visible { transform: translateY(0); }
     #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #0F172A; color: #F8FAFC; padding: 10px 18px; border-radius: 8px; display: none; font-size: 14px; z-index: 99; box-shadow: 0 10px 25px rgba(0,0,0,.25); }

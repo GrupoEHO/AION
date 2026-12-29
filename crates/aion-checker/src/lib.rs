@@ -1535,6 +1535,149 @@ mod tests {
     }
 
     #[test]
+    fn validates_list_reorderable_and_reorder_event() {
+        let reg = ExtRegistry::new();
+        let ok_auto = r##"
+#M_Task:Task{id:str, title:str}
+#S_tasks:list<#M_Task> = [{id:"1", title:"A"}, {id:"2", title:"B"}]
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#S_tasks, reorderable:true, drag_handle:true, h:300]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"{item.title}"}
+"##;
+        let rep = check_program(&parse_program(ok_auto).expect("parse"), &reg);
+        assert!(rep.ok, "reorderable LIST with mutable #S bind should pass: {rep:?}");
+
+        let ok_event = r##"
+#M_Task:Task{id:str, title:str}
+#S_tasks:list<#M_Task> = [{id:"1", title:"A"}, {id:"2", title:"B"}]
+#S_last:str = ""
+#ACT_moved(from:i32, to:i32) { #S_last = TO_STR(from) + "->" + TO_STR(to) }
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#S_tasks, reorderable:true, h:300]{#N_row} @reorder->RUN(#ACT_moved, from, to)
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"{item.title}"}
+"##;
+        let rep_ev = check_program(&parse_program(ok_event).expect("parse"), &reg);
+        assert!(rep_ev.ok, "@reorder exposes typed from/to i32 locals: {rep_ev:?}");
+
+        let ok_computed_with_handler = r##"
+#M_Task:Task{id:str, title:str}
+#S_tasks:list<#M_Task> = [{id:"1", title:"A"}]
+#C_view:list<#M_Task> = #S_tasks
+#S_log:str = ""
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#C_view, reorderable:true, h:300]{#N_row} @reorder->#S_log="moved"
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"{item.title}"}
+"##;
+        let rep_comp_ev = check_program(&parse_program(ok_computed_with_handler).expect("parse"), &reg);
+        assert!(rep_comp_ev.ok, "computed LIST with explicit @reorder should pass: {rep_comp_ev:?}");
+
+        let err_computed_auto = r##"
+#M_Task:Task{id:str, title:str}
+#S_tasks:list<#M_Task> = [{id:"1", title:"A"}]
+#C_view:list<#M_Task> = #S_tasks
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#C_view, reorderable:true, h:300]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"{item.title}"}
+"##;
+        let rep_comp_auto = check_program(&parse_program(err_computed_auto).expect("parse"), &reg);
+        assert!(rep_comp_auto.diagnostics.iter().any(|d| d.code == "E_READONLY_SIGNAL"));
+
+        let err_static = r##"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, reorderable:true]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"Row"}
+"##;
+        let rep_static = check_program(&parse_program(err_static).expect("parse"), &reg);
+        assert!(rep_static.diagnostics.iter().any(|d| d.code == "E_INVALID_PROP"));
+
+        let err_handle_only = r##"
+#S_tasks:list<str> = ["A"]
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#S_tasks, drag_handle:true, h:300]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"{item}"}
+"##;
+        let rep_handle = check_program(&parse_program(err_handle_only).expect("parse"), &reg);
+        assert!(rep_handle.diagnostics.iter().any(|d| d.code == "E_INVALID_PROP"));
+
+        let err_non_bool = r##"
+#S_tasks:list<str> = ["A"]
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#S_tasks, reorderable:1, h:300]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"{item}"}
+"##;
+        let rep_bool = check_program(&parse_program(err_non_bool).expect("parse"), &reg);
+        assert!(rep_bool.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"));
+
+        let err_wrong_widget = r##"
+#S_x:str = ""
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_box}
+#N_box:FLEX[dir:col]{#N_lbl} @reorder->#S_x="bad"
+#N_lbl:TXT[size:14, weight:500, color:#0F172A]{"Hi"}
+"##;
+        let rep_wrong = check_program(&parse_program(err_wrong_widget).expect("parse"), &reg);
+        assert!(rep_wrong.diagnostics.iter().any(|d| d.code == "E_INVALID_PROP"));
+
+        let err_alias = r##"
+#S_tasks:list<str> = ["A"]
+#S_x:str = ""
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#S_tasks, reorderable:true, h:300]{#N_row} @on_reorder->#S_x="ok"
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"{item}"}
+"##;
+        let rep_alias = check_program(&parse_program(err_alias).expect("parse"), &reg);
+        let d_ev = rep_alias.diagnostics.iter().find(|d| d.code == "E_UNKNOWN_UI_EVENT").expect("E_UNKNOWN_UI_EVENT");
+        assert!(d_ev.fix_hint.as_deref().unwrap_or("").contains("@reorder"));
+    }
+
+    #[test]
+    fn validates_universal_tooltip_prop_and_interpolations() {
+        let reg = ExtRegistry::new();
+        let ok_src = r##"
+#M_Task:Task{id:str, title:str}
+#S_tasks:list<#M_Task> = [{id:"1", title:"Revisar"}]
+#S_hint:str = "Guardar cambios"
+#S_sel:str = "a"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, gap:8, tooltip:"Contenedor principal"]{#N_btn, #N_ico, #N_sel, #N_list}
+#N_btn:BTN[w:120, h:40, r:8, bg:#2563EB, tooltip:"Acción: {#S_hint}"]{#N_lbl}
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"OK"}
+#N_ico:ICON[size:20, color:#334155, tooltip:#S_hint]{"info"}
+#N_sel:SEL[w:160, h:40, r:8, bg:#FFFFFF, bind:#S_sel, tooltip:"Elige opción"]{"a|Uno", "b|Dos"}
+#N_list:LIST[dir:col, gap:6, bind:#S_tasks, h:200]{#N_row}
+#N_row:FLEX[dir:row, pad:8, bg:#FFFFFF, r:6, tooltip:"Tarea: {item.title}"]{#N_row_txt}
+#N_row_txt:TXT[size:14, weight:500, color:#0F172A]{"{item.title}"}
+"##;
+        let rep = check_program(&parse_program(ok_src).expect("parse"), &reg);
+        assert!(rep.ok, "tooltip on BTN/ICON/FLEX/SEL/LIST row must pass: {rep:?}");
+
+        let err_type = r##"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:BTN[w:120, h:40, r:8, bg:#2563EB, tooltip:123]{#N_lbl}
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"OK"}
+"##;
+        let rep_type = check_program(&parse_program(err_type).expect("parse"), &reg);
+        assert!(rep_type.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"));
+
+        let err_field = r##"
+#M_Task:Task{id:str, title:str}
+#S_tasks:list<#M_Task> = []
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:6, bind:#S_tasks, h:200]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A, tooltip:"{item.nope}"]{"{item.title}"}
+"##;
+        let rep_field = check_program(&parse_program(err_field).expect("parse"), &reg);
+        assert!(rep_field.diagnostics.iter().any(|d| d.code == "E_UNKNOWN_FIELD"));
+
+        let err_sig = r##"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:BTN[w:120, h:40, r:8, bg:#2563EB, tooltip:"Ver {#S_missing}"]{#N_lbl}
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"OK"}
+"##;
+        let rep_sig = check_program(&parse_program(err_sig).expect("parse"), &reg);
+        assert!(rep_sig.diagnostics.iter().any(|d| d.code == "E_UNKNOWN_NODE"));
+    }
+
+    #[test]
     fn warns_unvirtualized_dynamic_list_inside_scrollable_flex() {
         let reg = ExtRegistry::new();
         let warn_src = r##"

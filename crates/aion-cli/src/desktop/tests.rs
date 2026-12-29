@@ -662,3 +662,65 @@
         assert!(main_rs.contains("aion:file-drop"));
         let _ = fs::remove_dir_all(&out_dir);
     }
+
+    #[test]
+    fn pdf_ext_generates_main_thread_ipc_and_async_let_runtime() {
+        let src = r#"
+#EXT:pdf = "aion/pdf@1.1"
+#S_ok:bool = false
+
+#ACT_export {
+  let pdf_bytes = pdf.render_document({ page_size: "A4", margin: 36, blocks: [] })
+  #S_ok = pdf.save_or_download(pdf_bytes, "quote.pdf")
+}
+
+#ACT_preview {
+  let pdf_bytes = pdf.render_document({ page_size: "A4", margin: 36, blocks: [] })
+  #S_ok = pdf.print_or_preview(pdf_bytes, "quote.pdf")
+}
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:#F8FAFC]{#N_row}
+#N_row:FLEX[dir:row, justify:start, align:center, gap:12]{#N_dl, #N_pr}
+#N_dl:BTN[w:140, h:42, r:8, bg:#0F3D73]{#N_lbl_dl} @tap->RUN(#ACT_export) @err->TOAST("err")
+#N_lbl_dl:TXT[size:14, weight:600, color:#FFFFFF]{"Descargar"}
+#N_pr:BTN[w:140, h:42, r:8, bg:#2563EB]{#N_lbl_pr} @tap->RUN(#ACT_preview) @err->TOAST("err")
+#N_lbl_pr:TXT[size:14, weight:600, color:#FFFFFF]{"Imprimir"}
+"#;
+        let prog = parse_program(src).expect("parse pdf demo");
+        let reg = crate::build_registry(None).expect("registry");
+        let rep = aion_checker::check_program(&prog, &reg);
+        assert!(rep.ok, "checker failed: {:?}", rep.diagnostics);
+
+        let out_dir = std::env::temp_dir().join(format!("aion_pdf_ipc_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        let opts = DesktopBuildOptions {
+            app_name: "PdfDesk".to_string(),
+            platform: DesktopPlatform::Macos,
+            embed_backend: false,
+            out_dir: out_dir.clone(),
+            generate_only: true,
+            ..Default::default()
+        };
+        let res = build_desktop_app(&prog, &opts).expect("build desktop pdf app");
+        assert!(res.ok);
+        assert!(res.desktop_ipc);
+        assert!(!res.embedded_backend);
+
+        let ipc_rs = fs::read_to_string(out_dir.join("src/desktop_ipc.rs")).expect("desktop_ipc.rs");
+        assert!(ipc_rs.contains("fn dispatch_pdf("));
+        assert!(ipc_rs.contains("DesktopCmd::SaveFile {"));
+        assert!(ipc_rs.contains("open_pdf_in_os_viewer"));
+
+        let main_rs = fs::read_to_string(out_dir.join("src/main.rs")).expect("main.rs");
+        assert!(main_rs.contains("let webview ="));
+        assert!(!main_rs.contains("let _webview ="));
+
+        let runtime_js = fs::read_to_string(out_dir.join("assets/aion_runtime.js")).expect("aion_runtime.js");
+        assert!(runtime_js.contains("invokeBuiltInPdfAction"));
+        assert!(runtime_js.contains("method === 'save_or_download' || method === 'print_or_preview'"));
+        assert!(runtime_js.contains("function _preparePdfRenderSpec("));
+        assert!(runtime_js.contains("function _resolveLogoUrlToBytes("));
+        assert!(runtime_js.contains("ctx.locals[act.name] = await invokeClientExt("));
+
+        let _ = fs::remove_dir_all(&out_dir);
+    }

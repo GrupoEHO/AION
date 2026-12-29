@@ -462,6 +462,70 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
+
+                    let has_reorder_handler = ui.events.iter().any(|h| h.event == "reorder");
+                    let is_reorderable = ui.has_flag("reorderable");
+                    let has_drag_handle = ui.has_flag("drag_handle");
+                    if is_reorderable {
+                        match ui.list_bind_signal() {
+                            None => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!(
+                                            "`reorderable` on `LIST` `{}` requires a dynamic list (`bind:#S_items`)",
+                                            node.id
+                                        ),
+                                        node.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_fix_hint(
+                                        "Add `bind:#S_items` bound to a `list<T>` signal so rows can be reordered.",
+                                    ),
+                                );
+                            }
+                            Some(sig_id) if !has_reorder_handler && self.computed.contains_key(sig_id) => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_READONLY_SIGNAL",
+                                        Phase::Checker,
+                                        format!(
+                                            "`reorderable` `LIST` `{}` cannot auto-reorder read-only computed signal `{sig_id}`",
+                                            node.id
+                                        ),
+                                        node.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("mutable #S_<id> signal or explicit @reorder handler")
+                                    .with_found(sig_id.to_string())
+                                    .with_fix_hint(format!(
+                                        "Bind `{}` to a mutable `#S_*` list signal, or add `@reorder->...` to handle reordering manually.",
+                                        node.id
+                                    )),
+                                );
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                    if has_drag_handle && !is_reorderable {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_INVALID_PROP",
+                                Phase::Checker,
+                                format!(
+                                    "`drag_handle` on `LIST` `{}` requires `reorderable:true`",
+                                    node.id
+                                ),
+                                node.span,
+                            )
+                            .with_node_id(node.id.as_str())
+                            .with_fix_hint(format!(
+                                "Add `reorderable:true` to `{}` to enable drag-and-drop reordering.",
+                                node.id
+                            )),
+                        );
+                    }
                 }
 
                 // Validate widget is either one of the 16 frozen base primitives or a declared #EXT widget (`alias.Widget`).
@@ -718,6 +782,92 @@ impl<'a> Checker<'a> {
                                             )
                                             .with_node_id(node.id.as_str())
                                             .with_expected("bool | #S_<id>:bool | #C_<id>:bool | <bool_expr>"),
+                                        );
+                                    }
+                                }
+                                continue;
+                            }
+                            if key == "tooltip" {
+                                match value.as_ref() {
+                                    UiArg::Str(tpl) => {
+                                        self.check_item_template_interpolations(
+                                            &node.id,
+                                            tpl,
+                                            item_scopes.get(&node.id),
+                                            node.span,
+                                        );
+                                        let mut rest = tpl.as_str();
+                                        while let Some(open) = rest.find("{#") {
+                                            let after = &rest[open + 1..];
+                                            let Some(close) = after.find('}') else {
+                                                break;
+                                            };
+                                            let expr_str = after[..close].trim();
+                                            rest = &after[close + 1..];
+                                            let sig_part = expr_str
+                                                .split('.')
+                                                .next()
+                                                .unwrap_or(expr_str)
+                                                .trim();
+                                            if (sig_part.starts_with("#S") || sig_part.starts_with("#C"))
+                                                && self.signal_or_computed_ty(&NodeId::new(sig_part)).is_none()
+                                            {
+                                                self.diagnostics.push(
+                                                    Diagnostic::error(
+                                                        "E_UNKNOWN_NODE",
+                                                        Phase::Checker,
+                                                        format!(
+                                                            "UI node `{}` `tooltip` references undefined signal `{sig_part}`",
+                                                            node.id
+                                                        ),
+                                                        node.span,
+                                                    )
+                                                    .with_node_id(node.id.as_str())
+                                                    .with_fix_hint(format!(
+                                                        "Declare signal `{sig_part}` before interpolating it in `tooltip` on `{}`.",
+                                                        node.id
+                                                    )),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    UiArg::NodeRef(sig_id) => {
+                                        if self.signal_or_computed_ty(sig_id).is_none() {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E_UNKNOWN_NODE",
+                                                    Phase::Checker,
+                                                    format!(
+                                                        "UI node `{}` `tooltip` references undefined signal `{sig_id}`",
+                                                        node.id
+                                                    ),
+                                                    node.span,
+                                                )
+                                                .with_node_id(node.id.as_str())
+                                                .with_fix_hint(format!(
+                                                    "Declare `{sig_id}:str = \"...\"` before using it in `tooltip:{sig_id}`."
+                                                )),
+                                            );
+                                        }
+                                    }
+                                    UiArg::Expr(expr) => {
+                                        let _ = self.eval_expr(node.id.as_str(), expr, &ui_locals, None);
+                                    }
+                                    _ => {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_TYPE_MISMATCH",
+                                                Phase::Checker,
+                                                format!(
+                                                    "UI node `{}` `tooltip` must be a string, `#S_str` / `#C_str`, or expression",
+                                                    node.id
+                                                ),
+                                                node.span,
+                                            )
+                                            .with_node_id(node.id.as_str())
+                                            .with_expected("str | #S_<id>:str | #C_<id>:str")
+                                            .with_found(format!("{value:?}"))
+                                            .with_fix_hint("Use `tooltip:\"Texto\"` or `tooltip:#S_hint`."),
                                         );
                                     }
                                 }
@@ -1243,7 +1393,7 @@ impl<'a> Checker<'a> {
                                         .with_expected("i32 >= 1"),
                                     );
                                 }
-                            } else if matches!(key.as_str(), "stack" | "snap" | "wrap") {
+                            } else if matches!(key.as_str(), "stack" | "snap" | "wrap" | "reorderable" | "drag_handle") {
                                 if !matches!(value.as_ref(), UiArg::Bool(_)) {
                                     self.diagnostics.push(
                                         Diagnostic::error(
@@ -1627,6 +1777,34 @@ impl<'a> Checker<'a> {
                             "err".to_string(),
                             AionType::Map(Box::new(AionType::Str), Box::new(AionType::Any)),
                         );
+                    }
+                    if handler.event == "reorder" {
+                        if ui.widget != "LIST" {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_INVALID_PROP",
+                                    Phase::Checker,
+                                    format!(
+                                        "`@reorder` is only supported on `LIST` widgets, found `{}` on `{}`",
+                                        ui.widget, node.id
+                                    ),
+                                    handler.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_expected("LIST")
+                                .with_found(ui.widget.clone())
+                                .with_fix_hint("Attach `@reorder->...` to a `LIST[reorderable:true, bind:#S_items]` node."),
+                            );
+                        } else {
+                            event_locals.insert("from".to_string(), AionType::I32);
+                            event_locals.insert("to".to_string(), AionType::I32);
+                            event_locals.insert("index".to_string(), AionType::I32);
+                            if let Some(sig_id) = ui.list_bind_signal() {
+                                if let Some(AionType::List(elem_ty)) = self.signal_or_computed_ty(sig_id) {
+                                    event_locals.insert("item".to_string(), elem_ty.as_ref().clone());
+                                }
+                            }
+                        }
                     }
                     if handler.event == "key" {
                         self.diagnostics.push(

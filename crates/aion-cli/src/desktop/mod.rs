@@ -667,7 +667,8 @@ strip = true
         }
     });"#
     } else {
-        r#"    event_loop.run(move |event, _, control_flow| {
+        r#"    let _ = &webview;
+    event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         if let Event::WindowEvent {
             event: WindowEvent::CloseRequested,
@@ -854,7 +855,7 @@ fn main() -> wry::Result<()> {{
         .with_url(APP_URL);
 
     #[cfg(target_os = "linux")]
-    let _webview = {{
+    let webview = {{
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         let vbox = window
@@ -863,7 +864,7 @@ fn main() -> wry::Result<()> {{
         builder.build_gtk(vbox)?
     }};
     #[cfg(not(target_os = "linux"))]
-    let _webview = builder.build(&window)?;
+    let webview = builder.build(&window)?;
 
 {event_loop_handler}
 }}

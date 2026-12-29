@@ -688,6 +688,7 @@ pub(super) const BUILTIN_UI_EVENTS: &[&str] = &[
     "online",
     "offline",
     "end_reached",
+    "reorder",
     "tick",
 ];
 
@@ -715,6 +716,7 @@ pub(super) fn canonical_ui_event_alias(event: &str) -> Option<&'static str> {
         "mouseenter" | "mouseover" | "onhover" | "on_hover" => Some("hover"),
         "ondrag" | "on_drag" | "move" | "pan" => Some("drag"),
         "scroll_end" | "load_more" | "bottom_reached" => Some("end_reached"),
+        "onreorder" | "on_reorder" | "sort" | "onsort" | "on_sort" | "moved" => Some("reorder"),
         "onloading" | "on_loading" | "busy" => Some("loading"),
         _ => None,
     }

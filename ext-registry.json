@@ -66,7 +66,7 @@
       "repo": "github.com/GrupoEHO/aion-ext-pdf",
       "latest": "1.1.0",
       "targets": ["wasm", "web", "desktop", "android", "ios"],
-      "summary": "Structured corporate PDF rendering (multi-page, tables, totals, WinAnsi UTF-8, JPEG logo) with client download/print actions."
+      "summary": "Structured corporate PDF rendering (multi-page, rounded cards/tables/totals via Bézier curves, WinAnsi UTF-8, PNG/alpha & JPEG logo from bytes/base64/data-URI/URL) with client download/print actions."
     },
     "aion/sat": {
       "repo": "github.com/GrupoEHO/aion-ext-sat",

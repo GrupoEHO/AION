@@ -2023,11 +2023,15 @@ entry = "app.aion"
             "schema.json must include `hw` capability and `rt_safe` function property"
         );
 
-        // aion_spec must include pointer hover and infinite-scroll events
+        // aion_spec must include pointer hover, infinite-scroll, and list reorder events
         let spec_str = aion_ast::spec::build_spec_json(env!("CARGO_PKG_VERSION")).to_string();
         assert!(
-            spec_str.contains("@hover") && spec_str.contains("@end_reached"),
-            "aion_spec must document @hover and @end_reached"
+            spec_str.contains("@hover") && spec_str.contains("@end_reached") && spec_str.contains("@reorder"),
+            "aion_spec must document @hover, @end_reached, and @reorder"
+        );
+        assert!(
+            spec_str.contains("reorderable") && spec_str.contains("drag_handle"),
+            "aion_spec must document LIST reorderable and drag_handle props"
         );
 
         // Regression guards against previously fixed doc drift
@@ -2043,6 +2047,123 @@ entry = "app.aion"
             skill.contains("UPDATE_WHERE") && skill.contains("REMOVE_WHERE"),
             "SKILL.md must document UPDATE_WHERE and REMOVE_WHERE"
         );
+    }
+
+    #[test]
+    fn list_reorderable_web_runtime_and_simulator() {
+        // Verify single-source web runtime emits drag-and-drop reorder assets
+        let js = crate::web_build::build_runtime_js(false, "1.0.0", "1.0.0", false);
+        let js_rel = crate::web_build::build_runtime_js(false, "1.0.0", "1.0.0", true);
+        let css = crate::web_build::web_runtime_core_css();
+        for needle in [
+            "createDragHandle",
+            "wrapReorderRow",
+            "attachListReorder",
+            "aion-drag-handle",
+            "aion-reorder-row",
+            "aion-drop-indicator",
+            "aion-drag-ghost",
+            "reorderable",
+            "drag_handle",
+            "autoScrollTick",
+            "LONG_PRESS_MS",
+            "commitReorder",
+        ] {
+            assert!(js.contains(needle), "aion_runtime.js missing `{needle}`");
+            assert!(js_rel.contains(needle), "minified aion_runtime.js missing `{needle}`");
+        }
+        assert!(css.contains(".aion-drag-handle") && css.contains("touch-action: none"));
+        assert!(css.contains(".aion-drop-indicator") && css.contains(".aion-reorder-row"));
+        // Regression guard: MODAL must never be placed inside a flowParent (must mount as fixed overlay on stage)
+        assert!(
+            js.contains("const flowParent = (ui.widget !== 'MODAL' && parentMap[id] && flowContainers.has(parentMap[id]) && elMap[parentMap[id]]) ? parentMap[id] : null;"),
+            "MODAL must be excluded from flowParent so it mounts with position:fixed on stage"
+        );
+        // Regression guard: SEL popover option rows must not shrink vertically inside flex-column listbox
+        assert!(
+            js.contains("flex-shrink:0;min-height:32px;line-height:1.35;padding:7px 10px;"),
+            "SEL popover option rows must include flex-shrink:0 so listBox scrolls instead of squashing options"
+        );
+        // Regression guard: sync global --aion-focus-ring CSS variable from theme.accent
+        assert!(
+            js.contains("function syncThemeCssVars()")
+                && js.contains("resolveThemeTokenColor('accent')")
+                && js.contains("rootStyle.setProperty('--aion-focus-ring', accent)"),
+            "runtime must sync --aion-focus-ring on documentElement from theme.accent"
+        );
+        // Regression guard: styled theme-aware tooltips across static and dynamic LIST nodes
+        for needle in [
+            "function applyTooltip(",
+            "function showAionTooltip(",
+            "function ensureTooltipController()",
+            "data-aion-tooltip",
+            "data-aion-tooltip-tpl",
+            "data-aion-tooltip-sig",
+            "--aion-tooltip-bg",
+            "--aion-tooltip-fg",
+            "aion-tooltip-bottom",
+            "aion-tooltip-top",
+            "focusin",
+            "pointerover",
+            "applyTooltip(el, ui, null)",
+            "applyTooltip(el, ui, itemCtx)",
+            "applyTooltip(btn, ui, itemCtx)",
+            "applyTooltip(div, ui, itemCtx)",
+        ] {
+            assert!(js.contains(needle), "aion_runtime.js missing tooltip `{needle}`");
+        }
+        assert!(css.contains(".aion-tooltip") && css.contains("var(--aion-tooltip-bg"));
+
+        // 1) Auto-reorder mutates bind:#S_tasks when no @reorder handler is present
+        let auto_src = r##"
+#M_Task:Task{id:str, title:str}
+#S_tasks:list<#M_Task> = [{id:"1", title:"A"}, {id:"2", title:"B"}, {id:"3", title:"C"}]
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#S_tasks, reorderable:true, h:300]{#N_row}
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"{item.title}"}
+"##;
+        let auto_prog = parse_program(auto_src).expect("parse auto reorder");
+        let (auto_res, auto_err) = crate::sim::run_sim(
+            &auto_prog,
+            &serde_json::json!({
+                "steps": [
+                    { "reorder": "#N_list", "from": 0, "to": 2 }
+                ],
+                "assert": {
+                    "text:#N_row[0]": "B",
+                    "text:#N_row[1]": "C",
+                    "text:#N_row[2]": "A"
+                }
+            }),
+        )
+        .expect("sim auto reorder");
+        assert!(!auto_err && auto_res["ok"] == true, "auto reorder simulation failed: {auto_res:?}");
+
+        // 2) Explicit @reorder handler receives from, to, item, and index locals
+        let ev_src = r##"
+#M_Task:Task{id:str, title:str}
+#S_tasks:list<#M_Task> = [{id:"1", title:"A"}, {id:"2", title:"B"}, {id:"3", title:"C"}]
+#S_log:str = ""
+#ACT_log(from:i32, to:i32) { #S_log = TO_STR(from) + "->" + TO_STR(to) }
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_list}
+#N_list:LIST[dir:col, gap:8, bind:#S_tasks, reorderable:true, drag_handle:true, h:300]{#N_row} @reorder->RUN(#ACT_log, from, to)
+#N_row:TXT[size:14, weight:500, color:#0F172A]{"{item.title}"}
+"##;
+        let ev_prog = parse_program(ev_src).expect("parse event reorder");
+        let (ev_res, ev_err) = crate::sim::run_sim(
+            &ev_prog,
+            &serde_json::json!({
+                "steps": [
+                    { "reorder": "#N_list", "from": 2, "to": 0 }
+                ],
+                "assert": {
+                    "#S_log": "2->0",
+                    "text:#N_row[0]": "A"
+                }
+            }),
+        )
+        .expect("sim event reorder");
+        assert!(!ev_err && ev_res["ok"] == true, "@reorder handler simulation failed: {ev_res:?}");
     }
 
     #[test]

@@ -529,6 +529,63 @@ impl<'a> SimContext<'a> {
             return Ok(());
         }
 
+        if let Some(node_id) = step.get("reorder").and_then(Value::as_str) {
+            let target = NodeId::new(node_id);
+            let from = step
+                .get("from")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("reorder step on `{node_id}` requires integer `from`"))?
+                as usize;
+            let to = step
+                .get("to")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("reorder step on `{node_id}` requires integer `to`"))?
+                as usize;
+            let (list_sig, has_reorder_ev, is_reorderable) = match self.program.get(&target) {
+                Some(node) => match &node.kind {
+                    NodeKind::Ui(ui) if ui.widget == "LIST" => (
+                        ui.list_bind_signal().cloned(),
+                        ui.events.iter().any(|h| h.event == "reorder"),
+                        ui.has_flag("reorderable"),
+                    ),
+                    _ => return Err(format!("`{node_id}` is not a `LIST` widget")),
+                },
+                None => return Err(format!("unknown UI node `{node_id}`")),
+            };
+            if !is_reorderable && !has_reorder_ev {
+                return Err(format!(
+                    "`LIST` `{node_id}` is neither `reorderable:true` nor has an `@reorder` handler"
+                ));
+            }
+            let moved_item = list_sig
+                .as_ref()
+                .and_then(|sig| match self.signals.get(sig) {
+                    Some(SignalValue::List(items)) => items.get(from).cloned(),
+                    _ => None,
+                })
+                .unwrap_or(SignalValue::Null);
+            if has_reorder_ev {
+                let mut locals = build_step_locals(step);
+                locals.insert("from".to_string(), SignalValue::I32(from as i32));
+                locals.insert("to".to_string(), SignalValue::I32(to as i32));
+                locals.insert("index".to_string(), SignalValue::I32(from as i32));
+                locals.insert("item".to_string(), moved_item);
+                self.dispatch_node_event(&target, "reorder", &locals)?;
+            } else if let Some(sig_id) = list_sig {
+                if let Some(SignalValue::List(mut items)) = self.signals.get(&sig_id).cloned() {
+                    if from < items.len() && to < items.len() && from != to {
+                        let moved = items.remove(from);
+                        items.insert(to, moved);
+                        self.signals
+                            .set(&sig_id, SignalValue::List(items))
+                            .map_err(|e| format!("{e}"))?;
+                    }
+                    self.trace.push(format!("@reorder {node_id} ({from} -> {to})"));
+                }
+            }
+            return Ok(());
+        }
+
         if let Some(node_id) = step.get("change").and_then(Value::as_str) {
             let target = NodeId::new(node_id);
             let raw_val = step.get("value").cloned().unwrap_or(Value::Null);

@@ -209,6 +209,42 @@ pub fn handle_user_event(
 }
 "#,
         );
+    } else if has_pdf_ext {
+        src.push_str(
+            r#"
+pub fn handle_user_event(
+    ev: DesktopUserEvent,
+    _window: &Window,
+    _control_flow: &mut ControlFlow,
+    granted_paths: &Arc<Mutex<BTreeSet<PathBuf>>>,
+) {
+    let res: Result<Value, String> = match ev.cmd {
+        DesktopCmd::SaveFile { title, default_name, extensions } => {
+            let mut dlg = rfd::FileDialog::new().set_title(&title);
+            if !default_name.trim().is_empty() {
+                dlg = dlg.set_file_name(default_name.trim());
+            }
+            let exts = parse_ext_list(&extensions);
+            if !exts.is_empty() {
+                let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+                dlg = dlg.add_filter(&title, &refs);
+            }
+            match dlg.save_file() {
+                Some(p) => {
+                    if let Ok(mut g) = granted_paths.lock() {
+                        g.insert(p.clone());
+                    }
+                    Ok(Value::String(p.to_string_lossy().to_string()))
+                }
+                None => Ok(Value::String(String::new())),
+            }
+        }
+        _ => Err("aion/desktop is not enabled".to_string()),
+    };
+    let _ = ev.reply.send(res);
+}
+"#,
+        );
     } else {
         src.push_str(
             r#"
@@ -1076,21 +1112,36 @@ fn open_pdf_in_os_viewer(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn dispatch_pdf(method: &str, args: &[Value]) -> Result<Value, String> {
+fn dispatch_pdf(
+    proxy: &EventLoopProxy<DesktopUserEvent>,
+    method: &str,
+    args: &[Value],
+) -> Result<Value, String> {
     let bytes = parse_pdf_bytes_arg(args.first())?;
     let filename = sanitize_pdf_filename(
         args.get(1).and_then(Value::as_str).unwrap_or("documento.pdf"),
     );
     match method {
         "save_or_download" => {
-            let picked = rfd::FileDialog::new()
-                .set_file_name(&filename)
-                .add_filter("PDF", &["pdf"])
-                .save_file();
-            let Some(path) = picked else {
+            let (tx, rx) = sync_channel(1);
+            proxy
+                .send_event(DesktopUserEvent {
+                    cmd: DesktopCmd::SaveFile {
+                        title: "Guardar PDF".to_string(),
+                        default_name: filename,
+                        extensions: "pdf".to_string(),
+                    },
+                    reply: tx,
+                })
+                .map_err(|_| "window_error: event loop closed".to_string())?;
+            let path_val = rx
+                .recv()
+                .map_err(|_| "window_error: no response from UI thread".to_string())??;
+            let path_str = path_val.as_str().unwrap_or("");
+            if path_str.is_empty() {
                 return Ok(Value::Bool(false));
-            };
-            std::fs::write(&path, &bytes).map_err(|e| format!("save_failed: {e}"))?;
+            }
+            std::fs::write(path_str, &bytes).map_err(|e| format!("save_failed: {e}"))?;
             Ok(Value::Bool(true))
         }
         "print_or_preview" => {
@@ -1107,7 +1158,11 @@ fn dispatch_pdf(method: &str, args: &[Value]) -> Result<Value, String> {
     } else {
         src.push_str(
             r#"
-fn dispatch_pdf(_method: &str, _args: &[Value]) -> Result<Value, String> {
+fn dispatch_pdf(
+    _proxy: &EventLoopProxy<DesktopUserEvent>,
+    _method: &str,
+    _args: &[Value],
+) -> Result<Value, String> {
     Err("aion/pdf is not enabled".to_string())
 }
 "#,
@@ -1210,7 +1265,7 @@ fn handle_ipc_conn(
         "aion/desktop" => dispatch_desktop(proxy, &req.method, &req.args, granted),
         "aion/fs" => dispatch_fs(&req.method, &req.args, granted),
         "aion/sqlite" => dispatch_sqlite(dbs, &req.alias, &req.method, &req.args),
-        "aion/pdf" => dispatch_pdf(&req.method, &req.args),
+        "aion/pdf" => dispatch_pdf(proxy, &req.method, &req.args),
         other => Err(format!("unsupported desktop client `#EXT` module `{other}`")),
     };
 

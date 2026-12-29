@@ -29,7 +29,7 @@ All external `#EXT` modules live in standalone GitHub repositories (`schema: 1`)
 | `aion/firebase-storage` (`1.0.0`) | `wasm` | Firebase Storage upload, download, signed URLs |
 | `aion/fcm` (`1.0.0`) | `wasm` | Firebase Cloud Messaging push notifications |
 | `aion/sqlite` (`1.0.0`) | `wasm` | Optional Turso/libSQL WASM override for built-in SQLite |
-| `aion/pdf` (`1.1.0`) | `wasm`, `web`, `desktop`, `android`, `ios` | Structured corporate PDF rendering (`render_document`) & client `save_or_download`/`print_or_preview` |
+| `aion/pdf` (`1.1.0`) | `wasm`, `web`, `desktop`, `android`, `ios` | Structured corporate PDF rendering (`render_document`: PNG/alpha & JPEG logo via `bytes`/`data`/base64/data-URI/`url`, `radius`/`r` Bézier rounded corners) & client `save_or_download`/`print_or_preview` |
 | `aion/sat` (`1.0.0`) | `wasm` | SAT CFDI 4.0 XML signing, CSD/FIEL, PAC utilities |
 | `aion/camera` (`1.0.0`) | `android`, `ios` | CameraX / AVFoundation preview & capture widget |
 | `aion/barcode` (`1.0.0`) | `android`, `ios` | ML Kit / VisionKit barcode & QR scanner widget |

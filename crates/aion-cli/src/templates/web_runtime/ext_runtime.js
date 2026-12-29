@@ -257,6 +257,139 @@
       throw new Error('Unknown aion/pdf client action: ' + method);
     }
 
+    function _isPngOrJpegBytes(u8) {
+      if (!u8 || u8.length < 4) return false;
+      if (u8[0] === 0xFF && u8[1] === 0xD8 && u8[2] === 0xFF) return true;
+      return u8.length >= 8 &&
+        u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4E && u8[3] === 0x47 &&
+        u8[4] === 0x0D && u8[5] === 0x0A && u8[6] === 0x1A && u8[7] === 0x0A;
+    }
+
+    function _decodeBase64ToUint8(b64) {
+      const cleaned = String(b64 || '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+      const padded = cleaned.length % 4 === 0 ? cleaned : cleaned + '='.repeat(4 - (cleaned.length % 4));
+      const bin = atob(padded);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    function _decodeDataUriToBytes(dataUri) {
+      const m = /^data:([^;,]+)?(;base64)?,(.*)$/is.exec(String(dataUri || '').trim());
+      if (!m) return null;
+      if (m[2]) return _decodeBase64ToUint8(m[3]);
+      return new TextEncoder().encode(decodeURIComponent(m[3]));
+    }
+
+    async function _transcodeImageUrlToPngBytes(srcUrl) {
+      if (typeof Image === 'undefined' || typeof document === 'undefined') {
+        throw new Error('logo_decode_failed: canvas unavailable to convert image to PNG');
+      }
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        if (!/^(data:|blob:)/i.test(srcUrl)) el.crossOrigin = 'anonymous';
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('logo_decode_failed: could not load image'));
+        el.src = srcUrl;
+      });
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      if (!w || !h) {
+        throw new Error('logo_decode_failed: image has zero dimensions');
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, w, h);
+      const blob = await new Promise((resolve, reject) => {
+        canvas.toBlob(b => (b ? resolve(b) : reject(new Error('logo_decode_failed: PNG encode failed'))), 'image/png');
+      });
+      return new Uint8Array(await blob.arrayBuffer());
+    }
+
+    async function _resolveLogoUrlToBytes(urlStr) {
+      const s = String(urlStr || '').trim();
+      if (!s) return null;
+      if (/^data:/i.test(s)) {
+        const raw = _decodeDataUriToBytes(s);
+        if (raw && _isPngOrJpegBytes(raw)) return raw;
+        return await _transcodeImageUrlToPngBytes(s);
+      }
+      if (/^(https?:\/\/|blob:|\/|\.\/|\.\.\/)/i.test(s) || !/^[a-z][a-z0-9+.-]*:/i.test(s)) {
+        const resp = await fetch(s);
+        if (!resp.ok) {
+          throw new Error('logo_fetch_failed: HTTP ' + resp.status + ' loading ' + s);
+        }
+        const buf = await resp.arrayBuffer();
+        const u8 = new Uint8Array(buf);
+        if (_isPngOrJpegBytes(u8)) return u8;
+        const mime = resp.headers.get('content-type') || 'image/png';
+        const objUrl = URL.createObjectURL(new Blob([u8], { type: mime }));
+        try {
+          return await _transcodeImageUrlToPngBytes(objUrl);
+        } finally {
+          URL.revokeObjectURL(objUrl);
+        }
+      }
+      return null;
+    }
+
+    async function _preparePdfRenderSpec(spec) {
+      if (!spec || typeof spec !== 'object') return spec;
+      const logo = spec.header?.logo;
+      if (!logo || typeof logo !== 'object') return spec;
+      const nextLogo = { ...logo };
+      let changed = false;
+      if (nextLogo.bytes instanceof Uint8Array && nextLogo.bytes.length > 0) {
+        nextLogo.bytes = Array.from(nextLogo.bytes);
+        changed = true;
+      }
+      const hasBytes = Array.isArray(nextLogo.bytes) && nextLogo.bytes.length > 0;
+      if (!hasBytes) {
+        if (nextLogo.data instanceof Uint8Array && nextLogo.data.length > 0) {
+          nextLogo.bytes = Array.from(nextLogo.data);
+          delete nextLogo.data;
+          changed = true;
+        } else if (Array.isArray(nextLogo.data) && nextLogo.data.length > 0) {
+          nextLogo.bytes = nextLogo.data;
+          delete nextLogo.data;
+          changed = true;
+        } else {
+          const dataStr = typeof nextLogo.data === 'string' ? nextLogo.data.trim() : '';
+          const urlStr = typeof nextLogo.url === 'string' ? nextLogo.url.trim() : '';
+          if (dataStr) {
+            if (/^(data:|https?:\/\/|blob:|\/|\.\/|\.\.\/)/i.test(dataStr)) {
+              const u8 = await _resolveLogoUrlToBytes(dataStr);
+              if (u8 && u8.length > 0) {
+                nextLogo.bytes = Array.from(u8);
+                delete nextLogo.data;
+                changed = true;
+              }
+            } else {
+              try {
+                const u8 = _decodeBase64ToUint8(dataStr);
+                if (_isPngOrJpegBytes(u8)) {
+                  nextLogo.bytes = Array.from(u8);
+                  delete nextLogo.data;
+                  changed = true;
+                }
+              } catch (_) {}
+            }
+          } else if (urlStr) {
+            const u8 = await _resolveLogoUrlToBytes(urlStr);
+            if (u8 && u8.length > 0) {
+              nextLogo.bytes = Array.from(u8);
+              delete nextLogo.url;
+              changed = true;
+            }
+          }
+        }
+      }
+      if (!changed) return spec;
+      return { ...spec, header: { ...spec.header, logo: nextLogo } };
+    }
+
     async function invokeClientExt(alias, method, evArgs) {
       const moduleId = resolveExtModuleId(alias);
       if (!moduleId) return null;
@@ -265,6 +398,9 @@
       }
       if (moduleId === 'aion/pdf' && (method === 'save_or_download' || method === 'print_or_preview')) {
         return await invokeBuiltInPdfAction(alias, method, evArgs);
+      }
+      if (moduleId === 'aion/pdf' && method === 'render_document' && evArgs.length > 0) {
+        evArgs = [await _preparePdfRenderSpec(evArgs[0]), ...evArgs.slice(1)];
       }
       const globalImpl = window.__AION_EXT__?.[moduleId] || window.__AION_EXT__?.[alias];
       if (globalImpl && typeof globalImpl[method] === 'function') {

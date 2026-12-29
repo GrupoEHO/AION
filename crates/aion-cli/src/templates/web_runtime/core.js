@@ -388,6 +388,139 @@
       return tok.light || null;
     }
 
+    function syncThemeCssVars() {
+      if (typeof document === 'undefined' || !document.documentElement || !document.documentElement.style) return;
+      const rootStyle = document.documentElement.style;
+      const accent = resolveThemeTokenColor('accent');
+      if (accent) rootStyle.setProperty('--aion-focus-ring', accent);
+      const themeNode = themeNodeCache || (bundle?.program?.nodes || []).find(n => n.kind?.node_type === 'theme')?.kind;
+      const isDark = Boolean(themeNode && themeNode.mode_signal && truthy(sigVal(themeNode.mode_signal)));
+      const tipBg = resolveThemeTokenColor('tooltip_bg') || (isDark ? (resolveThemeTokenColor('surface') || '#1E293B') : '#0F172A');
+      const tipFg = resolveThemeTokenColor('tooltip_fg') || (isDark ? (resolveThemeTokenColor('text') || '#F8FAFC') : '#F8FAFC');
+      const tipBorder = resolveThemeTokenColor('border') || (isDark ? 'rgba(148,163,184,.35)' : 'rgba(148,163,184,.25)');
+      rootStyle.setProperty('--aion-tooltip-bg', tipBg);
+      rootStyle.setProperty('--aion-tooltip-fg', tipFg);
+      rootStyle.setProperty('--aion-tooltip-border', tipBorder);
+    }
+
+    let aionTooltipEl = null;
+    let aionTooltipTarget = null;
+    let aionTooltipInit = false;
+
+    function hideAionTooltip() {
+      aionTooltipTarget = null;
+      if (!aionTooltipEl) return;
+      aionTooltipEl.classList.remove('aion-tooltip-visible', 'aion-tooltip-top', 'aion-tooltip-bottom');
+      aionTooltipEl.setAttribute('aria-hidden', 'true');
+    }
+
+    function showAionTooltip(targetEl) {
+      if (!targetEl || !targetEl.isConnected) { hideAionTooltip(); return; }
+      const text = targetEl.getAttribute('data-aion-tooltip');
+      if (!text) { hideAionTooltip(); return; }
+      ensureTooltipController();
+      if (!aionTooltipEl) return;
+      aionTooltipTarget = targetEl;
+      aionTooltipEl.textContent = text;
+      aionTooltipEl.style.left = '0px';
+      aionTooltipEl.style.top = '0px';
+      aionTooltipEl.classList.remove('aion-tooltip-top', 'aion-tooltip-bottom');
+      const tipRect = aionTooltipEl.getBoundingClientRect();
+      const tw = tipRect.width || 120;
+      const th = tipRect.height || 28;
+      const rect = targetEl.getBoundingClientRect();
+      const gap = 8;
+      const vw = window.innerWidth || 1024;
+      const vh = window.innerHeight || 768;
+      const spaceAbove = rect.top;
+      const spaceBelow = vh - rect.bottom;
+      const placeBottom = spaceAbove < th + gap + 8 && spaceBelow >= spaceAbove;
+      let top = placeBottom ? (rect.bottom + gap) : (rect.top - th - gap);
+      top = Math.max(8, Math.min(vh - th - 8, top));
+      let left = rect.left + (rect.width - tw) / 2;
+      left = Math.max(8, Math.min(vw - tw - 8, left));
+      aionTooltipEl.style.left = Math.round(left) + 'px';
+      aionTooltipEl.style.top = Math.round(top) + 'px';
+      aionTooltipEl.classList.add(placeBottom ? 'aion-tooltip-bottom' : 'aion-tooltip-top', 'aion-tooltip-visible');
+      aionTooltipEl.setAttribute('aria-hidden', 'false');
+    }
+
+    function ensureTooltipController() {
+      if (aionTooltipInit || typeof document === 'undefined' || !document.body) return;
+      aionTooltipInit = true;
+      aionTooltipEl = document.createElement('div');
+      aionTooltipEl.id = 'aion-tooltip';
+      aionTooltipEl.className = 'aion-tooltip';
+      aionTooltipEl.setAttribute('role', 'tooltip');
+      aionTooltipEl.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(aionTooltipEl);
+      document.addEventListener('pointerover', (e) => {
+        if (e.pointerType === 'touch') return;
+        const tgt = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-aion-tooltip]') : null;
+        if (tgt) showAionTooltip(tgt);
+      }, true);
+      document.addEventListener('pointerout', (e) => {
+        if (!aionTooltipTarget) return;
+        const rel = e.relatedTarget;
+        if (!rel || !aionTooltipTarget.contains(rel)) hideAionTooltip();
+      }, true);
+      document.addEventListener('focusin', (e) => {
+        const tgt = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-aion-tooltip]') : null;
+        if (!tgt) return;
+        let isFocusVisible = true;
+        try { isFocusVisible = tgt.matches(':focus-visible'); } catch (_) {}
+        if (isFocusVisible) showAionTooltip(tgt);
+      }, true);
+      document.addEventListener('focusout', () => hideAionTooltip(), true);
+      document.addEventListener('pointerdown', () => hideAionTooltip(), true);
+      document.addEventListener('scroll', () => hideAionTooltip(), true);
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideAionTooltip(); }, true);
+    }
+
+    function resolveTooltipText(ui, itemCtx) {
+      const raw = getUiNamedRaw(ui, 'tooltip');
+      if (!raw) return '';
+      if (raw.arg_kind === 'node_ref') {
+        const v = sigVal(raw.value);
+        return v === undefined || v === null ? '' : String(v);
+      }
+      if (raw.arg_kind === 'expr') {
+        const v = evalExpr(raw.value, null, itemCtx || null);
+        return v === undefined || v === null ? '' : String(v);
+      }
+      if (typeof raw.value === 'string') return resolveText(raw.value, itemCtx || null);
+      return '';
+    }
+
+    function applyTooltip(el, ui, itemCtx) {
+      if (!el || !ui) return el;
+      const raw = getUiNamedRaw(ui, 'tooltip');
+      if (!raw) return el;
+      const text = resolveTooltipText(ui, itemCtx);
+      const tgt = (el.tagName === 'DIV' && el.children && el.children[0] && /^(INPUT|TEXTAREA)$/.test(el.children[0].tagName)) ? el.children[0] : el;
+      if (!text) {
+        tgt.removeAttribute('data-aion-tooltip');
+        tgt.removeAttribute('title');
+        if (aionTooltipTarget === tgt) hideAionTooltip();
+        return el;
+      }
+      tgt.setAttribute('data-aion-tooltip', text);
+      tgt.setAttribute('title', text);
+      if (!tgt.hasAttribute('aria-label')) tgt.setAttribute('aria-label', text);
+      if (!itemCtx) {
+        if (typeof raw.value === 'string' && raw.arg_kind === 'str' && raw.value.includes('{')) {
+          tgt.setAttribute('data-aion-tooltip-tpl', raw.value);
+        } else if (typeof raw.value === 'string' && raw.arg_kind === 'node_ref') {
+          tgt.setAttribute('data-aion-tooltip-sig', raw.value);
+        }
+      }
+      el.style.pointerEvents = 'auto';
+      if (tgt !== el) tgt.style.pointerEvents = 'auto';
+      ensureTooltipController();
+      if (aionTooltipTarget === tgt) showAionTooltip(tgt);
+      return el;
+    }
+
     function resolveColor(val, fallback, itemCtx) {
       if (val && typeof val === 'object' && val.kind) {
         const resolved = evalExpr(val, null, itemCtx || null);
@@ -1565,10 +1698,27 @@ function aionReportError(err, ctx) {
 
     function updateSignalsUI() {
       recomputeComputedSignals();
+      syncThemeCssVars();
       if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
         for (const el of document.querySelectorAll('[data-template]')) {
           const nextText = resolveText(el.dataset.template, null);
           if (el.textContent !== nextText) el.textContent = nextText;
+        }
+        for (const el of document.querySelectorAll('[data-aion-tooltip-tpl], [data-aion-tooltip-sig]')) {
+          const nextTip = el.dataset.aionTooltipSig
+            ? String(sigVal(el.dataset.aionTooltipSig) ?? '')
+            : resolveText(el.dataset.aionTooltipTpl, null);
+          if (nextTip) {
+            el.setAttribute('data-aion-tooltip', nextTip);
+            el.setAttribute('title', nextTip);
+          } else {
+            el.removeAttribute('data-aion-tooltip');
+            el.removeAttribute('title');
+          }
+          if (aionTooltipTarget === el) {
+            if (nextTip) showAionTooltip(el);
+            else hideAionTooltip();
+          }
         }
       }
       if (typeof aionAfterSignalsUI === 'function') aionAfterSignalsUI();
@@ -1601,6 +1751,17 @@ function aionReportError(err, ctx) {
         }
         if (act.action_kind === 'let' || act.action_kind === 'assign_local') {
           if (!ctx.locals) ctx.locals = {};
+          const extCall = extractExtMemberCall(act.value);
+          if (extCall) {
+            const evArgs = extCall.args.map(a => evalExpr(a, null, ctx));
+            try {
+              ctx.locals[act.name] = await invokeClientExt(extCall.alias, extCall.method, evArgs);
+            } catch (err) {
+              await triggerErrHandler(ui, evName, err, ctx);
+              state.aborted = true;
+            }
+            return;
+          }
           ctx.locals[act.name] = evalExpr(act.value, null, ctx);
           return;
         }
@@ -2049,6 +2210,397 @@ function aionReportError(err, ctx) {
       return wrap;
     }
 
+    function createDragHandle() {
+      const h = document.createElement('div');
+      h.className = 'aion-drag-handle';
+      h.setAttribute('role', 'button');
+      h.setAttribute('aria-label', 'Reordenar');
+      h.setAttribute('title', 'Arrastra para reordenar');
+      h.tabIndex = 0;
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('width', '16');
+      svg.setAttribute('height', '16');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '2');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.style.pointerEvents = 'none';
+      const l1 = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      l1.setAttribute('x1', '3'); l1.setAttribute('y1', '5.5'); l1.setAttribute('x2', '13'); l1.setAttribute('y2', '5.5');
+      const l2 = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      l2.setAttribute('x1', '3'); l2.setAttribute('y1', '10.5'); l2.setAttribute('x2', '13'); l2.setAttribute('y2', '10.5');
+      svg.appendChild(l1);
+      svg.appendChild(l2);
+      h.appendChild(svg);
+      return h;
+    }
+
+    function wrapReorderRow(rowEl, index, showHandle) {
+      const rWrap = document.createElement('div');
+      rWrap.className = 'aion-reorder-row';
+      rWrap.dataset.aionIdx = String(index);
+      if (showHandle) rWrap.appendChild(createDragHandle());
+      rowEl.classList.add('aion-reorder-body');
+      rowEl.style.flex = '1 1 auto';
+      rowEl.style.minWidth = '0';
+      rWrap.appendChild(rowEl);
+      return rWrap;
+    }
+
+    function attachListReorder(listEl, opts) {
+      let pending = null;
+      let active = null;
+      let ghost = null;
+      let indicator = null;
+      let scrollRaf = 0;
+      let suppressClick = false;
+      const LONG_PRESS_MS = 180;
+      const INTERACTIVE_SEL = 'button, input, select, textarea, a, .aion-btn, .aion-inp, .aion-sel, [contenteditable="true"]';
+
+      const clearTimer = () => {
+        if (pending && pending.timer) {
+          clearTimeout(pending.timer);
+          pending.timer = 0;
+        }
+      };
+
+      const syncDraggingClass = (fromIdx) => {
+        const container = opts.getItemsContainer();
+        if (!container) return;
+        for (const ch of container.children) {
+          if (!ch.classList) continue;
+          const isMatch = fromIdx >= 0 && ch.dataset && Number(ch.dataset.aionIdx) === fromIdx;
+          ch.classList.toggle('aion-dragging', isMatch);
+        }
+      };
+
+      const computeTarget = () => {
+        if (!active || !indicator) return;
+        const items = opts.getItems();
+        const container = opts.getItemsContainer();
+        const scrollEl = opts.getScrollEl() || listEl;
+        if (!container || !items.length) return;
+        const rows = [];
+        for (const ch of container.children) {
+          if (!ch.dataset || ch.dataset.aionIdx === undefined) continue;
+          const idx = Number(ch.dataset.aionIdx);
+          if (!Number.isInteger(idx)) continue;
+          rows.push({ idx, rect: ch.getBoundingClientRect() });
+        }
+        rows.sort((a, b) => a.idx - b.idx);
+        if (!rows.length) return;
+
+        const clipRect = scrollEl.getBoundingClientRect();
+        const gap = Number(opts.gapPx || 0);
+        const isRow = Boolean(opts.isRow);
+        const is2D = Boolean(opts.isGrid || opts.isWrap);
+        let insertPos = rows[rows.length - 1].idx + 1;
+        let lineX = 0, lineY = 0, lineW = 0, lineH = 0;
+
+        if (is2D) {
+          let chosen = null;
+          let bestDist = Infinity;
+          for (const r of rows) {
+            const cy = r.rect.top + r.rect.height / 2;
+            const cx = r.rect.left + r.rect.width / 2;
+            const dy = Math.abs(active.lastY - cy);
+            const dx = Math.abs(active.lastX - cx);
+            const inBand = active.lastY >= r.rect.top - gap / 2 && active.lastY <= r.rect.bottom + gap / 2;
+            const score = inBand ? dx : (dy * 1000 + dx);
+            if (score < bestDist) {
+              bestDist = score;
+              chosen = r;
+            }
+          }
+          if (chosen) {
+            const after = active.lastX >= chosen.rect.left + chosen.rect.width / 2;
+            insertPos = after ? chosen.idx + 1 : chosen.idx;
+            lineX = after ? (chosen.rect.right + gap / 2 - 1.5) : (chosen.rect.left - gap / 2 - 1.5);
+            lineY = Math.max(clipRect.top, chosen.rect.top);
+            lineW = 3;
+            lineH = Math.max(12, Math.min(clipRect.bottom, chosen.rect.bottom) - lineY);
+          }
+        } else if (isRow) {
+          let placed = false;
+          for (let i = 0; i < rows.length; i++) {
+            const r = rows[i];
+            const midX = r.rect.left + r.rect.width / 2;
+            if (active.lastX < midX) {
+              insertPos = r.idx;
+              lineX = i > 0 ? ((rows[i - 1].rect.right + r.rect.left) / 2 - 1.5) : (r.rect.left - gap / 2 - 1.5);
+              placed = true;
+              break;
+            }
+          }
+          if (!placed) {
+            const last = rows[rows.length - 1];
+            insertPos = last.idx + 1;
+            lineX = last.rect.right + gap / 2 - 1.5;
+          }
+          lineX = Math.max(clipRect.left, Math.min(clipRect.right - 3, lineX));
+          lineY = clipRect.top + 2;
+          lineW = 3;
+          lineH = Math.max(0, clipRect.height - 4);
+        } else {
+          let placed = false;
+          for (let i = 0; i < rows.length; i++) {
+            const r = rows[i];
+            const midY = r.rect.top + r.rect.height / 2;
+            if (active.lastY < midY) {
+              insertPos = r.idx;
+              lineY = i > 0 ? ((rows[i - 1].rect.bottom + r.rect.top) / 2 - 1.5) : (r.rect.top - gap / 2 - 1.5);
+              placed = true;
+              break;
+            }
+          }
+          if (!placed) {
+            const last = rows[rows.length - 1];
+            insertPos = last.idx + 1;
+            lineY = last.rect.bottom + gap / 2 - 1.5;
+          }
+          lineY = Math.max(clipRect.top, Math.min(clipRect.bottom - 3, lineY));
+          lineX = clipRect.left + 2;
+          lineW = Math.max(0, clipRect.width - 4);
+          lineH = 3;
+        }
+
+        indicator.style.left = lineX + 'px';
+        indicator.style.top = lineY + 'px';
+        indicator.style.width = lineW + 'px';
+        indicator.style.height = lineH + 'px';
+        const target = active.fromIdx < insertPos ? insertPos - 1 : insertPos;
+        active.targetIdx = Math.max(0, Math.min(items.length - 1, target));
+      };
+
+      const updateGhostPos = () => {
+        if (!active || !ghost) return;
+        ghost.style.left = (active.lastX - active.offsetX) + 'px';
+        ghost.style.top = (active.lastY - active.offsetY) + 'px';
+      };
+
+      const stopAutoScroll = () => {
+        if (scrollRaf) {
+          cancelAnimationFrame(scrollRaf);
+          scrollRaf = 0;
+        }
+      };
+
+      const autoScrollTick = () => {
+        if (!active) { scrollRaf = 0; return; }
+        const scrollEl = opts.getScrollEl() || listEl;
+        const sRect = scrollEl.getBoundingClientRect();
+        const isRow = Boolean(opts.isRow);
+        const span = isRow ? sRect.width : sRect.height;
+        const zone = Math.min(48, Math.max(24, span * 0.2));
+        const maxSpeed = 14;
+        let delta = 0;
+        if (isRow) {
+          if (active.lastX < sRect.left + zone && scrollEl.scrollLeft > 0) {
+            delta = -Math.ceil(((sRect.left + zone - active.lastX) / zone) * maxSpeed);
+          } else if (active.lastX > sRect.right - zone && scrollEl.scrollLeft + scrollEl.clientWidth < scrollEl.scrollWidth) {
+            delta = Math.ceil(((active.lastX - (sRect.right - zone)) / zone) * maxSpeed);
+          }
+          if (delta !== 0) {
+            scrollEl.scrollLeft += delta;
+            computeTarget();
+          }
+        } else {
+          if (active.lastY < sRect.top + zone && scrollEl.scrollTop > 0) {
+            delta = -Math.ceil(((sRect.top + zone - active.lastY) / zone) * maxSpeed);
+          } else if (active.lastY > sRect.bottom - zone && scrollEl.scrollTop + scrollEl.clientHeight < scrollEl.scrollHeight) {
+            delta = Math.ceil(((active.lastY - (sRect.bottom - zone)) / zone) * maxSpeed);
+          }
+          if (delta !== 0) {
+            scrollEl.scrollTop += delta;
+            computeTarget();
+          }
+        }
+        scrollRaf = requestAnimationFrame(autoScrollTick);
+      };
+
+      const onWindowTouchMove = (ev) => {
+        if (active && ev.cancelable) ev.preventDefault();
+      };
+
+      const detachWindowListeners = () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerCancel);
+        window.removeEventListener('touchmove', onWindowTouchMove);
+      };
+
+      const finish = (commit) => {
+        clearTimer();
+        stopAutoScroll();
+        detachWindowListeners();
+        const finished = active;
+        active = null;
+        pending = null;
+        if (ghost) { ghost.remove(); ghost = null; }
+        if (indicator) { indicator.remove(); indicator = null; }
+        if (document.body) document.body.classList.remove('aion-is-reordering');
+        syncDraggingClass(-1);
+        if (finished) {
+          suppressClick = true;
+          setTimeout(() => { suppressClick = false; }, 0);
+          if (commit && finished.targetIdx !== undefined && finished.targetIdx !== finished.fromIdx) {
+            opts.onDrop(finished.fromIdx, finished.targetIdx);
+          }
+        }
+      };
+
+      const startDrag = () => {
+        if (!pending || active) return;
+        clearTimer();
+        const rowEl = pending.rowEl;
+        const rect = rowEl.getBoundingClientRect();
+        active = {
+          pointerId: pending.pointerId,
+          fromIdx: pending.fromIdx,
+          lastX: pending.lastX,
+          lastY: pending.lastY,
+          offsetX: pending.lastX - rect.left,
+          offsetY: pending.lastY - rect.top,
+          targetIdx: pending.fromIdx,
+        };
+        pending = null;
+        ghost = rowEl.cloneNode(true);
+        ghost.removeAttribute('data-aion-idx');
+        ghost.classList.add('aion-drag-ghost');
+        ghost.style.width = rect.width + 'px';
+        ghost.style.height = rect.height + 'px';
+        ghost.style.margin = '0';
+        ghost.style.boxSizing = 'border-box';
+        document.body.appendChild(ghost);
+        indicator = document.createElement('div');
+        indicator.className = 'aion-drop-indicator' + ((opts.isRow || opts.isGrid || opts.isWrap) ? ' aion-drop-indicator-vert' : '');
+        document.body.appendChild(indicator);
+        document.body.classList.add('aion-is-reordering');
+        syncDraggingClass(active.fromIdx);
+        updateGhostPos();
+        computeTarget();
+        window.addEventListener('touchmove', onWindowTouchMove, { passive: false });
+        scrollRaf = requestAnimationFrame(autoScrollTick);
+      };
+
+      const onPointerMove = (ev) => {
+        if (active) {
+          if (ev.pointerId !== active.pointerId) return;
+          active.lastX = ev.clientX;
+          active.lastY = ev.clientY;
+          updateGhostPos();
+          syncDraggingClass(active.fromIdx);
+          computeTarget();
+          return;
+        }
+        if (!pending || ev.pointerId !== pending.pointerId) return;
+        pending.lastX = ev.clientX;
+        pending.lastY = ev.clientY;
+        const dist = Math.hypot(ev.clientX - pending.startX, ev.clientY - pending.startY);
+        if (pending.onHandle) {
+          if (dist >= 3) startDrag();
+        } else if (pending.pointerType === 'touch' || pending.pointerType === 'pen') {
+          if (dist > 8) finish(false);
+        } else if (dist >= 6) {
+          startDrag();
+        }
+      };
+
+      const onPointerUp = (ev) => {
+        if (active && ev.pointerId === active.pointerId) finish(true);
+        else if (pending && ev.pointerId === pending.pointerId) finish(false);
+      };
+
+      const onPointerCancel = (ev) => {
+        if ((active && ev.pointerId === active.pointerId) || (pending && ev.pointerId === pending.pointerId)) {
+          finish(false);
+        }
+      };
+
+      const onPointerDown = (ev) => {
+        if (active || pending) return;
+        if (ev.button !== undefined && ev.button !== 0) return;
+        const target = ev.target;
+        if (!target || typeof target.closest !== 'function') return;
+        const rowEl = target.closest('.aion-reorder-row');
+        const container = opts.getItemsContainer();
+        if (!rowEl || !container || rowEl.parentElement !== container) return;
+        const onHandle = Boolean(target.closest('.aion-drag-handle'));
+        if (opts.useDragHandle && !onHandle) return;
+        if (!onHandle && target.closest(INTERACTIVE_SEL)) return;
+        const fromIdx = Number(rowEl.dataset.aionIdx);
+        const items = opts.getItems();
+        if (!Number.isInteger(fromIdx) || fromIdx < 0 || fromIdx >= items.length) return;
+        if (onHandle && ev.cancelable) ev.preventDefault();
+        pending = {
+          pointerId: ev.pointerId,
+          pointerType: ev.pointerType || 'mouse',
+          startX: ev.clientX,
+          startY: ev.clientY,
+          lastX: ev.clientX,
+          lastY: ev.clientY,
+          fromIdx,
+          rowEl,
+          onHandle,
+          timer: 0,
+        };
+        if (!onHandle && (pending.pointerType === 'touch' || pending.pointerType === 'pen')) {
+          pending.timer = setTimeout(() => {
+            if (pending && !active) startDrag();
+          }, LONG_PRESS_MS);
+        }
+        window.addEventListener('pointermove', onPointerMove, { passive: true });
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerCancel);
+      };
+
+      const onClickCapture = (ev) => {
+        if (suppressClick) {
+          suppressClick = false;
+          ev.stopPropagation();
+          ev.preventDefault();
+        }
+      };
+
+      const onKeyDown = (ev) => {
+        if (!ev.altKey) return;
+        const target = ev.target;
+        if (!target || typeof target.closest !== 'function') return;
+        const handle = target.closest('.aion-drag-handle');
+        if (!handle) return;
+        const rowEl = handle.closest('.aion-reorder-row');
+        const container = opts.getItemsContainer();
+        if (!rowEl || !container || rowEl.parentElement !== container) return;
+        const fromIdx = Number(rowEl.dataset.aionIdx);
+        const items = opts.getItems();
+        if (!Number.isInteger(fromIdx) || fromIdx < 0 || fromIdx >= items.length) return;
+        const prevKey = opts.isRow ? 'ArrowLeft' : 'ArrowUp';
+        const nextKey = opts.isRow ? 'ArrowRight' : 'ArrowDown';
+        let toIdx = fromIdx;
+        if (ev.key === prevKey) toIdx = Math.max(0, fromIdx - 1);
+        else if (ev.key === nextKey) toIdx = Math.min(items.length - 1, fromIdx + 1);
+        else return;
+        if (toIdx === fromIdx) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        opts.onDrop(fromIdx, toIdx);
+      };
+
+      listEl.addEventListener('pointerdown', onPointerDown);
+      listEl.addEventListener('click', onClickCapture, true);
+      listEl.addEventListener('keydown', onKeyDown);
+
+      return {
+        dispose() {
+          finish(false);
+          listEl.removeEventListener('pointerdown', onPointerDown);
+          listEl.removeEventListener('click', onClickCapture, true);
+          listEl.removeEventListener('keydown', onKeyDown);
+        }
+      };
+    }
+
     function renderDynamicNode(tplId, nodeMap, itemCtx) {
       const ui = nodeMap[tplId];
       if (!ui || ui.node_type !== 'ui') return null;
@@ -2092,7 +2644,7 @@ function aionReportError(err, ctx) {
           span.style.wordBreak = 'break-word';
         }
         if (ui.body?.body_kind === 'text') span.textContent = resolveText(ui.body.value.template, itemCtx);
-        return span;
+        return applyTooltip(span, ui, itemCtx);
       }
       if (ui.widget === 'ICON') {
         const size = getUiArg(ui, 'size', 0) ?? 24;
@@ -2120,7 +2672,7 @@ function aionReportError(err, ctx) {
           svg.appendChild(p);
         }
         el.appendChild(svg);
-        return el;
+        return applyTooltip(el, ui, itemCtx);
       }
       if (ui.widget === 'BTN') {
         const btn = document.createElement('button');
@@ -2153,7 +2705,7 @@ function aionReportError(err, ctx) {
           const c = renderDynamicNode(ch, nodeMap, itemCtx);
           if (c) btn.appendChild(c);
         }
-        return btn;
+        return applyTooltip(btn, ui, itemCtx);
       }
       if (ui.widget === 'RING') {
         const size = Number(getUiArg(ui, 'size', 0) ?? 120);
@@ -2201,7 +2753,7 @@ function aionReportError(err, ctx) {
             el.appendChild(sp);
           }
         }
-        return el;
+        return applyTooltip(el, ui, itemCtx);
       }
       const div = document.createElement('div');
       div.style.display = 'flex';
@@ -2266,7 +2818,7 @@ function aionReportError(err, ctx) {
           runNodeEvent(ui, 'context', itemCtx);
         });
       }
-      return div;
+      return applyTooltip(div, ui, itemCtx);
     }
 
     let lastRenderW = window.innerWidth;
@@ -2462,6 +3014,8 @@ function aionReportError(err, ctx) {
 
     function aionDisposeSubtree(id, nodeMap) {
       aionDisposeCanvasObserver(id);
+      const prevListCtrl = activeListControllers.get(id);
+      if (prevListCtrl && typeof prevListCtrl.dispose === 'function') prevListCtrl.dispose();
       activeListControllers.delete(id);
       const el = mountedNodes.get(id);
       if (el && typeof el.remove === "function") el.remove();
@@ -2624,10 +3178,20 @@ function aionReportError(err, ctx) {
         } else {
           const opts = extractSelectOptions(ui);
           const matched = opts.find(o => o.value === curVal);
-          const ph = getUiArg(ui, "placeholder", null) || (ui.body?.body_kind === "text" ? (ui.body.value?.template || aionT('search_placeholder')) : aionT('search_placeholder'));
-          const nextLbl = matched ? resolveText(matched.label, null) : (curVal || ph);
-          if (el.children && el.children[0] && el.children[0].textContent !== nextLbl) {
-            el.children[0].textContent = nextLbl;
+          const isSearchable = getUiArg(ui, "searchable", null) === true;
+          const explicitPh = getUiArg(ui, "placeholder", null) || (ui.body?.body_kind === "text" ? (ui.body.value?.template || "") : "");
+          const ph = explicitPh || (isSearchable ? aionT('search_placeholder') : "");
+          const hasValue = Boolean(matched || curVal);
+          const isPlaceholder = !hasValue && Boolean(ph);
+          const nextLbl = matched ? resolveText(matched.label, null) : (curVal || ph || (!isSearchable && opts[0] ? resolveText(opts[0].label, null) : ""));
+          const lblEl = el.children && el.children[0];
+          if (lblEl) {
+            if (lblEl.textContent !== nextLbl) lblEl.textContent = nextLbl;
+            if (isPlaceholder) {
+              lblEl.style.color = resolveThemeTokenColor('text_muted') || '#64748B';
+            } else {
+              lblEl.style.color = resolveColor(getUiArg(ui, 'color', null), null) || resolveThemeTokenColor('text') || '#0F172A';
+            }
           }
         }
         return true;
@@ -2746,6 +3310,9 @@ function aionReportError(err, ctx) {
       canvasObservers.clear();
       mountedNodes.clear();
       mountedMeta.clear();
+      for (const ctrl of activeListControllers.values()) {
+        if (ctrl && typeof ctrl.dispose === 'function') ctrl.dispose();
+      }
       activeListControllers.clear();
     }
 
@@ -2757,6 +3324,7 @@ function aionReportError(err, ctx) {
 
     function renderStage(forceRemount) {
       if (typeof recomputeComputedSignals === 'function') recomputeComputedSignals();
+      syncThemeCssVars();
       if (window.__aionTicking && isFormControlFocused()) {
         refreshReactiveUI();
         return;
@@ -3056,126 +3624,223 @@ function aionReportError(err, ctx) {
           const selColor = resolveColor(getUiArg(ui, 'color', null), null) || resolveThemeTokenColor('text') || '#0F172A';
           const selBorder = resolveColor(getUiArg(ui, 'border', null), null) || resolveThemeTokenColor('border') || '#CBD5E1';
           const isSearchable = getUiArg(ui, 'searchable', null) === true;
+          const popBg = resolveColor(getUiArg(ui, 'pop_bg', null), null) || resolveThemeTokenColor('surface') || bg || '#FFFFFF';
+          const popBorder = resolveColor(getUiArg(ui, 'pop_border', null), null) || selBorder || '#CBD5E1';
+          const popInputBg = resolveThemeTokenColor('input_bg') || resolveThemeTokenColor('surface_alt') || bg || '#F8FAFC';
+          const popText = selColor || resolveThemeTokenColor('text') || '#0F172A';
+          const popMuted = resolveThemeTokenColor('text_muted') || '#64748B';
+          const popHoverBg = resolveColor(getUiArg(ui, 'hover_bg', null), null) || resolveThemeTokenColor('pill_bg') || resolveThemeTokenColor('surface_alt') || '#F1F5F9';
+          const popAccent = resolveColor(getUiArg(ui, 'active_color', null), null) || resolveThemeTokenColor('accent') || '#1D4ED8';
+          const popActiveBg = resolveColor(getUiArg(ui, 'active_bg', null), null) || resolveThemeTokenColor('pill_bg') || `color-mix(in srgb, ${popAccent} 18%, transparent)`;
+          const popFocus = resolveColor(getUiArg(ui, 'focus_border', null), null) || popAccent;
+          const searchBindSig = getUiArg(ui, 'search_bind', null);
+          const hasSearchEv = (ui.events || []).some(ev => ev.event === 'search');
+          const searchDebounce = Math.max(0, Number(getUiArg(ui, 'debounce_ms', null) ?? 250));
           let opts = extractSelectOptions(ui);
           const curVal = boundSig ? String(signals[boundSig] ?? '') : '';
-          if (isSearchable) {
-            const popBg = resolveColor(getUiArg(ui, 'pop_bg', null), null) || resolveThemeTokenColor('surface') || bg || '#FFFFFF';
-            const popBorder = resolveColor(getUiArg(ui, 'pop_border', null), null) || selBorder || '#CBD5E1';
-            const popInputBg = resolveThemeTokenColor('input_bg') || resolveThemeTokenColor('surface_alt') || bg || '#F8FAFC';
-            const popText = selColor || resolveThemeTokenColor('text') || '#0F172A';
-            const popMuted = resolveThemeTokenColor('text_muted') || '#64748B';
-            const popHoverBg = resolveColor(getUiArg(ui, 'hover_bg', null), null) || resolveThemeTokenColor('pill_bg') || resolveThemeTokenColor('surface_alt') || '#F1F5F9';
-            const popAccent = resolveColor(getUiArg(ui, 'active_color', null), null) || resolveThemeTokenColor('accent') || '#1D4ED8';
-            const popActiveBg = resolveColor(getUiArg(ui, 'active_bg', null), null) || resolveThemeTokenColor('pill_bg') || `color-mix(in srgb, ${popAccent} 18%, transparent)`;
-            const popFocus = resolveColor(getUiArg(ui, 'focus_border', null), null) || popAccent;
-            const searchBindSig = getUiArg(ui, 'search_bind', null);
-            const hasSearchEv = (ui.events || []).some(ev => ev.event === 'search');
-            const searchDebounce = Math.max(0, Number(getUiArg(ui, 'debounce_ms', null) ?? 250));
-            el = document.createElement('button');
-            el.type = 'button';
-            el.className = 'aion-node aion-sel';
-            el.style.borderRadius = radius + 'px';
-            el.style.background = bg;
-            el.style.color = selColor;
-            el.style.display = 'flex';
-            el.style.alignItems = 'center';
-            el.style.justifyContent = 'space-between';
-            el.style.padding = '0 10px';
-            el.style.cursor = 'pointer';
-            el.style.textAlign = 'left';
-            el.style.border = '1px solid ' + selBorder;
-            applyBorderStyle(el, getUiArg(ui, 'border', null));
-            applyShadowStyle(el, getUiArg(ui, 'shadow', null));
-            const placeholder = getUiArg(ui, 'placeholder', null) || (ui.body?.body_kind === 'text' ? (ui.body.value?.template || aionT('search_placeholder')) : aionT('search_placeholder'));
-            const matched = opts.find(o => o.value === curVal);
-            const lblSpan = document.createElement('span');
-            lblSpan.style.overflow = 'hidden';
-            lblSpan.style.textOverflow = 'ellipsis';
-            lblSpan.style.whiteSpace = 'nowrap';
-            lblSpan.textContent = matched ? resolveText(matched.label, null) : (curVal || placeholder);
-            if (!matched && !curVal) lblSpan.style.color = popMuted;
-            const caret = document.createElement('span');
-            caret.textContent = '▾';
-            caret.style.marginLeft = '8px';
-            caret.style.color = popMuted;
-            caret.style.flexShrink = '0';
-            el.appendChild(lblSpan);
-            el.appendChild(caret);
-            el.addEventListener('click', ev => {
-              ev.stopPropagation();
-              document.querySelectorAll('.aion-search-pop').forEach(p => p.remove());
-              opts = extractSelectOptions(ui);
-              const liveCurVal = boundSig ? String(signals[boundSig] ?? '') : '';
-              const rect = el.getBoundingClientRect();
-              const pop = document.createElement('div');
-              pop.className = 'aion-search-pop';
-              const popW = Math.max(rect.width, 240);
-              pop.style.cssText = `position:fixed;z-index:99999;background:${popBg};color:${popText};border:1px solid ${popBorder};border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.35);padding:8px;display:flex;flex-direction:column;gap:6px;`;
-              pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - popW - 8)) + 'px';
-              pop.style.top = Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 280)) + 'px';
-              pop.style.width = popW + 'px';
-              const searchInp = document.createElement('input');
+          el = document.createElement('button');
+          el.type = 'button';
+          el.className = 'aion-node aion-sel';
+          el.setAttribute('aria-haspopup', 'listbox');
+          el.setAttribute('aria-expanded', 'false');
+          el.style.borderRadius = radius + 'px';
+          el.style.background = bg;
+          el.style.color = selColor;
+          el.style.display = 'flex';
+          el.style.alignItems = 'center';
+          el.style.justifyContent = 'space-between';
+          el.style.padding = '0 10px';
+          el.style.cursor = 'pointer';
+          el.style.textAlign = 'left';
+          el.style.minWidth = '0';
+          el.style.overflow = 'hidden';
+          el.style.border = '1px solid ' + selBorder;
+          el.style.setProperty('--aion-focus-border', popFocus);
+          applyBorderStyle(el, getUiArg(ui, 'border', null));
+          applyShadowStyle(el, getUiArg(ui, 'shadow', null));
+          const explicitPh = getUiArg(ui, 'placeholder', null) || (ui.body?.body_kind === 'text' ? (ui.body.value?.template || '') : '');
+          const placeholder = explicitPh || (isSearchable ? aionT('search_placeholder') : '');
+          const matched = opts.find(o => o.value === curVal);
+          const lblSpan = document.createElement('span');
+          lblSpan.style.flex = '1 1 auto';
+          lblSpan.style.minWidth = '0';
+          lblSpan.style.overflow = 'hidden';
+          lblSpan.style.textOverflow = 'ellipsis';
+          lblSpan.style.whiteSpace = 'nowrap';
+          const initialLbl = matched ? resolveText(matched.label, null) : (curVal || placeholder || (!isSearchable && opts[0] ? resolveText(opts[0].label, null) : ''));
+          lblSpan.textContent = initialLbl;
+          if (!matched && !curVal && placeholder) lblSpan.style.color = popMuted;
+          const caret = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          caret.setAttribute('viewBox', '0 0 24 24');
+          caret.setAttribute('width', '14');
+          caret.setAttribute('height', '14');
+          caret.setAttribute('fill', 'none');
+          caret.setAttribute('stroke', popMuted);
+          caret.setAttribute('stroke-width', '2');
+          caret.setAttribute('stroke-linecap', 'round');
+          caret.setAttribute('stroke-linejoin', 'round');
+          caret.setAttribute('aria-hidden', 'true');
+          caret.style.marginLeft = '8px';
+          caret.style.flexShrink = '0';
+          const caretPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          caretPath.setAttribute('d', 'M6 9l6 6 6-6');
+          caret.appendChild(caretPath);
+          el.appendChild(lblSpan);
+          el.appendChild(caret);
+          let closeCurrentPop = null;
+          const openSelectPop = () => {
+            if (el.disabled) return;
+            if (closeCurrentPop) {
+              closeCurrentPop();
+              return;
+            }
+            document.querySelectorAll('.aion-search-pop').forEach(p => {
+              if (typeof p._aionClose === 'function') p._aionClose();
+              else p.remove();
+            });
+            opts = extractSelectOptions(ui);
+            const liveCurVal = boundSig ? String(signals[boundSig] ?? '') : '';
+            const rect = el.getBoundingClientRect();
+            const pop = document.createElement('div');
+            pop.className = 'aion-search-pop';
+            const popW = isSearchable ? Math.max(rect.width, 240) : Math.max(rect.width, 140);
+            pop.style.cssText = `position:fixed;z-index:99999;background:${popBg};color:${popText};border:1px solid ${popBorder};border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.35);padding:${isSearchable ? '8px' : '4px'};display:flex;flex-direction:column;gap:${isSearchable ? '6px' : '2px'};box-sizing:border-box;`;
+            pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - popW - 8)) + 'px';
+            pop.style.width = popW + 'px';
+            const searchInp = isSearchable ? document.createElement('input') : null;
+            if (searchInp) {
               searchInp.type = 'text';
               searchInp.className = 'aion-search-inp';
               searchInp.placeholder = placeholder;
               searchInp.style.cssText = `width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid ${popBorder};border-radius:6px;font-size:13px;outline:none;color:${popText};background:${popInputBg};`;
               searchInp.style.setProperty('--aion-search-ph', popMuted);
               searchInp.style.setProperty('--aion-focus-border', popFocus);
-              const listBox = document.createElement('div');
-              listBox.style.cssText = 'max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;';
-              let debounceTimer = null;
-              let searchSeq = 0;
-              const onKeyDown = ke => { if (ke.key === 'Escape') closePop(); };
-              const closePop = () => {
-                if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
-                searchSeq++;
-                pop.remove();
-                document.removeEventListener('click', onDocClick);
-                document.removeEventListener('keydown', onKeyDown);
-              };
-              const onDocClick = e2 => { if (!pop.contains(e2.target) && e2.target !== el) closePop(); };
-              const renderMatches = (q, isLoading) => {
-                listBox.innerHTML = '';
-                if (isLoading) {
-                  const ld = document.createElement('div');
-                  ld.textContent = aionT('searching');
-                  ld.style.cssText = `padding:6px 10px;font-size:12px;color:${popMuted};text-align:center;`;
-                  listBox.appendChild(ld);
+            }
+            const listBox = document.createElement('div');
+            listBox.setAttribute('role', 'listbox');
+            listBox.style.cssText = 'max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;';
+            let debounceTimer = null;
+            let searchSeq = 0;
+            let renderedOpts = [];
+            let renderedRows = [];
+            let activeIdx = -1;
+            const updateActiveRow = (nextIdx, scroll = true) => {
+              if (renderedRows.length === 0) {
+                activeIdx = -1;
+                return;
+              }
+              const clamped = Math.max(0, Math.min(nextIdx, renderedRows.length - 1));
+              if (activeIdx >= 0 && renderedRows[activeIdx]) {
+                const prevOpt = renderedOpts[activeIdx];
+                const prevSel = prevOpt && prevOpt.value === liveCurVal;
+                renderedRows[activeIdx].style.background = prevSel ? popActiveBg : 'transparent';
+              }
+              activeIdx = clamped;
+              const curRow = renderedRows[activeIdx];
+              const curOpt = renderedOpts[activeIdx];
+              if (curRow) {
+                const isSel = curOpt && curOpt.value === liveCurVal;
+                curRow.style.background = isSel ? popActiveBg : popHoverBg;
+                if (scroll && typeof curRow.scrollIntoView === 'function') {
+                  curRow.scrollIntoView({ block: 'nearest' });
                 }
-                const needle = String(q || '').trim().toLowerCase();
-                const allMatches = needle ? opts.filter(o => o.label.toLowerCase().includes(needle) || o.value.toLowerCase().includes(needle)) : opts;
-                const cap = 100;
-                const slice = allMatches.slice(0, cap);
-                if (slice.length === 0) {
-                  if (!isLoading) {
-                    const empty = document.createElement('div');
-                    empty.textContent = aionT('no_results');
-                    empty.style.cssText = `padding:10px;font-size:12px;color:${popMuted};text-align:center;`;
-                    listBox.appendChild(empty);
-                  }
-                  return;
+              }
+            };
+            const closePop = () => {
+              if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+              searchSeq++;
+              pop.remove();
+              el.setAttribute('aria-expanded', 'false');
+              document.removeEventListener('click', onDocClick);
+              document.removeEventListener('keydown', onKeyDown);
+              closeCurrentPop = null;
+            };
+            pop._aionClose = closePop;
+            closeCurrentPop = closePop;
+            const selectOption = async o => {
+              closePop();
+              if (boundSig) {
+                setSignalSafe(boundSig, coerceVal(boundSig, o.value));
+                recomputeComputedSignals();
+                savePersisted();
+              }
+              await runNodeEvent(ui, 'change', null);
+              await runNodeEvent(ui, 'tap', null);
+              renderStage();
+            };
+            const onKeyDown = ke => {
+              if (ke.key === 'Escape') {
+                ke.preventDefault();
+                ke.stopPropagation();
+                closePop();
+                el.focus();
+              } else if (ke.key === 'ArrowDown') {
+                ke.preventDefault();
+                ke.stopPropagation();
+                updateActiveRow(activeIdx < 0 ? 0 : activeIdx + 1);
+              } else if (ke.key === 'ArrowUp') {
+                ke.preventDefault();
+                ke.stopPropagation();
+                updateActiveRow(activeIdx < 0 ? Math.max(0, renderedRows.length - 1) : activeIdx - 1);
+              } else if (ke.key === 'Enter') {
+                if (activeIdx >= 0 && renderedOpts[activeIdx]) {
+                  ke.preventDefault();
+                  ke.stopPropagation();
+                  selectOption(renderedOpts[activeIdx]);
                 }
-                for (const o of slice) {
-                  const isSel = o.value === liveCurVal;
-                  const row = document.createElement('div');
-                  row.textContent = resolveText(o.label, null);
-                  row.style.cssText = `padding:7px 10px;border-radius:6px;font-size:13px;cursor:pointer;color:${isSel ? popAccent : popText};` + (isSel ? `background:${popActiveBg};font-weight:600;` : '');
-                  row.addEventListener('mouseenter', () => { if (!isSel) row.style.background = popHoverBg; });
-                  row.addEventListener('mouseleave', () => { if (!isSel) row.style.background = 'transparent'; });
-                  row.addEventListener('click', async () => {
-                    closePop();
-                    if (boundSig) {
-                      setSignalSafe(boundSig, coerceVal(boundSig, o.value));
-                      recomputeComputedSignals();
-                      savePersisted();
-                    }
-                    await runNodeEvent(ui, 'change', null);
-                    await runNodeEvent(ui, 'tap', null);
-                    renderStage();
-                  });
-                  listBox.appendChild(row);
+              } else if (ke.key === 'Tab') {
+                closePop();
+              }
+            };
+            const onDocClick = e2 => {
+              if (!pop.contains(e2.target) && !el.contains(e2.target)) closePop();
+            };
+            const renderMatches = (q, isLoading) => {
+              listBox.innerHTML = '';
+              renderedOpts = [];
+              renderedRows = [];
+              activeIdx = -1;
+              if (isLoading) {
+                const ld = document.createElement('div');
+                ld.textContent = aionT('searching');
+                ld.style.cssText = `flex-shrink:0;padding:6px 10px;font-size:12px;color:${popMuted};text-align:center;`;
+                listBox.appendChild(ld);
+              }
+              const needle = isSearchable ? String(q || '').trim().toLowerCase() : '';
+              const allMatches = needle ? opts.filter(o => o.label.toLowerCase().includes(needle) || o.value.toLowerCase().includes(needle)) : opts;
+              const cap = isSearchable ? 100 : allMatches.length;
+              const slice = allMatches.slice(0, cap);
+              if (slice.length === 0) {
+                if (!isLoading) {
+                  const empty = document.createElement('div');
+                  empty.textContent = aionT('no_results');
+                  empty.style.cssText = `flex-shrink:0;padding:10px;font-size:12px;color:${popMuted};text-align:center;`;
+                  listBox.appendChild(empty);
                 }
-              };
+                return;
+              }
+              let initialActive = -1;
+              for (let i = 0; i < slice.length; i++) {
+                const o = slice[i];
+                const isSel = o.value === liveCurVal;
+                if (isSel && initialActive < 0) initialActive = i;
+                const row = document.createElement('div');
+                const labelTxt = resolveText(o.label, null);
+                row.setAttribute('role', 'option');
+                row.setAttribute('aria-selected', String(isSel));
+                row.textContent = labelTxt;
+                row.title = labelTxt;
+                row.style.cssText = `flex-shrink:0;min-height:32px;line-height:1.35;padding:7px 10px;border-radius:6px;font-size:13px;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:${isSel ? popAccent : popText};` + (isSel ? `background:${popActiveBg};font-weight:600;` : 'background:transparent;');
+                row.addEventListener('mouseenter', () => updateActiveRow(i, false));
+                row.addEventListener('click', () => { selectOption(o); });
+                listBox.appendChild(row);
+                renderedOpts.push(o);
+                renderedRows.push(row);
+              }
+              if (initialActive >= 0) updateActiveRow(initialActive, false);
+              else if (renderedRows.length > 0 && isSearchable) updateActiveRow(0, false);
+            };
+            if (searchInp) {
               searchInp.addEventListener('input', () => {
                 const q = searchInp.value;
                 renderMatches(q, hasSearchEv);
@@ -3200,38 +3865,34 @@ function aionReportError(err, ctx) {
                 }
               });
               pop.appendChild(searchInp);
-              pop.appendChild(listBox);
-              document.body.appendChild(pop);
-              renderMatches('', false);
-              setTimeout(() => { searchInp.focus(); document.addEventListener('click', onDocClick); document.addEventListener('keydown', onKeyDown); }, 0);
-            });
-          } else {
-            el = document.createElement('select');
-            el.className = 'aion-node aion-sel';
-            el.style.borderRadius = radius + 'px';
-            el.style.background = bg;
-            el.style.border = '1px solid ' + selBorder;
-            if (selColor) el.style.color = selColor;
-            applyBorderStyle(el, getUiArg(ui, 'border', null));
-            applyShadowStyle(el, getUiArg(ui, 'shadow', null));
-            for (const o of opts) {
-              const optEl = document.createElement('option');
-              optEl.value = o.value;
-              optEl.textContent = resolveText(o.label, null);
-              if (o.value === curVal) optEl.selected = true;
-              el.appendChild(optEl);
             }
-            el.addEventListener('change', async e => {
-              if (boundSig) {
-                setSignalSafe(boundSig, coerceVal(boundSig, e.target.value));
-                recomputeComputedSignals();
-                savePersisted();
-              }
-              await runNodeEvent(ui, 'change', null);
-              await runNodeEvent(ui, 'tap', null);
-              renderStage();
-            });
-          }
+            pop.appendChild(listBox);
+            document.body.appendChild(pop);
+            renderMatches('', false);
+            const popH = pop.offsetHeight || 160;
+            const spaceBelow = window.innerHeight - rect.bottom - 8;
+            const topPos = (spaceBelow >= Math.min(popH, 200) || rect.top < spaceBelow)
+              ? Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - popH - 8))
+              : Math.max(8, rect.top - popH - 4);
+            pop.style.top = topPos + 'px';
+            el.setAttribute('aria-expanded', 'true');
+            setTimeout(() => {
+              if (searchInp) searchInp.focus();
+              document.addEventListener('click', onDocClick);
+              document.addEventListener('keydown', onKeyDown);
+            }, 0);
+          };
+          el.addEventListener('click', ev => {
+            ev.stopPropagation();
+            openSelectPop();
+          });
+          el.addEventListener('keydown', ke => {
+            if (!closeCurrentPop && (ke.key === 'ArrowDown' || ke.key === 'ArrowUp')) {
+              ke.preventDefault();
+              ke.stopPropagation();
+              openSelectPop();
+            }
+          });
         } else if (ui.widget === 'SW' || ui.widget === 'SWITCH') {
           const boundSig = getUiArg(ui, 'bind', 4);
           const offBg = resolveColor(getUiArg(ui, 'off', 2), '#CBD5E1');
@@ -3889,6 +4550,9 @@ function aionReportError(err, ctx) {
                 const swipeStart = getUiArg(ui, 'swipe_start', null);
                 const swipeEnd = getUiArg(ui, 'swipe_end', null);
                 const swipeable = !isRow && !isWrap && (swipeStart || swipeEnd);
+                const isReorderable = hasUiFlag(ui, 'reorderable');
+                const useDragHandle = hasUiFlag(ui, 'drag_handle');
+                const hasReorderEvent = (ui.events || []).some(ev => ev.event === 'reorder');
                 const tplUi = nodeMap[tplId];
                 const tplBox = layout.boxes[tplId];
                 const itemSizeRaw = isRow ? getUiNamedRaw(tplUi, 'w') : getUiNamedRaw(tplUi, 'h');
@@ -3966,12 +4630,42 @@ function aionReportError(err, ctx) {
                   const item = items[index];
                   const rowEl = renderDynamicNode(tplId, nodeMap, { item, index });
                   if (!rowEl) return null;
-                  rowEl.dataset.aionIdx = String(index);
-                  if (isSnap) rowEl.style.scrollSnapAlign = 'start';
-                  return swipeable
+                  let finalEl = swipeable
                     ? wrapSwipeRow(rowEl, swipeStart, swipeEnd, nodeMap, { item, index })
                     : rowEl;
+                  if (isReorderable) {
+                    finalEl = wrapReorderRow(finalEl, index, true);
+                  } else {
+                    finalEl.dataset.aionIdx = String(index);
+                  }
+                  if (isSnap) finalEl.style.scrollSnapAlign = 'start';
+                  return finalEl;
                 };
+
+                const commitReorder = async (fromIdx, toIdx) => {
+                  if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= items.length || toIdx >= items.length) return;
+                  const movedItem = items[fromIdx];
+                  if (hasReorderEvent) {
+                    await runNodeEvent(ui, 'reorder', {
+                      item: movedItem,
+                      index: fromIdx,
+                      locals: { from: fromIdx, to: toIdx },
+                    });
+                    return;
+                  }
+                  const cur = Array.isArray(signals[listSig]) ? signals[listSig] : items;
+                  if (fromIdx >= cur.length || toIdx >= cur.length) return;
+                  const next = cur.slice();
+                  const [moved] = next.splice(fromIdx, 1);
+                  next.splice(toIdx, 0, moved);
+                  setSignalSafe(listSig, next);
+                  recomputeComputedSignals();
+                  savePersisted();
+                  renderStage();
+                };
+
+                const prevCtrl = activeListControllers.get(id);
+                if (prevCtrl && typeof prevCtrl.dispose === 'function') prevCtrl.dispose();
 
                 if (shouldVirtualize) {
                   el.style.display = 'block';
@@ -4151,8 +4845,25 @@ function aionReportError(err, ctx) {
                     }
                   });
 
+                  const reorderCtrl = isReorderable
+                    ? attachListReorder(el, {
+                        getItems: () => items,
+                        getItemsContainer: () => winEl,
+                        getScrollEl: () => (useAncestorVirtualScroll ? (elMap[scrollAncForList] || el) : el),
+                        isRow,
+                        isGrid,
+                        isWrap,
+                        gapPx,
+                        useDragHandle,
+                        onDrop: commitReorder,
+                      })
+                    : null;
+
                   activeListControllers.set(id, {
                     listSig,
+                    dispose() {
+                      if (reorderCtrl) reorderCtrl.dispose();
+                    },
                     updateItems(nextItems) {
                       items = Array.isArray(nextItems) ? nextItems : [];
                       totalRows = Math.ceil(items.length / cols);
@@ -4200,8 +4911,25 @@ function aionReportError(err, ctx) {
                   if (hasEndReached) {
                     el.addEventListener('scroll', () => checkEndReached(el), { passive: true });
                   }
+                  const reorderCtrl = isReorderable
+                    ? attachListReorder(el, {
+                        getItems: () => items,
+                        getItemsContainer: () => el,
+                        getScrollEl: () => el,
+                        isRow,
+                        isGrid,
+                        isWrap,
+                        gapPx,
+                        useDragHandle,
+                        onDrop: commitReorder,
+                      })
+                    : null;
+
                   activeListControllers.set(id, {
                     listSig,
+                    dispose() {
+                      if (reorderCtrl) reorderCtrl.dispose();
+                    },
                     updateItems(nextItems) {
                       items = Array.isArray(nextItems) ? nextItems : [];
                       totalRows = Math.ceil(items.length / cols);
@@ -4276,6 +5004,7 @@ function aionReportError(err, ctx) {
           const ariaTgt = (el.tagName === 'DIV' && el.children && el.children[0] && /^(INPUT|TEXTAREA)$/.test(el.children[0].tagName)) ? el.children[0] : el;
           ariaTgt.setAttribute('aria-label', resolveText(String(ariaLbl), null));
         }
+        applyTooltip(el, ui, null);
         if ((ui.events || []).some(ev => ev.event === 'context')) {
           el.style.pointerEvents = 'auto';
           el.addEventListener('contextmenu', e => {
@@ -4285,8 +5014,8 @@ function aionReportError(err, ctx) {
           });
         }
 
-        const flowParent = parentMap[id] && flowContainers.has(parentMap[id]) && elMap[parentMap[id]] ? parentMap[id] : null;
-        if (flowParent && (ui.widget === 'FLEX' || ui.widget === 'BTN' || ui.widget === 'NAV' || ui.widget === 'MODAL' || (ui.widget === 'LIST' && !getDynamicListSig(ui)))) {
+        const flowParent = (ui.widget !== 'MODAL' && parentMap[id] && flowContainers.has(parentMap[id]) && elMap[parentMap[id]]) ? parentMap[id] : null;
+        if (ui.widget === 'MODAL' || (flowParent && (ui.widget === 'FLEX' || ui.widget === 'BTN' || ui.widget === 'NAV' || (ui.widget === 'LIST' && !getDynamicListSig(ui))))) {
           flowContainers.add(id);
         }
         if (flowContainers.has(id)) {
