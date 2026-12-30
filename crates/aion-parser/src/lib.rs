@@ -799,4 +799,189 @@ mod tests {
             lex_diags[0].fix_hint
         );
     }
+
+    #[test]
+    fn resolves_scoped_deferred_and_overlay_includes_and_rejects_missing_or_cycles() {
+        let base = std::env::temp_dir().join(format!(
+            "aion_parser_inc_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let child_path = base.join("child.aion");
+        let lazy_path = base.join("lazy.aion");
+        let main_path = base.join("main.aion");
+
+        std::fs::write(
+            &child_path,
+            "#S_val:i32=1\n#N_box:TXT[size:14, weight:400, color:#0F172A]{\"{#S_val}\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &lazy_path,
+            "#S_lazy:str=\"ok\"\n#N_lazy:TXT[size:14, weight:400, color:#0F172A]{\"{#S_lazy}\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &main_path,
+            "#USE:sub \"child.aion\"\n#USE_DEFERRED:sales \"lazy.aion\" entry:#N_lazy\n#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_sub_box}\n",
+        )
+        .unwrap();
+
+        // 1. Scoped #USE:sub prefixes IDs & internal interpolations; #USE_DEFERRED tags module_id.
+        let prog = parse_file_with_includes(&main_path).expect("should resolve multi-file includes");
+        assert!(prog.get(&NodeId::new("#S_sub_val")).is_some());
+        let sub_box = prog.get(&NodeId::new("#N_sub_box")).expect("scoped #N_sub_box");
+        match &sub_box.kind {
+            NodeKind::Ui(ui) => match &ui.body {
+                UiBody::Text { interpolations, .. } => {
+                    assert_eq!(interpolations, &vec![NodeId::new("#S_sub_val")]);
+                }
+                other => panic!("unexpected body for #N_sub_box: {other:?}"),
+            },
+            other => panic!("unexpected kind for #N_sub_box: {other:?}"),
+        }
+        let lazy_sig = prog.get(&NodeId::new("#S_lazy")).expect("deferred #S_lazy");
+        assert_eq!(lazy_sig.module_id.as_deref(), Some("sales"));
+        let lazy_ui = prog.get(&NodeId::new("#N_lazy")).expect("deferred #N_lazy");
+        assert_eq!(lazy_ui.module_id.as_deref(), Some("sales"));
+
+        // 2. In-memory overlay supersedes disk content without writing to disk.
+        let canonical_child = std::fs::canonicalize(&child_path).unwrap();
+        let mut overlays = std::collections::HashMap::new();
+        overlays.insert(
+            canonical_child,
+            "#S_val:i32=99\n#N_box:TXT[size:14, weight:400, color:#0F172A]{\"{#S_val}\"}\n"
+                .to_string(),
+        );
+        let overlaid =
+            parse_file_with_includes_overlay(&main_path, &overlays).expect("overlay parse");
+        match &overlaid.get(&NodeId::new("#S_sub_val")).unwrap().kind {
+            NodeKind::Signal(sig) => assert_eq!(sig.init.kind, aion_ast::ExprKind::Int(99)),
+            other => panic!("unexpected kind: {other:?}"),
+        }
+
+        // 3. Missing include emits E_INCLUDE_NOT_FOUND.
+        let missing_path = base.join("missing_entry.aion");
+        std::fs::write(&missing_path, "#USE \"does_not_exist.aion\"\n").unwrap();
+        let missing_errs = parse_file_with_includes(&missing_path).expect_err("must fail missing");
+        assert_eq!(missing_errs[0].code, "E_INCLUDE_NOT_FOUND");
+
+        // 4. Cyclic include emits E_CIRCULAR_INCLUDE.
+        let cyc_a = base.join("cyc_a.aion");
+        let cyc_b = base.join("cyc_b.aion");
+        std::fs::write(&cyc_a, "#USE \"cyc_b.aion\"\n").unwrap();
+        std::fs::write(&cyc_b, "#USE \"cyc_a.aion\"\n").unwrap();
+        let cyc_errs = parse_file_with_includes(&cyc_a).expect_err("must fail cycle");
+        assert_eq!(cyc_errs[0].code, "E_CIRCULAR_INCLUDE");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_modern_test_prop_provide_jobs_tasks_opt_and_all_stdlibs() {
+        let src = r#"
+#S_opt:opt<str>=null
+#S_secret:str="" @persist @sensitive
+#C_safe:str = #S_opt ?? "fallback"
+
+#JOB_sync:CRON[schedule:"0 * * * *", overlap:skip] {
+  let x = 1
+}
+#JOB_tick:EVERY[interval:"5m"] {
+  let y = 2
+}
+#JOB_ctrl:RT[hz:100, deadline_us:5000] {
+  let z = 3
+}
+#TASK_run:CLI[flag:"--sync", desc:"Manual sync"] {
+  let ok = true
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#FFFFFF]{#N_btn}
+#N_btn:BTN[w:120, h:40, r:8, bg:#2563EB]{} @key<Ctrl+S>->TOAST("Saved")
+
+#TEST_prop:PROP[cases:16, seed:7] {
+  forall x:i32[min:0, max:10]
+  provide clock "2026-01-01T00:00:00Z"
+  provide env "MODE" => "test"
+  provide fs "/tmp/a.txt" => "hi"
+  provide ext_once "db.get" => {ok:true}
+  assert x >= 0
+}
+"#;
+        let prog = parse_program(src).expect("should parse modern AION constructs");
+
+        match &prog.get(&NodeId::new("#S_opt")).unwrap().kind {
+            NodeKind::Signal(s) => {
+                assert_eq!(s.ty, aion_ast::AionType::Opt(Box::new(aion_ast::AionType::Str)));
+            }
+            other => panic!("unexpected #S_opt: {other:?}"),
+        }
+        match &prog.get(&NodeId::new("#S_secret")).unwrap().kind {
+            NodeKind::Signal(s) => {
+                assert!(s.persist && s.sensitive);
+            }
+            other => panic!("unexpected #S_secret: {other:?}"),
+        }
+        match &prog.get(&NodeId::new("#C_safe")).unwrap().kind {
+            NodeKind::Computed(c) => {
+                assert!(matches!(
+                    c.expr.kind,
+                    aion_ast::ExprKind::Binary {
+                        op: aion_ast::BinaryOp::Coalesce,
+                        ..
+                    }
+                ));
+            }
+            other => panic!("unexpected #C_safe: {other:?}"),
+        }
+        assert!(matches!(
+            prog.get(&NodeId::new("#JOB_ctrl")).unwrap().kind,
+            NodeKind::Job(ref j) if j.kind == "RT"
+        ));
+        assert!(matches!(
+            prog.get(&NodeId::new("#TASK_run")).unwrap().kind,
+            NodeKind::Task(ref t) if t.kind == "CLI"
+        ));
+        match &prog.get(&NodeId::new("#N_btn")).unwrap().kind {
+            NodeKind::Ui(u) => {
+                assert_eq!(u.events.len(), 1);
+                assert_eq!(u.events[0].event, "key:Ctrl+S");
+            }
+            other => panic!("unexpected #N_btn: {other:?}"),
+        }
+        match &prog.get(&NodeId::new("#TEST_prop")).unwrap().kind {
+            NodeKind::Test(t) => {
+                assert_eq!(t.kind, "PROP");
+                assert_eq!(t.props.len(), 2);
+                assert_eq!(t.steps.len(), 6);
+                assert!(matches!(t.steps[0], aion_ast::TestStmt::Forall { .. }));
+                assert!(matches!(t.steps[1], aion_ast::TestStmt::ProvideClock { .. }));
+                assert!(matches!(t.steps[2], aion_ast::TestStmt::ProvideEnv { .. }));
+                assert!(matches!(t.steps[3], aion_ast::TestStmt::ProvideFs { .. }));
+                assert!(matches!(
+                    t.steps[4],
+                    aion_ast::TestStmt::MockExt { once: true, .. }
+                ));
+                assert!(matches!(t.steps[5], aion_ast::TestStmt::Assert { .. }));
+            }
+            other => panic!("unexpected #TEST_prop: {other:?}"),
+        }
+
+        // Every embedded standard library must resolve and parse cleanly.
+        for name in std_lib_names() {
+            let std_src = resolve_std_lib(name).expect("embedded stdlib must exist");
+            let std_prog = parse_program(std_src)
+                .unwrap_or_else(|e| panic!("embedded stdlib `{name}` failed to parse: {e:#?}"));
+            assert!(
+                !std_prog.nodes.is_empty(),
+                "embedded stdlib `{name}` should declare nodes"
+            );
+        }
+    }
 }

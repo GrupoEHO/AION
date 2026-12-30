@@ -152,6 +152,7 @@ impl LoweredProgram {
                         | "aion/ws"
                         | "aion/mongo"
                         | "aion/network"
+                        | "aion/offline"
                         | "aion/maps"
                         | "aion/firebase"
                         | "aion/firebase-auth"
@@ -485,5 +486,306 @@ mod tests {
             &btn.events[0].action,
             EventAction::Generic { name, args } if name == "RUN" && args.len() == 2
         ));
+    }
+
+    #[test]
+    fn infers_least_privilege_capabilities_for_local_and_feature_rich_programs() {
+        let s = Span::default();
+
+        // 1. Strictly local app with local asset IMG should require zero special capabilities.
+        let local_prog = Program::new(vec![
+            FlatNode::new(
+                NodeId::new("#S_count"),
+                s,
+                NodeKind::Signal(SignalNode {
+                    ty: AionType::I32,
+                    init: Expr {
+                        kind: ExprKind::Int(0),
+                        span: s,
+                    },
+                    persist: false,
+                    sensitive: false,
+                }),
+            ),
+            FlatNode::new(
+                NodeId::new("#N_logo"),
+                s,
+                NodeKind::Ui(UiNode {
+                    widget: "IMG".into(),
+                    args: vec![],
+                    body: UiBody::Text {
+                        template: "assets/logo.png".into(),
+                        interpolations: vec![],
+                    },
+                    events: vec![],
+                }),
+            ),
+        ]);
+        let local_ir = LoweredProgram::for_ui_target(&local_prog).expect("local lowering");
+        assert_eq!(local_ir.capabilities, ProgramCapabilities::default());
+        assert!(!local_ir.has_local_http_server);
+        assert!(local_ir.initial_route.is_none());
+
+        // 2. Feature-rich app should statically infer every used capability including nested actions.
+        let rich_prog = Program::new(vec![
+            FlatNode::new(
+                NodeId::new("#S_tok"),
+                s,
+                NodeKind::Signal(SignalNode {
+                    ty: AionType::Str,
+                    init: Expr {
+                        kind: ExprKind::Str(String::new()),
+                        span: s,
+                    },
+                    persist: true,
+                    sensitive: true,
+                }),
+            ),
+            FlatNode::new(
+                NodeId::new("#EXT:db"),
+                s,
+                NodeKind::Ext(aion_ast::ExtNode {
+                    alias: "db".into(),
+                    module_id: "aion/sqlite".into(),
+                    version_req: "1.0".into(),
+                    raw_spec: "aion/sqlite@1.0".into(),
+                }),
+            ),
+            FlatNode::new(
+                NodeId::new("#EXT:push"),
+                s,
+                NodeKind::Ext(aion_ast::ExtNode {
+                    alias: "push".into(),
+                    module_id: "aion/fcm".into(),
+                    version_req: "1.0".into(),
+                    raw_spec: "aion/fcm@1.0".into(),
+                }),
+            ),
+            FlatNode::new(
+                NodeId::new("#ACT_ops"),
+                s,
+                NodeKind::Action(ActionNode {
+                    params: vec![],
+                    actions: vec![EventAction::If {
+                        cond: Expr {
+                            kind: ExprKind::Bool(true),
+                            span: s,
+                        },
+                        then_actions: vec![EventAction::Block {
+                            actions: vec![EventAction::Generic {
+                                name: "BEEP".into(),
+                                args: vec![],
+                            }],
+                        }],
+                        else_actions: Some(vec![EventAction::For {
+                            item: "x".into(),
+                            index: None,
+                            iter: Expr {
+                                kind: ExprKind::List(vec![]),
+                                span: s,
+                            },
+                            actions: vec![EventAction::Generic {
+                                name: "CLIPBOARD".into(),
+                                args: vec![Expr {
+                                    kind: ExprKind::Str("ok".into()),
+                                    span: s,
+                                }],
+                            }],
+                        }]),
+                    }],
+                }),
+            ),
+            FlatNode::new(
+                NodeId::new("#N_avatar"),
+                s,
+                NodeKind::Ui(UiNode {
+                    widget: "IMG".into(),
+                    args: vec![],
+                    body: UiBody::Text {
+                        template: "https://cdn.example.com/avatar.png".into(),
+                        interpolations: vec![],
+                    },
+                    events: vec![],
+                }),
+            ),
+        ]);
+
+        let rich_ir = LoweredProgram::for_ui_target(&rich_prog).expect("rich lowering");
+        assert_eq!(
+            rich_ir.capabilities,
+            ProgramCapabilities {
+                uses_network: true,
+                uses_notifications: true,
+                uses_vibration: true,
+                uses_sqlite: true,
+                uses_clipboard: true,
+                uses_local_persist: true,
+            }
+        );
+        assert_eq!(
+            rich_ir.ext_aliases.get("db").map(String::as_str),
+            Some("aion/sqlite")
+        );
+        assert_eq!(
+            rich_ir.ext_aliases.get("push").map(String::as_str),
+            Some("aion/fcm")
+        );
+    }
+
+    #[test]
+    fn distinguishes_local_http_server_from_remote_and_extracts_initial_route() {
+        let s = Span::default();
+        let http_prog = Program::new(vec![
+            FlatNode::new(
+                NodeId::new("#SRV_http"),
+                s,
+                NodeKind::Srv(aion_ast::SrvNode {
+                    protocol: "HTTP".into(),
+                    props: vec![],
+                }),
+            ),
+            FlatNode::new(
+                NodeId::new("#N_router"),
+                s,
+                NodeKind::Ui(UiNode {
+                    widget: "ROUTER".into(),
+                    args: vec![UiArg::Named {
+                        key: "initial".into(),
+                        value: Box::new(UiArg::NodeRef(NodeId::new("#N_home"))),
+                    }],
+                    body: UiBody::Children(vec![NodeId::new("#N_home")]),
+                    events: vec![],
+                }),
+            ),
+            FlatNode::new(
+                NodeId::new("#N_home"),
+                s,
+                NodeKind::Ui(UiNode {
+                    widget: "TXT".into(),
+                    args: vec![],
+                    body: UiBody::Text {
+                        template: "Home".into(),
+                        interpolations: vec![],
+                    },
+                    events: vec![],
+                }),
+            ),
+        ]);
+
+        let http_ir = LoweredProgram::for_ui_target(&http_prog).expect("http lowering");
+        assert!(http_ir.has_local_http_server);
+        assert!(http_ir.capabilities.uses_network);
+        assert_eq!(http_ir.initial_route, Some(NodeId::new("#N_home")));
+        assert_eq!(http_ir.as_program().nodes.len(), 3);
+        assert_eq!(http_ir.into_program().nodes.len(), 3);
+
+        let remote_prog = Program::new(vec![FlatNode::new(
+            NodeId::new("#SRV_api"),
+            s,
+            NodeKind::Srv(aion_ast::SrvNode {
+                protocol: "REMOTE".into(),
+                props: vec![],
+            }),
+        )]);
+        let remote_ir = LoweredProgram::for_ui_target(&remote_prog).expect("remote lowering");
+        assert!(!remote_ir.has_local_http_server);
+        assert!(remote_ir.capabilities.uses_network);
+    }
+
+    #[test]
+    fn respects_simulator_and_inline_param_action_lowering_options() {
+        let s = Span::default();
+        let prog = Program::new(vec![
+            FlatNode::new(
+                NodeId::new("#S_val"),
+                s,
+                NodeKind::Signal(SignalNode {
+                    ty: AionType::I32,
+                    init: Expr {
+                        kind: ExprKind::Int(0),
+                        span: s,
+                    },
+                    persist: false,
+                    sensitive: false,
+                }),
+            ),
+            FlatNode::new(
+                NodeId::new("#ACT_set"),
+                s,
+                NodeKind::Action(ActionNode {
+                    params: vec![FieldDef {
+                        name: "v".into(),
+                        ty: AionType::I32,
+                        constraints: vec![],
+                        span: s,
+                    }],
+                    actions: vec![EventAction::Set {
+                        signal: NodeId::new("#S_val"),
+                        value: Expr {
+                            kind: ExprKind::Ident("v".into()),
+                            span: s,
+                        },
+                    }],
+                }),
+            ),
+            FlatNode::new(
+                NodeId::new("#N_btn"),
+                s,
+                NodeKind::Ui(UiNode {
+                    widget: "BTN".into(),
+                    args: vec![UiArg::Int(120), UiArg::Int(40)],
+                    body: UiBody::Empty,
+                    events: vec![EventHandler {
+                        event: "tap".into(),
+                        guard: None,
+                        action: EventAction::Generic {
+                            name: "RUN".into(),
+                            args: vec![
+                                Expr {
+                                    kind: ExprKind::NodeRef(NodeId::new("#ACT_set")),
+                                    span: s,
+                                },
+                                Expr {
+                                    kind: ExprKind::Int(7),
+                                    span: s,
+                                },
+                            ],
+                        },
+                        span: s,
+                    }],
+                }),
+            ),
+        ]);
+
+        // Simulator lowering leaves positional args un-canonicalized and keeps RUN by reference.
+        let sim_ir = LoweredProgram::for_simulator(&prog).expect("simulator lowering");
+        let sim_btn = match &sim_ir.get(&NodeId::new("#N_btn")).unwrap().kind {
+            NodeKind::Ui(u) => u,
+            _ => panic!("expected UI node"),
+        };
+        assert_eq!(sim_btn.args, vec![UiArg::Int(120), UiArg::Int(40)]);
+        assert!(matches!(
+            &sim_btn.events[0].action,
+            EventAction::Generic { name, .. } if name == "RUN"
+        ));
+
+        // Explicit `expand_param_actions: true` inlines `RUN(#ACT_set, 7)` into a Block.
+        let inlined_ir = LoweredProgram::lower(
+            &prog,
+            LowerOptions {
+                expand_param_actions: true,
+                ..LowerOptions::default()
+            },
+        )
+        .expect("inlined lowering");
+        let inlined_btn = match &inlined_ir.get(&NodeId::new("#N_btn")).unwrap().kind {
+            NodeKind::Ui(u) => u,
+            _ => panic!("expected UI node"),
+        };
+        assert!(
+            matches!(&inlined_btn.events[0].action, EventAction::Block { actions } if !actions.is_empty()),
+            "expected RUN to be inlined into Block, got: {:?}",
+            inlined_btn.events[0].action
+        );
     }
 }

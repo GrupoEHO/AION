@@ -535,4 +535,215 @@ mod tests {
         assert!(b_delta["delta"].get("#S_a").is_none());
         assert_eq!(b_delta["delta"]["#C_double"], 150);
     }
+
+    #[test]
+    fn wasm_app_accepts_bundle_wrapper_and_roundtrips_proto_endpoints() {
+        let s = aion_ast::Span::default();
+        let fld = |name: &str, ty: aion_ast::AionType| aion_ast::FieldDef {
+            name: name.to_string(),
+            ty,
+            constraints: vec![],
+            span: s,
+        };
+        let prog = Program::new(vec![
+            aion_ast::FlatNode::new(
+                NodeId::new("#M_Item"),
+                s,
+                NodeKind::Model(aion_ast::ModelNode {
+                    name: "Item".to_string(),
+                    fields: vec![
+                        fld("id", aion_ast::AionType::Str),
+                        fld("qty", aion_ast::AionType::I32),
+                    ],
+                }),
+            ),
+            aion_ast::FlatNode::new(
+                NodeId::new("#API_create"),
+                s,
+                NodeKind::Api(aion_ast::ApiNode {
+                    srv_ref: NodeId::new("#SRV_main"),
+                    method: aion_ast::HttpMethod::Post,
+                    path: "/v1/items".into(),
+                    middlewares: vec![],
+                    props: vec![],
+                    input_fields: vec![fld("qty", aion_ast::AionType::I32)],
+                    output: Some(aion_ast::ApiOutput::ModelRef(NodeId::new("#M_Item"))),
+                    body: vec![],
+                }),
+            ),
+        ]);
+
+        // Constructor accepts `{ "program": ... }` bundle wrapper in addition to raw Program JSON.
+        let bundle_json = json!({ "program": prog }).to_string();
+        let app = AionWasmApp::new(&bundle_json).expect("bundle wrapper should initialize");
+
+        let in_bytes = app
+            .encode_proto_in("#API_create", r#"{"qty": 5}"#)
+            .expect("encode_proto_in should succeed");
+        assert!(!in_bytes.is_empty());
+
+        let expected = json!({ "id": "sku-1", "qty": 5 });
+        let out_bytes = encode_model(&prog, "#M_Item", &expected).expect("encode_model");
+        let decoded_str = app
+            .decode_proto_out("#API_create", &out_bytes)
+            .expect("decode_proto_out should succeed");
+        let decoded: serde_json::Value = serde_json::from_str(&decoded_str).unwrap();
+        assert_eq!(decoded, expected);
+
+        // Native-safe Result<_, String> error paths on proto helpers (avoiding JsValue on host).
+        assert!(encode_api_input(&prog, "#API_missing", &json!({})).is_err());
+        assert!(decode_api_output(&prog, "#M_Item", &[]).is_err());
+    }
+
+    #[test]
+    fn wasm_app_merges_and_unloads_deferred_module_chunks() {
+        let s = aion_ast::Span::default();
+        let core_prog = Program::new(vec![
+            aion_ast::FlatNode::new(
+                NodeId::new("#S_core"),
+                s,
+                NodeKind::Signal(aion_ast::SignalNode {
+                    ty: aion_ast::AionType::I32,
+                    init: aion_ast::Expr {
+                        kind: aion_ast::ExprKind::Int(1),
+                        span: s,
+                    },
+                    persist: false,
+                    sensitive: false,
+                }),
+            ),
+            aion_ast::FlatNode::new(
+                NodeId::new("#N_root"),
+                s,
+                NodeKind::Ui(aion_ast::UiNode {
+                    widget: "ROOT".into(),
+                    args: vec![
+                        aion_ast::UiArg::Int(0),
+                        aion_ast::UiArg::Int(0),
+                        aion_ast::UiArg::Percent(100.0),
+                        aion_ast::UiArg::Percent(100.0),
+                        aion_ast::UiArg::HexColor("#F8FAFC".into()),
+                    ],
+                    body: aion_ast::UiBody::Children(vec![NodeId::new("#N_router")]),
+                    events: vec![],
+                }),
+            ),
+            aion_ast::FlatNode::new(
+                NodeId::new("#N_router"),
+                s,
+                NodeKind::Ui(aion_ast::UiNode {
+                    widget: "ROUTER".into(),
+                    args: vec![
+                        aion_ast::UiArg::Named {
+                            key: "initial".into(),
+                            value: Box::new(aion_ast::UiArg::NodeRef(NodeId::new("#N_home"))),
+                        },
+                        aion_ast::UiArg::Named {
+                            key: "deferred".into(),
+                            value: Box::new(aion_ast::UiArg::Bool(true)),
+                        },
+                    ],
+                    body: aion_ast::UiBody::Children(vec![NodeId::new("#N_home")]),
+                    events: vec![],
+                }),
+            ),
+            aion_ast::FlatNode::new(
+                NodeId::new("#N_home"),
+                s,
+                NodeKind::Ui(aion_ast::UiNode {
+                    widget: "TXT".into(),
+                    args: vec![],
+                    body: aion_ast::UiBody::Text {
+                        template: "Home".into(),
+                        interpolations: vec![],
+                    },
+                    events: vec![],
+                }),
+            ),
+        ]);
+
+        let mut app = AionWasmApp::new(&serde_json::to_string(&core_prog).unwrap()).unwrap();
+        assert!(!app.is_module_loaded("sales"));
+
+        // Merge `sales` deferred chunk.
+        let sales_nodes = vec![
+            aion_ast::FlatNode::new(
+                NodeId::new("#S_sales_total"),
+                s,
+                NodeKind::Signal(aion_ast::SignalNode {
+                    ty: aion_ast::AionType::I32,
+                    init: aion_ast::Expr {
+                        kind: aion_ast::ExprKind::Int(99),
+                        span: s,
+                    },
+                    persist: false,
+                    sensitive: false,
+                }),
+            ),
+            aion_ast::FlatNode::new(
+                NodeId::new("#N_sales"),
+                s,
+                NodeKind::Ui(aion_ast::UiNode {
+                    widget: "TXT".into(),
+                    args: vec![],
+                    body: aion_ast::UiBody::Text {
+                        template: "Sales: {#S_sales_total}".into(),
+                        interpolations: vec![NodeId::new("#S_sales_total")],
+                    },
+                    events: vec![],
+                }),
+            ),
+        ];
+        let sales_chunk = json!({
+            "module": "sales",
+            "entry": "#N_sales",
+            "nodes": sales_nodes,
+        })
+        .to_string();
+        let merged: serde_json::Value =
+            serde_json::from_str(&app.merge_chunk(&sales_chunk).unwrap()).unwrap();
+        assert_eq!(merged["ok"], true);
+        assert_eq!(merged["delta"]["#S_sales_total"], 99);
+        assert!(app.is_module_loaded("sales"));
+        assert_eq!(app.get_signal("#S_sales_total"), "99");
+        assert_eq!(app.resolve_text("Sales: {#S_sales_total}"), "Sales: 99");
+
+        // Merge a second deferred chunk (`billing`) and selectively unload `sales`.
+        let billing_nodes = vec![aion_ast::FlatNode::new(
+            NodeId::new("#S_bill"),
+            s,
+            NodeKind::Signal(aion_ast::SignalNode {
+                ty: aion_ast::AionType::Bool,
+                init: aion_ast::Expr {
+                    kind: aion_ast::ExprKind::Bool(true),
+                    span: s,
+                },
+                persist: false,
+                sensitive: false,
+            }),
+        )];
+        let billing_chunk = json!({
+            "module": "billing",
+            "nodes": billing_nodes,
+        })
+        .to_string();
+        app.merge_chunk(&billing_chunk).unwrap();
+        assert!(app.is_module_loaded("billing"));
+
+        let unloaded: serde_json::Value =
+            serde_json::from_str(&app.unload_module("sales").unwrap()).unwrap();
+        assert_eq!(unloaded["ok"], true);
+        assert!(!app.is_module_loaded("sales"));
+        assert!(app.is_module_loaded("billing"));
+        assert_eq!(app.get_signal("#S_sales_total"), "null");
+        assert_eq!(app.get_signal("#S_core"), "1");
+
+        // Unload remaining deferred modules while preserving core signals.
+        let unloaded_all: serde_json::Value =
+            serde_json::from_str(&app.unload_all_modules().unwrap()).unwrap();
+        assert_eq!(unloaded_all["ok"], true);
+        assert!(!app.is_module_loaded("billing"));
+        assert_eq!(app.get_signal("#S_bill"), "null");
+        assert_eq!(app.get_signal("#S_core"), "1");
+    }
 }
