@@ -1933,10 +1933,20 @@ impl<'a> SimContext<'a> {
         }));
         self.trace.push(format!("EXT {alias_key}"));
 
-        let reply = self
+        let reply = match self
             .ext_mocks
             .take_reply(&alias_key, module_key.as_deref())
-            .ok_or_else(|| format!("missing `ext_mocks` entry for `{alias_key}`"))?;
+        {
+            Some(r) => r,
+            None if self.ext_aliases.get(alias).map(String::as_str)
+                == Some("aion/firebase-analytics") =>
+            {
+                return Ok(SignalValue::Bool(true));
+            }
+            None => {
+                return Err(format!("missing `ext_mocks` entry for `{alias_key}`"));
+            }
+        };
         if let Some(err_msg) = reply.get("$err").and_then(Value::as_str) {
             return Err(err_msg.to_string());
         }

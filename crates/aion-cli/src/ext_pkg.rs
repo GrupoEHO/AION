@@ -1009,10 +1009,27 @@ pub fn cmd_ext_build(
     install: bool,
 ) -> Result<Value, String> {
     let overrides = read_ext_overrides(project_root);
-    let source_dir = if let Some(ov) = overrides.get(module_or_dir.trim()) {
+    let trimmed = module_or_dir.trim();
+    let source_dir = if let Some(ov) = overrides.get(trimmed) {
         PathBuf::from(&ov.source_dir)
     } else {
-        PathBuf::from(module_or_dir.trim())
+        let direct = PathBuf::from(trimmed);
+        if direct.is_dir() {
+            direct
+        } else {
+            let catalog = load_ext_catalog(Some(project_root));
+            let repo_dist = catalog
+                .modules
+                .get(trimmed)
+                .and_then(|e| GitHubSpec::parse(&e.repo))
+                .map(|gh| project_root.join("dist").join(gh.repo))
+                .filter(|p| p.is_dir());
+            let pkg_dist = trimmed
+                .split_once('/')
+                .map(|(_, pkg)| project_root.join("dist").join(format!("aion-ext-{pkg}")))
+                .filter(|p| p.is_dir());
+            repo_dist.or(pkg_dist).unwrap_or(direct)
+        }
     };
 
     if !source_dir.is_dir() {

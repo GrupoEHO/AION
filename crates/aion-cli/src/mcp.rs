@@ -1448,6 +1448,14 @@ fn call_tool(
                 .get("generate_only")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            if let Some(fp) = args.get("file_path").and_then(Value::as_str) {
+                if let Some(parent) = std::path::Path::new(fp)
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                {
+                    opts.project_dir = Some(parent.to_path_buf());
+                }
+            }
             match crate::android::build_android_aab(&prog, &opts) {
                 Ok(res) => Ok((to_json_val(res)?, false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
@@ -1483,6 +1491,14 @@ fn call_tool(
             }
             opts.release = args.get("release").and_then(Value::as_bool).unwrap_or(true);
             opts.wasm = args.get("wasm").and_then(Value::as_bool).unwrap_or(false);
+            if let Some(fp) = args.get("file_path").and_then(Value::as_str) {
+                if let Some(parent) = std::path::Path::new(fp)
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                {
+                    opts.project_dir = Some(parent.to_path_buf());
+                }
+            }
             match crate::web_build::build_web_bundle(&prog, &opts) {
                 Ok(res) => Ok((to_json_val(res)?, false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
@@ -1533,6 +1549,14 @@ fn call_tool(
                 .get("generate_only")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            if let Some(fp) = args.get("file_path").and_then(Value::as_str) {
+                if let Some(parent) = std::path::Path::new(fp)
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                {
+                    opts.project_dir = Some(parent.to_path_buf());
+                }
+            }
             match crate::ios::build_ios_app(&prog, &opts) {
                 Ok(res) => Ok((to_json_val(res)?, false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),

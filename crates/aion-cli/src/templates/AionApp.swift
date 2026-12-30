@@ -3295,7 +3295,7 @@ final class AionStore: ObservableObject {
         uiStringOpt(args, nil, idx)
     }
 
-    private func stringifyValue(_ v: Any) -> String {
+    func stringifyValue(_ v: Any) -> String {
         if v is NSNull { return "" }
         if let s = v as? String { return s }
         if let b = isStrictBool(v) { return b ? "true" : "false" }

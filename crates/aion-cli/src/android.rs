@@ -14,6 +14,7 @@ use serde_json::json;
 struct AndroidPluginBundle {
     min_sdk: u32,
     permissions: Vec<String>,
+    removed_permissions: Vec<String>,
     features: Vec<(String, bool)>,
     dependencies: Vec<String>,
     gradle_plugins: Vec<String>,
@@ -26,10 +27,43 @@ struct AndroidPluginBundle {
     source_files: Vec<PathBuf>,
 }
 
+const AD_ID_PERMISSION: &str = "com.google.android.gms.permission.AD_ID";
+
+fn resolve_ext_config_override(
+    ext_cfg: Option<&BTreeMap<String, String>>,
+    cfg_filename: &str,
+    project_root: &Path,
+) -> Option<PathBuf> {
+    let table = ext_cfg?;
+    let normalized = cfg_filename
+        .to_ascii_lowercase()
+        .replace(['-', '.'], "_");
+    let candidate = table
+        .get(&normalized)
+        .or_else(|| table.get("config_file"))?;
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(trimmed);
+    let resolved = if path.is_absolute() {
+        path
+    } else {
+        project_root.join(path)
+    };
+    if resolved.is_file() {
+        Some(resolved)
+    } else {
+        None
+    }
+}
+
 fn collect_android_ext_plugins(
     program: &Program,
     reg: &ExtRegistry,
     needs_dev_net: bool,
+    project_root: &Path,
+    project_meta: &crate::web_build::ProjectMeta,
 ) -> Result<AndroidPluginBundle, String> {
     let mut out = AndroidPluginBundle {
         min_sdk: 24,
@@ -39,8 +73,9 @@ fn collect_android_ext_plugins(
         .map(|l| l.capabilities)
         .unwrap_or_default();
     let mut seen_perms: BTreeSet<String> = BTreeSet::new();
+    let mut seen_removed_perms: BTreeSet<String> = BTreeSet::new();
     let mut add_perm = |p: &str| {
-        if seen_perms.insert(p.to_string()) {
+        if !seen_removed_perms.contains(p) && seen_perms.insert(p.to_string()) {
             out.permissions.push(p.to_string());
         }
     };
@@ -67,12 +102,27 @@ fn collect_android_ext_plugins(
             if ext.module_id == "aion/offline" {
                 out.offline_aliases.push(ext.alias.clone());
             }
+            let ext_cfg = project_meta.ext_config_for(&ext.module_id);
+            let disable_ad_id = ext_cfg
+                .and_then(|t| t.get("collect_ad_id"))
+                .is_some_and(|v| {
+                    let lv = v.trim().to_ascii_lowercase();
+                    lv == "false" || lv == "0"
+                });
+            if disable_ad_id && seen_removed_perms.insert(AD_ID_PERMISSION.to_string()) {
+                out.removed_permissions.push(AD_ID_PERMISSION.to_string());
+                out.permissions.retain(|p| p != AD_ID_PERMISSION);
+                seen_perms.remove(AD_ID_PERMISSION);
+            }
             if let Some(entry) = reg.resolve_entry(&ext.module_id, &ext.version_req) {
                 if let Some(android) = &entry.manifest.android {
                     if let Some(msdk) = android.min_sdk {
                         out.min_sdk = out.min_sdk.max(msdk);
                     }
                     for perm in &android.permissions {
+                        if seen_removed_perms.contains(perm) {
+                            continue;
+                        }
                         if seen_perms.insert(perm.clone()) {
                             out.permissions.push(perm.clone());
                         }
@@ -88,15 +138,25 @@ fn collect_android_ext_plugins(
                         }
                     }
                     for gp in &android.gradle_plugins {
-                        if seen_gradle_plugins.insert(gp.clone()) {
+                        let (gp_id, _) = parse_gradle_plugin(gp);
+                        if seen_gradle_plugins.insert(gp_id.to_string()) {
                             out.gradle_plugins.push(gp.clone());
                         }
                     }
                     for cfg in &android.config_files {
                         if seen_config_files.insert(cfg.clone()) {
-                            let local_cfg = PathBuf::from(cfg);
-                            if local_cfg.is_file() {
-                                out.config_files.push(local_cfg);
+                            if let Some(override_cfg) =
+                                resolve_ext_config_override(ext_cfg, cfg, project_root)
+                            {
+                                out.config_files.push(override_cfg);
+                                continue;
+                            }
+                            let proj_cfg = project_root.join(cfg);
+                            let cwd_cfg = PathBuf::from(cfg);
+                            if proj_cfg.is_file() {
+                                out.config_files.push(proj_cfg);
+                            } else if cwd_cfg.is_file() {
+                                out.config_files.push(cwd_cfg);
                             } else if let Some(root_dir) = entry.backend.plugin_root_dir() {
                                 let plugin_cfg = root_dir.join(cfg);
                                 if plugin_cfg.is_file() {
@@ -203,6 +263,8 @@ pub struct AndroidBuildOptions {
     pub key_pass: Option<String>,
     #[serde(default)]
     pub ext_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub project_dir: Option<PathBuf>,
 }
 
 impl Default for AndroidBuildOptions {
@@ -223,6 +285,7 @@ impl Default for AndroidBuildOptions {
             key_alias: None,
             key_pass: None,
             ext_dir: None,
+            project_dir: None,
         }
     }
 }
@@ -256,14 +319,18 @@ pub fn build_android_bundle_payload(
     ext_dir: Option<&Path>,
 ) -> Result<serde_json::Value, String> {
     let reg = crate::build_registry_with_ext_dir(None, ext_dir).unwrap_or_default();
+    let project_root = Path::new(".");
+    let project_meta = crate::web_build::ProjectMeta::load_from_dir(project_root);
     let needs_dev_net = api_base_url.is_some() || dev_server_url.is_some();
-    let plugin_bundle = collect_android_ext_plugins(program, &reg, needs_dev_net)?;
+    let plugin_bundle =
+        collect_android_ext_plugins(program, &reg, needs_dev_net, project_root, &project_meta)?;
     build_android_bundle_payload_with_plugins(
         program,
         api_base_url,
         dev_server_url,
         &reg,
         &plugin_bundle,
+        &project_meta,
     )
 }
 
@@ -273,6 +340,7 @@ fn build_android_bundle_payload_with_plugins(
     dev_server_url: Option<&str>,
     reg: &ExtRegistry,
     plugin_bundle: &AndroidPluginBundle,
+    project_meta: &crate::web_build::ProjectMeta,
 ) -> Result<serde_json::Value, String> {
     let lowered = aion_ir::LoweredProgram::for_ui_target(program)
         .map_err(|diags| format!("IR lowering error: {:?}", diags))?;
@@ -298,7 +366,6 @@ fn build_android_bundle_payload_with_plugins(
         .map(|s| s.to_string())
         .unwrap_or_else(|| format!("http://10.0.2.2:{default_port}"));
     let icons = aion_ext::collect_program_icons(program, reg);
-    let project_meta = crate::web_build::ProjectMeta::load_from_dir(Path::new("."));
     let use_remote_deferred = crate::web_build::chunks::has_deferred_modules(program)
         && project_meta.deferred_modules.policy_for("mobile") != "embedded";
 
@@ -365,7 +432,8 @@ fn build_android_bundle_payload_with_plugins(
         "extServices": plugin_bundle.service_classes,
         "sqliteAliases": plugin_bundle.sqlite_aliases,
         "offlineAliases": plugin_bundle.offline_aliases,
-        "clientEnv": project_meta.client_env,
+        "clientEnv": project_meta.merged_client_env(),
+        "extConfig": project_meta.ext_config,
         "lang": project_meta.lang.clone().unwrap_or_else(|| "en".to_string()),
         "i18n": project_meta.i18n,
         "layout": final_layout,
@@ -488,14 +556,18 @@ pub fn build_android_aab(
 
     // 1. Precompute mobile (390x844) Taffy layout + Signals + AST + .proto bundle.
     let reg = crate::build_registry_with_ext_dir(None, opts.ext_dir.as_deref()).unwrap_or_default();
+    let project_root = opts.project_dir.as_deref().unwrap_or(Path::new("."));
+    let project_meta = crate::web_build::ProjectMeta::load_from_dir(project_root);
     let needs_dev_net = opts.api_base_url.is_some() || opts.dev_server_url.is_some();
-    let plugin_bundle = collect_android_ext_plugins(program, &reg, needs_dev_net)?;
+    let plugin_bundle =
+        collect_android_ext_plugins(program, &reg, needs_dev_net, project_root, &project_meta)?;
     let bundle_payload = build_android_bundle_payload_with_plugins(
         program,
         opts.api_base_url.as_deref(),
         opts.dev_server_url.as_deref(),
         &reg,
         &plugin_bundle,
+        &project_meta,
     )?;
     let bundle_json_path = assets_dir.join("aion_bundle.json");
     fs::write(
@@ -845,14 +917,54 @@ fn collect_gradle_bins(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn parse_gradle_plugin(gp: &str) -> (&str, Option<&str>) {
+    let trimmed = gp.trim();
+    if let Some((id, ver)) = trimmed.split_once(':') {
+        let ver = ver.trim();
+        (id.trim(), if ver.is_empty() { None } else { Some(ver) })
+    } else if trimmed == "com.google.gms.google-services" {
+        (trimmed, Some("4.4.2"))
+    } else {
+        (trimmed, None)
+    }
+}
+
+fn format_gradle_dependency(dep: &str) -> String {
+    let trimmed = dep.trim();
+    if trimmed.starts_with("implementation(")
+        || trimmed.starts_with("api(")
+        || trimmed.starts_with("kapt(")
+        || trimmed.starts_with("ksp(")
+        || trimmed.starts_with("compileOnly(")
+        || trimmed.starts_with("runtimeOnly(")
+    {
+        return trimmed.to_string();
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix("platform(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let coord = inner.trim().trim_matches('"').trim_matches('\'');
+        return format!("implementation(platform(\"{coord}\"))");
+    }
+    if let Some(coord) = trimmed.strip_prefix("bom:") {
+        let coord = coord.trim().trim_matches('"').trim_matches('\'');
+        return format!("implementation(platform(\"{coord}\"))");
+    }
+    format!("implementation(\"{trimmed}\")")
+}
+
 fn generate_settings_gradle(app_name: &str, plugins: &AndroidPluginBundle) -> String {
     let safe_name = app_name.replace('"', "");
     let mut extra_plugin_decls = String::new();
     for gp in &plugins.gradle_plugins {
-        if gp == "com.google.gms.google-services" {
-            extra_plugin_decls.push_str(
-                "    id(\"com.google.gms.google-services\") version \"4.4.2\" apply false\n",
-            );
+        let (gp_id, gp_ver) = parse_gradle_plugin(gp);
+        if let Some(ver) = gp_ver {
+            extra_plugin_decls.push_str(&format!(
+                "    id(\"{gp_id}\") version \"{ver}\" apply false\n"
+            ));
+        } else {
+            extra_plugin_decls.push_str(&format!("    id(\"{gp_id}\") apply false\n"));
         }
     }
     format!(
@@ -924,7 +1036,7 @@ fn generate_app_build_gradle(
     } else {
         let mut lines = String::from("\ndependencies {\n");
         for dep in &plugins.dependencies {
-            lines.push_str(&format!("    implementation(\"{dep}\")\n"));
+            lines.push_str(&format!("    {}\n", format_gradle_dependency(dep)));
         }
         lines.push_str("}\n");
         lines
@@ -933,12 +1045,13 @@ fn generate_app_build_gradle(
     let mut extra_app_plugins = String::new();
     let mut conditional_app_plugins = String::new();
     for gp in &plugins.gradle_plugins {
-        if gp == "com.google.gms.google-services" {
+        let (gp_id, _) = parse_gradle_plugin(gp);
+        if gp_id == "com.google.gms.google-services" {
             conditional_app_plugins.push_str(
                 "\nif (file(\"google-services.json\").exists()) {\n    apply(plugin = \"com.google.gms.google-services\")\n}\n",
             );
         } else {
-            extra_app_plugins.push_str(&format!("    id(\"{gp}\")\n"));
+            extra_app_plugins.push_str(&format!("    id(\"{gp_id}\")\n"));
         }
     }
 
@@ -1103,6 +1216,16 @@ fn generate_manifest(
     for perm in &plugins.permissions {
         extra_perms.push_str(&format!("    <uses-permission android:name=\"{perm}\" />\n"));
     }
+    for perm in &plugins.removed_permissions {
+        extra_perms.push_str(&format!(
+            "    <uses-permission android:name=\"{perm}\" tools:node=\"remove\" />\n"
+        ));
+    }
+    let tools_ns = if plugins.removed_permissions.is_empty() {
+        ""
+    } else {
+        "\n    xmlns:tools=\"http://schemas.android.com/tools\""
+    };
     let mut extra_features = String::new();
     for (feat, req) in &plugins.features {
         let req_str = if *req { "true" } else { "false" };
@@ -1123,7 +1246,7 @@ fn generate_manifest(
     };
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"{tools_ns}>
 {extra_perms}{extra_features}
     <application
         android:icon="@mipmap/ic_launcher"

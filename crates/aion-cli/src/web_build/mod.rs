@@ -77,6 +77,8 @@ pub struct ProjectMeta {
     pub source_map: bool,
     pub i18n: BTreeMap<String, String>,
     pub deferred_modules: DeferredModulesConfig,
+    /// Per-plugin configuration sections (`[ext.<name>]` in `aion.toml`).
+    pub ext_config: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 fn parse_inline_deferred_entry(raw: &str) -> Option<DeferredModuleEntryConfig> {
@@ -213,6 +215,16 @@ impl ProjectMeta {
                     }
                     continue;
                 }
+                if let Some(ext_name) = section.strip_prefix("ext.") {
+                    let ext_key = ext_name.trim();
+                    if !ext_key.is_empty() {
+                        meta.ext_config
+                            .entry(ext_key.to_string())
+                            .or_default()
+                            .insert(key.to_string(), val);
+                    }
+                    continue;
+                }
                 if section == "desktop" && key == "icon" {
                     meta.icon = Some(val);
                     continue;
@@ -256,6 +268,37 @@ impl ProjectMeta {
         let bn = self.build_number.unwrap_or(1);
         format!("{ver}+{bn}")
     }
+
+    /// Returns the `[ext.<name>]` config table matching a module ID like `aion/firebase-analytics`
+    /// (checking full ID, package name, and snake_case package name).
+    pub fn ext_config_for(&self, module_id: &str) -> Option<&BTreeMap<String, String>> {
+        if let Some(cfg) = self.ext_config.get(module_id) {
+            return Some(cfg);
+        }
+        let pkg = module_id.split_once('/').map(|(_, p)| p).unwrap_or(module_id);
+        if let Some(cfg) = self.ext_config.get(pkg) {
+            return Some(cfg);
+        }
+        let snake = pkg.replace('-', "_");
+        self.ext_config.get(&snake)
+    }
+
+    /// Returns `[client_env]` merged with uppercased `[ext.<name>]` entries (`<NAME>_<KEY>`)
+    /// without overriding explicit `[client_env]` values.
+    pub fn merged_client_env(&self) -> BTreeMap<String, String> {
+        let mut merged = self.client_env.clone();
+        for (ext_name, kv) in &self.ext_config {
+            let prefix = ext_name.to_ascii_uppercase().replace(['-', '.'], "_");
+            for (k, v) in kv {
+                let env_key = format!(
+                    "{prefix}_{}",
+                    k.to_ascii_uppercase().replace(['-', '.'], "_")
+                );
+                merged.entry(env_key).or_insert_with(|| v.clone());
+            }
+        }
+        merged
+    }
 }
 
 fn strip_toml_comment_outside_quotes(s: &str) -> &str {
@@ -284,6 +327,8 @@ pub struct WebBuildOptions {
     pub wasm: bool,
     #[serde(default)]
     pub ext_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub project_dir: Option<PathBuf>,
 }
 
 impl Default for WebBuildOptions {
@@ -298,6 +343,7 @@ impl Default for WebBuildOptions {
             release: true,
             wasm: false,
             ext_dir: None,
+            project_dir: None,
         }
     }
 }
@@ -380,7 +426,8 @@ pub fn build_web_bundle(
     let cache_tag = format!("{}-{}", opts.version_name, opts.build_number);
 
     let reg = crate::build_registry_with_ext_dir(None, opts.ext_dir.as_deref()).unwrap_or_default();
-    let project_meta = ProjectMeta::load_from_dir(Path::new("."));
+    let project_meta = ProjectMeta::load_from_dir(opts.project_dir.as_deref().unwrap_or(Path::new(".")));
+    let merged_client_env = project_meta.merged_client_env();
     let is_deferred = chunks::has_deferred_modules(program);
     let public_dir = if is_deferred {
         opts.out_dir.join("public")
@@ -449,7 +496,8 @@ pub fn build_web_bundle(
             "signals": core_signals,
             "icons": core_icons,
             "extPlugins": core_ext_plugins,
-            "clientEnv": project_meta.client_env,
+            "clientEnv": merged_client_env,
+            "extConfig": project_meta.ext_config,
             "lang": project_meta.lang.clone().unwrap_or_else(|| "en".to_string()),
             "routing": if project_meta.routing.as_deref() == Some("history") { "history" } else { "hash" },
             "i18n": project_meta.i18n,
@@ -524,7 +572,8 @@ pub fn build_web_bundle(
             "signals": initial_signals,
             "icons": icons,
             "extPlugins": ext_plugins,
-            "clientEnv": project_meta.client_env,
+            "clientEnv": merged_client_env,
+            "extConfig": project_meta.ext_config,
             "lang": project_meta.lang.clone().unwrap_or_else(|| "en".to_string()),
             "routing": if project_meta.routing.as_deref() == Some("history") { "history" } else { "hash" },
             "i18n": project_meta.i18n,

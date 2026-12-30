@@ -2569,6 +2569,222 @@ entry = "app.aion"
     }
 
     #[test]
+    fn dist_aion_ext_firebase_analytics_build_sim_and_android_ios_web() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_fa_dist_e2e_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ext_root = tmp.join(".aion/ext");
+        let proj_dir = tmp.join("app");
+        let cfg_dir = proj_dir.join("configs");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(
+            cfg_dir.join("google-services.json"),
+            r#"{"project_info":{"project_id":"demo-aion"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            cfg_dir.join("GoogleService-Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>PROJECT_ID</key><string>demo-aion</string></dict></plist>"#,
+        )
+        .unwrap();
+        fs::write(
+            proj_dir.join("aion.toml"),
+            r#"[project]
+name = "AnalyticsDemo"
+app_id = "com.aion.analyticsdemo"
+version = "1.0.0+1"
+
+[ext.firebase_analytics]
+google_services_json = "configs/google-services.json"
+google_service_info_plist = "configs/GoogleService-Info.plist"
+collect_ad_id = true
+measurement_id = "G-TEST12345"
+api_secret = "sec_test_abc"
+"#,
+        )
+        .unwrap();
+
+        // 1. Validate `aion ext build aion/firebase-analytics` (using repo dist fallback).
+        let build_res = crate::ext_pkg::cmd_ext_build(
+            "aion/firebase-analytics",
+            &workspace_root,
+            &ext_root,
+            true,
+        )
+        .expect("ext build aion/firebase-analytics");
+        assert_eq!(build_res["ok"], true);
+        assert_eq!(build_res["id"], "aion/firebase-analytics");
+        assert_eq!(build_res["ver"], "1.0.0");
+
+        // 2. Check example app.
+        let example_path = workspace_root.join("examples/firebase_analytics_demo.aion");
+        let src = fs::read_to_string(&example_path).expect("read firebase_analytics_demo.aion");
+        let reg = build_registry_with_ext_dir(None, Some(&ext_root)).unwrap();
+        let prog = parse_program_with_stdlib(&src).expect("parse firebase_analytics_demo.aion");
+        let rep = check_program(&prog, &reg);
+        assert!(rep.ok, "expected check ok, got: {:?}", rep.diagnostics);
+        assert!(
+            rep.diagnostics.is_empty(),
+            "expected zero warnings/errors, got: {:?}",
+            rep.diagnostics
+        );
+
+        // 3. Verify deterministic no-op simulation in aion_sim without ext_mocks.
+        let (sim_res, sim_is_err) = crate::sim::run_sim(
+            &prog,
+            &serde_json::json!({
+                "steps": [
+                    { "event": "init" },
+                    { "tap": "#N_btn_login" },
+                    { "tap": "#N_btn_screen" },
+                    { "tap": "#N_btn_sale" },
+                    { "tap": "#N_btn_toggle" }
+                ],
+                "assert": {
+                    "#S_ready": true,
+                    "#S_collection_on": false,
+                    "#S_last_event": "collection_toggled"
+                }
+            }),
+        )
+        .expect("sim firebase analytics");
+        assert!(!sim_is_err, "sim returned error: {sim_res}");
+        assert_eq!(sim_res["ok"], true, "sim failed: {sim_res}");
+        let ext_calls = sim_res["ext_calls"].as_array().unwrap();
+        assert!(ext_calls.iter().any(|c| c["call"] == "fa.init"));
+        assert!(ext_calls.iter().any(|c| c["call"] == "fa.log_event" && c["args"][0] == "login"));
+        assert!(ext_calls.iter().any(|c| c["call"] == "fa.log_screen_view"));
+        assert!(ext_calls.iter().any(|c| c["call"] == "fa.log_event" && c["args"][0] == "sale_completed"));
+        assert!(ext_calls.iter().any(|c| c["call"] == "fa.set_collection_enabled"));
+
+        // 4. Android build with collect_ad_id = true and google-services.json override.
+        let android_out = tmp.join("build/android_on");
+        crate::android::build_android_aab(
+            &prog,
+            &crate::android::AndroidBuildOptions {
+                app_id: "com.aion.analyticsdemo".to_string(),
+                out_dir: android_out.clone(),
+                ext_dir: Some(ext_root.clone()),
+                project_dir: Some(proj_dir.clone()),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let manifest_on =
+            fs::read_to_string(android_out.join("app/src/main/AndroidManifest.xml")).unwrap();
+        assert!(manifest_on.contains("android.permission.INTERNET"));
+        assert!(manifest_on.contains("com.google.android.gms.permission.AD_ID"));
+        assert!(!manifest_on.contains("tools:node=\"remove\""));
+        assert!(android_out.join("app/google-services.json").is_file());
+        let settings_gradle =
+            fs::read_to_string(android_out.join("settings.gradle.kts")).unwrap();
+        assert!(settings_gradle.contains("id(\"com.google.gms.google-services\") version \"4.4.2\" apply false"));
+        let app_gradle = fs::read_to_string(android_out.join("app/build.gradle.kts")).unwrap();
+        assert!(app_gradle.contains("implementation(platform(\"com.google.firebase:firebase-bom:33.7.0\"))"));
+        assert!(app_gradle.contains("implementation(\"com.google.firebase:firebase-analytics\")"));
+        assert!(app_gradle.contains("apply(plugin = \"com.google.gms.google-services\")"));
+        assert!(android_out
+            .join("app/src/main/java/dev/aion/ext/firebase/AionFirebaseAnalyticsService.java")
+            .is_file());
+
+        // 5. Android build with collect_ad_id = false strips AD_ID via tools:node="remove".
+        fs::write(
+            proj_dir.join("aion.toml"),
+            r#"[project]
+name = "AnalyticsDemo"
+app_id = "com.aion.analyticsdemo"
+version = "1.0.0+1"
+
+[ext.firebase_analytics]
+google_services_json = "configs/google-services.json"
+google_service_info_plist = "configs/GoogleService-Info.plist"
+collect_ad_id = false
+measurement_id = "G-TEST12345"
+api_secret = "sec_test_abc"
+"#,
+        )
+        .unwrap();
+        let android_off = tmp.join("build/android_off");
+        crate::android::build_android_aab(
+            &prog,
+            &crate::android::AndroidBuildOptions {
+                app_id: "com.aion.analyticsdemo".to_string(),
+                out_dir: android_off.clone(),
+                ext_dir: Some(ext_root.clone()),
+                project_dir: Some(proj_dir.clone()),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let manifest_off =
+            fs::read_to_string(android_off.join("app/src/main/AndroidManifest.xml")).unwrap();
+        assert!(manifest_off.contains("xmlns:tools=\"http://schemas.android.com/tools\""));
+        assert!(manifest_off.contains(
+            "<uses-permission android:name=\"com.google.android.gms.permission.AD_ID\" tools:node=\"remove\" />"
+        ));
+
+        // 6. iOS build copies GoogleService-Info.plist + Swift service + SPM package.
+        let ios_out = tmp.join("build/ios");
+        crate::ios::build_ios_app(
+            &prog,
+            &crate::ios::IosBuildOptions {
+                out_dir: ios_out.clone(),
+                ext_dir: Some(ext_root.clone()),
+                project_dir: Some(proj_dir.clone()),
+                generate_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(ios_out.join("AionApp/AionFirebaseAnalyticsService.swift").is_file());
+        assert!(ios_out.join("AionApp/GoogleService-Info.plist").is_file());
+        let pbxproj =
+            fs::read_to_string(ios_out.join("AionApp.xcodeproj/project.pbxproj")).unwrap();
+        assert!(pbxproj.contains("FirebaseAnalytics"));
+        assert!(pbxproj.contains("GoogleService-Info.plist"));
+
+        // 7. Web build bundles JS fallback and merges [ext.firebase_analytics] into clientEnv.
+        let web_out = tmp.join("build/web");
+        crate::web_build::build_web_bundle(
+            &prog,
+            &crate::web_build::WebBuildOptions {
+                out_dir: web_out.clone(),
+                ext_dir: Some(ext_root.clone()),
+                project_dir: Some(proj_dir.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(web_out
+            .join("ext/aion/firebase-analytics/1.0.0/web/firebase_analytics.js")
+            .is_file());
+        let web_bundle: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(web_out.join("aion_bundle.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            web_bundle["clientEnv"]["FIREBASE_ANALYTICS_MEASUREMENT_ID"],
+            "G-TEST12345"
+        );
+        assert_eq!(
+            web_bundle["clientEnv"]["FIREBASE_ANALYTICS_API_SECRET"],
+            "sec_test_abc"
+        );
+        assert_eq!(
+            web_bundle["extConfig"]["firebase_analytics"]["measurement_id"],
+            "G-TEST12345"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn dist_aion_ext_firestore_installs_checks_simulates_and_builds_web_android_ios() {
         let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let fs_dist = workspace_root.join("dist/aion-ext-firestore");

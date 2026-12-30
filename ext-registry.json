@@ -38,6 +38,12 @@
       "targets": ["wasm", "web", "android", "ios"],
       "summary": "Firebase Authentication RS256 verification and client sign-in/sign-up."
     },
+    "aion/firebase-analytics": {
+      "repo": "github.com/GrupoEHO/aion-ext-firebase-analytics",
+      "latest": "1.0.0",
+      "targets": ["web", "android", "ios"],
+      "summary": "Firebase Analytics / GA4 event tracking, screen views, user IDs/properties, AD_ID control, and Measurement Protocol web/desktop fallback."
+    },
     "aion/firestore": {
       "repo": "github.com/GrupoEHO/aion-ext-firestore",
       "latest": "1.0.0",

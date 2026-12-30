@@ -815,6 +815,11 @@ mod tests {
         if let Ok(m_json) = std::fs::read_to_string(base.join("manifests/aion-pdf-1.1.0.json")) {
             let _ = reg.register_manifest_json(&m_json);
         }
+        if let Ok(m_json) =
+            std::fs::read_to_string(base.join("manifests/aion-firebase-analytics-1.0.0.json"))
+        {
+            let _ = reg.register_manifest_json(&m_json);
+        }
         let mut files_to_check = vec![base.join("stdlib/ui.aion")];
         if let Ok(entries) = std::fs::read_dir(base.join("examples")) {
             for entry in entries.flatten() {

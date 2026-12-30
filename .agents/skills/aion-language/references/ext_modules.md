@@ -25,6 +25,7 @@ All external `#EXT` modules live in standalone GitHub repositories (`schema: 1`)
 | `aion/redis` (`1.0.0`) | `rust` | Redis cache, counters, pub/sub, job queues |
 | `aion/s3` (`1.0.0`) | `rust` | S3-compatible object storage (AWS, R2, MinIO) & presigned URLs |
 | `aion/firebase-auth` (`2.1.0`) | `wasm`, `web`, `android`, `ios` | RS256 verification + client sign-in/sign-up |
+| `aion/firebase-analytics` (`1.0.0`) | `web`, `android`, `ios` | Firebase Analytics / GA4 event tracking, `screen_view`, user IDs/properties, `AD_ID` flag (`[ext.firebase_analytics]`), and GA4 Measurement Protocol web/desktop fallback (safe no-op when unconfigured and deterministic no-op in `aion_sim`) |
 | `aion/firestore` (`1.0.0`) | `wasm`, `web`, `android`, `ios` | Cloud Firestore CRUD across backend & clients |
 | `aion/firebase-storage` (`1.0.0`) | `wasm` | Firebase Storage upload, download, signed URLs |
 | `aion/fcm` (`1.0.0`) | `wasm` | Firebase Cloud Messaging push notifications |
@@ -76,8 +77,11 @@ MCP `aion_ext` actions: `"catalog" | "install" | "sync" | "checkout" | "build" |
 - **Scaffold / Export:** `aion ext new <org/pkg> [--template wasm|hybrid|c-rt] [--dir <path>]`, `aion ext export-repo <org/pkg> [--out <dir>]`.
 - **Inspect / List / Remove:** `aion ext <list|remove|inspect>`.
 
-## 6. Client Config (`[client_env]`) & Headless Mocking (`ext_mocks`)
+## 6. Client Config (`[client_env]` / `[ext.<name>]`) & Headless Mocking (`ext_mocks`)
 - Put public client config (e.g. `FIREBASE_PROJECT_ID`) under `[client_env]` in `aion.toml`; exposed as `clientEnv` in `aion_bundle.json`.
+- Put per-plugin config under `[ext.<name>]` in `aion.toml` (e.g. `[ext.firebase_analytics]` with `google_services_json`, `google_service_info_plist`, `collect_ad_id = true|false`, `measurement_id`, `api_secret`, `debug_mode`). Exposed as `extConfig` and merged into `clientEnv` as `<NAME>_<KEY>` without overriding explicit `[client_env]` entries.
+- Android builds automatically resolve `platform(...)` / `bom:...` Gradle dependencies, deduplicate `gradle_plugins` (incl. `com.google.gms.google-services`), copy `config_files` from `[ext.<name>]` or project root into `:app`, and strip `AD_ID` via `tools:node="remove"` when `collect_ad_id = false`.
+- iOS builds resolve `resources` (e.g. `GoogleService-Info.plist`) from `[ext.<name>]` or project root.
 - In `aion_sim`, mock any `#EXT` function (including error paths):
   ```json
   {

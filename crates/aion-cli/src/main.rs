@@ -598,7 +598,7 @@ fn main() {
             }
             let target = args[2].as_str();
             let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let meta = ProjectMeta::load_from_dir(&cwd);
+            let cwd_meta = ProjectMeta::load_from_dir(&cwd);
 
             // Optional positional `.aion` path anywhere after `aion build <target>`
             // (if omitted, reads `entry` from `aion.toml` or `app.aion`).
@@ -609,8 +609,18 @@ fn main() {
                 .or_else(|| args.get(3).filter(|a| !a.starts_with('-')))
                 .map(PathBuf::from)
                 .unwrap_or_else(|| {
-                    PathBuf::from(meta.entry.clone().unwrap_or_else(|| "app.aion".to_string()))
+                    PathBuf::from(cwd_meta.entry.clone().unwrap_or_else(|| "app.aion".to_string()))
                 });
+            let project_dir = file_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| cwd.clone());
+            let meta = if project_dir.join("aion.toml").is_file() {
+                ProjectMeta::load_from_dir(&project_dir)
+            } else {
+                cwd_meta
+            };
 
             let reg = build_registry_with_ext_dir(Some(&manifests_dir), ext_dir.as_deref()).unwrap_or_else(|e| {
                 eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
@@ -693,6 +703,8 @@ fn main() {
                     }
                     opts.debug = is_debug;
                     opts.generate_only = args.iter().any(|a| a == "--generate-only");
+                    opts.ext_dir = ext_dir.clone();
+                    opts.project_dir = Some(project_dir.clone());
 
                     match build_android_aab(&prog, &opts) {
                         Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
@@ -744,6 +756,8 @@ fn main() {
                     }
                     opts.release = is_release;
                     opts.wasm = args.iter().any(|a| a == "--wasm");
+                    opts.ext_dir = ext_dir.clone();
+                    opts.project_dir = Some(project_dir.clone());
 
                     match build_web_bundle(&prog, &opts) {
                         Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
@@ -808,6 +822,8 @@ fn main() {
                     }
                     opts.debug = is_debug;
                     opts.simulator = args.iter().any(|a| a == "--simulator");
+                    opts.ext_dir = ext_dir.clone();
+                    opts.project_dir = Some(project_dir.clone());
                     opts.ipa = target == "ipa" || args.iter().any(|a| a == "--ipa");
                     opts.no_codesign = args.iter().any(|a| a == "--no-codesign");
                     opts.generate_only = args.iter().any(|a| a == "--generate-only");

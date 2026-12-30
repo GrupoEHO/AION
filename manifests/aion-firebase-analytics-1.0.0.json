@@ -1,0 +1,107 @@
+{
+  "abi": 1,
+  "id": "aion/firebase-analytics",
+  "ver": "1.0.0",
+  "caps": ["net", "env"],
+  "types": {},
+  "errs": [
+    "invalid_argument",
+    "not_initialized",
+    "network_error"
+  ],
+  "fns": {
+    "init": {
+      "args": [
+        { "n": "config", "t": "map<str, any>" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "errs": ["invalid_argument"],
+      "scope": ["client"]
+    },
+    "log_event": {
+      "args": [
+        { "n": "name", "t": "str" },
+        { "n": "params", "t": "map<str, any>" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "errs": ["invalid_argument", "network_error"],
+      "scope": ["client"]
+    },
+    "log_screen_view": {
+      "args": [
+        { "n": "screen_name", "t": "str" },
+        { "n": "screen_class", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "errs": ["invalid_argument", "network_error"],
+      "scope": ["client"]
+    },
+    "set_user_id": {
+      "args": [
+        { "n": "uid", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "errs": ["invalid_argument"],
+      "scope": ["client"]
+    },
+    "set_user_property": {
+      "args": [
+        { "n": "name", "t": "str" },
+        { "n": "value", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "errs": ["invalid_argument"],
+      "scope": ["client"]
+    },
+    "set_collection_enabled": {
+      "args": [
+        { "n": "enabled", "t": "bool" }
+      ],
+      "ret": "bool",
+      "async": true,
+      "errs": [],
+      "scope": ["client"]
+    }
+  },
+  "web": {
+    "dependencies": {},
+    "sources": ["web/firebase_analytics.js"],
+    "entry": "web/firebase_analytics.js"
+  },
+  "android": {
+    "min_sdk": 24,
+    "permissions": [
+      "com.google.android.gms.permission.AD_ID"
+    ],
+    "dependencies": [
+      "platform(\"com.google.firebase:firebase-bom:33.7.0\")",
+      "com.google.firebase:firebase-analytics"
+    ],
+    "gradle_plugins": ["com.google.gms.google-services"],
+    "config_files": ["google-services.json"],
+    "sources": ["android/AionFirebaseAnalyticsService.java"],
+    "service_classes": {
+      "default": "dev.aion.ext.firebase.AionFirebaseAnalyticsService"
+    }
+  },
+  "ios": {
+    "min_ios": "15.0",
+    "spm_packages": [
+      {
+        "url": "https://github.com/firebase/firebase-ios-sdk.git",
+        "version": "11.0.0",
+        "products": ["FirebaseCore", "FirebaseAnalytics"]
+      }
+    ],
+    "sources": ["ios/AionFirebaseAnalyticsService.swift"],
+    "resources": ["GoogleService-Info.plist"],
+    "service_classes": {
+      "default": "AionFirebaseAnalyticsService"
+    }
+  }
+}

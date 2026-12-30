@@ -155,6 +155,7 @@ impl LoweredProgram {
                         | "aion/offline"
                         | "aion/maps"
                         | "aion/firebase"
+                        | "aion/firebase-analytics"
                         | "aion/firebase-auth"
                         | "aion/firebase-storage"
                         | "aion/firestore" => {

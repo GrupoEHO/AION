@@ -1,0 +1,63 @@
+#EXT:fa = "aion/firebase-analytics@1.0"
+
+#S_ready:bool = false
+#S_collection_on:bool = true
+#S_last_event:str = "ninguno"
+#S_user_id:str = "usr_demo_001"
+
+#ACT_bootstrap {
+  #S_ready = fa.init({ "collection_enabled": true, "debug_mode": true });
+  fa.log_screen_view("HomeScreen", "MainActivity");
+  #S_last_event = "screen_view:HomeScreen"
+}
+
+#ACT_track_login {
+  fa.set_user_id(#S_user_id);
+  fa.set_user_property("plan", "pro");
+  fa.log_event("login", { "method": "email" });
+  #S_last_event = "login"
+}
+
+#ACT_track_screen {
+  fa.log_screen_view("CheckoutScreen", "CheckoutView");
+  #S_last_event = "screen_view:CheckoutScreen"
+}
+
+#ACT_track_sale {
+  fa.log_event("sale_completed", { "currency": "MXN", "value": 499.0, "items_count": 2 });
+  #S_last_event = "sale_completed"
+}
+
+#ACT_toggle_collection {
+  #S_collection_on = !#S_collection_on;
+  fa.set_collection_enabled(#S_collection_on);
+  #S_last_event = "collection_toggled"
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_card}
+  @init->RUN(#ACT_bootstrap)
+  @err->TOAST("Error inicializando analítica")
+
+#N_card:FLEX[dir:col, gap:12, pad:20, bg:#FFFFFF, r:16, align:stretch, justify:start]{#N_title, #N_status, #N_btn_login, #N_btn_screen, #N_btn_sale, #N_btn_toggle}
+#N_title:TXT[size:20, weight:700, color:#0F172A]{"Firebase Analytics Demo"}
+#N_status:TXT[size:14, weight:500, color:#475569]{"Último evento: {#S_last_event} · Activo: {#S_collection_on}"}
+
+#N_btn_login:BTN[w:260, h:44, r:10, bg:#2563EB]{#N_lbl_login}
+  @tap->RUN(#ACT_track_login)
+  @err->TOAST("Error registrando login")
+#N_lbl_login:TXT[size:14, weight:600, color:#FFFFFF]{"Registrar login"}
+
+#N_btn_screen:BTN[w:260, h:44, r:10, bg:#0F766E]{#N_lbl_screen}
+  @tap->RUN(#ACT_track_screen)
+  @err->TOAST("Error registrando screen_view")
+#N_lbl_screen:TXT[size:14, weight:600, color:#FFFFFF]{"Registrar screen_view"}
+
+#N_btn_sale:BTN[w:260, h:44, r:10, bg:#7C3AED]{#N_lbl_sale}
+  @tap->RUN(#ACT_track_sale)
+  @err->TOAST("Error registrando venta")
+#N_lbl_sale:TXT[size:14, weight:600, color:#FFFFFF]{"Registrar venta"}
+
+#N_btn_toggle:BTN[w:260, h:44, r:10, bg:#E2E8F0]{#N_lbl_toggle}
+  @tap->RUN(#ACT_toggle_collection)
+  @err->TOAST("Error actualizando colección")
+#N_lbl_toggle:TXT[size:14, weight:600, color:#0F172A]{"Alternar recolección"}

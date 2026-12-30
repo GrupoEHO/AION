@@ -23,7 +23,47 @@ struct IosPluginBundle {
     offline_aliases: Vec<String>,
 }
 
-fn collect_ios_ext_plugins(program: &Program, reg: &ExtRegistry) -> Result<IosPluginBundle, String> {
+fn resolve_ios_resource_override(
+    ext_cfg: Option<&BTreeMap<String, String>>,
+    res_rel: &str,
+    project_root: &Path,
+) -> Option<PathBuf> {
+    let table = ext_cfg?;
+    let normalized = res_rel.to_ascii_lowercase().replace(['-', '.'], "_");
+    let candidate = table
+        .get(&normalized)
+        .or_else(|| {
+            if res_rel.eq_ignore_ascii_case("GoogleService-Info.plist") {
+                table.get("google_service_info_plist")
+            } else {
+                None
+            }
+        })
+        .or_else(|| table.get("plist"))
+        .or_else(|| table.get("resource_file"))?;
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(trimmed);
+    let resolved = if path.is_absolute() {
+        path
+    } else {
+        project_root.join(path)
+    };
+    if resolved.is_file() {
+        Some(resolved)
+    } else {
+        None
+    }
+}
+
+fn collect_ios_ext_plugins(
+    program: &Program,
+    reg: &ExtRegistry,
+    project_root: &Path,
+    project_meta: &crate::web_build::ProjectMeta,
+) -> Result<IosPluginBundle, String> {
     let mut out = IosPluginBundle {
         min_ios: "16.0".to_string(),
         ..Default::default()
@@ -91,8 +131,18 @@ fn collect_ios_ext_plugins(program: &Program, reg: &ExtRegistry) -> Result<IosPl
         }
         for res_rel in &ios.resources {
             if seen_resources.insert(res_rel.clone()) {
+                let ext_cfg = project_meta.ext_config_for(&ext.module_id);
+                if let Some(override_res) =
+                    resolve_ios_resource_override(ext_cfg, res_rel, project_root)
+                {
+                    out.resource_files.push(override_res);
+                    continue;
+                }
+                let proj_res = project_root.join(res_rel);
                 let local_res = PathBuf::from(res_rel);
-                if local_res.is_file() {
+                if proj_res.is_file() {
+                    out.resource_files.push(proj_res);
+                } else if local_res.is_file() {
                     out.resource_files.push(local_res);
                 } else if let Some(root_dir) = entry.backend.plugin_root_dir() {
                     let plugin_res = root_dir.join(res_rel);
@@ -125,6 +175,8 @@ pub struct IosBuildOptions {
     pub generate_only: bool,
     #[serde(default)]
     pub ext_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub project_dir: Option<PathBuf>,
 }
 
 impl Default for IosBuildOptions {
@@ -145,6 +197,7 @@ impl Default for IosBuildOptions {
             export_method: "app-store-connect".to_string(),
             generate_only: false,
             ext_dir: None,
+            project_dir: None,
         }
     }
 }
@@ -216,9 +269,10 @@ pub fn build_ios_app(
         .unwrap_or_else(|| format!("http://127.0.0.1:{default_port}"));
 
     let reg = crate::build_registry_with_ext_dir(None, opts.ext_dir.as_deref()).unwrap_or_default();
-    let plugin_bundle = collect_ios_ext_plugins(program, &reg)?;
+    let project_root = opts.project_dir.as_deref().unwrap_or(Path::new("."));
+    let project_meta = crate::web_build::ProjectMeta::load_from_dir(project_root);
+    let plugin_bundle = collect_ios_ext_plugins(program, &reg, project_root, &project_meta)?;
     let icons = aion_ext::collect_program_icons(program, &reg);
-    let project_meta = crate::web_build::ProjectMeta::load_from_dir(Path::new("."));
     let use_remote_deferred = crate::web_build::chunks::has_deferred_modules(program)
         && project_meta.deferred_modules.policy_for("mobile") != "embedded";
 
@@ -286,7 +340,8 @@ pub fn build_ios_app(
         "extServices": plugin_bundle.service_classes,
         "sqliteAliases": plugin_bundle.sqlite_aliases,
         "offlineAliases": plugin_bundle.offline_aliases,
-        "clientEnv": project_meta.client_env,
+        "clientEnv": project_meta.merged_client_env(),
+        "extConfig": project_meta.ext_config,
         "lang": project_meta.lang.clone().unwrap_or_else(|| "en".to_string()),
         "i18n": project_meta.i18n,
         "layout": final_layout,
