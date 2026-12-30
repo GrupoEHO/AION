@@ -64,9 +64,9 @@
     },
     "aion/pdf": {
       "repo": "github.com/GrupoEHO/aion-ext-pdf",
-      "latest": "1.1.0",
+      "latest": "1.2.0",
       "targets": ["wasm", "web", "desktop", "android", "ios"],
-      "summary": "Structured corporate PDF rendering (multi-page, rounded cards/tables/totals via Bézier curves, WinAnsi UTF-8, PNG/alpha & JPEG logo from bytes/base64/data-URI/URL) with client download/print actions."
+      "summary": "Structured corporate PDF rendering (multi-page, native vector QR & fiscal qr_panel for CFDI 4.0, rounded cards/tables/totals via Bézier curves, WinAnsi UTF-8, PNG/alpha & JPEG logo from bytes/base64/data-URI/URL) with client download/print actions."
     },
     "aion/sat": {
       "repo": "github.com/GrupoEHO/aion-ext-sat",

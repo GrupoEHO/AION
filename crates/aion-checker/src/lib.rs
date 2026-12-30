@@ -2501,4 +2501,242 @@ mod tests {
             bad_rep.diagnostics
         );
     }
+
+    #[test]
+    fn client_json_parse_and_stringify_pass_without_errors_or_warnings() {
+        let src = r#"
+#M_Profile:Profile{name:str, age:i32, active:bool}
+#S_raw:str = "{\"name\":\"Peña\",\"age\":30,\"active\":true}"
+#S_profile:#M_Profile = {name: "Peña", age: 30, active: true}
+#S_serialized:str = ""
+#S_name:str = ""
+#S_city:str = ""
+
+#C_json_out:str = JSON_STRINGIFY(#S_profile)
+#C_parsed_name:str = MAP_GET(JSON_PARSE(#S_raw), "name", "anon")
+#C_parsed_age:i32 = MAP_GET(JSON_PARSE(#S_raw), "age", 0)
+#C_typed:#M_Profile = JSON_PARSE(#S_raw, #M_Profile)
+
+#ACT_roundtrip {
+  let encoded = JSON_STRINGIFY(#S_profile)
+  let decoded = JSON_PARSE(encoded)
+  #S_serialized = encoded
+  #S_name = MAP_GET(decoded, "name", "")
+  #S_city = decoded.city ?? "CDMX"
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col} @init->#S_name=MAP_GET(JSON_PARSE(#S_raw), "name", "")
+#N_col:FLEX[dir:col, gap:12, pad:12, bg:#FFFFFF, r:8]{#N_inp, #N_btn, #N_txt}
+#N_inp:INP[w:240, h:40, r:8, bind:#S_raw]{"JSON"} @change->#S_name=MAP_GET(JSON_PARSE(#S_raw), "name", "empty")
+#N_btn:BTN[w:160, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->{ #S_serialized = JSON_STRINGIFY(#S_profile); RUN(#ACT_roundtrip) }
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Roundtrip"}
+#N_txt:TXT[w:100%, size:14, color:#0F172A]{"{#C_parsed_name} - {#C_json_out}"}
+"#;
+        let prog = parse_program(src).expect("parse program");
+        let rep = check_program(&prog, &ExtRegistry::new());
+        assert!(
+            rep.ok && rep.diagnostics.is_empty(),
+            "expected zero errors and zero warnings for client JSON_PARSE/JSON_STRINGIFY, got: {:?}",
+            rep.diagnostics
+        );
+
+        // Wrong argument type for JSON_PARSE (passing i32 instead of str) must report E_TYPE_MISMATCH
+        let bad_src = r#"
+#S_num:i32 = 42
+#C_bad:str = MAP_GET(JSON_PARSE(#S_num), "k", "")
+"#;
+        let bad_prog = parse_program(bad_src).expect("parse bad_src");
+        let bad_rep = check_program(&bad_prog, &ExtRegistry::new());
+        assert!(
+            bad_rep.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"),
+            "expected E_TYPE_MISMATCH for JSON_PARSE(i32), got: {:?}",
+            bad_rep.diagnostics
+        );
+    }
+
+    #[test]
+    fn base64_encode_and_decode_client_typing_and_api_download_compat() {
+        let src = r##"
+#SRV_api:REMOTE[url:"https://api.example.com", auth:#S_token]
+#API_send_email:#SRV_api.POST["/v1/email/send"] IN{to:str, filename:str, content_b64:str} OUT{ok:bool}
+
+#S_token:str = "tok"
+#S_cer:map<str, any> = {}
+#S_raw_bytes:bytes = []
+#S_text:str = "Facturación MX — Año 2026"
+#S_b64_from_bytes:str = ""
+#S_b64_from_str:str = ""
+#S_decoded:bytes = []
+#S_sent:bool = false
+
+#ACT_process_b64 {
+  #S_b64_from_bytes = BASE64_ENCODE(#S_raw_bytes)
+  #S_b64_from_str = BASE64_ENCODE(#S_text)
+  #S_decoded = BASE64_DECODE(#S_b64_from_str)
+  DOWNLOAD(BASE64_DECODE(#S_b64_from_str), "factura.xml", "application/xml")
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col}
+#N_col:FLEX[dir:col, gap:12, w:100%]{#N_btn_run, #N_btn_send}
+#N_btn_run:BTN[w:180, h:44, r:8, bg:#2563EB]{#N_lbl_run} @tap->RUN(#ACT_process_b64)
+#N_lbl_run:TXT[size:14, weight:600, color:#FFFFFF]{"Procesar"}
+#N_btn_send:BTN[w:180, h:44, r:8, bg:#059669]{#N_lbl_send} @tap->CALL(#API_send_email, {to:"cliente@erp.mx", filename:"csd.cer", content_b64:BASE64_ENCODE(#S_cer.bytes)})=>#S_sent=res.ok @err->TOAST("Error enviando")
+#N_lbl_send:TXT[size:14, weight:600, color:#FFFFFF]{"Enviar Email"}
+"##;
+        let prog = parse_program(src).expect("parse base64 client program");
+        let rep = check_program(&prog, &ExtRegistry::new());
+        let errs: Vec<_> = rep
+            .diagnostics
+            .iter()
+            .filter(|d| matches!(d.severity, aion_ast::Severity::Error))
+            .collect();
+        assert!(
+            errs.is_empty(),
+            "expected 0 errors for BASE64_ENCODE/BASE64_DECODE client usage, got: {errs:?}"
+        );
+
+        // Wrong argument type for BASE64_ENCODE (i32) -> E_TYPE_MISMATCH
+        let bad_enc = r#"
+#S_num:i32 = 42
+#C_bad:str = BASE64_ENCODE(#S_num)
+"#;
+        let rep_bad_enc = check_program(&parse_program(bad_enc).expect("parse"), &ExtRegistry::new());
+        assert!(
+            rep_bad_enc.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"),
+            "expected E_TYPE_MISMATCH for BASE64_ENCODE(i32), got: {:?}",
+            rep_bad_enc.diagnostics
+        );
+
+        // Wrong argument type for BASE64_DECODE (i32) -> E_TYPE_MISMATCH
+        let bad_dec = r#"
+#S_num:i32 = 42
+#C_bad:bytes = BASE64_DECODE(#S_num)
+"#;
+        let rep_bad_dec = check_program(&parse_program(bad_dec).expect("parse"), &ExtRegistry::new());
+        assert!(
+            rep_bad_dec.diagnostics.iter().any(|d| d.code == "E_TYPE_MISMATCH"),
+            "expected E_TYPE_MISMATCH for BASE64_DECODE(i32), got: {:?}",
+            rep_bad_dec.diagnostics
+        );
+    }
+
+    #[test]
+    fn validates_deferred_modules_boundaries_cycles_and_err_handlers() {
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_deferred_check_{}",
+            std::process::id()
+        ));
+        let libs = tmp.join("libs");
+        std::fs::create_dir_all(&libs).unwrap();
+
+        let invoices_src = r##"
+#S_inv_total:f64 = 0.0
+#N_scr_invoices:FLEX[dir:col, gap:8, w:100%]{#N_inv_title}
+#N_inv_title:TXT[size:16, weight:700, color:#0F172A]{"Facturas: {#S_inv_total}"}
+"##;
+        let sales_src = r##"
+#S_sal_modal_open:bool = false
+#C_sal_summary:str = "Total: " + TO_STR(#S_inv_total)
+#N_scr_sales:FLEX[dir:col, gap:8, w:100%]{#N_sal_title, #N_sal_btn}
+#N_sal_title:TXT[size:16, weight:700, color:#0F172A]{"Ventas ({#S_company_id}) - {#C_sal_summary}"}
+#N_sal_btn:BTN[w:160, h:40, r:8, bg:#2563EB]{#N_sal_btn_lbl} @tap->#S_sal_modal_open=true
+#N_sal_btn_lbl:TXT[size:14, color:#FFFFFF]{"Abrir Modal"}
+#N_mod_sal_status:MODAL[open:#S_sal_modal_open]{#N_mod_sal_box}
+#N_mod_sal_box:FLEX[dir:col, pad:16, bg:#FFFFFF, r:12]{#N_mod_sal_txt}
+#N_mod_sal_txt:TXT[size:14, color:#0F172A]{"Estado de Venta"}
+"##;
+        let core_ok_src = r##"
+#USE_DEFERRED:invoices "libs/invoices.aion" entry:#N_scr_invoices
+#USE_DEFERRED:sales "libs/sales.aion" entry:#N_scr_sales depends:[invoices]
+
+#S_token:str = "" @sensitive
+#S_company_id:str = "acme"
+#C_sales_ready:bool = MODULE_LOADED("sales")
+
+#ACT_logout {
+  UNLOAD_MODULES();
+  #S_token = "";
+  NAV(#N_scr_home)
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+#N_shell:FLEX[dir:col, gap:12, w:100%, h:100%]{#N_nav_row, #N_router}
+#N_nav_row:FLEX[dir:row, gap:8, w:100%]{#N_btn_sales, #N_btn_logout}
+#N_btn_sales:BTN[w:140, h:40, r:8, bg:#2563EB]{#N_lbl_sales} @tap->{ LOAD_MODULE("sales"); NAV(#N_scr_sales) } @err->TOAST("No contratado")
+#N_lbl_sales:TXT[size:14, color:#FFFFFF]{"Ventas"}
+#N_btn_logout:BTN[w:120, h:40, r:8, bg:#64748B]{#N_lbl_logout} @tap->RUN(#ACT_logout)
+#N_lbl_logout:TXT[size:14, color:#FFFFFF]{"Salir"}
+#N_router:ROUTER[initial:#N_scr_home, deferred:true, grow:1]{#N_scr_home}
+#N_scr_home:FLEX[dir:col, gap:8, w:100%]{#N_home_txt}
+#N_home_txt:TXT[size:16, color:#0F172A]{"Home"}
+"##;
+        std::fs::write(libs.join("invoices.aion"), invoices_src).unwrap();
+        std::fs::write(libs.join("sales.aion"), sales_src).unwrap();
+        let app_path = tmp.join("app.aion");
+        std::fs::write(&app_path, core_ok_src).unwrap();
+
+        let prog = aion_parser::parse_file_with_includes(&app_path).expect("parse deferred app");
+        let rep = check_program(&prog, &ExtRegistry::new());
+        let errs: Vec<_> = rep
+            .diagnostics
+            .iter()
+            .filter(|d| matches!(d.severity, aion_ast::Severity::Error))
+            .collect();
+        assert!(errs.is_empty(), "expected 0 errors for valid deferred app, got: {errs:?}");
+
+        // 1. Core referencing internal signal of sales -> E_DEFERRED_BOUNDARY_VIOLATION
+        let bad_boundary = core_ok_src.replace(
+            "#N_home_txt:TXT[size:16, color:#0F172A]{\"Home\"}",
+            "#N_home_txt:TXT[size:16, color:#0F172A]{\"Leak: {#S_sal_modal_open}\"}",
+        );
+        std::fs::write(&app_path, &bad_boundary).unwrap();
+        let prog_b = aion_parser::parse_file_with_includes(&app_path).expect("parse");
+        let rep_b = check_program(&prog_b, &ExtRegistry::new());
+        assert!(
+            rep_b.diagnostics.iter().any(|d| d.code == "E_DEFERRED_BOUNDARY_VIOLATION"),
+            "expected E_DEFERRED_BOUNDARY_VIOLATION, got: {:?}",
+            rep_b.diagnostics
+        );
+
+        // 2. Missing @err on NAV(#N_scr_sales) -> E_MISSING_ERR_HANDLER
+        let bad_err = core_ok_src.replace(
+            "@tap->{ LOAD_MODULE(\"sales\"); NAV(#N_scr_sales) } @err->TOAST(\"No contratado\")",
+            "@tap->NAV(#N_scr_sales)",
+        );
+        std::fs::write(&app_path, &bad_err).unwrap();
+        let prog_e = aion_parser::parse_file_with_includes(&app_path).expect("parse");
+        let rep_e = check_program(&prog_e, &ExtRegistry::new());
+        assert!(
+            rep_e.diagnostics.iter().any(|d| d.code == "E_MISSING_ERR_HANDLER"),
+            "expected E_MISSING_ERR_HANDLER on deferred NAV without @err, got: {:?}",
+            rep_e.diagnostics
+        );
+
+        // 3. Undeclared dependency between deferred modules -> E_UNDECLARED_MODULE_DEP
+        let bad_dep = core_ok_src.replace("depends:[invoices]", "");
+        std::fs::write(&app_path, &bad_dep).unwrap();
+        let prog_d = aion_parser::parse_file_with_includes(&app_path).expect("parse");
+        let rep_d = check_program(&prog_d, &ExtRegistry::new());
+        assert!(
+            rep_d.diagnostics.iter().any(|d| d.code == "E_UNDECLARED_MODULE_DEP"),
+            "expected E_UNDECLARED_MODULE_DEP, got: {:?}",
+            rep_d.diagnostics
+        );
+
+        // 4. Circular dependency between deferred modules -> E_MODULE_CYCLE
+        let bad_cycle = core_ok_src.replace(
+            "#USE_DEFERRED:invoices \"libs/invoices.aion\" entry:#N_scr_invoices",
+            "#USE_DEFERRED:invoices \"libs/invoices.aion\" entry:#N_scr_invoices depends:[sales]",
+        );
+        std::fs::write(&app_path, &bad_cycle).unwrap();
+        let prog_c = aion_parser::parse_file_with_includes(&app_path).expect("parse");
+        let rep_c = check_program(&prog_c, &ExtRegistry::new());
+        assert!(
+            rep_c.diagnostics.iter().any(|d| d.code == "E_MODULE_CYCLE"),
+            "expected E_MODULE_CYCLE, got: {:?}",
+            rep_c.diagnostics
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

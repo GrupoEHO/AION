@@ -163,7 +163,23 @@ pub fn resolve_program_includes(
     let mut merged = Vec::new();
     for node in &program.nodes {
         if let aion_ast::NodeKind::Use(u) = &node.kind {
-            if let Some(std_src) = resolve_std_lib(&u.path) {
+            if u.deferred {
+                merged.push(node.clone());
+                if let Some(dir) = base_dir {
+                    let child_path = dir.join(&u.path);
+                    let mod_name = u.namespace.as_deref();
+                    load_recursive_with_overlay(
+                        &child_path,
+                        None,
+                        mod_name,
+                        &std::collections::HashMap::new(),
+                        &mut visited_files,
+                        &mut stack_files,
+                        &mut visited_std,
+                        &mut merged,
+                    )?;
+                }
+            } else if let Some(std_src) = resolve_std_lib(&u.path) {
                 load_std_recursive(
                     &u.path,
                     std_src,
@@ -175,6 +191,7 @@ pub fn resolve_program_includes(
                 load_recursive_with_overlay(
                     &child_path,
                     u.namespace.as_deref(),
+                    None,
                     &std::collections::HashMap::new(),
                     &mut visited_files,
                     &mut stack_files,
@@ -191,9 +208,10 @@ pub fn resolve_program_includes(
     Ok(Program::new(merged))
 }
 
-/// Parses an `.aion` file on disk and recursively resolves `#USE "relative/path.aion"`
-/// and embedded standard libraries (`#USE "aion/ui"`) into a single flat-graph [`Program`],
-/// rejecting missing files and cyclic includes.
+/// Parses an `.aion` file on disk and recursively resolves `#USE "relative/path.aion"`,
+/// `#USE_DEFERRED:<alias> "relative/path.aion" ...`, and embedded standard libraries
+/// (`#USE "aion/ui"`) into a single flat-graph [`Program`], tagging deferred module nodes
+/// with `FlatNode.module_id = Some(alias)` and rejecting missing files and cyclic includes.
 pub fn parse_file_with_includes(entry_path: &std::path::Path) -> Result<Program, Vec<Diagnostic>> {
     parse_file_with_includes_overlay(entry_path, &std::collections::HashMap::new())
 }
@@ -213,6 +231,7 @@ pub fn parse_file_with_includes_overlay(
     let mut merged = Vec::new();
     load_recursive_with_overlay(
         entry_path,
+        None,
         None,
         overlays,
         &mut visited,
@@ -246,9 +265,11 @@ fn load_std_recursive(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load_recursive_with_overlay(
     path: &std::path::Path,
     namespace: Option<&str>,
+    module_id: Option<&str>,
     overlays: &std::collections::HashMap<std::path::PathBuf, String>,
     visited: &mut std::collections::HashSet<(std::path::PathBuf, Option<String>)>,
     stack: &mut std::collections::HashSet<(std::path::PathBuf, Option<String>)>,
@@ -290,7 +311,26 @@ fn load_recursive_with_overlay(
     let mut local_nodes: Vec<aion_ast::FlatNode> = Vec::new();
     for mut node in prog.nodes {
         if let aion_ast::NodeKind::Use(u) = &node.kind {
-            if let Some(std_src) = resolve_std_lib(&u.path) {
+            if u.deferred {
+                // Keep the `#USE_DEFERRED:<alias>` metadata node in the core program
+                let mut decl_node = node.clone();
+                decl_node.source_file = Some(source_label.clone());
+                decl_node.module_id = module_id.map(|s| s.to_string());
+                local_nodes.push(decl_node);
+
+                let child_path = base_dir.join(&u.path);
+                let deferred_mod = u.namespace.as_deref();
+                load_recursive_with_overlay(
+                    &child_path,
+                    None,
+                    deferred_mod,
+                    overlays,
+                    visited,
+                    stack,
+                    visited_std,
+                    out,
+                )?;
+            } else if let Some(std_src) = resolve_std_lib(&u.path) {
                 load_std_recursive(&u.path, std_src, visited_std, out)?;
             } else {
                 let child_path = base_dir.join(&u.path);
@@ -302,6 +342,7 @@ fn load_recursive_with_overlay(
                 load_recursive_with_overlay(
                     &child_path,
                     child_ns.as_deref(),
+                    module_id,
                     overlays,
                     visited,
                     stack,
@@ -311,6 +352,7 @@ fn load_recursive_with_overlay(
             }
         } else {
             node.source_file = Some(source_label.clone());
+            node.module_id = module_id.map(|s| s.to_string());
             local_nodes.push(node);
         }
     }

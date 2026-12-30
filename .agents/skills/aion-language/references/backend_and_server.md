@@ -35,7 +35,8 @@ Access env vars in `#MW`/`#API`/`#FN`/`#JOB`/`#TASK` via `CFG.MONGO_URI`, `CFG.F
 ```
 - `#E_*` enums are strictly nominal (`#E_Role.Admin`); raw string comparison emits `E_TYPE_MISMATCH`, invalid variants emit `E_UNKNOWN_ENUM_VARIANT`.
 - Declarative constraints: `[min, max, min_len, max_len, pattern, default, tag]`. Enforced at runtime with `400 Bad Request` + automatic defaults on `#API` inputs.
-- Explicit Protobuf field tags via `@tag(N)` or `[tag:N]` (e.g. `users_count:i32 @tag(24)`, defaults to `i + 1`). Duplicate/invalid tags emit `E_DUPLICATE_PROTO_TAG` / `E_INVALID_PROTO_TAG`. Full Proto3 binary encoding/decoding for `map<K,V>` and `i64`/`u64`.
+- Explicit Protobuf field tags via `@tag(N)` or `[tag:N]` (e.g. `users_count:i32 @tag(24)`, defaults to `i + 1`). Duplicate/invalid tags emit `E_DUPLICATE_PROTO_TAG` / `E_INVALID_PROTO_TAG`. Full Proto3 binary encoding/decoding for `map<K,V>`, `u32`, `i64`/`u64`, and `#E_*` enums.
+- **Proto3 zero-value parity (Web, Desktop, WASM, Android, iOS, Server):** Scalar and collection fields omitted on the wire automatically decode to their Proto3 defaults (`0` for `i32`/`u32`/`i64`/`u64`/`f64`, `false` for `bool`, `""` for `str`/`ts`/`#E_*`, `[]` for `bytes`/`list<T>`, `{}` for `map<K,V>`). `opt<T>` fields remain unset (`null`/`undefined`) to preserve `??` coalescing, and absent nested `#M_*` message references remain unset to match Proto3 message presence and prevent infinite recursion on self-referential models.
 - Generate models automatically via `aion import <openapi|sql|proto> <input> [--out <file.aion>] [--url <base_url>]` and SQL DDL/migrations via `aion migrate <file.aion> [--dialect sqlite|postgres] [--from <old.aion>] [--out <file.sql>]`.
 
 ## 3. Middleware (`#MW`) & Request Context (`ctx`)
@@ -69,9 +70,9 @@ Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, Gin-style `:id` or `{id}` rout
 - **Control flow in `#FN`/`#API`/`#MW`/`#JOB`/`#TASK`:** `let` / `let mut`, reassignment (`x = expr`), `if <bool> { ... } else { ... }`, `for item in list { ... }` / `for item, idx in list`, `break`, `continue`, unary `!expr`.
 
 ## 5. Backend `aion/std` & Pure Libraries (`aion/math`, `aion/validate`)
-- **Strings & Encoding:** `TRIM`, `LOWER`, `UPPER`, `REPLACE`, `SPLIT`, `JOIN`, `CONTAINS`, `STARTS_WITH`, `ENDS_WITH`, `SUBSTR`, `PAD_LEFT`, `PAD_RIGHT`, `URL_ENCODE`, `URL_DECODE`, `BASE64_ENCODE`, `BASE64_DECODE`, `CSV_PARSE`, `CSV_STRINGIFY`.
-- **Collections & JSON:** `LEN`, `LIST_PUSH`, `SLICE`, `REVERSE`, `UNIQUE`, `PLUCK`, `GROUP_BY`, `KEYS`, `MERGE`, `JSON_PARSE`, `JSON_STRINGIFY`.
-- **Dates & Regex:** `DATE_PARSE`, `DATE_ADD`, `DATE_DIFF`, `DATE_PARTS`, `REGEX_MATCH(text, pattern) -> bool`, `REGEX_REPLACE(text, pattern, repl) -> str`, `REGEX_FIND(text, pattern) -> list<str>`.
+- **Strings & Encoding:** `TRIM`, `LOWER`, `UPPER`, `REPLACE`, `SPLIT`, `JOIN`, `CONTAINS`, `STARTS_WITH`, `ENDS_WITH`, `SUBSTR`, `PAD_LEFT`, `PAD_RIGHT`, `URL_ENCODE`, `URL_DECODE`, `BASE64_ENCODE(data: bytes|str) -> str`, `BASE64_DECODE(b64: str) -> bytes`, `CSV_PARSE`, `CSV_STRINGIFY`.
+- **Collections & JSON:** `LEN`, `LIST_PUSH`, `SLICE`, `REVERSE`, `UNIQUE`, `PLUCK`, `GROUP_BY`, `KEYS`, `MERGE`, `JSON_PARSE(raw: str, #M_Model?) -> any | #M_Model`, `JSON_STRINGIFY(val: any) -> str` (both also available in client expressions `#ACT`/`#C`/UI handlers).
+- **Dates & Regex:** `PARSE_DATE(value, fmt?) -> ts` (returns `0` on empty/invalid input), `DATE_PARSE`, `DATE_ADD`, `DATE_DIFF`, `DATE_PARTS`, `REGEX_MATCH(text, pattern) -> bool`, `REGEX_REPLACE(text, pattern, repl) -> str`, `REGEX_FIND(text, pattern) -> list<str>`.
 - **Math:** `ROUND`, `ABS`, `FLOOR`, `CEIL`, `MIN`, `MAX`, `CLAMP`, `SQRT`, `POW`, `HYPOT`, `SIN`, `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `ATAN2`, `LN`, `LOG10`, `EXP`, `LERP`, `SIGN`, `RAD`, `DEG`, `PI`, `AVG`, `RAND`, `RAND_INT`.
 - **System:** `SLEEP(ms) -> void` (cancellation-aware via `ctx.is_cancelled()`), `LOG(msg, level?) -> void` (writes `[AION][INFO|WARN|ERROR|DEBUG]` to `stderr`), `UID`, `NOW`.
 - **`#USE "aion/math"`:** `#M_Vec2`, `#M_Vec3`, `#FN_remap`, `#FN_smoothstep`, `#FN_vec2*`, `#FN_vec3*`.

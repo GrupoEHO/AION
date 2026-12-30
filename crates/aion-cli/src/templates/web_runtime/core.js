@@ -15,7 +15,293 @@
     const selOptionsCache = new Map();
     let activeScreens = {};
     let openModalIds = new Set();
+    const loadedModules = new Map();
+    const inFlightModules = new Map();
     const STORAGE_PREFIX = 'aion_state:' + (location.pathname || 'root') + ':';
+
+    function aionFindDeferredModuleByEntry(targetId) {
+      const mods = bundle?.deferred?.modules;
+      if (!mods || !targetId) return null;
+      for (const [modName, meta] of Object.entries(mods)) {
+        if (meta && meta.entry === targetId) return modName;
+      }
+      return null;
+    }
+
+    async function aionSha256Hex(text) {
+      if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+      const bytes = new TextEncoder().encode(text);
+      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      return 'sha256:' + Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function aionMergeModuleChunk(modName, chunk) {
+      const nodes = Array.isArray(chunk.nodes) ? chunk.nodes : [];
+      const existingIds = new Set((bundle.program.nodes || []).map(n => n.id));
+      const addedNodeIds = [];
+      for (const n of nodes) {
+        if (!n.module_id) n.module_id = modName;
+        if (!existingIds.has(n.id)) {
+          bundle.program.nodes.push(n);
+          existingIds.add(n.id);
+          addedNodeIds.push(n.id);
+        }
+        const k = n.kind;
+        if (!k) continue;
+        programNodeMap[n.id] = k;
+        if (k.node_type === 'ui' || k.node_type === 'action') {
+          try { Object.defineProperty(k, '_nid', { value: n.id, enumerable: false, configurable: true, writable: true }); } catch (_) {}
+        }
+        if (k.node_type === 'ui') indexUiNode(k);
+        else if (k.node_type === 'action') actionMap[n.id] = n;
+        else if (k.node_type === 'api') apiMap[n.id] = k;
+        else if (k.node_type === 'srv') srvMap[n.id] = k;
+      }
+
+      const addedSignalIds = [];
+      const chunkSigs = chunk.signals || {};
+      for (const n of nodes) {
+        if (n.kind?.node_type === 'signal' || n.kind?.node_type === 'computed') {
+          if (!(n.id in signals)) {
+            signals[n.id] = (n.id in chunkSigs) ? chunkSigs[n.id] : null;
+            addedSignalIds.push(n.id);
+          }
+          if (n.kind.node_type === 'signal') {
+            signalTypes[n.id] = n.kind.ty;
+            if (Boolean(n.kind.sensitive)) sensitiveSet.add(n.id);
+            if (Boolean(n.kind.persist) && !Boolean(n.kind.sensitive)) {
+              persistedSet.add(n.id);
+              try {
+                const raw = localStorage.getItem(STORAGE_PREFIX + n.id);
+                if (raw !== null) signals[n.id] = JSON.parse(raw);
+              } catch (_) {}
+            }
+          }
+        }
+      }
+
+      // Attach deferred module entry screen to ROUTER (prefer `deferred:true`, fallback to first ROUTER)
+      const entryId = chunk.entry || bundle?.deferred?.modules?.[modName]?.entry || null;
+      if (entryId) {
+        const routers = (bundle.program.nodes || []).filter(n => n.kind?.node_type === 'ui' && n.kind.widget === 'ROUTER');
+        const targetRouter = routers.find(r => hasUiFlag(r.kind, 'deferred')) || routers[0];
+        if (targetRouter && targetRouter.kind.body?.body_kind === 'children') {
+          if (!targetRouter.kind.body.value.includes(entryId)) {
+            targetRouter.kind.body.value.push(entryId);
+          }
+        }
+      }
+
+      // Merge icons & extPlugins
+      if (chunk.icons && typeof chunk.icons === 'object') {
+        bundle.icons = Object.assign(bundle.icons || {}, chunk.icons);
+      }
+      if (chunk.extPlugins && typeof chunk.extPlugins === 'object') {
+        bundle.extPlugins = Object.assign(bundle.extPlugins || {}, chunk.extPlugins);
+      }
+
+      // Merge precomputed partial Taffy layouts (for JS-only mode)
+      if (chunk.layouts && bundle.layouts) {
+        for (const vpKey of ['mobile', 'desktop']) {
+          const dst = bundle.layouts[vpKey];
+          const src = chunk.layouts[vpKey];
+          if (!dst || !src) continue;
+          if (src.boxes) Object.assign(dst.boxes, src.boxes);
+          if (Array.isArray(src.roots)) {
+            for (const r of src.roots) {
+              if (!dst.roots.includes(r)) dst.roots.push(r);
+            }
+          }
+          if (Array.isArray(src.paint_order)) {
+            for (const pid of src.paint_order) {
+              if (!dst.paint_order.includes(pid)) dst.paint_order.push(pid);
+            }
+          }
+        }
+      }
+
+      if (typeof aionWasmMergeChunk === 'function') {
+        aionWasmMergeChunk(chunk);
+      }
+
+      if (typeof computedGraph !== 'undefined') {
+        computedGraph.built = false;
+        computedGraph.initialized = false;
+      }
+      recomputeComputedSignals();
+
+      loadedModules.set(modName, {
+        entry: entryId,
+        nodeIds: addedNodeIds,
+        signalIds: addedSignalIds,
+        modals: Array.isArray(chunk.modals) ? chunk.modals.slice() : [],
+        depends: Array.isArray(chunk.depends) ? chunk.depends.slice() : [],
+      });
+
+      startTicks();
+      startKeyShortcuts();
+      if (typeof aionSyncActiveComputed === 'function') aionSyncActiveComputed();
+    }
+
+    async function aionLoadModule(modName) {
+      const name = String(modName || '').trim();
+      if (!name) throw Object.assign(new Error('Invalid module name'), { status: 400, code: 'E_UNKNOWN_MODULE' });
+      if (loadedModules.has(name)) return true;
+      if (inFlightModules.has(name)) return inFlightModules.get(name);
+
+      const loadPromise = (async () => {
+        const manifest = bundle?.deferred;
+        const modMeta = manifest?.modules?.[name];
+        if (!modMeta) {
+          throw Object.assign(new Error('Deferred module `' + name + '` is not declared in manifest'), {
+            status: 404,
+            code: 'E_UNKNOWN_MODULE',
+          });
+        }
+
+        // Load dependencies in topological order first
+        for (const dep of (modMeta.depends || [])) {
+          await aionLoadModule(dep);
+        }
+
+        const baseTpl = manifest?.loader?.baseUrl || '/api/aion/modules/{module}';
+        const url = baseTpl.replace('{module}', encodeURIComponent(name));
+        const headers = { 'Accept': 'application/json' };
+        if (bundle?.buildHash) headers['X-Aion-Build'] = bundle.buildHash;
+        const rawHeaders = manifest?.loader?.headers || {};
+        for (const [hk, hv] of Object.entries(rawHeaders)) {
+          headers[hk] = resolveText(String(hv), null);
+        }
+
+        const resp = await fetch(url, { method: 'GET', headers, credentials: 'same-origin' });
+        if (!resp.ok) {
+          if (resp.status === 409 && typeof checkForNewVersion === 'function') {
+            checkForNewVersion();
+          }
+          const code = resp.status === 403 ? 'E_MODULE_FORBIDDEN'
+            : resp.status === 401 ? 'E_MODULE_UNAUTHORIZED'
+            : resp.status === 409 ? 'E_MODULE_VERSION_MISMATCH'
+            : 'E_MODULE_FETCH';
+          throw Object.assign(new Error('Failed to load module `' + name + '` (HTTP ' + resp.status + ')'), {
+            status: resp.status,
+            code,
+          });
+        }
+
+        const rawText = await resp.text();
+        if (modMeta.sha256 && modMeta.sha256.startsWith('sha256:')) {
+          const actualHash = await aionSha256Hex(rawText);
+          if (actualHash && actualHash !== modMeta.sha256) {
+            throw Object.assign(new Error('Integrity check failed for module `' + name + '`'), {
+              status: 409,
+              code: 'E_MODULE_INTEGRITY',
+            });
+          }
+        }
+
+        const chunk = JSON.parse(rawText);
+        if (bundle?.buildHash && chunk?.buildHash && chunk.buildHash !== bundle.buildHash) {
+          if (typeof checkForNewVersion === 'function') checkForNewVersion();
+          throw Object.assign(new Error('Build version mismatch for module `' + name + '`'), {
+            status: 409,
+            code: 'E_MODULE_VERSION_MISMATCH',
+          });
+        }
+
+        aionMergeModuleChunk(name, chunk);
+        return true;
+      })();
+
+      inFlightModules.set(name, loadPromise);
+      try {
+        return await loadPromise;
+      } finally {
+        inFlightModules.delete(name);
+      }
+    }
+
+    function aionUnloadModule(modName, clearPersist) {
+      const name = String(modName || '').trim();
+      const info = loadedModules.get(name);
+      if (!info) return false;
+
+      const nodeSet = new Set(info.nodeIds);
+      const sigSet = new Set(info.signalIds);
+
+      bundle.program.nodes = (bundle.program.nodes || []).filter(n => !nodeSet.has(n.id) && n.module_id !== name);
+      for (const nid of nodeSet) {
+        delete programNodeMap[nid];
+        delete actionMap[nid];
+        delete apiMap[nid];
+        delete srvMap[nid];
+        openModalIds.delete(nid);
+      }
+
+      // Detach entry screen from ROUTER and reset activeScreen if it was inside this module
+      for (const n of (bundle.program.nodes || [])) {
+        if (n.kind?.node_type === 'ui' && n.kind.widget === 'ROUTER') {
+          if (n.kind.body?.body_kind === 'children') {
+            n.kind.body.value = n.kind.body.value.filter(id => !nodeSet.has(id));
+          }
+          if (nodeSet.has(activeScreens[n.id])) {
+            const initArg = getUiArg(n.kind, 'initial', 0);
+            activeScreens[n.id] = initArg || (n.kind.body?.value?.[0] ?? null);
+          }
+        }
+      }
+
+      // Purge layouts
+      if (bundle.layouts) {
+        for (const vpKey of ['mobile', 'desktop']) {
+          const lay = bundle.layouts[vpKey];
+          if (!lay) continue;
+          if (lay.boxes) {
+            for (const nid of nodeSet) delete lay.boxes[nid];
+          }
+          if (Array.isArray(lay.roots)) lay.roots = lay.roots.filter(id => !nodeSet.has(id));
+          if (Array.isArray(lay.paint_order)) lay.paint_order = lay.paint_order.filter(id => !nodeSet.has(id));
+        }
+      }
+
+      // Purge signals from reactive store
+      for (const sid of sigSet) {
+        delete signals[sid];
+        delete signalTypes[sid];
+        persistedSet.delete(sid);
+        sensitiveSet.delete(sid);
+        dirtyPersistedSet.delete(sid);
+        if (clearPersist) {
+          try { localStorage.removeItem(STORAGE_PREFIX + sid); } catch (_) {}
+        }
+      }
+
+      if (typeof aionWasmUnloadModule === 'function') {
+        aionWasmUnloadModule(name);
+      }
+
+      loadedModules.delete(name);
+      if (typeof computedGraph !== 'undefined') {
+        computedGraph.built = false;
+        computedGraph.initialized = false;
+      }
+      recomputeComputedSignals();
+      startTicks();
+      startKeyShortcuts();
+      if (typeof aionSyncActiveComputed === 'function') aionSyncActiveComputed();
+      renderStage(true);
+      return true;
+    }
+
+    function aionUnloadAllModules(clearPersist) {
+      const names = Array.from(loadedModules.keys());
+      for (const name of names) {
+        aionUnloadModule(name, clearPersist);
+      }
+      if (typeof aionWasmUnloadAllModules === 'function') {
+        aionWasmUnloadAllModules();
+      }
+      return names.length > 0;
+    }
 
     function indexUiNode(ui) {
       if (!ui || ui._indexed) return ui;
@@ -395,12 +681,19 @@
       if (accent) rootStyle.setProperty('--aion-focus-ring', accent);
       const themeNode = themeNodeCache || (bundle?.program?.nodes || []).find(n => n.kind?.node_type === 'theme')?.kind;
       const isDark = Boolean(themeNode && themeNode.mode_signal && truthy(sigVal(themeNode.mode_signal)));
+      rootStyle.colorScheme = isDark ? 'dark' : 'light';
       const tipBg = resolveThemeTokenColor('tooltip_bg') || (isDark ? (resolveThemeTokenColor('surface') || '#1E293B') : '#0F172A');
       const tipFg = resolveThemeTokenColor('tooltip_fg') || (isDark ? (resolveThemeTokenColor('text') || '#F8FAFC') : '#F8FAFC');
       const tipBorder = resolveThemeTokenColor('border') || (isDark ? 'rgba(148,163,184,.35)' : 'rgba(148,163,184,.25)');
       rootStyle.setProperty('--aion-tooltip-bg', tipBg);
       rootStyle.setProperty('--aion-tooltip-fg', tipFg);
       rootStyle.setProperty('--aion-tooltip-border', tipBorder);
+      rootStyle.setProperty('--aion-dp-bg', resolveThemeTokenColor('surface') || (isDark ? '#1E293B' : '#FFFFFF'));
+      rootStyle.setProperty('--aion-dp-fg', resolveThemeTokenColor('text') || (isDark ? '#F8FAFC' : '#0F172A'));
+      rootStyle.setProperty('--aion-dp-muted', resolveThemeTokenColor('text_muted') || (isDark ? '#94A3B8' : '#64748B'));
+      rootStyle.setProperty('--aion-dp-border', resolveThemeTokenColor('border') || (isDark ? '#334155' : '#E2E8F0'));
+      rootStyle.setProperty('--aion-dp-accent', accent || resolveThemeTokenColor('primary') || '#2563EB');
+      rootStyle.setProperty('--aion-dp-hover', resolveThemeTokenColor('pill_bg') || resolveThemeTokenColor('surface_alt') || (isDark ? 'rgba(148,163,184,.16)' : '#F1F5F9'));
     }
 
     let aionTooltipEl = null;
@@ -785,6 +1078,348 @@ function aionReportError(err, ctx) {
       const s = sym !== undefined && sym !== null ? String(sym) : '$';
       return s + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
+    function aionDaysInMonth(y, m) {
+      return new Date(Date.UTC(y, m, 0)).getUTCDate();
+    }
+    function aionIsEmptyOrSentinelDate(raw) {
+      const s = String(raw ?? '').trim();
+      return !s || s === '01/01/1970' || s === '1/1/1970';
+    }
+    function aionParseDateParts(raw, fmt) {
+      const val = String(raw ?? '').trim();
+      if (!val) return null;
+      const f = (fmt !== undefined && fmt !== null) ? String(fmt).trim() : '';
+      if (f) {
+        let vi = 0, fi = 0;
+        let y = null, m = null, d = null, h = 0, min = 0, sec = 0;
+        const readDigits = (minL, maxL) => {
+          const start = vi;
+          while (vi < val.length && (vi - start) < maxL && val.charCodeAt(vi) >= 48 && val.charCodeAt(vi) <= 57) vi++;
+          if (vi - start < minL) return null;
+          return Number(val.slice(start, vi));
+        };
+        while (fi < f.length) {
+          const rest = f.slice(fi);
+          if (rest.startsWith('YYYY')) { y = readDigits(4, 4); if (y === null) return null; fi += 4; }
+          else if (rest.startsWith('MM')) { m = readDigits(2, 2); if (m === null) return null; fi += 2; }
+          else if (rest.startsWith('M')) { m = readDigits(1, 2); if (m === null) return null; fi += 1; }
+          else if (rest.startsWith('DD') || rest.startsWith('dd')) { d = readDigits(2, 2); if (d === null) return null; fi += 2; }
+          else if (rest.startsWith('D') || rest.startsWith('d')) { d = readDigits(1, 2); if (d === null) return null; fi += 1; }
+          else if (rest.startsWith('HH')) { h = readDigits(2, 2); if (h === null) return null; fi += 2; }
+          else if (rest.startsWith('H')) { h = readDigits(1, 2); if (h === null) return null; fi += 1; }
+          else if (rest.startsWith('mm')) { min = readDigits(2, 2); if (min === null) return null; fi += 2; }
+          else if (rest.startsWith('ss')) { sec = readDigits(2, 2); if (sec === null) return null; fi += 2; }
+          else {
+            if (vi >= val.length || val[vi] !== f[fi]) return null;
+            vi++; fi++;
+          }
+        }
+        if (vi !== val.length || y === null || m === null || d === null) return null;
+        if (m < 1 || m > 12 || d < 1 || d > aionDaysInMonth(y, m) || h < 0 || h > 23 || min < 0 || min > 59 || sec < 0 || sec > 59) return null;
+        return { y, m, d, h, min, sec };
+      }
+      if (/^-?\d+$/.test(val)) {
+        const dt = new Date(Number(val));
+        if (isNaN(dt.getTime())) return null;
+        return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate(), h: dt.getUTCHours(), min: dt.getUTCMinutes(), sec: dt.getUTCSeconds() };
+      }
+      const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(val);
+      if (iso) {
+        const y = Number(iso[1]), m = Number(iso[2]), d = Number(iso[3]);
+        const h = Number(iso[4] || 0), min = Number(iso[5] || 0), sec = Number(iso[6] || 0);
+        if (m < 1 || m > 12 || d < 1 || d > aionDaysInMonth(y, m)) return null;
+        return { y, m, d, h, min, sec };
+      }
+      return null;
+    }
+    function aionParseDate(raw, fmt) {
+      const p = aionParseDateParts(raw, fmt);
+      if (!p) return 0;
+      return Date.UTC(p.y, p.m - 1, p.d, p.h || 0, p.min || 0, p.sec || 0);
+    }
+    function aionFormatDateParts(y, m, d, fmt) {
+      const f = (fmt && String(fmt).trim()) ? String(fmt).trim() : 'YYYY-MM-DD';
+      const p2 = n => String(n).padStart(2, '0');
+      return f.replace(/YYYY|MM|M|DD|dd|D|d/g, tok => {
+        if (tok === 'YYYY') return String(y).padStart(4, '0');
+        if (tok === 'MM') return p2(m);
+        if (tok === 'M') return String(m);
+        if (tok === 'DD' || tok === 'dd') return p2(d);
+        return String(d);
+      });
+    }
+    function aionParseDateFlexible(raw, fmt) {
+      if (aionIsEmptyOrSentinelDate(raw)) return null;
+      return (fmt ? aionParseDateParts(raw, fmt) : null) || aionParseDateParts(raw, 'YYYY-MM-DD') || aionParseDateParts(raw, null);
+    }
+    function aionDateKey(p) {
+      return p ? (p.y * 10000 + p.m * 100 + p.d) : null;
+    }
+    function aionResolveStrProp(raw) {
+      if (raw === undefined || raw === null) return '';
+      if (typeof raw === 'string' && (raw.startsWith('#S') || raw.startsWith('#C'))) {
+        return String(sigVal(raw) ?? '');
+      }
+      if (typeof raw === 'object' && raw.kind) return String(evalExpr(raw, null, null) ?? '');
+      return String(raw);
+    }
+    function aionOpenDatePicker(opts) {
+      const {
+        valueParts, minParts, maxParts, locale, firstDay, clearable, placeholder, accentColor, onSelect, onClose
+      } = opts;
+      const loc = locale || (typeof navigator !== 'undefined' && navigator.language) || 'es-MX';
+      const isEs = loc.toLowerCase().startsWith('es');
+      const startWeekDay = (firstDay === 0 || firstDay === 1) ? firstDay : (isEs ? 1 : 0);
+      const todayDt = new Date();
+      const today = { y: todayDt.getFullYear(), m: todayDt.getMonth() + 1, d: todayDt.getDate() };
+      const minKey = aionDateKey(minParts);
+      const maxKey = aionDateKey(maxParts);
+      const isInBounds = (y, m, d) => {
+        const k = y * 10000 + m * 100 + d;
+        if (minKey !== null && k < minKey) return false;
+        if (maxKey !== null && k > maxKey) return false;
+        return true;
+      };
+
+      let selected = valueParts ? { y: valueParts.y, m: valueParts.m, d: valueParts.d } : null;
+      let viewY = selected ? selected.y : today.y;
+      let viewM = selected ? selected.m : today.m;
+      let mode = 'days'; // 'days' | 'years'
+
+      const backdrop = document.createElement('div');
+      backdrop.className = 'aion-dp-backdrop';
+      const dialog = document.createElement('div');
+      dialog.className = 'aion-dp-dialog';
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-modal', 'true');
+      if (accentColor) dialog.style.setProperty('--aion-dp-accent', accentColor);
+      backdrop.appendChild(dialog);
+
+      const header = document.createElement('div');
+      header.className = 'aion-dp-header';
+      const eyebrow = document.createElement('div');
+      eyebrow.className = 'aion-dp-eyebrow';
+      eyebrow.textContent = placeholder || (isEs ? 'Seleccionar fecha' : 'Select date');
+      const selTitle = document.createElement('div');
+      selTitle.className = 'aion-dp-selected';
+      header.appendChild(eyebrow);
+      header.appendChild(selTitle);
+      dialog.appendChild(header);
+
+      const nav = document.createElement('div');
+      nav.className = 'aion-dp-nav';
+      const monthBtn = document.createElement('button');
+      monthBtn.type = 'button';
+      monthBtn.className = 'aion-dp-month-btn';
+      const navArrows = document.createElement('div');
+      navArrows.className = 'aion-dp-nav-arrows';
+      const prevBtn = document.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'aion-dp-icon-btn';
+      prevBtn.setAttribute('aria-label', isEs ? 'Mes anterior' : 'Previous month');
+      prevBtn.textContent = '\u2039';
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'aion-dp-icon-btn';
+      nextBtn.setAttribute('aria-label', isEs ? 'Mes siguiente' : 'Next month');
+      nextBtn.textContent = '\u203A';
+      navArrows.appendChild(prevBtn);
+      navArrows.appendChild(nextBtn);
+      nav.appendChild(monthBtn);
+      nav.appendChild(navArrows);
+      dialog.appendChild(nav);
+
+      const bodyWrap = document.createElement('div');
+      dialog.appendChild(bodyWrap);
+
+      const footer = document.createElement('div');
+      footer.className = 'aion-dp-footer';
+      const leftGrp = document.createElement('div');
+      leftGrp.className = 'aion-dp-footer-grp';
+      const rightGrp = document.createElement('div');
+      rightGrp.className = 'aion-dp-footer-grp';
+      const todayBtn = document.createElement('button');
+      todayBtn.type = 'button';
+      todayBtn.className = 'aion-dp-btn';
+      todayBtn.textContent = isEs ? 'Hoy' : 'Today';
+      todayBtn.disabled = !isInBounds(today.y, today.m, today.d);
+      leftGrp.appendChild(todayBtn);
+      if (clearable) {
+        const clrBtn = document.createElement('button');
+        clrBtn.type = 'button';
+        clrBtn.className = 'aion-dp-btn is-muted';
+        clrBtn.textContent = isEs ? 'Limpiar' : 'Clear';
+        clrBtn.onclick = () => { close(); onSelect(null); };
+        leftGrp.appendChild(clrBtn);
+      }
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'aion-dp-btn is-muted';
+      cancelBtn.textContent = isEs ? 'Cancelar' : 'Cancel';
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'aion-dp-btn is-primary';
+      okBtn.textContent = isEs ? 'Aceptar' : 'OK';
+      rightGrp.appendChild(cancelBtn);
+      rightGrp.appendChild(okBtn);
+      footer.appendChild(leftGrp);
+      footer.appendChild(rightGrp);
+      dialog.appendChild(footer);
+
+      const fmtHeader = (p) => {
+        if (!p) return isEs ? 'Sin fecha' : 'No date';
+        try {
+          return new Intl.DateTimeFormat(loc, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+            .format(new Date(Date.UTC(p.y, p.m - 1, p.d)));
+        } catch (_) {
+          return aionFormatDateParts(p.y, p.m, p.d, 'DD/MM/YYYY');
+        }
+      };
+      const fmtMonthYear = (y, m) => {
+        try {
+          return new Intl.DateTimeFormat(loc, { month: 'long', year: 'numeric', timeZone: 'UTC' })
+            .format(new Date(Date.UTC(y, m - 1, 1)));
+        } catch (_) {
+          return `${String(m).padStart(2, '0')}/${y}`;
+        }
+      };
+      const getWeekdayNames = () => {
+        const names = [];
+        for (let i = 0; i < 7; i++) {
+          const dow = (startWeekDay + i) % 7; // 2023-01-01 was Sunday (0)
+          try {
+            names.push(new Intl.DateTimeFormat(loc, { weekday: 'narrow', timeZone: 'UTC' }).format(new Date(Date.UTC(2023, 0, 1 + dow))));
+          } catch (_) {
+            names.push(['D', 'L', 'M', 'X', 'J', 'V', 'S'][dow]);
+          }
+        }
+        return names;
+      };
+
+      const close = () => {
+        document.removeEventListener('keydown', onKeyDown, true);
+        if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+        if (typeof onClose === 'function') onClose();
+      };
+
+      const moveSelectionByDays = (delta) => {
+        const base = selected || { y: viewY, m: viewM, d: 1 };
+        const dt = new Date(Date.UTC(base.y, base.m - 1, base.d + delta));
+        const ny = dt.getUTCFullYear(), nm = dt.getUTCMonth() + 1, nd = dt.getUTCDate();
+        viewY = ny; viewM = nm;
+        if (isInBounds(ny, nm, nd)) selected = { y: ny, m: nm, d: nd };
+        renderBody();
+      };
+
+      const onKeyDown = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+        if (mode === 'days') {
+          if (e.key === 'ArrowLeft') { e.preventDefault(); moveSelectionByDays(-1); }
+          else if (e.key === 'ArrowRight') { e.preventDefault(); moveSelectionByDays(1); }
+          else if (e.key === 'ArrowUp') { e.preventDefault(); moveSelectionByDays(-7); }
+          else if (e.key === 'ArrowDown') { e.preventDefault(); moveSelectionByDays(7); }
+          else if (e.key === 'PageUp') { e.preventDefault(); stepMonth(-1); }
+          else if (e.key === 'PageDown') { e.preventDefault(); stepMonth(1); }
+          else if (e.key === 'Enter' && selected) { e.preventDefault(); close(); onSelect(selected); }
+        }
+      };
+
+      const stepMonth = (delta) => {
+        viewM += delta;
+        if (viewM < 1) { viewM = 12; viewY--; }
+        if (viewM > 12) { viewM = 1; viewY++; }
+        renderBody();
+      };
+
+      const renderBody = () => {
+        selTitle.textContent = fmtHeader(selected);
+        monthBtn.textContent = fmtMonthYear(viewY, viewM) + (mode === 'days' ? ' \u25BE' : ' \u25B4');
+        navArrows.style.visibility = mode === 'days' ? 'visible' : 'hidden';
+        okBtn.disabled = !selected;
+        bodyWrap.innerHTML = '';
+
+        if (mode === 'years') {
+          const yearsEl = document.createElement('div');
+          yearsEl.className = 'aion-dp-years';
+          const minY = minParts ? Math.min(minParts.y, viewY - 20) : 1920;
+          const maxY = maxParts ? Math.max(maxParts.y, viewY + 20) : 2100;
+          let activeBtn = null;
+          for (let y = minY; y <= maxY; y++) {
+            const yb = document.createElement('button');
+            yb.type = 'button';
+            yb.className = 'aion-dp-year' + (y === viewY ? ' is-selected' : '');
+            yb.textContent = String(y);
+            yb.onclick = () => { viewY = y; mode = 'days'; renderBody(); };
+            yearsEl.appendChild(yb);
+            if (y === viewY) activeBtn = yb;
+          }
+          bodyWrap.appendChild(yearsEl);
+          if (activeBtn) setTimeout(() => { try { activeBtn.scrollIntoView({ block: 'center' }); } catch (_) {} }, 0);
+          return;
+        }
+
+        const wdRow = document.createElement('div');
+        wdRow.className = 'aion-dp-weekdays';
+        for (const wn of getWeekdayNames()) {
+          const sp = document.createElement('span');
+          sp.textContent = wn;
+          wdRow.appendChild(sp);
+        }
+        bodyWrap.appendChild(wdRow);
+
+        const grid = document.createElement('div');
+        grid.className = 'aion-dp-grid';
+        const firstDow = new Date(Date.UTC(viewY, viewM - 1, 1)).getUTCDay();
+        const leading = (firstDow - startWeekDay + 7) % 7;
+        for (let i = 0; i < leading; i++) {
+          const pad = document.createElement('span');
+          grid.appendChild(pad);
+        }
+        const totalDays = aionDaysInMonth(viewY, viewM);
+        for (let d = 1; d <= totalDays; d++) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'aion-dp-day';
+          btn.textContent = String(d);
+          const allowed = isInBounds(viewY, viewM, d);
+          btn.disabled = !allowed;
+          if (today.y === viewY && today.m === viewM && today.d === d) btn.classList.add('is-today');
+          if (selected && selected.y === viewY && selected.m === viewM && selected.d === d) btn.classList.add('is-selected');
+          btn.onclick = () => {
+            if (!allowed) return;
+            selected = { y: viewY, m: viewM, d };
+            renderBody();
+          };
+          btn.ondblclick = () => {
+            if (!allowed) return;
+            selected = { y: viewY, m: viewM, d };
+            close();
+            onSelect(selected);
+          };
+          grid.appendChild(btn);
+        }
+        bodyWrap.appendChild(grid);
+      };
+
+      monthBtn.onclick = () => { mode = mode === 'days' ? 'years' : 'days'; renderBody(); };
+      prevBtn.onclick = () => stepMonth(-1);
+      nextBtn.onclick = () => stepMonth(1);
+      todayBtn.onclick = () => {
+        if (!isInBounds(today.y, today.m, today.d)) return;
+        selected = { y: today.y, m: today.m, d: today.d };
+        viewY = today.y; viewM = today.m; mode = 'days';
+        renderBody();
+      };
+      cancelBtn.onclick = () => close();
+      okBtn.onclick = () => { if (selected) { close(); onSelect(selected); } };
+      backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
+      document.addEventListener('keydown', onKeyDown, true);
+
+      renderBody();
+      const mountRoot = document.getElementById('stage') || document.body;
+      mountRoot.appendChild(backdrop);
+    }
+
     function aionFmtDate(raw, fmt) {
       const s = String(raw ?? '').trim();
       if (!s) return '';
@@ -831,20 +1466,64 @@ function aionReportError(err, ctx) {
     }
     function aionToUint8Array(raw) {
       if (raw instanceof Uint8Array) return raw;
+      if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+      if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
       if (Array.isArray(raw)) return new Uint8Array(raw);
       if (raw && typeof raw === 'object' && raw.bytes !== undefined) return aionToUint8Array(raw.bytes);
       if (typeof raw === 'string') {
         if (raw.startsWith('data:')) {
           const idx = raw.indexOf(',');
           const b64 = idx >= 0 ? raw.slice(idx + 1) : '';
-          const bin = atob(b64);
-          const u8 = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-          return u8;
+          return aionBase64Decode(b64);
         }
         return new TextEncoder().encode(raw);
       }
       return new Uint8Array(0);
+    }
+    function aionBase64Encode(raw) {
+      try {
+        let u8;
+        if (raw instanceof Uint8Array) {
+          u8 = raw;
+        } else if (raw instanceof ArrayBuffer) {
+          u8 = new Uint8Array(raw);
+        } else if (ArrayBuffer.isView(raw)) {
+          u8 = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+        } else if (Array.isArray(raw)) {
+          u8 = new Uint8Array(raw);
+        } else if (raw && typeof raw === 'object' && raw.bytes !== undefined) {
+          return aionBase64Encode(raw.bytes);
+        } else if (typeof raw === 'string') {
+          u8 = new TextEncoder().encode(raw);
+        } else if (raw == null) {
+          u8 = new Uint8Array(0);
+        } else {
+          u8 = new TextEncoder().encode(String(raw));
+        }
+        const chunkSize = 8192;
+        const parts = [];
+        for (let i = 0; i < u8.length; i += chunkSize) {
+          parts.push(String.fromCharCode.apply(null, u8.subarray(i, Math.min(i + chunkSize, u8.length))));
+        }
+        return btoa(parts.join(''));
+      } catch {
+        return '';
+      }
+    }
+    function aionBase64Decode(raw) {
+      try {
+        let s = String(raw ?? '').replace(/\s+/g, '');
+        if (!s) return new Uint8Array(0);
+        const rem = s.length % 4;
+        if (rem === 1) return new Uint8Array(0);
+        if (rem > 0) s += '='.repeat(4 - rem);
+        const bin = atob(s);
+        const u8 = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        return u8;
+      } catch {
+        return new Uint8Array(0);
+      }
     }
     function aionDownloadBlob(data, filename, mime) {
       try {
@@ -1206,6 +1885,7 @@ function aionReportError(err, ctx) {
           if (fn === 'LOWER') { out += String(args[0] ?? '').toLowerCase(); continue; }
           if (fn === 'TRIM') { out += String(args[0] ?? '').trim(); continue; }
           if (fn === 'TO_STR') { out += String(args[0] ?? ''); continue; }
+          if (fn === 'JSON_STRINGIFY') { const v = args[0]; try { const r = JSON.stringify(v === undefined ? null : v); out += (r === undefined ? 'null' : r); } catch { out += 'null'; } continue; }
           const fallbackVal = evalTplVal(p.raw.slice(1, -1).trim(), itemCtx);
           out += fallbackVal === undefined ? p.raw : (fallbackVal === null ? '' : (typeof fallbackVal === 'object' ? JSON.stringify(fallbackVal) : String(fallbackVal)));
           continue;
@@ -1253,6 +1933,7 @@ function aionReportError(err, ctx) {
         const evArgs = (v.args || []).map(a => evalExpr(a, resObj, itemCtx));
         if (cn === 'LIST_PUSH') return [...(Array.isArray(evArgs[0]) ? evArgs[0] : []), evArgs[1]];
         if (cn === 'UID') return 'id' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        if (cn === 'MODULE_LOADED') return loadedModules.has(String(evArgs[0] ?? ''));
         if (cn === 'NOW') return Date.now();
         if (cn === 'FMT_TIME') return aionFmtTime(evArgs[0]);
         if (cn === 'FMT_MONEY') return aionFmtMoney(evArgs[0], evArgs[1]);
@@ -1377,6 +2058,9 @@ function aionReportError(err, ctx) {
           const ms = Date.parse(raw.includes('T') || raw.includes(' ') ? (raw.endsWith('Z') ? raw : raw + 'Z') : raw + 'T00:00:00Z');
           return Number.isNaN(ms) ? 0 : ms;
         }
+        if (cn === 'PARSE_DATE') {
+          return aionParseDate(evArgs[0], evArgs[1]);
+        }
         if (cn === 'DATE_ADD') {
           const ts = Number(evArgs[0]) || 0, amt = Math.trunc(Number(evArgs[1]) || 0), u = String(evArgs[2] ?? 'days').toLowerCase();
           if (u.startsWith('ms')) return ts + amt;
@@ -1453,8 +2137,8 @@ function aionReportError(err, ctx) {
         if (cn === 'PAD_RIGHT') return String(evArgs[0] ?? '').padEnd(Math.max(0, Math.trunc(Number(evArgs[1]) || 0)), String(evArgs[2] ?? ' ')[0] || ' ');
         if (cn === 'URL_ENCODE') return encodeURIComponent(String(evArgs[0] ?? ''));
         if (cn === 'URL_DECODE') { try { return decodeURIComponent(String(evArgs[0] ?? '').replace(/\+/g, ' ')); } catch { return String(evArgs[0] ?? ''); } }
-        if (cn === 'BASE64_ENCODE') { try { return btoa(unescape(encodeURIComponent(String(evArgs[0] ?? '')))); } catch { return ''; } }
-        if (cn === 'BASE64_DECODE') { try { return decodeURIComponent(escape(atob(String(evArgs[0] ?? '').trim()))); } catch { return ''; } }
+        if (cn === 'BASE64_ENCODE') return aionBase64Encode(evArgs[0]);
+        if (cn === 'BASE64_DECODE') return aionBase64Decode(evArgs[0]);
         if (cn === 'CSV_PARSE') {
           const txt = String(evArgs[0] ?? '');
           const rows = []; let row = [], cur = '', inQ = false;
@@ -1486,6 +2170,29 @@ function aionReportError(err, ctx) {
           const esc = (v) => { const s = String(v ?? ''); return /[,"\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
           return [hdr.map(esc).join(','), ...arr.map(r => hdr.map(h => esc(r?.[h])).join(','))].join('\n');
         }
+        if (cn === 'JSON_PARSE') {
+          const raw = evArgs[0];
+          if (raw === null || raw === undefined) return {};
+          const s = String(raw).trim();
+          if (!s) return {};
+          try {
+            const parsed = JSON.parse(s);
+            if (evArgs.length >= 2 && (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))) return {};
+            return parsed;
+          } catch {
+            return {};
+          }
+        }
+        if (cn === 'JSON_STRINGIFY') {
+          const v = evArgs[0];
+          if (v === undefined || v === null) return 'null';
+          try {
+            const res = JSON.stringify(v);
+            return res === undefined ? 'null' : res;
+          } catch {
+            return 'null';
+          }
+        }
         if (cn === 'RAND') return Math.random();
         if (cn === 'RAND_INT') {
           const a = Math.trunc(Number(evArgs[0]) || 0), b = Math.trunc(Number(evArgs[1]) || 100);
@@ -1500,6 +2207,8 @@ function aionReportError(err, ctx) {
         if (cn === 'UPPER') return String(evArgs[0] ?? '').toUpperCase();
         if (cn === 'LEN') {
           const x = evArgs[0];
+          if (x instanceof Uint8Array || ArrayBuffer.isView(x)) return x.byteLength;
+          if (x instanceof ArrayBuffer) return x.byteLength;
           if (Array.isArray(x) || typeof x === 'string') return x.length;
           if (x && typeof x === 'object') return Object.keys(x).length;
           return 0;
@@ -1816,10 +2525,43 @@ function aionReportError(err, ctx) {
           if (act.name === 'NAV') {
             const target = act.args?.[0]?.kind?.value;
             if (target) {
+              const deferredMod = aionFindDeferredModuleByEntry(target);
+              if (deferredMod && !loadedModules.has(deferredMod)) {
+                try {
+                  await aionLoadModule(deferredMod);
+                } catch (err) {
+                  await triggerErrHandler(ui, evName, err, itemCtx);
+                  state.aborted = true;
+                  return;
+                }
+              }
               flushPersisted();
               navigateTo(target);
               state.needsRender = false;
             }
+            return;
+          }
+          if (act.name === 'LOAD_MODULE') {
+            const modName = String(evalExpr(act.args?.[0], null, itemCtx) ?? '');
+            try {
+              await aionLoadModule(modName);
+              state.needsRender = true;
+            } catch (err) {
+              await triggerErrHandler(ui, evName, err, itemCtx);
+              state.aborted = true;
+            }
+            return;
+          }
+          if (act.name === 'UNLOAD_MODULE') {
+            const modName = String(evalExpr(act.args?.[0], null, itemCtx) ?? '');
+            aionUnloadModule(modName, false);
+            state.needsRender = false;
+            return;
+          }
+          if (act.name === 'UNLOAD_MODULES') {
+            const clearPersist = act.args?.[0] ? Boolean(evalExpr(act.args[0], null, itemCtx)) : false;
+            aionUnloadAllModules(clearPersist);
+            state.needsRender = false;
             return;
           }
           if (act.name === 'BEEP') { aionBeep(); return; }
@@ -3145,12 +3887,48 @@ function aionReportError(err, ctx) {
         return true;
       }
       if (ui.widget === "INP") {
+        if (typeof el._aionDateUpdate === "function") {
+          el._aionDateUpdate();
+          return true;
+        }
         const boundSig = getUiArg(ui, "bind", 4);
         const inpEl = (el.tagName === "INPUT" || el.tagName === "TEXTAREA") ? el : (el.children && el.children[0]);
-        if (boundSig && inpEl) {
-          const nextVal = String(curSigs[boundSig] ?? "");
-          if (document.activeElement !== inpEl && inpEl.value !== nextVal) {
-            inpEl.value = nextVal;
+        if (inpEl) {
+          const isDisabled = resolveBoolProp(getUiArg(ui, "disabled", null), null);
+          inpEl.disabled = isDisabled;
+          const bg = resolveColor(getUiArg(ui, "bg", 3), null);
+          if (bg) inpEl.style.background = bg;
+          const col = resolveColor(getUiArg(ui, "color", null), null);
+          if (col) inpEl.style.color = col;
+          const bd = getUiArg(ui, "border", null);
+          if (bd !== undefined && bd !== null) applyBorderStyle(inpEl, bd);
+          if (boundSig) {
+            const inpType = String(getUiArg(ui, "type", null) || "text").toLowerCase();
+            if (inpType === "date") {
+              const fmt = aionResolveStrProp(getUiArg(ui, "format", null)) || "YYYY-MM-DD";
+              const rawSig = curSigs[boundSig] ?? "";
+              const parts = aionParseDateFlexible(rawSig, fmt);
+              const nextIso = parts ? aionFormatDateParts(parts.y, parts.m, parts.d, "YYYY-MM-DD") : "";
+              if (document.activeElement !== inpEl && inpEl.value !== nextIso) inpEl.value = nextIso;
+              const minRaw = getUiArg(ui, "min", null);
+              const maxRaw = getUiArg(ui, "max", null);
+              if (minRaw !== undefined && minRaw !== null) {
+                const mp = aionParseDateFlexible(aionResolveStrProp(minRaw), fmt);
+                inpEl.min = mp ? aionFormatDateParts(mp.y, mp.m, mp.d, "YYYY-MM-DD") : "";
+              }
+              if (maxRaw !== undefined && maxRaw !== null) {
+                const xp = aionParseDateFlexible(aionResolveStrProp(maxRaw), fmt);
+                inpEl.max = xp ? aionFormatDateParts(xp.y, xp.m, xp.d, "YYYY-MM-DD") : "";
+              }
+              const themeNode = themeNodeCache || (bundle?.program?.nodes || []).find(n => n.kind?.node_type === 'theme')?.kind;
+              const isDark = Boolean(themeNode && themeNode.mode_signal && truthy(sigVal(themeNode.mode_signal)));
+              inpEl.style.colorScheme = isDark ? 'dark' : 'light';
+            } else {
+              const nextVal = String(curSigs[boundSig] ?? "");
+              if (document.activeElement !== inpEl && inpEl.value !== nextVal) {
+                inpEl.value = nextVal;
+              }
+            }
           }
         }
         const floatLabel = getUiArg(ui, "label", null);
@@ -3527,81 +4305,261 @@ function aionReportError(err, ctx) {
           el.onclick = () => { if (!el._aionDisabled) handleNodeClick(ui); };
         } else if (ui.widget === 'INP') {
           const isMultiline = hasUiFlag(ui, 'multiline');
-          const inpEl = document.createElement(isMultiline ? 'textarea' : 'input');
+          const inpType = isMultiline ? 'text' : String(getUiArg(ui, 'type', null) || 'text').toLowerCase();
+          const pickerMode = String(getUiArg(ui, 'picker_mode', null) || 'calendar').toLowerCase();
           const floatLabel = getUiArg(ui, 'label', null);
           const focusBorder = resolveColor(getUiArg(ui, 'focus_border', null), null);
-          inpEl.className = floatLabel ? 'aion-inp' : 'aion-node aion-inp';
-          if (!isMultiline) {
-            const inpType = String(getUiArg(ui, 'type', null) || 'text');
-            inpEl.type = inpType;
-            const minV = getUiArg(ui, 'min', null);
-            const maxV = getUiArg(ui, 'max', null);
-            const stepV = getUiArg(ui, 'step', null);
-            if (minV !== undefined && minV !== null) inpEl.min = String(minV);
-            if (maxV !== undefined && maxV !== null) inpEl.max = String(maxV);
-            if (stepV !== undefined && stepV !== null) inpEl.step = String(stepV);
-            if (inpType === 'range') {
-              inpEl.style.accentColor = focusBorder || '#2563EB';
-              inpEl.style.padding = '0';
-              inpEl.style.cursor = 'pointer';
-            }
-          }
-          else { inpEl.style.padding = '8px 12px'; inpEl.style.resize = 'none'; }
           const boundSig = getUiArg(ui, 'bind', 4);
           const bg = resolveColor(getUiArg(ui, 'bg', 3), '#FFFFFF');
-          inpEl.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 6) + 'px';
-          inpEl.style.background = bg;
+          const radius = getUiArg(ui, 'r', 2) ?? 6;
           const inpColor = resolveColor(getUiArg(ui, 'color', null), null);
-          if (inpColor) inpEl.style.color = inpColor;
-          applyBorderStyle(inpEl, getUiArg(ui, 'border', null));
-          applyShadowStyle(inpEl, getUiArg(ui, 'shadow', null));
           const phColor = resolveColor(getUiArg(ui, 'placeholder_color', null), null);
-          if (phColor) inpEl.style.setProperty('--aion-ph', phColor);
-          if (focusBorder) inpEl.style.setProperty('--aion-focus-border', focusBorder);
-          if (floatLabel) inpEl.placeholder = ' ';
-          else if (ui.body?.body_kind === 'text') inpEl.placeholder = ui.body.value.template;
-          if (boundSig) {
-            inpEl.dataset.aionId = id;
-            inpEl.value = signals[boundSig] ?? '';
-            const debounceMs = Math.max(0, Number(getUiArg(ui, 'debounce_ms', null) ?? 0) || 0);
-            const hasChangeEv = (ui.events || []).some(ev => ev.event === 'change');
-            let inpTimer = null;
-            inpEl.addEventListener('input', e => {
-              const val = e.target.value;
-              const applyInput = async () => {
-                setSignalSafe(boundSig, coerceVal(boundSig, val));
-                savePersisted();
-                if (hasChangeEv) {
-                  await runNodeEvent(ui, 'change', null);
-                } else {
-                  refreshReactiveUI();
-                }
-              };
-              if (debounceMs > 0) {
-                if (inpTimer) clearTimeout(inpTimer);
-                inpTimer = setTimeout(() => {
-                  inpTimer = null;
-                  applyInput();
-                }, debounceMs);
+          const hasChangeEv = (ui.events || []).some(ev => ev.event === 'change');
+
+          if (!isMultiline && inpType === 'date' && pickerMode !== 'native') {
+            const fieldEl = document.createElement('div');
+            fieldEl.className = 'aion-node aion-date-field';
+            fieldEl.setAttribute('role', 'button');
+            fieldEl.setAttribute('tabindex', '0');
+            fieldEl.setAttribute('aria-haspopup', 'dialog');
+            fieldEl.setAttribute('aria-expanded', 'false');
+            fieldEl.style.borderRadius = radius + 'px';
+            if (boundSig) fieldEl.dataset.aionId = id;
+
+            const txtEl = document.createElement('span');
+            txtEl.className = 'aion-date-text';
+            const actWrap = document.createElement('span');
+            actWrap.className = 'aion-date-actions';
+
+            const clearBtn = document.createElement('button');
+            clearBtn.type = 'button';
+            clearBtn.className = 'aion-date-clear';
+            clearBtn.setAttribute('aria-label', 'Clear date');
+            clearBtn.textContent = '\u00D7';
+            clearBtn.style.display = 'none';
+
+            const calIcon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            calIcon.setAttribute('viewBox', '0 0 24 24');
+            calIcon.setAttribute('width', '17');
+            calIcon.setAttribute('height', '17');
+            calIcon.setAttribute('fill', 'none');
+            calIcon.setAttribute('stroke', 'currentColor');
+            calIcon.setAttribute('stroke-width', '2');
+            calIcon.setAttribute('stroke-linecap', 'round');
+            calIcon.setAttribute('stroke-linejoin', 'round');
+            calIcon.style.opacity = '0.72';
+            calIcon.style.flexShrink = '0';
+            calIcon.innerHTML = '<rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line>';
+
+            actWrap.appendChild(clearBtn);
+            actWrap.appendChild(calIcon);
+            fieldEl.appendChild(txtEl);
+            fieldEl.appendChild(actWrap);
+
+            const placeholderTpl = ui.body?.body_kind === 'text' ? (ui.body.value.template || '') : '';
+
+            const applyDateState = () => {
+              const curBg = resolveColor(getUiArg(ui, 'bg', 3), '#FFFFFF');
+              const curColor = resolveColor(getUiArg(ui, 'color', null), null) || resolveThemeTokenColor('text') || '#0F172A';
+              const curPh = resolveColor(getUiArg(ui, 'placeholder_color', null), null) || resolveThemeTokenColor('text_muted') || '#94A3B8';
+              const curFocus = resolveColor(getUiArg(ui, 'focus_border', null), null) || resolveThemeTokenColor('accent') || '#2563EB';
+              fieldEl.style.background = curBg;
+              applyBorderStyle(fieldEl, getUiArg(ui, 'border', null) || '#CBD5E1');
+              applyShadowStyle(fieldEl, getUiArg(ui, 'shadow', null));
+              fieldEl.style.setProperty('--aion-focus-border', curFocus);
+
+              const isDisabled = resolveBoolProp(getUiArg(ui, 'disabled', null), null);
+              fieldEl._aionDisabled = isDisabled;
+              fieldEl.setAttribute('aria-disabled', isDisabled ? 'true' : 'false');
+              fieldEl.setAttribute('tabindex', isDisabled ? '-1' : '0');
+
+              const fmt = aionResolveStrProp(getUiArg(ui, 'format', null)) || 'YYYY-MM-DD';
+              const dispFmt = aionResolveStrProp(getUiArg(ui, 'display_format', null)) || fmt;
+              const rawVal = boundSig ? (signals[boundSig] ?? '') : '';
+              const parts = aionParseDateFlexible(rawVal, fmt);
+              const phText = resolveText(placeholderTpl, null) || (floatLabel ? resolveText(String(floatLabel), null) : '');
+
+              if (parts) {
+                txtEl.textContent = aionFormatDateParts(parts.y, parts.m, parts.d, dispFmt);
+                txtEl.style.color = curColor;
+                calIcon.style.color = curColor;
               } else {
-                applyInput();
+                txtEl.textContent = phText || dispFmt;
+                txtEl.style.color = curPh;
+                calIcon.style.color = curPh;
+              }
+
+              const isClearable = resolveBoolProp(getUiArg(ui, 'clearable', null), null);
+              clearBtn.style.display = (isClearable && Boolean(parts) && !isDisabled) ? 'inline-flex' : 'none';
+              clearBtn.style.color = curPh;
+            };
+
+            const commitDate = async (parts) => {
+              if (!boundSig) return;
+              const fmt = aionResolveStrProp(getUiArg(ui, 'format', null)) || 'YYYY-MM-DD';
+              const nextStr = parts ? aionFormatDateParts(parts.y, parts.m, parts.d, fmt) : '';
+              setSignalSafe(boundSig, coerceVal(boundSig, nextStr));
+              savePersisted();
+              applyDateState();
+              if (hasChangeEv) {
+                await runNodeEvent(ui, 'change', null);
+              } else {
+                refreshReactiveUI();
+              }
+            };
+
+            clearBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (fieldEl._aionDisabled) return;
+              commitDate(null);
+            });
+
+            const openPicker = () => {
+              if (fieldEl._aionDisabled) return;
+              const fmt = aionResolveStrProp(getUiArg(ui, 'format', null)) || 'YYYY-MM-DD';
+              const locale = aionResolveStrProp(getUiArg(ui, 'locale', null)) || '';
+              const firstDayRaw = getUiArg(ui, 'first_day', null);
+              const firstDay = (firstDayRaw === 0 || firstDayRaw === 1) ? firstDayRaw : null;
+              const rawVal = boundSig ? (signals[boundSig] ?? '') : '';
+              const minRaw = getUiArg(ui, 'min', null);
+              const maxRaw = getUiArg(ui, 'max', null);
+              const minParts = (minRaw !== undefined && minRaw !== null) ? aionParseDateFlexible(aionResolveStrProp(minRaw), fmt) : null;
+              const maxParts = (maxRaw !== undefined && maxRaw !== null) ? aionParseDateFlexible(aionResolveStrProp(maxRaw), fmt) : null;
+              const isClearable = resolveBoolProp(getUiArg(ui, 'clearable', null), null);
+              const phText = resolveText(placeholderTpl, null);
+              const accent = resolveColor(getUiArg(ui, 'focus_border', null), null) || resolveThemeTokenColor('accent') || '#2563EB';
+              fieldEl.setAttribute('aria-expanded', 'true');
+              aionOpenDatePicker({
+                valueParts: aionParseDateFlexible(rawVal, fmt),
+                minParts,
+                maxParts,
+                locale,
+                firstDay,
+                clearable: isClearable,
+                placeholder: phText,
+                accentColor: accent,
+                onSelect: (p) => commitDate(p),
+                onClose: () => fieldEl.setAttribute('aria-expanded', 'false'),
+              });
+            };
+
+            fieldEl.addEventListener('click', openPicker);
+            fieldEl.addEventListener('keydown', (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openPicker();
               }
             });
-          }
-          if (floatLabel) {
-            const wrap = document.createElement('div');
-            wrap.className = 'aion-node aion-inp-wrap' + (isMultiline ? ' aion-multiline' : '');
-            wrap.style.setProperty('--aion-inp-bg', bg);
-            if (phColor) wrap.style.setProperty('--aion-ph', phColor);
-            if (focusBorder) wrap.style.setProperty('--aion-focus-border', focusBorder);
-            const lblEl = document.createElement('label');
-            lblEl.className = 'aion-inp-lbl';
-            lblEl.textContent = resolveText(String(floatLabel), null);
-            wrap.appendChild(inpEl);
-            wrap.appendChild(lblEl);
-            el = wrap;
+
+            fieldEl._aionDateUpdate = applyDateState;
+            applyDateState();
+            el = fieldEl;
           } else {
-            el = inpEl;
+            const inpEl = document.createElement(isMultiline ? 'textarea' : 'input');
+            inpEl.className = floatLabel ? 'aion-inp' : 'aion-node aion-inp';
+            const dateFmt = (!isMultiline && inpType === 'date') ? (aionResolveStrProp(getUiArg(ui, 'format', null)) || 'YYYY-MM-DD') : 'YYYY-MM-DD';
+            if (!isMultiline) {
+              inpEl.type = inpType === 'datetime' ? 'datetime-local' : inpType;
+              const minV = getUiArg(ui, 'min', null);
+              const maxV = getUiArg(ui, 'max', null);
+              const stepV = getUiArg(ui, 'step', null);
+              if (inpType === 'date') {
+                if (minV !== undefined && minV !== null) {
+                  const mp = aionParseDateFlexible(aionResolveStrProp(minV), dateFmt);
+                  if (mp) inpEl.min = aionFormatDateParts(mp.y, mp.m, mp.d, 'YYYY-MM-DD');
+                }
+                if (maxV !== undefined && maxV !== null) {
+                  const xp = aionParseDateFlexible(aionResolveStrProp(maxV), dateFmt);
+                  if (xp) inpEl.max = aionFormatDateParts(xp.y, xp.m, xp.d, 'YYYY-MM-DD');
+                }
+                const themeNode = themeNodeCache || (bundle?.program?.nodes || []).find(n => n.kind?.node_type === 'theme')?.kind;
+                const isDark = Boolean(themeNode && themeNode.mode_signal && truthy(sigVal(themeNode.mode_signal)));
+                inpEl.style.colorScheme = isDark ? 'dark' : 'light';
+                inpEl.addEventListener('click', () => {
+                  if (!inpEl.disabled && typeof inpEl.showPicker === 'function') {
+                    try { inpEl.showPicker(); } catch (_) {}
+                  }
+                });
+              } else {
+                if (minV !== undefined && minV !== null) inpEl.min = String(minV);
+                if (maxV !== undefined && maxV !== null) inpEl.max = String(maxV);
+                if (stepV !== undefined && stepV !== null) inpEl.step = String(stepV);
+              }
+              if (inpType === 'range') {
+                inpEl.style.accentColor = focusBorder || '#2563EB';
+                inpEl.style.padding = '0';
+                inpEl.style.cursor = 'pointer';
+              }
+            } else {
+              inpEl.style.padding = '8px 12px';
+              inpEl.style.resize = 'none';
+            }
+            inpEl.style.borderRadius = radius + 'px';
+            inpEl.style.background = bg;
+            if (inpColor) inpEl.style.color = inpColor;
+            applyBorderStyle(inpEl, getUiArg(ui, 'border', null));
+            applyShadowStyle(inpEl, getUiArg(ui, 'shadow', null));
+            if (phColor) inpEl.style.setProperty('--aion-ph', phColor);
+            if (focusBorder) inpEl.style.setProperty('--aion-focus-border', focusBorder);
+            inpEl.disabled = resolveBoolProp(getUiArg(ui, 'disabled', null), null);
+            if (floatLabel) inpEl.placeholder = ' ';
+            else if (ui.body?.body_kind === 'text') inpEl.placeholder = ui.body.value.template;
+            if (boundSig) {
+              inpEl.dataset.aionId = id;
+              if (!isMultiline && inpType === 'date') {
+                const p = aionParseDateFlexible(signals[boundSig] ?? '', dateFmt);
+                inpEl.value = p ? aionFormatDateParts(p.y, p.m, p.d, 'YYYY-MM-DD') : '';
+              } else {
+                inpEl.value = signals[boundSig] ?? '';
+              }
+              const debounceMs = Math.max(0, Number(getUiArg(ui, 'debounce_ms', null) ?? 0) || 0);
+              let inpTimer = null;
+              inpEl.addEventListener('input', e => {
+                if (inpEl.disabled) return;
+                let val = e.target.value;
+                if (!isMultiline && inpType === 'date') {
+                  if (!val) {
+                    val = '';
+                  } else {
+                    const p = aionParseDateParts(val, 'YYYY-MM-DD');
+                    val = p ? aionFormatDateParts(p.y, p.m, p.d, dateFmt) : val;
+                  }
+                }
+                const applyInput = async () => {
+                  setSignalSafe(boundSig, coerceVal(boundSig, val));
+                  savePersisted();
+                  if (hasChangeEv) {
+                    await runNodeEvent(ui, 'change', null);
+                  } else {
+                    refreshReactiveUI();
+                  }
+                };
+                if (debounceMs > 0) {
+                  if (inpTimer) clearTimeout(inpTimer);
+                  inpTimer = setTimeout(() => {
+                    inpTimer = null;
+                    applyInput();
+                  }, debounceMs);
+                } else {
+                  applyInput();
+                }
+              });
+            }
+            if (floatLabel) {
+              const wrap = document.createElement('div');
+              wrap.className = 'aion-node aion-inp-wrap' + (isMultiline ? ' aion-multiline' : '');
+              wrap.style.setProperty('--aion-inp-bg', bg);
+              if (phColor) wrap.style.setProperty('--aion-ph', phColor);
+              if (focusBorder) wrap.style.setProperty('--aion-focus-border', focusBorder);
+              const lblEl = document.createElement('label');
+              lblEl.className = 'aion-inp-lbl';
+              lblEl.textContent = resolveText(String(floatLabel), null);
+              wrap.appendChild(inpEl);
+              wrap.appendChild(lblEl);
+              el = wrap;
+            } else {
+              el = inpEl;
+            }
           }
           if ((ui.events || []).some(ev => ev.event.startsWith('key:'))) {
             el.addEventListener('keydown', async e => {
@@ -5028,7 +5986,11 @@ function aionReportError(err, ctx) {
           const parentDir = parentUi?.widget === 'FLEX'
             ? (getResponsiveRaw(parentUi, 'dir_mobile', 'dir_tablet', 'dir_desktop', 'dir')?.value ?? getUiArg(parentUi, 'dir', 0))
             : (parentUi?.widget === 'NAV' || parentUi?.widget === 'BTN' ? 'row' : 'col');
-          const parentIsRow = parentDir === 'h' || parentDir === 'row';
+          const parentColsRaw = parentUi?.widget === 'FLEX'
+            ? getResponsiveRaw(parentUi, 'cols_mobile', 'cols_tablet', 'cols_desktop', 'cols')
+            : null;
+          const parentIsGrid = !!(parentColsRaw && Number(parentColsRaw.value) > 0);
+          const parentIsRow = !parentIsGrid && (parentDir === 'h' || parentDir === 'row');
           const hasInset = !!(getUiNamedRaw(ui, 'top') || getUiNamedRaw(ui, 'right') || getUiNamedRaw(ui, 'bottom') || getUiNamedRaw(ui, 'left'));
           const zRaw = getUiNamedRaw(ui, 'z');
           if (zRaw && typeof zRaw.value === 'number') el.style.zIndex = String(Math.round(zRaw.value));
@@ -5090,10 +6052,29 @@ function aionReportError(err, ctx) {
               el.style.width = 'auto';
               el.style.flexGrow = String(growVal);
               el.style.flexShrink = '1';
-              el.style.minWidth = '0';
+              if (!minWRaw) el.style.minWidth = '0';
             } else if (parentIsModal) {
               el.style.width = box.width > 0 ? (box.width + 'px') : 'auto';
               el.style.maxWidth = 'calc(100% - 32px)';
+            } else if (parentIsRow) {
+              if (ui.widget === 'ROUTER' || ui.widget === 'LIST') {
+                // Inside dir:row without explicit w:/grow:, ROUTER and LIST fill remaining row space
+                // (100% when sole child, remaining width alongside siblings), matching Taffy.
+                el.style.width = 'auto';
+                el.style.flexGrow = '1';
+                el.style.flexShrink = '1';
+                el.style.flexBasis = '0';
+                if (!minWRaw) el.style.minWidth = '0';
+              } else {
+                // FLEX / NAV inside dir:row without explicit w:/grow: size to intrinsic content.
+                el.style.width = 'auto';
+                if (hasUiFlag(ui, 'wrap') || hasUiFlag(ui, 'scroll') || hasUiFlag(ui, 'scroll_x')) {
+                  el.style.flexShrink = '1';
+                  if (!minWRaw) el.style.minWidth = '0';
+                } else {
+                  el.style.flexShrink = '0';
+                }
+              }
             } else {
               el.style.width = '100%';
             }
@@ -5114,7 +6095,7 @@ function aionReportError(err, ctx) {
               el.style.minHeight = '0';
             } else {
               if (cssH) el.style.height = cssH;
-              el.style.flexShrink = '0';
+              if (!parentIsRow) el.style.flexShrink = '0';
             }
           } else if (ui.widget === 'TXT') {
             el.style.height = 'auto';
@@ -5137,7 +6118,7 @@ function aionReportError(err, ctx) {
               el.style.minHeight = '0';
             } else {
               el.style.height = 'auto';
-              el.style.flexShrink = '0';
+              if (!parentIsRow) el.style.flexShrink = '0';
               if (parentIsModal && !hasUiFlag(ui, 'scroll')) {
                 el.style.maxHeight = parentModalSheet === 'bottom' ? '90%' : 'calc(100% - 32px)';
                 el.style.overflowY = 'auto';
@@ -5157,7 +6138,7 @@ function aionReportError(err, ctx) {
             }
           } else {
             el.style.height = box.height + 'px';
-            el.style.flexShrink = '0';
+            if (!parentIsRow) el.style.flexShrink = '0';
           }
           const isInteractiveNode = parentIsModal
             || ui.widget === 'BTN' || ui.widget === 'INP'

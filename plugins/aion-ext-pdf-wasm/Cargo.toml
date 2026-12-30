@@ -1,9 +1,9 @@
 [package]
 name = "aion-ext-pdf-wasm"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 license = "MIT"
-description = "External WebAssembly #EXT plugin for AION: structured PDF generation, corporate layouts, multi-page tables & inspection (aion/pdf@1.1.0)"
+description = "External WebAssembly #EXT plugin for AION: structured PDF generation, native vector QR codes, corporate layouts, multi-page tables & inspection (aion/pdf@1.2.0)"
 
 [lib]
 crate-type = ["cdylib"]
@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 serde_json = "1.0"
 miniz_oxide = "0.9"
+qrcodegen = "1.8"
 
 [profile.release]
 opt-level = "z"

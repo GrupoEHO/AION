@@ -29,7 +29,7 @@ All external `#EXT` modules live in standalone GitHub repositories (`schema: 1`)
 | `aion/firebase-storage` (`1.0.0`) | `wasm` | Firebase Storage upload, download, signed URLs |
 | `aion/fcm` (`1.0.0`) | `wasm` | Firebase Cloud Messaging push notifications |
 | `aion/sqlite` (`1.0.0`) | `wasm` | Optional Turso/libSQL WASM override for built-in SQLite |
-| `aion/pdf` (`1.1.0`) | `wasm`, `web`, `desktop`, `android`, `ios` | Structured corporate PDF rendering (`render_document`: PNG/alpha & JPEG logo via `bytes`/`data`/base64/data-URI/`url`, `radius`/`r` Bézier rounded corners) & client `save_or_download`/`print_or_preview` |
+| `aion/pdf` (`1.2.0`) | `wasm`, `web`, `desktop`, `android`, `ios` | Structured corporate PDF rendering (`render_document`: native vector `qr` & fiscal `qr_panel` for CFDI 4.0, PNG/alpha & JPEG logo via `bytes`/`data`/base64/data-URI/`url`, `radius`/`r` Bézier rounded corners) & client `save_or_download`/`print_or_preview` |
 | `aion/sat` (`1.0.0`) | `wasm` | SAT CFDI 4.0 XML signing, CSD/FIEL, PAC utilities |
 | `aion/camera` (`1.0.0`) | `android`, `ios` | CameraX / AVFoundation preview & capture widget |
 | `aion/barcode` (`1.0.0`) | `android`, `ios` | ML Kit / VisionKit barcode & QR scanner widget |
@@ -43,7 +43,11 @@ All external `#EXT` modules live in standalone GitHub repositories (`schema: 1`)
 | `aion/mavlink` (`1.0.0`) | `c` | MAVLink v2 UDP/serial C99 driver for `#JOB:RT` |
 | `aion/ros2` (`1.0.0`) | `c` | ROS 2 / micro-ROS C99 bridge for `#JOB:RT` |
 
-Additional local manifests in `manifests/`: `aion/desktop@1.0`, `aion/ws@1.0`, `aion/network@1.0`, `aion/maps@1.0`, `aion/icons-brand@1.0`, `aion/esp32-adc@1.0`, `aion/esp32-gpio@1.0`, `aion/esp32-i2c@1.0`, `aion/esp32-mqtt@1.0`, `aion/esp32-wifi@1.0`.
+Additional local manifests in `manifests/`: `aion/desktop@1.0`, `aion/pdf@1.2` (`manifests/aion-pdf-1.2.0.json`), `aion/ws@1.0`, `aion/network@1.0`, `aion/maps@1.0`, `aion/icons-brand@1.0`, `aion/esp32-adc@1.0`, `aion/esp32-gpio@1.0`, `aion/esp32-i2c@1.0`, `aion/esp32-mqtt@1.0`, `aion/esp32-wifi@1.0`.
+
+### `aion/pdf@1.2` `render_document(spec)` QR Blocks
+- `qr`: `{ type: "qr", data: str, size?: 72.0, ecc?: "L"|"M"|"Q"|"H", quiet_zone?: 4, align?: "left"|"center"|"right", caption?: str, radius?: f64, border?: bool, bg?: str }` — 100% vector PDF rectangles (`re f`); empty `data` returns `bad_request`.
+- `qr_panel`: `{ type: "qr_panel", data: str, size?: 78.0, ecc?: "M", quiet_zone?: 4, title?: str, radius?: 6.0, bg?: str, border?: true, items: list<{ label: str, value: str, mono?: bool }> }` — QR left + wrapped metadata right (Courier `/F3` when `mono: true` for >300-char SAT seals / `Cadena Original`), with automatic page break if it does not fit.
 
 ## 4. ABI v1 Manifest Structure (`manifest.json`)
 - Top-level fields: `abi: 1`, `id`, `ver`, `caps`, `types` (`@ExtType` structs), `errs`, `fns`.

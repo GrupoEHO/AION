@@ -457,6 +457,9 @@
       const [res, next] = _pbReadVarintBigInt(buf, pos);
       return [Number(res), next];
     }
+    function _pbIsOpt(ty) {
+      return !!(ty && typeof ty === 'object' && (ty.opt || ty.Opt));
+    }
     function _pbUnwrapOpt(ty) {
       let cur = ty;
       while (cur && typeof cur === 'object' && (cur.opt || cur.Opt)) cur = cur.opt || cur.Opt;
@@ -465,6 +468,10 @@
     function _pbPrim(ty) {
       const t = _pbUnwrapOpt(ty);
       return typeof t === 'string' ? t.toLowerCase() : '';
+    }
+    function _pbEnumRef(ty) {
+      const t = _pbUnwrapOpt(ty);
+      return (t && typeof t === 'object') ? (t.enum_ref || t.EnumRef || null) : null;
     }
     function _pbModelRef(ty) {
       ty = _pbUnwrapOpt(ty);
@@ -506,10 +513,11 @@
       if (val === undefined || val === null) return;
       const u = _pbUnwrapOpt(ty);
       const prim = _pbPrim(u);
+      const enumRef = _pbEnumRef(u);
       const modelRef = _pbModelRef(u);
       const listTy = _pbListType(u);
       const mapTy = _pbMapType(u);
-      if (prim === 'i32' || prim === 'i64' || prim === 'u64' || prim === 'bool') {
+      if (prim === 'i32' || prim === 'u32' || prim === 'i64' || prim === 'u64' || prim === 'bool') {
         _pbWriteVarint(out, (BigInt(tag) << 3n) | 0n);
         _pbWriteVarint(out, prim === 'bool' ? (val ? 1n : 0n) : val);
       } else if (prim === 'f64') {
@@ -522,7 +530,7 @@
         _pbWriteVarint(out, (BigInt(tag) << 3n) | 2n);
         _pbWriteVarint(out, bytes.length);
         for (const b of bytes) out.push(b);
-      } else if (prim === 'str' || prim === 'ts') {
+      } else if (prim === 'str' || prim === 'ts' || enumRef) {
         const bytes = enc.encode(String(val));
         _pbWriteVarint(out, (BigInt(tag) << 3n) | 2n);
         _pbWriteVarint(out, bytes.length);
@@ -564,6 +572,7 @@
     function _pbDecodeVarintVal(ty, rawBigInt) {
       const prim = _pbPrim(ty);
       if (prim === 'bool') return rawBigInt !== 0n;
+      if (prim === 'u32') return Number(BigInt.asUintN(32, rawBigInt));
       if (prim === 'i64' || prim === 'ts') {
         const signed = BigInt.asIntN(64, rawBigInt);
         return (signed >= -9007199254740991n && signed <= 9007199254740991n) ? Number(signed) : signed.toString();
@@ -575,9 +584,9 @@
     }
     function _pbDefaultVal(ty) {
       const prim = _pbPrim(ty);
-      if (prim === 'i32' || prim === 'i64' || prim === 'u64' || prim === 'f64') return 0;
+      if (prim === 'i32' || prim === 'u32' || prim === 'i64' || prim === 'u64' || prim === 'f64') return 0;
       if (prim === 'bool') return false;
-      if (prim === 'str' || prim === 'ts') return '';
+      if (prim === 'str' || prim === 'ts' || _pbEnumRef(ty)) return '';
       if (prim === 'bytes' || _pbListType(ty)) return [];
       if (_pbMapType(ty) || _pbModelRef(ty)) return {};
       return null;
@@ -590,8 +599,14 @@
       for (let i = 0; i < flds.length; i++) {
         const f = flds[i];
         byTag[_pbFieldTag(f, i)] = f;
+        if (_pbIsOpt(f.ty)) continue;
         if (_pbListType(f.ty)) res[f.name] = [];
         else if (_pbMapType(f.ty)) res[f.name] = {};
+        else if (_pbModelRef(f.ty)) continue;
+        else {
+          const def = _pbDefaultVal(f.ty);
+          if (def !== null) res[f.name] = def;
+        }
       }
       let pos = 0;
       while (pos < u8.length) {
@@ -604,16 +619,24 @@
           let vBig; [vBig, pos] = _pbReadVarintBigInt(u8, pos);
           if (f) {
             const listTy = _pbListType(f.ty);
-            if (listTy) res[f.name].push(_pbDecodeVarintVal(listTy, vBig));
-            else res[f.name] = _pbDecodeVarintVal(f.ty, vBig);
+            if (listTy) {
+              if (!Array.isArray(res[f.name])) res[f.name] = [];
+              res[f.name].push(_pbDecodeVarintVal(listTy, vBig));
+            } else {
+              res[f.name] = _pbDecodeVarintVal(f.ty, vBig);
+            }
           }
         } else if (wireType === 1) {
           const dv = new DataView(u8.buffer, u8.byteOffset + pos, 8);
           const v = dv.getFloat64(0, true);
           pos += 8;
           if (f) {
-            if (_pbListType(f.ty)) res[f.name].push(v);
-            else res[f.name] = v;
+            if (_pbListType(f.ty)) {
+              if (!Array.isArray(res[f.name])) res[f.name] = [];
+              res[f.name].push(v);
+            } else {
+              res[f.name] = v;
+            }
           }
         } else if (wireType === 2) {
           let len; [len, pos] = _pbReadVarint(u8, pos);
@@ -631,8 +654,10 @@
               ], nodeMap);
               const k = entry.key !== undefined ? String(entry.key) : '';
               const v = entry.value !== undefined ? entry.value : _pbDefaultVal(vTy);
+              if (!res[f.name] || typeof res[f.name] !== 'object' || Array.isArray(res[f.name])) res[f.name] = {};
               res[f.name][k] = v;
             } else if (listTy) {
+              if (!Array.isArray(res[f.name])) res[f.name] = [];
               const elModelRef = _pbModelRef(listTy);
               if (elModelRef) {
                 res[f.name].push(decodeProtoMessage(slice, elModelRef, nodeMap));
@@ -654,8 +679,12 @@
           const v = dv.getFloat32(0, true);
           pos += 4;
           if (f) {
-            if (_pbListType(f.ty)) res[f.name].push(v);
-            else res[f.name] = v;
+            if (_pbListType(f.ty)) {
+              if (!Array.isArray(res[f.name])) res[f.name] = [];
+              res[f.name].push(v);
+            } else {
+              res[f.name] = v;
+            }
           }
         } else {
           break;

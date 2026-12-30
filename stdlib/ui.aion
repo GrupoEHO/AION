@@ -57,10 +57,10 @@
   #N_inp:INP[w:w, h:h, r:8, bg:bg, color:text_color, bind:bind, border:border, focus_border:focus_border, label:label]{}
 }
 
-#CMP_UiDateField(label:str, bind:any, w:str = 100%, h:i32 = 44, bg:str = #FFFFFF, border:str = #CBD5E1, focus_border:str = #2563EB, label_color:str = #334155, text_color:str = #0F172A) {
+#CMP_UiDateField(label:str, placeholder:str = "Seleccionar fecha", bind:any, format:str = "YYYY-MM-DD", display_format:str = "", locale:str = "es-MX", first_day:i32 = 1, min:any = "", max:any = "", clearable:bool = false, disabled:bool = false, picker_mode:str = "calendar", w:str = 100%, h:i32 = 44, bg:str = #FFFFFF, border:str = #CBD5E1, focus_border:str = #2563EB, label_color:str = #334155, text_color:str = #0F172A, placeholder_color:str = #94A3B8) {
   #N_wrap:FLEX[dir:col, justify:start, align:stretch, gap:6, w:w, h:72]{#N_lbl, #N_inp}
   #N_lbl:TXT[size:13, weight:600, color:label_color, role:"label", for:#N_inp]{"{label}"}
-  #N_inp:INP[w:100%, h:h, r:8, bg:bg, color:text_color, bind:bind, type:date, border:border, focus_border:focus_border]{}
+  #N_inp:INP[w:100%, h:h, r:8, bg:bg, color:text_color, placeholder_color:placeholder_color, bind:bind, type:date, format:format, display_format:display_format, locale:locale, first_day:first_day, min:min, max:max, clearable:clearable, disabled:disabled, picker_mode:picker_mode, border:border, focus_border:focus_border]{"{placeholder}"}
 }
 
 #CMP_UiSliderField(label:str, bind:any, min:i32 = 0, max:i32 = 100, step:i32 = 1, accent:str = #2563EB, label_color:str = #334155, w:str = 100%) {

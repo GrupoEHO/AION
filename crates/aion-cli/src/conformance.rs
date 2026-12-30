@@ -1864,6 +1864,10 @@ public class JSONTokener {
             "package android.content.res;\nimport java.io.*;\npublic class AssetManager { public InputStream open(String f) throws IOException { return new ByteArrayInputStream(new byte[0]); } }\n",
         ),
         (
+            "android/util/Base64.java",
+            "package android.util;\npublic class Base64 {\n  public static final int DEFAULT = 0;\n  public static final int NO_WRAP = 2;\n  public static String encodeToString(byte[] input, int flags) {\n    if (input == null) return \"\";\n    return java.util.Base64.getEncoder().encodeToString(input);\n  }\n  public static byte[] decode(String str, int flags) {\n    if (str == null) throw new IllegalArgumentException(\"null\");\n    return java.util.Base64.getDecoder().decode(str);\n  }\n}\n",
+        ),
+        (
             "android/util/DisplayMetrics.java",
             "package android.util;\npublic class DisplayMetrics { public int widthPixels = 390; public int heightPixels = 844; public float density = 1.0f; }\n",
         ),
@@ -2016,8 +2020,20 @@ public class JSONTokener {
             "package android.widget;\nimport android.content.Context;\nimport android.graphics.Bitmap;\nimport android.view.View;\npublic class ImageView extends View {\n  public enum ScaleType { FIT_CENTER, CENTER_CROP }\n  public ImageView(Context c) { super(c); }\n  public void setScaleType(ScaleType s) {}\n  public void setImageBitmap(Bitmap b) {}\n}\n",
         ),
         (
+            "android/content/DialogInterface.java",
+            "package android.content;\npublic interface DialogInterface {\n  int BUTTON_POSITIVE = -1;\n  int BUTTON_NEGATIVE = -2;\n  int BUTTON_NEUTRAL = -3;\n  interface OnClickListener { void onClick(DialogInterface dialog, int which); }\n  void dismiss();\n  void cancel();\n}\n",
+        ),
+        (
+            "android/widget/DatePicker.java",
+            "package android.widget;\nimport android.content.Context;\nimport android.view.View;\npublic class DatePicker extends View {\n  public DatePicker(Context c) { super(c); }\n  public void setMinDate(long minDate) {}\n  public void setMaxDate(long maxDate) {}\n  public void setFirstDayOfWeek(int firstDayOfWeek) {}\n}\n",
+        ),
+        (
             "android/app/AlertDialog.java",
-            "package android.app;\nimport android.content.Context;\nimport android.view.View;\npublic class AlertDialog {\n  public static class Builder {\n    public Builder(Context c) {}\n    public Builder setView(View v) { return this; }\n    public Builder setNegativeButton(CharSequence text, Object l) { return this; }\n    public AlertDialog create() { return new AlertDialog(); }\n  }\n  public void show() {}\n  public void dismiss() {}\n}\n",
+            "package android.app;\nimport android.content.Context;\nimport android.content.DialogInterface;\nimport android.view.View;\npublic class AlertDialog implements DialogInterface {\n  public static final int THEME_DEVICE_DEFAULT_DARK = 4;\n  public static final int THEME_DEVICE_DEFAULT_LIGHT = 5;\n  public static class Builder {\n    public Builder(Context c) {}\n    public Builder setView(View v) { return this; }\n    public Builder setNegativeButton(CharSequence text, Object l) { return this; }\n    public AlertDialog create() { return new AlertDialog(); }\n  }\n  public void setButton(int whichButton, CharSequence text, DialogInterface.OnClickListener listener) {}\n  public void show() {}\n  public void dismiss() {}\n  public void cancel() {}\n}\n",
+        ),
+        (
+            "android/app/DatePickerDialog.java",
+            "package android.app;\nimport android.content.Context;\nimport android.content.DialogInterface;\nimport android.widget.DatePicker;\npublic class DatePickerDialog extends AlertDialog implements DialogInterface.OnClickListener {\n  public interface OnDateSetListener { void onDateSet(DatePicker view, int year, int month, int dayOfMonth); }\n  private final DatePicker picker;\n  public DatePickerDialog(Context c, int themeResId, OnDateSetListener l, int y, int m, int d) { this.picker = new DatePicker(c); }\n  public DatePicker getDatePicker() { return picker; }\n  @Override public void onClick(DialogInterface dialog, int which) {}\n}\n",
         ),
         (
             "android/widget/AdapterView.java",

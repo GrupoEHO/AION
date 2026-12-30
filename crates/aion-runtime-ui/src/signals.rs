@@ -90,6 +90,8 @@ pub struct SignalStore {
     subscribers: BTreeMap<NodeId, BTreeSet<NodeId>>,
     dirty_nodes: BTreeSet<NodeId>,
     now_ms: Option<f64>,
+    loaded_modules: BTreeSet<String>,
+    module_signal_owners: BTreeMap<String, Vec<NodeId>>,
 }
 
 impl SignalStore {
@@ -176,6 +178,142 @@ impl SignalStore {
 
     pub fn is_computed(&self, signal_id: &NodeId) -> bool {
         self.computed_exprs.contains_key(signal_id)
+    }
+
+    /// Returns `true` if deferred module `module_name` is currently merged into this store.
+    pub fn is_module_loaded(&self, module_name: &str) -> bool {
+        self.loaded_modules.contains(module_name)
+    }
+
+    /// Returns the set of currently loaded deferred module names.
+    pub fn loaded_modules(&self) -> &BTreeSet<String> {
+        &self.loaded_modules
+    }
+
+    /// Incrementally merges `#S_*`, `#C_*`, and UI subscriptions from a deferred module chunk
+    /// without disturbing existing `core` signal values. Rebuilds the `#C_*` topological graph
+    /// and evaluates newly added computed signals.
+    pub fn merge_module_nodes(
+        &mut self,
+        module_name: &str,
+        nodes: &[aion_ast::FlatNode],
+    ) -> Vec<NodeId> {
+        let mut added: Vec<NodeId> = Vec::new();
+        for node in nodes {
+            match &node.kind {
+                NodeKind::Signal(sig) => {
+                    if !self.values.contains_key(&node.id) {
+                        let initial = eval_signal_expr_with_now(
+                            &sig.init,
+                            &self.values,
+                            &BTreeMap::new(),
+                            self.now_ms,
+                        );
+                        self.values.insert(node.id.clone(), initial);
+                        self.subscribers.entry(node.id.clone()).or_default();
+                        added.push(node.id.clone());
+                    }
+                }
+                NodeKind::Computed(comp) => {
+                    let mut deps = BTreeSet::new();
+                    collect_expr_signal_refs(&comp.expr, &mut deps);
+                    deps.remove(&node.id);
+                    for dep in &deps {
+                        self.reverse_computed_deps
+                            .entry(dep.clone())
+                            .or_default()
+                            .insert(node.id.clone());
+                    }
+                    self.computed_deps.insert(node.id.clone(), deps);
+                    self.computed_exprs.insert(node.id.clone(), comp.expr.clone());
+                    self.values.insert(node.id.clone(), SignalValue::Null);
+                    self.subscribers.entry(node.id.clone()).or_default();
+                    self.stale_computed.insert(node.id.clone());
+                    added.push(node.id.clone());
+                }
+                _ => {}
+            }
+        }
+
+        for node in nodes {
+            if let NodeKind::Ui(ui) = &node.kind {
+                if let UiBody::Text { interpolations, .. } = &ui.body {
+                    for sig_id in interpolations {
+                        self.subscribers
+                            .entry(sig_id.clone())
+                            .or_default()
+                            .insert(node.id.clone());
+                    }
+                }
+                for arg in ui.all_arg_values() {
+                    if let UiArg::NodeRef(sig_id) = arg {
+                        if self.values.contains_key(sig_id) {
+                            self.subscribers
+                                .entry(sig_id.clone())
+                                .or_default()
+                                .insert(node.id.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        self.loaded_modules.insert(module_name.to_string());
+        self.module_signal_owners
+            .entry(module_name.to_string())
+            .or_default()
+            .extend(added.iter().cloned());
+
+        self.build_topological_order();
+        let _ = self.recompute_all();
+        added
+    }
+
+    /// Purges all `#S_*`, `#C_*`, computed dependencies, and UI subscriptions belonging to
+    /// deferred module `module_name`, leaving `core` signals intact.
+    pub fn unload_module(&mut self, module_name: &str) -> Vec<NodeId> {
+        self.loaded_modules.remove(module_name);
+        let Some(owned_ids) = self.module_signal_owners.remove(module_name) else {
+            return Vec::new();
+        };
+        let owned_set: BTreeSet<NodeId> = owned_ids.iter().cloned().collect();
+
+        for id in &owned_ids {
+            self.values.remove(id);
+            self.computed_exprs.remove(id);
+            if let Some(deps) = self.computed_deps.remove(id) {
+                for dep in deps {
+                    if let Some(rev) = self.reverse_computed_deps.get_mut(&dep) {
+                        rev.remove(id);
+                    }
+                }
+            }
+            self.reverse_computed_deps.remove(id);
+            self.stale_computed.remove(id);
+            self.subscribers.remove(id);
+            self.dirty_nodes.remove(id);
+            if let Some(active) = &mut self.active_computed {
+                active.remove(id);
+            }
+        }
+
+        // Remove any lingering reverse deps pointing to unloaded computed IDs
+        for rev in self.reverse_computed_deps.values_mut() {
+            rev.retain(|cid| !owned_set.contains(cid));
+        }
+
+        self.build_topological_order();
+        owned_ids
+    }
+
+    /// Purges all currently loaded deferred modules in one atomic operation.
+    pub fn unload_all_modules(&mut self) -> Vec<NodeId> {
+        let names: Vec<String> = self.loaded_modules.iter().cloned().collect();
+        let mut removed = Vec::new();
+        for name in names {
+            removed.extend(self.unload_module(&name));
+        }
+        removed
     }
 
     /// Returns the injected deterministic clock timestamp in unix ms, if set.
@@ -692,6 +830,9 @@ impl SignalStore {
                                 SignalValue::Null => String::new(),
                                 v => v.to_string(),
                             });
+                        }
+                        "JSON_STRINGIFY" => {
+                            return Some(signal_to_json_string(&eval_arg(0)));
                         }
                         _ => {}
                     }
@@ -1541,6 +1682,13 @@ fn eval_stdlib_call_owned(
                         let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
                         return SignalValue::F64(aion_ast::stdlib_helpers::date_parse_ms(&s) as f64);
                     }
+                    "PARSE_DATE" => {
+                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let fmt = eval_args.get(1).map(|v| v.to_string());
+                        return SignalValue::F64(
+                            aion_ast::stdlib_helpers::parse_date_ms(&s, fmt.as_deref()) as f64,
+                        );
+                    }
                     "DATE_ADD" => {
                         let ts = eval_args.first().and_then(SignalValue::as_f64).unwrap_or(0.0) as i64;
                         let amt = eval_args.get(1).and_then(SignalValue::as_f64).unwrap_or(0.0) as i64;
@@ -1765,12 +1913,18 @@ fn eval_stdlib_call_owned(
                         return SignalValue::Str(aion_ast::stdlib_helpers::url_decode(&s));
                     }
                     "BASE64_ENCODE" => {
-                        let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
-                        return SignalValue::Str(aion_ast::stdlib_helpers::base64_encode(&s));
+                        let bytes = eval_args
+                            .first()
+                            .map(signal_value_to_bytes)
+                            .unwrap_or_default();
+                        return SignalValue::Str(aion_ast::stdlib_helpers::base64_encode_bytes(&bytes));
                     }
                     "BASE64_DECODE" => {
                         let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
-                        return SignalValue::Str(aion_ast::stdlib_helpers::base64_decode(&s));
+                        let bytes = aion_ast::stdlib_helpers::base64_decode_bytes(&s);
+                        return SignalValue::List(
+                            bytes.into_iter().map(|b| SignalValue::I32(b as i32)).collect(),
+                        );
                     }
                     "CSV_PARSE" => {
                         let s = eval_args.first().map(|v| v.to_string()).unwrap_or_default();
@@ -1792,6 +1946,29 @@ fn eval_stdlib_call_owned(
                             _ => Vec::new(),
                         };
                         return SignalValue::Str(aion_ast::stdlib_helpers::csv_stringify(&rows));
+                    }
+                    "JSON_PARSE" => {
+                        let raw = match eval_args.first() {
+                            Some(SignalValue::Str(s)) => s.trim().to_string(),
+                            Some(SignalValue::Null) | None => String::new(),
+                            Some(other) => other.to_string(),
+                        };
+                        if raw.is_empty() {
+                            return SignalValue::Map(BTreeMap::new());
+                        }
+                        match serde_json::from_str::<serde_json::Value>(&raw) {
+                            Ok(val) => {
+                                if eval_args.0.len() >= 2 && !val.is_object() {
+                                    return SignalValue::Map(BTreeMap::new());
+                                }
+                                return json_value_to_signal(val);
+                            }
+                            Err(_) => return SignalValue::Map(BTreeMap::new()),
+                        }
+                    }
+                    "JSON_STRINGIFY" => {
+                        let v = eval_args.first().unwrap_or(&SignalValue::Null);
+                        return SignalValue::Str(signal_to_json_string(v));
                     }
                     "RAND" => return SignalValue::F64(aion_ast::stdlib_helpers::rand_f64()),
                     "RAND_INT" => {
@@ -1987,6 +2164,26 @@ fn format_iso_date(raw: &str, fmt: &str) -> String {
         .replace("ss", ss)
 }
 
+fn signal_value_to_bytes(v: &SignalValue) -> Vec<u8> {
+    match v {
+        SignalValue::Str(s) => s.as_bytes().to_vec(),
+        SignalValue::List(items) => items
+            .iter()
+            .filter_map(|it| match it {
+                SignalValue::I32(n) => Some((*n & 0xFF) as u8),
+                SignalValue::F64(f) => Some((*f as i64 & 0xFF) as u8),
+                _ => None,
+            })
+            .collect(),
+        SignalValue::Map(m) => m
+            .get("bytes")
+            .map(signal_value_to_bytes)
+            .unwrap_or_default(),
+        SignalValue::Null => Vec::new(),
+        other => other.to_string().into_bytes(),
+    }
+}
+
 fn signal_eq(a: &SignalValue, b: &SignalValue) -> bool {
     if a == b {
         return true;
@@ -2001,6 +2198,40 @@ fn signal_eq(a: &SignalValue, b: &SignalValue) -> bool {
     false
 }
 
+fn json_value_to_signal(v: serde_json::Value) -> SignalValue {
+    match v {
+        serde_json::Value::Null => SignalValue::Null,
+        serde_json::Value::Bool(b) => SignalValue::Bool(b),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                if let Ok(i32_val) = i32::try_from(i) {
+                    return SignalValue::I32(i32_val);
+                }
+            }
+            SignalValue::F64(n.as_f64().unwrap_or(0.0))
+        }
+        serde_json::Value::String(s) => SignalValue::Str(s),
+        serde_json::Value::Array(arr) => {
+            SignalValue::List(arr.into_iter().map(json_value_to_signal).collect())
+        }
+        serde_json::Value::Object(obj) => {
+            let mut map = BTreeMap::new();
+            for (k, val) in obj {
+                map.insert(k, json_value_to_signal(val));
+            }
+            SignalValue::Map(map)
+        }
+    }
+}
+
+fn signal_to_json_string(v: &SignalValue) -> String {
+    match v {
+        SignalValue::Null => "null".to_string(),
+        SignalValue::F64(f) if !f.is_finite() => "null".to_string(),
+        other => serde_json::to_string(other).unwrap_or_else(|_| "null".to_string()),
+    }
+}
+
 #[cfg(test)]
 mod bi_perf_tests {
     use super::*;
@@ -2011,6 +2242,7 @@ mod bi_perf_tests {
             id: NodeId::new(id),
             span: Span::default(),
             source_file: None,
+            module_id: None,
             kind: NodeKind::Signal(SignalNode {
                 ty,
                 init: Expr {
@@ -2028,6 +2260,7 @@ mod bi_perf_tests {
             id: NodeId::new(id),
             span: Span::default(),
             source_file: None,
+            module_id: None,
             kind: NodeKind::Computed(ComputedNode {
                 ty,
                 expr: Expr {
@@ -2151,5 +2384,54 @@ mod bi_perf_tests {
         assert_eq!(eval(BinaryOp::Ge, "2026-12-22", "2026-12-28"), SignalValue::Bool(false));
         assert_eq!(eval(BinaryOp::Le, "2027-01-04", "2027-01-04"), SignalValue::Bool(true));
         assert_eq!(eval(BinaryOp::Gt, "2027-01-05", "2027-01-04"), SignalValue::Bool(true));
+    }
+
+    #[test]
+    fn signal_store_merges_and_unloads_deferred_modules_cleanly() {
+        let core_prog = Program::new(vec![make_sig(
+            "#S_tax_rate",
+            AionType::F64,
+            ExprKind::Float(0.16),
+        )]);
+        let mut store = SignalStore::from_program(&core_prog);
+        assert_eq!(store.get(&NodeId::new("#S_tax_rate")), Some(&SignalValue::F64(0.16)));
+        assert!(!store.is_module_loaded("sales"));
+
+        // Merge deferred `sales` module with `#S_sal_sub` and `#C_sal_tax` depending on core `#S_tax_rate`
+        let mut sal_sub = make_sig("#S_sal_sub", AionType::F64, ExprKind::Float(100.0));
+        sal_sub.module_id = Some("sales".to_string());
+        let mut sal_tax = make_comp(
+            "#C_sal_tax",
+            AionType::F64,
+            ExprKind::Binary {
+                op: BinaryOp::Mul,
+                left: Box::new(Expr {
+                    kind: ExprKind::NodeRef(NodeId::new("#S_sal_sub")),
+                    span: Span::default(),
+                }),
+                right: Box::new(Expr {
+                    kind: ExprKind::NodeRef(NodeId::new("#S_tax_rate")),
+                    span: Span::default(),
+                }),
+            },
+        );
+        sal_tax.module_id = Some("sales".to_string());
+
+        let added = store.merge_module_nodes("sales", &[sal_sub, sal_tax]);
+        assert_eq!(added.len(), 2);
+        assert!(store.is_module_loaded("sales"));
+        assert_eq!(store.get(&NodeId::new("#C_sal_tax")), Some(&SignalValue::F64(16.0)));
+
+        // Mutating core `#S_tax_rate` reactively recomputes deferred `#C_sal_tax`
+        let _ = store.set(&NodeId::new("#S_tax_rate"), SignalValue::F64(0.20)).unwrap();
+        assert_eq!(store.get(&NodeId::new("#C_sal_tax")), Some(&SignalValue::F64(20.0)));
+
+        // Unloading `sales` purges `#S_sal_sub` and `#C_sal_tax` while preserving core `#S_tax_rate`
+        let removed = store.unload_module("sales");
+        assert_eq!(removed.len(), 2);
+        assert!(!store.is_module_loaded("sales"));
+        assert!(store.get(&NodeId::new("#S_sal_sub")).is_none());
+        assert!(store.get(&NodeId::new("#C_sal_tax")).is_none());
+        assert_eq!(store.get(&NodeId::new("#S_tax_rate")), Some(&SignalValue::F64(0.20)));
     }
 }

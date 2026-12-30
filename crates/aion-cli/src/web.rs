@@ -159,6 +159,7 @@ pub fn build_web_router(state: WebState) -> Router {
     Router::new()
         .route("/", get(serve_index))
         .route("/__aion/bundle.json", get(serve_bundle))
+        .route("/__aion/modules/{module}", get(serve_deferred_module_chunk))
         .route("/__aion/events", get(serve_sse_events))
         .route("/__aion/reload", post(handle_hot_reload))
         .route("/__aion/restart", post(handle_hot_restart))
@@ -577,26 +578,118 @@ async fn serve_bundle(
         }
     }
 
-    match compute_layout(&program, viewport, Some(&signal_store)) {
-        Ok(layout) => {
+    match (
+        compute_layout(&program, Viewport::MOBILE, Some(&signal_store)),
+        compute_layout(&program, Viewport::DESKTOP, Some(&signal_store)),
+    ) {
+        (Ok(mobile_layout), Ok(desktop_layout)) => {
+            let layout = if viewport.name == "desktop" {
+                desktop_layout.clone()
+            } else {
+                mobile_layout.clone()
+            };
             let overflows = layout.detect_overflows();
-            let icons = aion_ext::collect_program_icons(&program, &state.registry);
-            let ext_plugins =
-                crate::web_build::collect_web_ext_plugins_inner(&program, &state.registry, None)
-                    .unwrap_or_default();
             let project_meta = crate::web_build::ProjectMeta::load_from_dir(Path::new("."));
-            let payload = json!({
-                "revision": revision,
-                "program": program,
-                "signals": initial_signals,
-                "icons": icons,
-                "extPlugins": ext_plugins,
-                "clientEnv": project_meta.client_env,
-                "layout": layout,
-                "overflows": overflows,
-                "proto": proto,
-                "last_error": last_error,
-            });
+            let is_deferred = crate::web_build::chunks::has_deferred_modules(&program);
+
+            let payload = if is_deferred {
+                let rev_ver = format!("dev+{revision}");
+                match crate::web_build::chunks::split_lowered_program(
+                    &program,
+                    &signal_store,
+                    &mobile_layout,
+                    &desktop_layout,
+                    &state.registry,
+                    None,
+                    &rev_ver,
+                    false,
+                ) {
+                    Ok(split) => {
+                        let mut core_signals = serde_json::Map::new();
+                        for n in &split.core_program.nodes {
+                            if matches!(n.kind, NodeKind::Signal(_) | NodeKind::Computed(_)) {
+                                if let Some(val) = signal_store.get(&n.id) {
+                                    core_signals.insert(
+                                        n.id.as_str().to_string(),
+                                        serde_json::to_value(val).unwrap_or(serde_json::Value::Null),
+                                    );
+                                }
+                            }
+                        }
+                        let core_icons =
+                            aion_ext::collect_program_icons(&split.core_program, &state.registry);
+                        let core_ext = crate::web_build::collect_web_ext_plugins_inner(
+                            &split.core_program,
+                            &state.registry,
+                            None,
+                        )
+                        .unwrap_or_default();
+                        let core_mobile = crate::web_build::chunks::filter_layout_tree(
+                            &mobile_layout,
+                            &split.core_ids,
+                        );
+                        let core_desktop = crate::web_build::chunks::filter_layout_tree(
+                            &desktop_layout,
+                            &split.core_ids,
+                        );
+                        let core_layout = if viewport.name == "desktop" {
+                            core_desktop.clone()
+                        } else {
+                            core_mobile.clone()
+                        };
+                        let manifest = crate::web_build::chunks::build_deferred_manifest(
+                            project_meta.name.as_deref().unwrap_or("AION Dev"),
+                            &rev_ver,
+                            &split.build_hash,
+                            "/__aion/bundle.json",
+                            "",
+                            &project_meta,
+                            &split.chunks,
+                            Some("/__aion/modules/{module}"),
+                        );
+                        json!({
+                            "revision": revision,
+                            "buildHash": split.build_hash,
+                            "program": split.core_program,
+                            "signals": core_signals,
+                            "icons": core_icons,
+                            "extPlugins": core_ext,
+                            "clientEnv": project_meta.client_env,
+                            "layout": core_layout,
+                            "layouts": { "mobile": core_mobile, "desktop": core_desktop },
+                            "deferred": manifest,
+                            "overflows": overflows,
+                            "proto": proto,
+                            "last_error": last_error,
+                        })
+                    }
+                    Err(e) => {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            json!({ "ok": false, "error": e }).to_string(),
+                        )
+                            .into_response();
+                    }
+                }
+            } else {
+                let icons = aion_ext::collect_program_icons(&program, &state.registry);
+                let ext_plugins =
+                    crate::web_build::collect_web_ext_plugins_inner(&program, &state.registry, None)
+                        .unwrap_or_default();
+                json!({
+                    "revision": revision,
+                    "program": program,
+                    "signals": initial_signals,
+                    "icons": icons,
+                    "extPlugins": ext_plugins,
+                    "clientEnv": project_meta.client_env,
+                    "layout": layout,
+                    "overflows": overflows,
+                    "proto": proto,
+                    "last_error": last_error,
+                })
+            };
             (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, "application/json")],
@@ -604,11 +697,59 @@ async fn serve_bundle(
             )
                 .into_response()
         }
-        Err(err) => (
+        (Err(err), _) | (_, Err(err)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             [(header::CONTENT_TYPE, "application/json")],
             json!({ "ok": false, "error": err.to_string() }).to_string(),
         )
             .into_response(),
     }
+}
+
+async fn serve_deferred_module_chunk(
+    State(state): State<WebState>,
+    AxumPath(module_name): AxumPath<String>,
+) -> Response {
+    let (revision, program) = {
+        let guard = state.live.read().unwrap();
+        (guard.revision, guard.program.clone())
+    };
+    let program = aion_ir::LoweredProgram::for_ui_target(&program)
+        .map(|ir| ir.into_program())
+        .unwrap_or(program);
+    let signal_store = SignalStore::from_program(&program);
+    let (Ok(mobile_layout), Ok(desktop_layout)) = (
+        compute_layout(&program, Viewport::MOBILE, Some(&signal_store)),
+        compute_layout(&program, Viewport::DESKTOP, Some(&signal_store)),
+    ) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "layout error").into_response();
+    };
+    let rev_ver = format!("dev+{revision}");
+    let Ok(split) = crate::web_build::chunks::split_lowered_program(
+        &program,
+        &signal_store,
+        &mobile_layout,
+        &desktop_layout,
+        &state.registry,
+        None,
+        &rev_ver,
+        false,
+    ) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "chunk split error").into_response();
+    };
+    let Some(chunk) = split.chunks.get(&module_name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "application/json")],
+            json!({ "ok": false, "code": "E_UNKNOWN_MODULE", "module": module_name }).to_string(),
+        )
+            .into_response();
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(header::CACHE_CONTROL, "private, no-cache")
+        .header(header::ETAG, format!("\"{}\"", chunk.sha256))
+        .body(Body::from(chunk.payload_json.clone()))
+        .unwrap()
 }

@@ -341,7 +341,8 @@ mod tests {
 #SRV_std:HTTP[port:8080]
 #S_folio:str = PAD_LEFT("45", 5, "0")
 #S_url:str = URL_DECODE(URL_ENCODE("cotizacion #1 & mas"))
-#S_b64:str = BASE64_DECODE(BASE64_ENCODE("AION-v0.2"))
+#S_b64_bytes:bytes = BASE64_DECODE(BASE64_ENCODE("AION-v0.2"))
+#S_b64:str = BASE64_ENCODE(#S_b64_bytes)
 #S_sub:str = SUBSTR("COT-00045", 4, 5)
 #S_sw:bool = STARTS_WITH("COT-00045", "COT-")
 #S_ew:bool = ENDS_WITH("COT-00045", "45")
@@ -365,7 +366,8 @@ mod tests {
 #TEST_std_ui:UI {
   assert #S_folio == "00045"
   assert #S_url == "cotizacion #1 & mas"
-  assert #S_b64 == "AION-v0.2"
+  assert #S_b64 == "QUlPTi12MC4y"
+  assert LEN(#S_b64_bytes) == 9
   assert #S_sub == "00045"
   assert #S_sw == true
   assert #S_ew == true

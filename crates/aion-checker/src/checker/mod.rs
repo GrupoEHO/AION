@@ -1,4 +1,5 @@
 mod backend;
+mod deferred;
 mod expr;
 mod layout_and_security;
 mod types_and_cycles;
@@ -249,6 +250,11 @@ fn collect_orphan_ui_warnings(program: &Program, diagnostics: &mut Vec<Diagnosti
 
     for node in &program.nodes {
         match &node.kind {
+            NodeKind::Use(u) if u.deferred => {
+                if let Some(entry_id) = &u.entry {
+                    referenced.insert(entry_id.clone());
+                }
+            }
             NodeKind::Ui(ui) => {
                 if let UiBody::Children(children) = &ui.body {
                     for child in children {
@@ -346,6 +352,9 @@ struct Checker<'a> {
     tests: HashMap<NodeId, (&'a TestNode, Span)>,
     uis: HashMap<NodeId, (&'a UiNode, Span)>,
     canvas_signals: HashSet<NodeId>,
+    deferred_modules: HashMap<String, (&'a aion_ast::UseNode, Span)>,
+    node_modules: HashMap<NodeId, String>,
+    deferred_entries: HashMap<NodeId, String>,
 }
 
 impl<'a> Checker<'a> {
@@ -372,11 +381,15 @@ impl<'a> Checker<'a> {
             tests: HashMap::new(),
             uis: HashMap::new(),
             canvas_signals: HashSet::new(),
+            deferred_modules: HashMap::new(),
+            node_modules: HashMap::new(),
+            deferred_entries: HashMap::new(),
         }
     }
 
     fn run(&mut self) {
         self.collect_symbols();
+        self.check_deferred_modules();
         self.check_enums();
         self.check_themes();
         self.check_models();
@@ -454,6 +467,9 @@ impl<'a> Checker<'a> {
                 continue;
             }
             seen_ids.insert(node.id.clone(), node.source_file.clone());
+            if let Some(mod_id) = &node.module_id {
+                self.node_modules.insert(node.id.clone(), mod_id.clone());
+            }
 
             match &node.kind {
                 NodeKind::Cfg(cfg) => {
@@ -485,7 +501,16 @@ impl<'a> Checker<'a> {
                     self.ext_nodes
                         .insert(ext.alias.clone(), (ext, manifest, node.span));
                 }
-                NodeKind::Use(_) => {}
+                NodeKind::Use(u) => {
+                    if u.deferred {
+                        if let Some(alias) = &u.namespace {
+                            self.deferred_modules.insert(alias.clone(), (u, node.span));
+                            if let Some(entry_id) = &u.entry {
+                                self.deferred_entries.insert(entry_id.clone(), alias.clone());
+                            }
+                        }
+                    }
+                }
                 NodeKind::Srv(srv) => {
                     self.srvs.insert(node.id.clone(), (srv, node.span));
                 }

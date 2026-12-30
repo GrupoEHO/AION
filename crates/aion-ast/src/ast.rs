@@ -81,7 +81,11 @@ impl NodeId {
             Some(NodePrefix::Cfg)
         } else if body == "EXT" || body.starts_with("EXT:") {
             Some(NodePrefix::Ext)
-        } else if body == "USE" || body.starts_with("USE:") {
+        } else if body == "USE"
+            || body.starts_with("USE:")
+            || body == "USE_DEFERRED"
+            || body.starts_with("USE_DEFERRED:")
+        {
             Some(NodePrefix::Use)
         } else if body.starts_with("SRV") {
             Some(NodePrefix::Srv)
@@ -169,6 +173,9 @@ pub struct FlatNode {
     pub kind: NodeKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_file: Option<String>,
+    /// Deferred module ownership (`None` = `core`, `Some("sales")` = deferred module `sales`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_id: Option<String>,
 }
 
 impl FlatNode {
@@ -178,6 +185,7 @@ impl FlatNode {
             span,
             kind,
             source_file: None,
+            module_id: None,
         }
     }
 }
@@ -320,11 +328,21 @@ pub struct ComponentNode {
     pub nodes: Vec<FlatNode>,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UseNode {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deferred: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

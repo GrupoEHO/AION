@@ -1355,6 +1355,20 @@ impl<'a> Checker<'a> {
                 None
             }
             EventAction::Generic { name, args } => {
+                if name == "LOAD_MODULE" {
+                    return Some("LOAD_MODULE".to_string());
+                }
+                if name == "NAV" {
+                    if let Some(Expr {
+                        kind: ExprKind::NodeRef(target),
+                        ..
+                    }) = args.first()
+                    {
+                        if let Some(mod_name) = self.deferred_entries.get(target) {
+                            return Some(format!("NAV({target}) [deferred module `{mod_name}`]"));
+                        }
+                    }
+                }
                 if let Some((alias, method)) = name.split_once('.') {
                     if let Some((_, Some(manifest), _)) = self.ext_nodes.get(alias) {
                         if manifest.fns.get(method).map(|s| s.is_async).unwrap_or(false) {

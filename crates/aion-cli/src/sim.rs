@@ -101,6 +101,35 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
     let desktop_state = SimDesktopState::from_args(args.get("desktop_mocks"));
     let ext_mocks = SimExtMocks::from_args(args.get("ext_mocks"));
 
+    let mut deferred_entries: BTreeMap<NodeId, String> = BTreeMap::new();
+    let mut deferred_depends: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut module_mocks: BTreeMap<String, u16> = BTreeMap::new();
+    if let Some(mocks) = args.get("module_mocks").and_then(Value::as_object) {
+        for (mod_name, val) in mocks {
+            let status = if let Some(n) = val.as_u64() {
+                n as u16
+            } else if let Some(n) = val.get("status").and_then(Value::as_u64) {
+                n as u16
+            } else {
+                200
+            };
+            module_mocks.insert(mod_name.clone(), status);
+        }
+    }
+
+    for node in &expanded.nodes {
+        if let NodeKind::Use(u) = &node.kind {
+            if u.deferred {
+                if let Some(alias) = &u.namespace {
+                    deferred_depends.insert(alias.clone(), u.depends.clone());
+                    if let Some(entry) = &u.entry {
+                        deferred_entries.insert(entry.clone(), alias.clone());
+                    }
+                }
+            }
+        }
+    }
+
     let mut ctx = SimContext {
         program: &expanded,
         signals: &mut signals,
@@ -123,6 +152,9 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
         rt_time_us: 0,
         rt_dt_s: 0.001,
         trace: Vec::new(),
+        deferred_entries,
+        deferred_depends,
+        module_mocks,
     };
 
     // Optional preload: seed initial `#S_*` values before running steps.
@@ -484,9 +516,41 @@ struct SimContext<'a> {
     rt_time_us: u64,
     rt_dt_s: f64,
     trace: Vec<String>,
+    deferred_entries: BTreeMap<NodeId, String>,
+    deferred_depends: BTreeMap<String, Vec<String>>,
+    module_mocks: BTreeMap<String, u16>,
 }
 
 impl<'a> SimContext<'a> {
+    fn sim_load_module(&mut self, mod_name: &str) -> Result<(), u16> {
+        if self.signals.is_module_loaded(mod_name) {
+            return Ok(());
+        }
+        let deps = self
+            .deferred_depends
+            .get(mod_name)
+            .cloned()
+            .unwrap_or_default();
+        for dep in deps {
+            self.sim_load_module(&dep)?;
+        }
+        if let Some(&status) = self.module_mocks.get(mod_name) {
+            if status != 200 {
+                self.trace.push(format!("LOAD_MODULE {mod_name} -> HTTP {status}"));
+                return Err(status);
+            }
+        }
+        let mod_nodes: Vec<aion_ast::FlatNode> = self
+            .program
+            .nodes
+            .iter()
+            .filter(|n| n.module_id.as_deref() == Some(mod_name))
+            .cloned()
+            .collect();
+        self.signals.merge_module_nodes(mod_name, &mod_nodes);
+        self.trace.push(format!("LOAD_MODULE {mod_name} -> OK"));
+        Ok(())
+    }
     fn exec_step(&mut self, step_idx: usize, step: &Value) -> Result<(), String> {
         if let Some(ev_name) = step.get("event").and_then(Value::as_str) {
             if ev_name == "init" {
@@ -589,9 +653,11 @@ impl<'a> SimContext<'a> {
         if let Some(node_id) = step.get("change").and_then(Value::as_str) {
             let target = NodeId::new(node_id);
             let raw_val = step.get("value").cloned().unwrap_or(Value::Null);
-            self.apply_widget_change(&target, &raw_val)?;
-            let locals = build_step_locals(step);
-            self.dispatch_node_event(&target, "change", &locals)?;
+            let applied = self.apply_widget_change(&target, &raw_val)?;
+            if applied {
+                let locals = build_step_locals(step);
+                self.dispatch_node_event(&target, "change", &locals)?;
+            }
             return Ok(());
         }
 
@@ -1045,11 +1111,88 @@ impl<'a> SimContext<'a> {
         }
     }
 
-    fn apply_widget_change(&mut self, node_id: &NodeId, raw_val: &Value) -> Result<(), String> {
+    fn resolve_ui_str_prop(&self, arg: Option<&UiArg>) -> String {
+        match arg {
+            Some(UiArg::Str(s)) | Some(UiArg::Ident(s)) => s.clone(),
+            Some(UiArg::NodeRef(sig)) => self
+                .signals
+                .get(sig)
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+            Some(UiArg::Expr(expr)) => self.signals.eval_expr(expr, &BTreeMap::new()).to_string(),
+            _ => String::new(),
+        }
+    }
+
+    fn resolve_ui_bool_prop(&self, arg: Option<&UiArg>) -> bool {
+        match arg {
+            Some(UiArg::Bool(b)) => *b,
+            Some(UiArg::NodeRef(sig)) => self
+                .signals
+                .get(sig)
+                .map(SignalValue::is_truthy)
+                .unwrap_or(false),
+            Some(UiArg::Expr(expr)) => self.signals.eval_expr(expr, &BTreeMap::new()).is_truthy(),
+            _ => false,
+        }
+    }
+
+    fn apply_widget_change(&mut self, node_id: &NodeId, raw_val: &Value) -> Result<bool, String> {
         let Some(node) = self.program.get(node_id) else {
             return Err(format!("unknown UI node `{node_id}` in change step"));
         };
         if let NodeKind::Ui(ui) = &node.kind {
+            if ui.widget == "INP" && self.resolve_ui_bool_prop(ui.get_named("disabled")) {
+                self.trace
+                    .push(format!("CHANGE {node_id} (ignored: disabled)"));
+                return Ok(false);
+            }
+            if ui.widget == "INP" {
+                let inp_type = self.resolve_ui_str_prop(ui.get_named("type")).to_ascii_lowercase();
+                if inp_type == "date" {
+                    let fmt_raw = self.resolve_ui_str_prop(ui.get_named("format"));
+                    let fmt = if fmt_raw.trim().is_empty() {
+                        "YYYY-MM-DD".to_string()
+                    } else {
+                        fmt_raw.trim().to_string()
+                    };
+                    let val_str = json_to_signal_value(raw_val).to_string();
+                    let trimmed = val_str.trim();
+                    if !trimmed.is_empty() {
+                        let Some(ts) = aion_ast::stdlib_helpers::parse_date_strict_ms(trimmed, &fmt) else {
+                            return Err(format!(
+                                "invalid date `{trimmed}` for format `{fmt}` on `{node_id}`"
+                            ));
+                        };
+                        let min_s = self.resolve_ui_str_prop(ui.get_named("min"));
+                        let min_t = min_s.trim();
+                        if !min_t.is_empty() {
+                            if let Some(min_ts) = aion_ast::stdlib_helpers::parse_date_strict_ms(min_t, &fmt)
+                                .or_else(|| aion_ast::stdlib_helpers::parse_date_strict_ms(min_t, "YYYY-MM-DD"))
+                            {
+                                if ts < min_ts {
+                                    return Err(format!(
+                                        "date `{trimmed}` is before min `{min_t}` on `{node_id}`"
+                                    ));
+                                }
+                            }
+                        }
+                        let max_s = self.resolve_ui_str_prop(ui.get_named("max"));
+                        let max_t = max_s.trim();
+                        if !max_t.is_empty() {
+                            if let Some(max_ts) = aion_ast::stdlib_helpers::parse_date_strict_ms(max_t, &fmt)
+                                .or_else(|| aion_ast::stdlib_helpers::parse_date_strict_ms(max_t, "YYYY-MM-DD"))
+                            {
+                                if ts > max_ts {
+                                    return Err(format!(
+                                        "date `{trimmed}` is after max `{max_t}` on `{node_id}`"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let bound = match ui.widget.as_str() {
                 "INP" | "SEL" | "SELECT" | "SW" | "SWITCH" => ui.get_arg("bind", 4),
                 _ => ui.get_named("bind"),
@@ -1062,7 +1205,7 @@ impl<'a> SimContext<'a> {
                 self.trace.push(format!("CHANGE {node_id} -> {sig_id}"));
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn coerce_for_signal(&self, sig_id: &NodeId, val: SignalValue) -> SignalValue {
@@ -1202,16 +1345,10 @@ impl<'a> SimContext<'a> {
         let (handlers, err_handlers, is_disabled) = match self.program.get(node_id) {
             Some(node) => match &node.kind {
                 NodeKind::Ui(ui) => {
-                    let disabled = if event_name == "tap" && ui.widget == "BTN" {
-                        match ui.get_arg("disabled", usize::MAX) {
-                            Some(UiArg::Bool(b)) => *b,
-                            Some(UiArg::NodeRef(sig_id)) => self
-                                .signals
-                                .get(sig_id)
-                                .map(SignalValue::is_truthy)
-                                .unwrap_or(false),
-                            _ => false,
-                        }
+                    let disabled = if (event_name == "tap" && ui.widget == "BTN")
+                        || (event_name == "change" && ui.widget == "INP")
+                    {
+                        self.resolve_ui_bool_prop(ui.get_arg("disabled", usize::MAX))
                     } else {
                         false
                     };
@@ -1423,12 +1560,41 @@ impl<'a> SimContext<'a> {
                 Ok(())
             }
             EventAction::Generic { name, args } => match name.as_str() {
+                "LOAD_MODULE" => {
+                    if let Some(first) = args.first() {
+                        let mod_name = self.signals.eval_expr(first, locals).to_string();
+                        if let Err(status) = self.sim_load_module(&mod_name) {
+                            return Err(format!("E_MODULE_LOAD_{status}:{mod_name}"));
+                        }
+                    }
+                    Ok(())
+                }
+                "UNLOAD_MODULE" => {
+                    if let Some(first) = args.first() {
+                        let mod_name = self.signals.eval_expr(first, locals).to_string();
+                        self.signals.unload_module(&mod_name);
+                        self.trace.push(format!("UNLOAD_MODULE {mod_name}"));
+                    }
+                    Ok(())
+                }
+                "UNLOAD_MODULES" => {
+                    self.signals.unload_all_modules();
+                    self.trace.push("UNLOAD_MODULES".to_string());
+                    Ok(())
+                }
                 "NAV" => {
                     if let Some(Expr {
                         kind: ExprKind::NodeRef(target),
                         ..
                     }) = args.first()
                     {
+                        if let Some(mod_name) = self.deferred_entries.get(target).cloned() {
+                            if !self.signals.is_module_loaded(&mod_name) {
+                                if let Err(status) = self.sim_load_module(&mod_name) {
+                                    return Err(format!("E_MODULE_LOAD_{status}:{mod_name}"));
+                                }
+                            }
+                        }
                         self.active_route = Some(target.clone());
                         self.trace.push(format!("NAV {target}"));
                         if self.program.get(target).is_some() {
@@ -1658,6 +1824,7 @@ impl<'a> SimContext<'a> {
                     Ok(())
                 }
                 "DOWNLOAD" => {
+                    let _ = args.first().map(|e| self.signals.eval_expr(e, locals));
                     let fname = args
                         .get(1)
                         .map(|e| self.signals.eval_expr(e, locals).to_string())
@@ -2087,7 +2254,8 @@ fn ext_to_signal_value(v: &ExtValue) -> SignalValue {
                 .collect(),
         ),
         ExtValue::Ts(t) => SignalValue::I32(*t as i32),
-        ExtValue::Void | ExtValue::Bytes(_) => SignalValue::Null,
+        ExtValue::Bytes(b) => SignalValue::List(b.iter().map(|x| SignalValue::I32(*x as i32)).collect()),
+        ExtValue::Void => SignalValue::Null,
     }
 }
 
@@ -2224,6 +2392,9 @@ pub fn run_ui_test_steps(
         rt_time_us: 0,
         rt_dt_s: 0.001,
         trace: Vec::new(),
+        deferred_entries: BTreeMap::new(),
+        deferred_depends: BTreeMap::new(),
+        module_mocks: BTreeMap::new(),
     };
 
     ctx.dispatch_global_event("init")?;
@@ -2446,5 +2617,128 @@ mod hito_9_1_sim_tests {
         assert_eq!(res["signals"]["#S_rows"].as_array().unwrap().len(), 2);
         assert_eq!(res["signals"]["#S_rows"][0]["name"], json!("Ana"));
         assert_eq!(res["signals"]["#S_rows"][1]["idx"], json!(2));
+    }
+
+    #[test]
+    fn sim_base64_large_binary_utf8_invalid_download_and_json_api() {
+        let src = r##"
+#SRV_api:REMOTE[url:"https://api.example.com", auth:#S_token]
+#API_send_email:#SRV_api.POST["/v1/email/send"] IN{to:str, filename:str, content_b64:str} OUT{ok:bool}
+
+#S_token:str = "tok"
+#S_large_bin:bytes = []
+#S_large_b64:str = ""
+#S_large_rt:bytes = []
+#S_utf8_b64:str = ""
+#S_utf8_rt_b64:str = ""
+#S_unpadded_len:i32 = 0
+#S_invalid_len:i32 = -1
+#S_cer:map<str, any> = {}
+#S_email_payload:str = ""
+#S_email_ok:bool = false
+#S_xml_b64:str = "PD94bWwgdmVyc2lvbj0iMS4wIj8+PGZhY3R1cmEvPg=="
+
+#ACT_roundtrip {
+  #S_large_b64 = BASE64_ENCODE(#S_large_bin)
+  #S_large_rt = BASE64_DECODE(#S_large_b64)
+  #S_utf8_b64 = BASE64_ENCODE("Facturación MX — Año 2026 ¡Éxito! ñÑáéíóú")
+  #S_utf8_rt_b64 = BASE64_ENCODE(BASE64_DECODE(#S_utf8_b64))
+  #S_unpadded_len = LEN(BASE64_DECODE("  SG9sYQ \n "))
+  #S_invalid_len = LEN(BASE64_DECODE("!!!not-valid-base64!!!"))
+  #S_email_payload = JSON_STRINGIFY({ to: "sat@erp.mx", filename: "csd.cer", content_b64: BASE64_ENCODE(#S_cer.bytes) })
+  DOWNLOAD(BASE64_DECODE(#S_xml_b64), "factura.xml", "application/xml")
+}
+
+#N_root:ROOT[w:100%, h:100%]{#N_col}
+#N_col:FLEX[dir:col, gap:8, w:100%]{#N_btn_rt, #N_btn_email}
+#N_btn_rt:BTN[w:140, h:40, r:8, bg:#2563EB]{#N_lbl_rt} @tap->RUN(#ACT_roundtrip)
+#N_lbl_rt:TXT[size:14, weight:600, color:#FFFFFF]{"Roundtrip"}
+#N_btn_email:BTN[w:140, h:40, r:8, bg:#059669]{#N_lbl_email} @tap->CALL(#API_send_email, {to:"sat@erp.mx", filename:"csd.cer", content_b64:BASE64_ENCODE(#S_cer.bytes)})=>#S_email_ok=res.ok @err->TOAST("Error")
+#N_lbl_email:TXT[size:14, weight:600, color:#FFFFFF]{"Enviar"}
+"##;
+        // Synthetic >100 KB binary payload (128 KiB, all byte values 0..=255)
+        let payload_len = 131_072usize;
+        let large_bytes: Vec<u8> = (0..payload_len).map(|i| (i % 256) as u8).collect();
+        let expected_large_b64 = aion_ast::stdlib_helpers::base64_encode_bytes(&large_bytes);
+        let expected_utf8_b64 =
+            aion_ast::stdlib_helpers::base64_encode("Facturación MX — Año 2026 ¡Éxito! ñÑáéíóú");
+        let cer_bytes: Vec<u8> = vec![0x30, 0x82, 0x04, 0xAA, 0x00, 0xFF, 0x7F, 0x10];
+        let expected_cer_b64 = aion_ast::stdlib_helpers::base64_encode_bytes(&cer_bytes);
+
+        let prog = aion_parser::parse_program(src).expect("parse program");
+        let (res, is_err) = run_sim(
+            &prog,
+            &json!({
+                "seed": {
+                    "#S_large_bin": large_bytes.iter().map(|&b| b as i32).collect::<Vec<_>>(),
+                    "#S_cer": {
+                        "name": "csd.cer",
+                        "mime": "application/pkix-cert",
+                        "bytes": cer_bytes.iter().map(|&b| b as i32).collect::<Vec<_>>()
+                    }
+                },
+                "steps": [
+                    { "tap": "#N_btn_rt" },
+                    { "tap": "#N_btn_email" }
+                ],
+                "assert": {
+                    "#S_large_b64": expected_large_b64,
+                    "#S_utf8_b64": expected_utf8_b64,
+                    "#S_utf8_rt_b64": expected_utf8_b64,
+                    "#S_unpadded_len": 4,
+                    "#S_invalid_len": 0
+                }
+            }),
+        )
+        .expect("sim should succeed");
+        assert!(!is_err, "sim failed: {res}");
+
+        // Verify exact >100 KB byte-for-byte round-trip
+        let rt_arr = res["signals"]["#S_large_rt"]
+            .as_array()
+            .expect("#S_large_rt array");
+        assert_eq!(rt_arr.len(), payload_len);
+        for (i, v) in rt_arr.iter().enumerate() {
+            assert_eq!(v.as_i64(), Some((i % 256) as i64), "mismatch at byte {i}");
+        }
+
+        // Verify DOWNLOAD trace recorded factura.xml and CALL trace recorded #API_send_email
+        let trace = res["trace"].as_array().expect("trace array");
+        assert!(
+            trace.iter().any(|t| t == "DOWNLOAD \"factura.xml\""),
+            "expected DOWNLOAD trace, got: {trace:?}"
+        );
+        assert!(
+            trace
+                .iter()
+                .any(|t| t.as_str().is_some_and(|s| s.contains("#API_send_email"))),
+            "expected #API_send_email CALL trace, got: {trace:?}"
+        );
+
+        // Verify JSON attachment payload contains exact Base64 of #S_cer.bytes
+        let email_json_str = res["signals"]["#S_email_payload"]
+            .as_str()
+            .expect("#S_email_payload str");
+        let email_json: Value =
+            serde_json::from_str(email_json_str).expect("valid JSON email payload");
+        assert_eq!(email_json["to"], json!("sat@erp.mx"));
+        assert_eq!(email_json["filename"], json!("csd.cer"));
+        assert_eq!(email_json["content_b64"], json!(expected_cer_b64));
+
+        // Verify all client templates implement platform-safe Base64
+        let web_js = include_str!("templates/web_runtime/core.js");
+        assert!(web_js.contains("function aionBase64Encode("));
+        assert!(web_js.contains("function aionBase64Decode("));
+        assert!(web_js.contains("const chunkSize = 8192;"));
+        assert!(!web_js.contains("String.fromCharCode(..."));
+
+        let android_tmpl = include_str!("templates/MainActivity.java.tmpl");
+        assert!(android_tmpl.contains("import android.util.Base64;"));
+        assert!(android_tmpl.contains("Base64.NO_WRAP"));
+        assert!(android_tmpl.contains("Base64.DEFAULT"));
+
+        let ios_tmpl = include_str!("templates/AionApp.swift");
+        assert!(ios_tmpl.contains("base64EncodedString()"));
+        assert!(ios_tmpl.contains(".ignoreUnknownCharacters"));
     }
 }

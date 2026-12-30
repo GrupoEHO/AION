@@ -170,6 +170,8 @@ final class AionStore: ObservableObject {
     var icons: [String: String] = [:]
     var persistedSignals: Set<String> = []
     var apiBaseUrl: String = "http://127.0.0.1:8080"
+    var buildHash: String = ""
+    var deferredManifest: [String: Any]? = nil
     var viewportWidth: CGFloat = 390
     var viewportHeight: CGFloat = 844
     var paintOrder: [String] = []
@@ -216,6 +218,12 @@ final class AionStore: ObservableObject {
 
         if let base = root["apiBaseUrl"] as? String {
             apiBaseUrl = base
+        }
+        if let bh = root["buildHash"] as? String {
+            buildHash = bh
+        }
+        if let dm = root["deferred"] as? [String: Any] {
+            deferredManifest = dm
         }
         if let sigs = root["signals"] as? [String: Any] {
             signals = sigs
@@ -693,20 +701,21 @@ final class AionStore: ObservableObject {
         return [137, 80, 78, 71, 13, 10, 26, 10]
     }
 
+    func aionToData(_ rawData: Any?) -> Data {
+        if let d = rawData as? Data { return d }
+        if let arr = rawData as? [UInt8] { return Data(arr) }
+        if let dict = rawData as? [String: Any], let b = dict["bytes"] { return aionToData(b) }
+        if let arr = rawData as? [Int] { return Data(arr.map { UInt8(truncatingIfNeeded: $0) }) }
+        if let arr = rawData as? [NSNumber] { return Data(arr.map { $0.uint8Value }) }
+        if let s = rawData as? String { return Data(s.utf8) }
+        return Data()
+    }
+
     func aionSaveBlob(_ rawData: Any?, filename: String) {
-        var bytes = Data()
+        let bytes = aionToData(rawData)
         var outName = filename.isEmpty ? "download" : filename
-        if let dict = rawData as? [String: Any] {
-            if let n = dict["name"] as? String, !n.isEmpty, outName == "download" { outName = n }
-            if let arr = dict["bytes"] as? [Int] {
-                bytes = Data(arr.map { UInt8(truncatingIfNeeded: $0) })
-            } else if let arr = dict["bytes"] as? [NSNumber] {
-                bytes = Data(arr.map { $0.uint8Value })
-            }
-        } else if let arr = rawData as? [Int] {
-            bytes = Data(arr.map { UInt8(truncatingIfNeeded: $0) })
-        } else if let s = rawData as? String {
-            bytes = Data(s.utf8)
+        if let dict = rawData as? [String: Any], let n = dict["name"] as? String, !n.isEmpty, outName == "download" {
+            outName = n
         }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(outName)
         do {
@@ -783,6 +792,13 @@ final class AionStore: ObservableObject {
         return (res, pos)
     }
 
+    private func pbIsOpt(_ ty: Any?) -> Bool {
+        if let dict = ty as? [String: Any] {
+            return dict["opt"] != nil || dict["Opt"] != nil
+        }
+        return false
+    }
+
     private func pbUnwrapOpt(_ ty: Any?) -> Any? {
         var cur = ty
         while let dict = cur as? [String: Any] {
@@ -793,6 +809,25 @@ final class AionStore: ObservableObject {
 
     private func pbPrim(_ ty: Any?) -> String {
         return (pbUnwrapOpt(ty) as? String)?.lowercased() ?? ""
+    }
+
+    private func pbEnumRef(_ ty: Any?) -> String? {
+        if let dict = pbUnwrapOpt(ty) as? [String: Any] {
+            return (dict["enum_ref"] as? String) ?? (dict["EnumRef"] as? String)
+        }
+        return nil
+    }
+
+    private func pbDefaultVal(_ ty: Any?) -> Any? {
+        let prim = pbPrim(ty)
+        if prim == "i32" || prim == "u32" { return 0 }
+        if prim == "i64" || prim == "u64" { return NSNumber(value: 0) }
+        if prim == "f64" { return 0.0 }
+        if prim == "bool" { return false }
+        if prim == "str" || prim == "ts" || pbEnumRef(ty) != nil { return "" }
+        if prim == "bytes" || pbListType(ty) != nil { return [Any]() }
+        if pbMapType(ty) != nil || pbModelRef(ty) != nil { return [String: Any]() }
+        return nil
     }
 
     private func pbModelRef(_ ty: Any?) -> String? {
@@ -849,11 +884,11 @@ final class AionStore: ObservableObject {
     private func pbEncodeField(_ out: inout Data, tag: Int, ty: Any?, val: Any) {
         if val is NSNull { return }
         let prim = pbPrim(ty)
-        if prim == "i32" || prim == "i64" || prim == "u64" || prim == "bool" {
+        if prim == "i32" || prim == "u32" || prim == "i64" || prim == "u64" || prim == "bool" {
             pbWriteVarint(&out, (UInt64(tag) << 3) | 0)
             if prim == "bool" {
                 pbWriteVarint(&out, truthy(val) ? 1 : 0)
-            } else if prim == "u64" {
+            } else if prim == "u32" || prim == "u64" {
                 let u = (val as? NSNumber)?.uint64Value ?? UInt64(stringifyValue(val)) ?? 0
                 pbWriteVarint(&out, u)
             } else {
@@ -873,7 +908,7 @@ final class AionStore: ObservableObject {
             pbWriteVarint(&out, (UInt64(tag) << 3) | 2)
             pbWriteVarint(&out, UInt64(raw.count))
             out.append(raw)
-        } else if prim == "str" || prim == "ts" {
+        } else if prim == "str" || prim == "ts" || pbEnumRef(ty) != nil {
             let raw = Data(stringifyValue(val).utf8)
             pbWriteVarint(&out, (UInt64(tag) << 3) | 2)
             pbWriteVarint(&out, UInt64(raw.count))
@@ -912,6 +947,7 @@ final class AionStore: ObservableObject {
     private func pbDecodeVarintVal(_ ty: Any?, _ raw: UInt64) -> Any {
         let prim = pbPrim(ty)
         if prim == "bool" { return raw != 0 }
+        if prim == "u32" { return Int(UInt32(truncatingIfNeeded: raw)) }
         if prim == "u64" { return NSNumber(value: raw) }
         if prim == "i64" || prim == "ts" { return NSNumber(value: Int64(bitPattern: raw)) }
         return Int(Int32(truncatingIfNeeded: Int64(bitPattern: raw)))
@@ -925,8 +961,12 @@ final class AionStore: ObservableObject {
         for (idx, f) in flds.enumerated() {
             byTag[pbFieldTag(f, idx)] = f
             if let fname = f["name"] as? String {
-                if pbListType(f["ty"]) != nil { res[fname] = [Any]() }
-                else if pbMapType(f["ty"]) != nil { res[fname] = [String: Any]() }
+                let fty = f["ty"]
+                if pbIsOpt(fty) { continue }
+                if pbListType(fty) != nil { res[fname] = [Any]() }
+                else if pbMapType(fty) != nil { res[fname] = [String: Any]() }
+                else if pbModelRef(fty) != nil { continue }
+                else if let def = pbDefaultVal(fty) { res[fname] = def }
             }
         }
         var pos = 0
@@ -979,7 +1019,7 @@ final class AionStore: ObservableObject {
                         ]
                         let entry = decodeProtoMessage(slice, fieldsRef: entryFlds)
                         var mObj = (res[fname] as? [String: Any]) ?? [:]
-                        mObj[stringifyValue(entry["key"] ?? "")] = entry["value"] ?? ""
+                        mObj[stringifyValue(entry["key"] ?? "")] = entry["value"] ?? pbDefaultVal(mapTy[1]) ?? ""
                         res[fname] = mObj
                     } else if let listTy = pbListType(fty) {
                         var arr = (res[fname] as? [Any]) ?? []
@@ -1127,6 +1167,147 @@ final class AionStore: ObservableObject {
             cur = p
         }
         return true
+    }
+
+    var loadedDeferredModuleNodes: [String: [String]] = [:]
+    var loadedDeferredModuleSignals: [String: [String]] = [:]
+    var inFlightDeferredModules: Set<String> = []
+
+    func findDeferredModuleByEntry(_ targetId: String) -> String? {
+        guard let def = deferredManifest,
+              let mods = def["modules"] as? [String: Any] else { return nil }
+        for (name, rawMeta) in mods {
+            if let meta = rawMeta as? [String: Any], (meta["entry"] as? String) == targetId {
+                return name
+            }
+        }
+        return nil
+    }
+
+    func loadDeferredModule(_ modName: String, callerUi: [String: Any]?, onReady: (() -> Void)?) {
+        if loadedDeferredModuleNodes[modName] != nil {
+            onReady?()
+            return
+        }
+        guard let def = deferredManifest,
+              let mods = def["modules"] as? [String: Any],
+              let modMeta = mods[modName] as? [String: Any] else {
+            if let ui = callerUi { runNodeEvent(ui, eventName: "err", item: nil, index: nil) }
+            return
+        }
+        if inFlightDeferredModules.contains(modName) { return }
+        inFlightDeferredModules.insert(modName)
+
+        let deps = (modMeta["depends"] as? [String]) ?? []
+        let loadSelf: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            let loader = def["loader"] as? [String: Any]
+            let baseTpl = (loader?["baseUrl"] as? String) ?? "/api/aion/modules/{module}"
+            let urlStr: String
+            if baseTpl.hasPrefix("http://") || baseTpl.hasPrefix("https://") {
+                urlStr = baseTpl.replacingOccurrences(of: "{module}", with: modName)
+            } else {
+                let base = self.apiBaseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                urlStr = base + baseTpl.replacingOccurrences(of: "{module}", with: modName)
+            }
+            guard let url = URL(string: urlStr) else {
+                self.inFlightDeferredModules.remove(modName)
+                if let ui = callerUi { self.runNodeEvent(ui, eventName: "err", item: nil, index: nil) }
+                return
+            }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if !self.buildHash.isEmpty {
+                req.setValue(self.buildHash, forHTTPHeaderField: "X-Aion-Build")
+            }
+            if let hdrs = loader?["headers"] as? [String: String] {
+                for (k, v) in hdrs {
+                    req.setValue(self.resolveText(v, item: nil), forHTTPHeaderField: k)
+                }
+            }
+            URLSession.shared.dataTask(with: req) { data, response, error in
+                DispatchQueue.main.async {
+                    self.inFlightDeferredModules.remove(modName)
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    guard error == nil, status == 200, let data = data,
+                          let chunk = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                        if let ui = callerUi { self.runNodeEvent(ui, eventName: "err", item: nil, index: nil) }
+                        return
+                    }
+                    self.mergeDeferredChunk(modName, chunk: chunk)
+                    onReady?()
+                }
+            }.resume()
+        }
+
+        // Load undeclared deps sequentially before self
+        let missingDeps = deps.filter { loadedDeferredModuleNodes[$0] == nil }
+        if let firstDep = missingDeps.first {
+            loadDeferredModule(firstDep, callerUi: callerUi) { [weak self] in
+                self?.inFlightDeferredModules.remove(modName)
+                self?.loadDeferredModule(modName, callerUi: callerUi, onReady: onReady)
+            }
+        } else {
+            loadSelf()
+        }
+    }
+
+    func mergeDeferredChunk(_ modName: String, chunk: [String: Any]) {
+        if loadedDeferredModuleNodes[modName] != nil { return }
+        var addedNodes: [String] = []
+        var addedSigs: [String] = []
+        let chunkSigs = (chunk["signals"] as? [String: Any]) ?? [:]
+        if let nodes = chunk["nodes"] as? [[String: Any]] {
+            for n in nodes {
+                guard let id = n["id"] as? String, let kind = n["kind"] as? [String: Any] else { continue }
+                if nodeMap[id] == nil {
+                    nodeMap[id] = kind
+                    addedNodes.append(id)
+                }
+                let nt = (kind["node_type"] as? String) ?? ""
+                if (nt == "signal" || nt == "computed") && signals[id] == nil {
+                    signals[id] = chunkSigs[id] ?? NSNull()
+                    addedSigs.append(id)
+                }
+            }
+        }
+        if let entry = chunk["entry"] as? String, !entry.isEmpty {
+            for (routerId, var ui) in nodeMap {
+                if (ui["node_type"] as? String) == "ui", (ui["widget"] as? String) == "ROUTER",
+                   var body = ui["body"] as? [String: Any], (body["body_kind"] as? String) == "children",
+                   var children = body["value"] as? [String] {
+                    if !children.contains(entry) {
+                        children.append(entry)
+                        body["value"] = children
+                        ui["body"] = body
+                        nodeMap[routerId] = ui
+                    }
+                    break
+                }
+            }
+        }
+        loadedDeferredModuleNodes[modName] = addedNodes
+        loadedDeferredModuleSignals[modName] = addedSigs
+        objectWillChange.send()
+    }
+
+    func unloadDeferredModule(_ modName: String) {
+        let nIds = loadedDeferredModuleNodes.removeValue(forKey: modName) ?? []
+        let sIds = loadedDeferredModuleSignals.removeValue(forKey: modName) ?? []
+        let nSet = Set(nIds)
+        for nid in nIds { nodeMap.removeValue(forKey: nid) }
+        for sid in sIds { signals.removeValue(forKey: sid) }
+        for (routerId, active) in activeScreens {
+            if nSet.contains(active) { activeScreens.removeValue(forKey: routerId) }
+        }
+        objectWillChange.send()
+    }
+
+    func unloadAllDeferredModules() {
+        for name in Array(loadedDeferredModuleNodes.keys) {
+            unloadDeferredModule(name)
+        }
     }
 
     func navigateTo(_ targetId: String) {
@@ -1563,7 +1744,30 @@ final class AionStore: ObservableObject {
                 if name == "NAV", let first = actArgs.first,
                    let kind = first["kind"] as? [String: Any],
                    let target = kind["value"] as? String {
-                    navigateTo(target)
+                    if let defMod = findDeferredModuleByEntry(target), loadedDeferredModuleNodes[defMod] == nil {
+                        loadDeferredModule(defMod, callerUi: ui) { [weak self] in
+                            self?.navigateTo(target)
+                        }
+                    } else {
+                        navigateTo(target)
+                    }
+                    idx += 1
+                    continue
+                }
+                if name == "LOAD_MODULE", let first = actArgs.first {
+                    let modName = stringifyValue(evalExpr(first, res: nil, item: item, index: index))
+                    if !modName.isEmpty { loadDeferredModule(modName, callerUi: ui, onReady: nil) }
+                    idx += 1
+                    continue
+                }
+                if name == "UNLOAD_MODULE", let first = actArgs.first {
+                    let modName = stringifyValue(evalExpr(first, res: nil, item: item, index: index))
+                    if !modName.isEmpty { unloadDeferredModule(modName) }
+                    idx += 1
+                    continue
+                }
+                if name == "UNLOAD_MODULES" {
+                    unloadAllDeferredModules()
                     idx += 1
                     continue
                 }
@@ -2228,6 +2432,10 @@ final class AionStore: ObservableObject {
                 }
                 let cn = ck["value"] as? String ?? ""
                 if cn == "UID" { return UUID().uuidString }
+                if cn == "MODULE_LOADED" {
+                    let mn = evArgs.first.map { stringifyValue($0) } ?? ""
+                    return loadedDeferredModuleNodes[mn] != nil
+                }
                 if cn == "NOW" { return Date().timeIntervalSince1970 * 1000.0 }
                 if cn == "FMT_TIME" {
                     let s = max(0, Int((evArgs.first as? NSNumber)?.doubleValue ?? Double("\(evArgs.first ?? 0)") ?? 0))
@@ -2447,8 +2655,16 @@ final class AionStore: ObservableObject {
                 }
                 if cn == "URL_ENCODE" { return stringifyValue(evArgs.first ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "" }
                 if cn == "URL_DECODE" { return stringifyValue(evArgs.first ?? "").replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? stringifyValue(evArgs.first ?? "") }
-                if cn == "BASE64_ENCODE" { return Data(stringifyValue(evArgs.first ?? "").utf8).base64EncodedString() }
-                if cn == "BASE64_DECODE" { return Data(base64Encoded: stringifyValue(evArgs.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { String(data: $0, encoding: .utf8) } ?? "" }
+                if cn == "BASE64_ENCODE" { return aionToData(evArgs.first).base64EncodedString() }
+                if cn == "BASE64_DECODE" {
+                    var s = stringifyValue(evArgs.first ?? "").components(separatedBy: .whitespacesAndNewlines).joined()
+                    if s.isEmpty { return Data() }
+                    let rem = s.count % 4
+                    if rem == 1 { return Data() }
+                    if rem == 2 { s += "==" }
+                    else if rem == 3 { s += "=" }
+                    return Data(base64Encoded: s, options: .ignoreUnknownCharacters) ?? Data()
+                }
                 if cn == "SLICE" {
                     let arr = evArgs.first as? [Any] ?? []
                     var s = Int((evArgs.count > 1 ? (evArgs[1] as? NSNumber)?.doubleValue : 0) ?? 0)
@@ -2500,6 +2716,11 @@ final class AionStore: ObservableObject {
                     let norm = raw.contains("T") ? (raw.hasSuffix("Z") ? raw : raw + "Z") : (raw + "T00:00:00Z")
                     return (f.date(from: norm)?.timeIntervalSince1970 ?? 0) * 1000.0
                 }
+                if cn == "PARSE_DATE" {
+                    let raw = stringifyValue(evArgs.first ?? "")
+                    let fmt = evArgs.count > 1 ? stringifyValue(evArgs[1]) : nil
+                    return aionParseDate(raw, fmt)
+                }
                 if cn == "DATE_ADD" {
                     let ts = (evArgs.first as? NSNumber)?.doubleValue ?? 0
                     let amt = Int((evArgs.count > 1 ? (evArgs[1] as? NSNumber)?.doubleValue : 0) ?? 0)
@@ -2544,6 +2765,7 @@ final class AionStore: ObservableObject {
                 if cn == "LOWER" { return (evArgs.first.map { stringifyValue($0) } ?? "").lowercased() }
                 if cn == "UPPER" { return (evArgs.first.map { stringifyValue($0) } ?? "").uppercased() }
                 if cn == "LEN" {
+                    if let d = evArgs.first as? Data { return d.count }
                     if let arr = evArgs.first as? [Any] { return arr.count }
                     if let dict = evArgs.first as? [String: Any] { return dict.count }
                     return (evArgs.first.map { stringifyValue($0) } ?? "").count
@@ -2564,6 +2786,12 @@ final class AionStore: ObservableObject {
                     let raw = evArgs.first.map { stringifyValue($0) } ?? ""
                     let fmt = evArgs.count > 1 ? stringifyValue(evArgs[1]) : "YYYY-MM-DD HH:mm"
                     return aionFmtDate(raw, fmt)
+                }
+                if cn == "JSON_PARSE" {
+                    return aionJsonParse(evArgs.first, expectObject: evArgs.count >= 2)
+                }
+                if cn == "JSON_STRINGIFY" {
+                    return aionJsonStringify(evArgs.first)
                 }
                 if cn == "CLIPBOARD" {
                     UIPasteboard.general.string = evArgs.first.map { stringifyValue($0) } ?? ""
@@ -2626,6 +2854,145 @@ final class AionStore: ObservableObject {
             return ""
         default:
             return ""
+        }
+    }
+
+    func isThemeDark() -> Bool {
+        for (_, k) in nodeMap {
+            if (k["node_type"] as? String) == "theme",
+               let ms = k["mode_signal"] as? String, !ms.isEmpty {
+                return truthy(signals[ms])
+            }
+        }
+        return false
+    }
+
+    func resolveDatePropStr(_ raw: String?, _ fallback: String) -> String {
+        guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return fallback }
+        if s.hasPrefix("#S") || s.hasPrefix("#C") {
+            let v = signalString(s)
+            return v.isEmpty ? fallback : v
+        }
+        return s
+    }
+
+    static func aionDaysInMonth(_ y: Int, _ m: Int) -> Int {
+        switch m {
+        case 1, 3, 5, 7, 8, 10, 12: return 31
+        case 4, 6, 9, 11: return 30
+        case 2: return ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)) ? 29 : 28
+        default: return 0
+        }
+    }
+
+    static func aionParseDateParts(_ raw: String, _ fmt: String?) -> (Int, Int, Int, Int, Int, Int)? {
+        let val = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if val.isEmpty { return nil }
+        let f = (fmt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !f.isEmpty {
+            let vc = Array(val), fc = Array(f)
+            var vi = 0, fi = 0
+            var y: Int? = nil, m: Int? = nil, d: Int? = nil
+            var h = 0, min = 0, sec = 0
+            func readD(_ minL: Int, _ maxL: Int) -> Int? {
+                let s = vi
+                while vi < vc.count && (vi - s) < maxL && vc[vi].isNumber { vi += 1 }
+                if vi - s < minL { return nil }
+                return Int(String(vc[s..<vi]))
+            }
+            while fi < fc.count {
+                let rest = String(fc[fi...])
+                if rest.hasPrefix("YYYY") { y = readD(4, 4); if y == nil { return nil }; fi += 4 }
+                else if rest.hasPrefix("MM") { m = readD(2, 2); if m == nil { return nil }; fi += 2 }
+                else if rest.hasPrefix("M") { m = readD(1, 2); if m == nil { return nil }; fi += 1 }
+                else if rest.hasPrefix("DD") || rest.hasPrefix("dd") { d = readD(2, 2); if d == nil { return nil }; fi += 2 }
+                else if rest.hasPrefix("D") || rest.hasPrefix("d") { d = readD(1, 2); if d == nil { return nil }; fi += 1 }
+                else if rest.hasPrefix("HH") { guard let v = readD(2, 2) else { return nil }; h = v; fi += 2 }
+                else if rest.hasPrefix("mm") { guard let v = readD(2, 2) else { return nil }; min = v; fi += 2 }
+                else if rest.hasPrefix("ss") { guard let v = readD(2, 2) else { return nil }; sec = v; fi += 2 }
+                else {
+                    if vi >= vc.count || vc[vi] != fc[fi] { return nil }
+                    vi += 1; fi += 1
+                }
+            }
+            guard vi == vc.count, let yy = y, let mm = m, let dd = d,
+                  (1...12).contains(mm), (1...aionDaysInMonth(yy, mm)).contains(dd) else { return nil }
+            return (yy, mm, dd, h, min, sec)
+        }
+        let parts = val.split(separator: "T").first.map(String.init) ?? val
+        let segs = parts.split(separator: "-")
+        if segs.count == 3, let yy = Int(segs[0]), let mm = Int(segs[1]), let dd = Int(segs[2]),
+           (1...12).contains(mm), (1...aionDaysInMonth(yy, mm)).contains(dd) {
+            return (yy, mm, dd, 0, 0, 0)
+        }
+        return nil
+    }
+
+    static func aionParseDateFlexible(_ raw: String, _ fmt: String) -> (Int, Int, Int)? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty || s == "01/01/1970" || s == "1/1/1970" { return nil }
+        if let p = aionParseDateParts(s, fmt) { return (p.0, p.1, p.2) }
+        if let p = aionParseDateParts(s, "YYYY-MM-DD") { return (p.0, p.1, p.2) }
+        return nil
+    }
+
+    static func aionFormatDateParts(_ y: Int, _ m: Int, _ d: Int, _ fmt: String) -> String {
+        let f = fmt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "YYYY-MM-DD" : fmt.trimmingCharacters(in: .whitespacesAndNewlines)
+        var out = ""
+        let fc = Array(f)
+        var i = 0
+        while i < fc.count {
+            let r = String(fc[i...])
+            if r.hasPrefix("YYYY") { out += String(format: "%04d", y); i += 4 }
+            else if r.hasPrefix("MM") { out += String(format: "%02d", m); i += 2 }
+            else if r.hasPrefix("M") { out += "\(m)"; i += 1 }
+            else if r.hasPrefix("DD") || r.hasPrefix("dd") { out += String(format: "%02d", d); i += 2 }
+            else if r.hasPrefix("D") || r.hasPrefix("d") { out += "\(d)"; i += 1 }
+            else { out.append(fc[i]); i += 1 }
+        }
+        return out
+    }
+
+    private func aionParseDate(_ raw: String, _ fmt: String?) -> Double {
+        let val = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if val.isEmpty { return 0 }
+        if (fmt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let n = Double(val) {
+            return n
+        }
+        guard let p = AionStore.aionParseDateParts(val, fmt) else { return 0 }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        var dc = DateComponents()
+        dc.year = p.0; dc.month = p.1; dc.day = p.2; dc.hour = p.3; dc.minute = p.4; dc.second = p.5
+        return (cal.date(from: dc)?.timeIntervalSince1970 ?? 0) * 1000.0
+    }
+
+    private func aionJsonParse(_ raw: Any?, expectObject: Bool = false) -> Any {
+        guard let raw = raw, !(raw is NSNull) else { return [String: Any]() }
+        let s = stringifyValue(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return [String: Any]() }
+        guard let data = s.data(using: .utf8) else { return [String: Any]() }
+        do {
+            let obj = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+            if expectObject && !(obj is [String: Any]) { return [String: Any]() }
+            return obj
+        } catch {
+            return [String: Any]()
+        }
+    }
+
+    private func aionJsonStringify(_ val: Any?) -> String {
+        guard let val = val, !(val is NSNull) else { return "null" }
+        let wrapped: [Any] = [val]
+        guard JSONSerialization.isValidJSONObject(wrapped) else { return "null" }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: wrapped, options: [.withoutEscapingSlashes])
+            if let s = String(data: data, encoding: .utf8), s.count >= 2 {
+                return String(s.dropFirst().dropLast())
+            }
+            return "null"
+        } catch {
+            return "null"
         }
     }
 
@@ -3050,6 +3417,150 @@ struct AionFluidNodeView: View {
             content.accessibilityAddTraits(.isHeader)
         } else {
             content
+        }
+    }
+}
+
+struct AionDateInputView: View {
+    let radius: CGFloat
+    let bg: String
+    let borderHex: String
+    let focusBorderHex: String
+    let textCol: String
+    let phCol: String
+    let placeholder: String
+    let format: String
+    let displayFormat: String
+    let localeId: String
+    let minDate: Date?
+    let maxDate: Date?
+    let clearable: Bool
+    let isDisabled: Bool
+    let isDark: Bool
+    let scale: CGFloat
+    let binding: Binding<String>
+    let onCommit: () -> Void
+    @State private var showSheet = false
+    @State private var draftDate = Date()
+
+    private var parsedParts: (Int, Int, Int)? {
+        AionStore.aionParseDateFlexible(binding.wrappedValue, format)
+    }
+
+    private var displayText: String {
+        if let p = parsedParts {
+            return AionStore.aionFormatDateParts(p.0, p.1, p.2, displayFormat.isEmpty ? format : displayFormat)
+        }
+        return placeholder.isEmpty ? (displayFormat.isEmpty ? format : displayFormat) : placeholder
+    }
+
+    private var isEs: Bool { localeId.lowercased().hasPrefix("es") }
+
+    private func commitDate(_ dt: Date?) {
+        if let dt = dt {
+            let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: dt)
+            binding.wrappedValue = AionStore.aionFormatDateParts(comps.year ?? 2026, comps.month ?? 1, comps.day ?? 1, format)
+        } else {
+            binding.wrappedValue = ""
+        }
+        onCommit()
+    }
+
+    var body: some View {
+        HStack(spacing: 8 * scale) {
+            Text(displayText)
+                .font(.system(size: 14 * scale))
+                .foregroundColor(Color(aionHex: parsedParts != nil ? textCol : phCol))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if clearable && parsedParts != nil && !isDisabled {
+                Button(action: { commitDate(nil) }) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15 * scale))
+                        .foregroundColor(Color(aionHex: phCol))
+                }
+                .buttonStyle(.plain)
+            }
+            Image(systemName: "calendar")
+                .font(.system(size: 15 * scale))
+                .foregroundColor(Color(aionHex: parsedParts != nil ? textCol : phCol))
+                .opacity(0.75)
+        }
+        .padding(.horizontal, 12 * scale)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: radius)
+                .fill(Color(aionHex: bg))
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius)
+                        .stroke(Color(aionHex: showSheet ? focusBorderHex : borderHex), lineWidth: max(1, 1.5 * scale))
+                )
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard !isDisabled else { return }
+            if let p = parsedParts {
+                var dc = DateComponents()
+                dc.year = p.0; dc.month = p.1; dc.day = p.2
+                draftDate = Calendar(identifier: .gregorian).date(from: dc) ?? Date()
+            } else {
+                draftDate = Date()
+            }
+            showSheet = true
+        }
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.48 : 1.0)
+        .sheet(isPresented: $showSheet) {
+            VStack(spacing: 12) {
+                HStack {
+                    Text(placeholder.isEmpty ? (isEs ? "Seleccionar fecha" : "Select date") : placeholder)
+                        .font(.headline)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+
+                Group {
+                    if let lo = minDate, let hi = maxDate, lo <= hi {
+                        DatePicker("", selection: $draftDate, in: lo...hi, displayedComponents: .date)
+                    } else if let lo = minDate {
+                        DatePicker("", selection: $draftDate, in: lo..., displayedComponents: .date)
+                    } else if let hi = maxDate {
+                        DatePicker("", selection: $draftDate, in: ...hi, displayedComponents: .date)
+                    } else {
+                        DatePicker("", selection: $draftDate, displayedComponents: .date)
+                    }
+                }
+                .datePickerStyle(.graphical)
+                .tint(Color(aionHex: focusBorderHex))
+                .environment(\.locale, Locale(identifier: localeId.isEmpty ? "es-MX" : localeId))
+                .padding(.horizontal, 8)
+
+                HStack {
+                    Button(isEs ? "Hoy" : "Today") { draftDate = Date() }
+                    if clearable {
+                        Button(isEs ? "Limpiar" : "Clear") {
+                            showSheet = false
+                            commitDate(nil)
+                        }
+                        .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button(isEs ? "Cancelar" : "Cancel") { showSheet = false }
+                        .foregroundColor(.secondary)
+                    Button(isEs ? "Aceptar" : "OK") {
+                        showSheet = false
+                        commitDate(draftDate)
+                    }
+                    .fontWeight(.semibold)
+                    .tint(Color(aionHex: focusBorderHex))
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+            }
+            .preferredColorScheme(isDark ? .dark : .light)
+            .presentationDetents([.medium, .large])
         }
     }
 }
@@ -3650,6 +4161,8 @@ struct AionNodeView: View {
             let boundSig = store.uiStringOpt(args, "bind", 4)
             let inpType = store.uiString(args, "type", -1, "text").lowercased()
             let multiline = store.hasUiFlag(args, "multiline")
+            let disRaw = store.uiStringOpt(args, "disabled", -1)
+            let isDisabled = store.hasUiFlag(args, "disabled") || (disRaw != nil && (disRaw!.hasPrefix("#S") || disRaw!.hasPrefix("#C")) && store.truthy(store.signals[disRaw!]))
             let placeholder = (floatLabel?.isEmpty == false) ? "" : store.resolveText(((bodyDict?["value"] as? [String: Any])?["template"] as? String) ?? "")
             let binding = Binding(
                 get: { boundSig.map { store.signalString($0) } ?? "" },
@@ -3659,20 +4172,58 @@ struct AionNodeView: View {
                     }
                 }
             )
-            AionInputView(
-                radius: radius,
-                bg: bg,
-                borderHex: borderHex,
-                focusBorderHex: focusBorderHex,
-                textCol: textCol,
-                phCol: phCol,
-                placeholder: placeholder,
-                floatLabel: floatLabel,
-                inpType: inpType,
-                multiline: multiline,
-                scale: scale,
-                binding: binding
-            )
+            if !multiline && inpType == "date" {
+                let fmt = store.resolveDatePropStr(store.uiStringOpt(args, "format", -1), "YYYY-MM-DD")
+                let dispFmt = store.resolveDatePropStr(store.uiStringOpt(args, "display_format", -1), "")
+                let loc = store.resolveDatePropStr(store.uiStringOpt(args, "locale", -1), "es-MX")
+                let clrRaw = store.uiStringOpt(args, "clearable", -1)
+                let isClearable = store.hasUiFlag(args, "clearable") || (clrRaw != nil && (clrRaw!.hasPrefix("#S") || clrRaw!.hasPrefix("#C")) && store.truthy(store.signals[clrRaw!]))
+                let minStr = store.resolveDatePropStr(store.uiStringOpt(args, "min", -1), "")
+                let maxStr = store.resolveDatePropStr(store.uiStringOpt(args, "max", -1), "")
+                let mkDate: ((Int, Int, Int)?) -> Date? = { p in
+                    guard let p = p else { return nil }
+                    var dc = DateComponents()
+                    dc.year = p.0; dc.month = p.1; dc.day = p.2
+                    return Calendar(identifier: .gregorian).date(from: dc)
+                }
+                AionDateInputView(
+                    radius: radius,
+                    bg: bg,
+                    borderHex: borderHex,
+                    focusBorderHex: focusBorderHex,
+                    textCol: textCol,
+                    phCol: phCol,
+                    placeholder: placeholder,
+                    format: fmt,
+                    displayFormat: dispFmt,
+                    localeId: loc,
+                    minDate: mkDate(AionStore.aionParseDateFlexible(minStr, fmt)),
+                    maxDate: mkDate(AionStore.aionParseDateFlexible(maxStr, fmt)),
+                    clearable: isClearable,
+                    isDisabled: isDisabled,
+                    isDark: store.isThemeDark(),
+                    scale: scale,
+                    binding: binding,
+                    onCommit: { store.runNodeEvent(ui, eventName: "change", item: nil, index: nil) }
+                )
+            } else {
+                AionInputView(
+                    radius: radius,
+                    bg: bg,
+                    borderHex: borderHex,
+                    focusBorderHex: focusBorderHex,
+                    textCol: textCol,
+                    phCol: phCol,
+                    placeholder: placeholder,
+                    floatLabel: floatLabel,
+                    inpType: inpType,
+                    multiline: multiline,
+                    scale: scale,
+                    binding: binding
+                )
+                .disabled(isDisabled)
+                .opacity(isDisabled ? 0.48 : 1.0)
+            }
         case "TXT":
             let fontSize = store.uiFloat(args, "size", 0, 16) * scale
             let weightVal = Int(store.uiFloat(args, "weight", 1, 400))

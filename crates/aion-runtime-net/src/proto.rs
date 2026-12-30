@@ -290,6 +290,7 @@ mod tests {
             id: NodeId::new("#M_Metric"),
             span: Span::default(),
             source_file: None,
+            module_id: None,
             kind: NodeKind::Model(ModelNode {
                 name: "Metric".to_string(),
                 fields: vec![

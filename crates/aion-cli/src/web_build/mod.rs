@@ -1,3 +1,4 @@
+pub mod chunks;
 mod prod_html;
 mod pwa;
 mod wasm_html;
@@ -18,6 +19,47 @@ use aion_runtime_ui::{compute_layout, SignalStore, Viewport};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+/// Configuration for authenticated deferred modules (`[deferred_modules]` in `aion.toml`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeferredModuleEntryConfig {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeferredModulesConfig {
+    /// Endpoint template for fetching chunks (e.g. `"/api/aion/modules/{module}"`).
+    pub base_url: Option<String>,
+    /// Delivery policy per target: `"remote"` (default) or `"embedded"`.
+    pub web: Option<String>,
+    pub desktop: Option<String>,
+    pub mobile: Option<String>,
+    /// Dynamic HTTP headers with reactive signal interpolation (e.g. `"Bearer {#S_token}"`).
+    pub headers: BTreeMap<String, String>,
+    /// Optional module entries mirrored/declared in `aion.toml` (`[deferred_modules.entries]`).
+    pub entries: BTreeMap<String, DeferredModuleEntryConfig>,
+}
+
+impl DeferredModulesConfig {
+    pub fn effective_base_url(&self) -> String {
+        self.base_url
+            .clone()
+            .unwrap_or_else(|| "/api/aion/modules/{module}".to_string())
+    }
+
+    pub fn policy_for(&self, target: &str) -> &str {
+        match target {
+            "web" => self.web.as_deref().unwrap_or("remote"),
+            "desktop" => self.desktop.as_deref().unwrap_or("remote"),
+            "mobile" | "android" | "ios" => self.mobile.as_deref().unwrap_or("remote"),
+            _ => "remote",
+        }
+    }
+}
+
 /// Metadata read automatically from `aion.toml` when running `aion build` inside a project folder.
 /// Supports Flutter-style `version = "1.2.3+14"` (or separate `build = 14`) and `aion_version`.
 #[derive(Debug, Clone, Default)]
@@ -34,6 +76,85 @@ pub struct ProjectMeta {
     pub routing: Option<String>,
     pub source_map: bool,
     pub i18n: BTreeMap<String, String>,
+    pub deferred_modules: DeferredModulesConfig,
+}
+
+fn parse_inline_deferred_entry(raw: &str) -> Option<DeferredModuleEntryConfig> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let mut path = String::new();
+        let mut entry = None;
+        let mut depends = Vec::new();
+        // Split top-level key = value pairs (respecting [...] brackets and quotes)
+        let mut parts = Vec::new();
+        let mut cur = String::new();
+        let mut bracket_depth = 0usize;
+        let mut in_quote = false;
+        for ch in inner.chars() {
+            match ch {
+                '"' => {
+                    in_quote = !in_quote;
+                    cur.push(ch);
+                }
+                '[' if !in_quote => {
+                    bracket_depth += 1;
+                    cur.push(ch);
+                }
+                ']' if !in_quote => {
+                    bracket_depth = bracket_depth.saturating_sub(1);
+                    cur.push(ch);
+                }
+                ',' if !in_quote && bracket_depth == 0 => {
+                    parts.push(std::mem::take(&mut cur));
+                }
+                _ => cur.push(ch),
+            }
+        }
+        if !cur.trim().is_empty() {
+            parts.push(cur);
+        }
+        for part in parts {
+            if let Some((k, v)) = part.split_once('=') {
+                let key = k.trim();
+                let val = v.trim();
+                match key {
+                    "path" => path = val.trim_matches('"').trim_matches('\'').to_string(),
+                    "entry" => {
+                        let e = val.trim_matches('"').trim_matches('\'').to_string();
+                        if !e.is_empty() {
+                            entry = Some(e);
+                        }
+                    }
+                    "depends" => {
+                        let arr = val.trim().trim_start_matches('[').trim_end_matches(']');
+                        for item in arr.split(',') {
+                            let s = item.trim().trim_matches('"').trim_matches('\'').trim();
+                            if !s.is_empty() {
+                                depends.push(s.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !path.is_empty() {
+            return Some(DeferredModuleEntryConfig { path, entry, depends });
+        }
+        None
+    } else {
+        let p = trimmed.trim_matches('"').trim_matches('\'').to_string();
+        if p.is_empty() {
+            None
+        } else {
+            Some(DeferredModuleEntryConfig {
+                path: p,
+                entry: None,
+                depends: Vec::new(),
+            })
+        }
+    }
 }
 
 impl ProjectMeta {
@@ -59,7 +180,8 @@ impl ProjectMeta {
             }
             if let Some((k, v)) = trimmed.split_once('=') {
                 let key = k.trim();
-                let raw_val = v.split('#').next().unwrap_or("").trim();
+                // Strip trailing comments only outside quotes (preserve `#S_token` / `#N_scr_*` inside quotes!)
+                let raw_val = strip_toml_comment_outside_quotes(v).trim();
                 let val = raw_val.trim_matches('"').trim_matches('\'').to_string();
                 if section == "client_env" || section == "firebase" {
                     meta.client_env.insert(key.to_string(), val);
@@ -67,6 +189,28 @@ impl ProjectMeta {
                 }
                 if section == "i18n" {
                     meta.i18n.insert(key.to_string(), val);
+                    continue;
+                }
+                if section == "deferred_modules" {
+                    match key {
+                        "base_url" => meta.deferred_modules.base_url = Some(val),
+                        "web" => meta.deferred_modules.web = Some(val),
+                        "desktop" => meta.deferred_modules.desktop = Some(val),
+                        "mobile" => meta.deferred_modules.mobile = Some(val),
+                        _ => {}
+                    }
+                    continue;
+                }
+                if section == "deferred_modules.headers" {
+                    meta.deferred_modules.headers.insert(key.to_string(), val);
+                    continue;
+                }
+                if section == "deferred_modules.entries" {
+                    if let Some(entry_cfg) = parse_inline_deferred_entry(raw_val) {
+                        meta.deferred_modules
+                            .entries
+                            .insert(key.to_string(), entry_cfg);
+                    }
                     continue;
                 }
                 if section == "desktop" && key == "icon" {
@@ -112,6 +256,20 @@ impl ProjectMeta {
         let bn = self.build_number.unwrap_or(1);
         format!("{ver}+{bn}")
     }
+}
+
+fn strip_toml_comment_outside_quotes(s: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_double && !in_single => return &s[..idx],
+            _ => {}
+        }
+    }
+    s
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,6 +322,12 @@ pub struct WebBuildResult {
     pub wasm_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wasm_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest_json_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modules_dir: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub module_chunks: Vec<String>,
     pub total_size_bytes: u64,
 }
 
@@ -216,32 +380,168 @@ pub fn build_web_bundle(
     let cache_tag = format!("{}-{}", opts.version_name, opts.build_number);
 
     let reg = crate::build_registry_with_ext_dir(None, opts.ext_dir.as_deref()).unwrap_or_default();
-    let icons = aion_ext::collect_program_icons(program, &reg);
-    let ext_plugins = collect_web_ext_plugins(program, &reg, &opts.out_dir)?;
     let project_meta = ProjectMeta::load_from_dir(Path::new("."));
-    let bundle_payload = json!({
-        "appName": opts.app_name,
-        "version": opts.version_name,
-        "buildNumber": opts.build_number,
-        "fullVersion": full_version,
-        "aionVersion": opts.aion_version,
-        "mode": if opts.release { "release" } else { "debug" },
-        "apiBaseUrl": api_base_url,
-        "program": program,
-        "signals": initial_signals,
-        "icons": icons,
-        "extPlugins": ext_plugins,
-        "clientEnv": project_meta.client_env,
-        "lang": project_meta.lang.clone().unwrap_or_else(|| "en".to_string()),
-        "routing": if project_meta.routing.as_deref() == Some("history") { "history" } else { "hash" },
-        "i18n": project_meta.i18n,
-        "sourceMap": if !opts.release || project_meta.source_map { source_map_table(program) } else { serde_json::Value::Null },
-        "layouts": {
-            "mobile": mobile_layout,
-            "desktop": desktop_layout,
-        },
-        "proto": proto,
-    });
+    let is_deferred = chunks::has_deferred_modules(program);
+    let public_dir = if is_deferred {
+        opts.out_dir.join("public")
+    } else {
+        opts.out_dir.clone()
+    };
+    fs::create_dir_all(&public_dir)
+        .map_err(|e| format!("failed to create {}: {e}", public_dir.display()))?;
+
+    let (
+        bundle_json,
+        bundle_filename,
+        manifest_json_path,
+        modules_dir_str,
+        module_chunk_paths,
+        extra_bytes,
+    ) = if is_deferred {
+        let split = chunks::split_lowered_program(
+            program,
+            &signal_store,
+            &mobile_layout,
+            &desktop_layout,
+            &reg,
+            Some(&public_dir),
+            &full_version,
+            opts.release,
+        )?;
+
+        let mut core_signals = serde_json::Map::new();
+        for n in &split.core_program.nodes {
+            if matches!(n.kind, NodeKind::Signal(_) | NodeKind::Computed(_)) {
+                if let Some(val) = signal_store.get(&n.id) {
+                    core_signals.insert(
+                        n.id.as_str().to_string(),
+                        serde_json::to_value(val).unwrap_or(serde_json::Value::Null),
+                    );
+                }
+            }
+        }
+        let core_icons = aion_ext::collect_program_icons(&split.core_program, &reg);
+        let core_ext_plugins = collect_web_ext_plugins(&split.core_program, &reg, &public_dir)?;
+        let core_mobile_layout = chunks::filter_layout_tree(&mobile_layout, &split.core_ids);
+        let core_desktop_layout = chunks::filter_layout_tree(&desktop_layout, &split.core_ids);
+
+        let placeholder_manifest = chunks::build_deferred_manifest(
+            &opts.app_name,
+            &full_version,
+            &split.build_hash,
+            "core.bundle.json",
+            "",
+            &project_meta,
+            &split.chunks,
+            None,
+        );
+
+        let core_payload = json!({
+            "appName": opts.app_name,
+            "version": opts.version_name,
+            "buildNumber": opts.build_number,
+            "fullVersion": full_version,
+            "aionVersion": opts.aion_version,
+            "buildHash": split.build_hash,
+            "mode": if opts.release { "release" } else { "debug" },
+            "apiBaseUrl": api_base_url,
+            "program": split.core_program,
+            "signals": core_signals,
+            "icons": core_icons,
+            "extPlugins": core_ext_plugins,
+            "clientEnv": project_meta.client_env,
+            "lang": project_meta.lang.clone().unwrap_or_else(|| "en".to_string()),
+            "routing": if project_meta.routing.as_deref() == Some("history") { "history" } else { "hash" },
+            "i18n": project_meta.i18n,
+            "sourceMap": if !opts.release || project_meta.source_map { source_map_table(&split.core_program) } else { serde_json::Value::Null },
+            "layouts": {
+                "mobile": core_mobile_layout,
+                "desktop": core_desktop_layout,
+            },
+            "deferred": placeholder_manifest,
+            "proto": generate_proto3(&split.core_program),
+        });
+
+        let core_json = if opts.release {
+            serde_json::to_string(&core_payload).unwrap()
+        } else {
+            serde_json::to_string_pretty(&core_payload).unwrap()
+        };
+        let core_sha256 = chunks::sha256_prefixed(core_json.as_bytes());
+        let manifest_val = chunks::build_deferred_manifest(
+            &opts.app_name,
+            &full_version,
+            &split.build_hash,
+            "core.bundle.json",
+            &core_sha256,
+            &project_meta,
+            &split.chunks,
+            None,
+        );
+        let manifest_json = serde_json::to_string_pretty(&manifest_val).unwrap();
+
+        let modules_dir = opts.out_dir.join("modules");
+        fs::create_dir_all(&modules_dir)
+            .map_err(|e| format!("failed to create {}: {e}", modules_dir.display()))?;
+
+        let pub_manifest_path = public_dir.join("manifest.json");
+        let priv_manifest_path = modules_dir.join("manifest.json");
+        fs::write(&pub_manifest_path, &manifest_json)
+            .map_err(|e| format!("write public/manifest.json: {e}"))?;
+        fs::write(&priv_manifest_path, &manifest_json)
+            .map_err(|e| format!("write modules/manifest.json: {e}"))?;
+
+        let mut chunk_paths = Vec::new();
+        let mut chunks_bytes = manifest_json.len() as u64;
+        for (mod_name, chunk) in &split.chunks {
+            let chunk_path = modules_dir.join(format!("{mod_name}.chunk.json"));
+            fs::write(&chunk_path, &chunk.payload_json)
+                .map_err(|e| format!("write modules/{mod_name}.chunk.json: {e}"))?;
+            chunks_bytes += chunk.size_bytes as u64;
+            chunk_paths.push(chunk_path.display().to_string());
+        }
+
+        (
+            core_json,
+            "core.bundle.json",
+            Some(pub_manifest_path.display().to_string()),
+            Some(modules_dir.display().to_string()),
+            chunk_paths,
+            chunks_bytes,
+        )
+    } else {
+        let icons = aion_ext::collect_program_icons(program, &reg);
+        let ext_plugins = collect_web_ext_plugins(program, &reg, &public_dir)?;
+        let bundle_payload = json!({
+            "appName": opts.app_name,
+            "version": opts.version_name,
+            "buildNumber": opts.build_number,
+            "fullVersion": full_version,
+            "aionVersion": opts.aion_version,
+            "mode": if opts.release { "release" } else { "debug" },
+            "apiBaseUrl": api_base_url,
+            "program": program,
+            "signals": initial_signals,
+            "icons": icons,
+            "extPlugins": ext_plugins,
+            "clientEnv": project_meta.client_env,
+            "lang": project_meta.lang.clone().unwrap_or_else(|| "en".to_string()),
+            "routing": if project_meta.routing.as_deref() == Some("history") { "history" } else { "hash" },
+            "i18n": project_meta.i18n,
+            "sourceMap": if !opts.release || project_meta.source_map { source_map_table(program) } else { serde_json::Value::Null },
+            "layouts": {
+                "mobile": mobile_layout,
+                "desktop": desktop_layout,
+            },
+            "proto": proto,
+        });
+        let json_str = if opts.release {
+            serde_json::to_string(&bundle_payload).unwrap()
+        } else {
+            serde_json::to_string_pretty(&bundle_payload).unwrap()
+        };
+        (json_str, "aion_bundle.json", None, None, Vec::new(), 0u64)
+    };
 
     let version_payload = json!({
         "appName": opts.app_name,
@@ -250,28 +550,25 @@ pub fn build_web_bundle(
         "fullVersion": full_version,
         "aionVersion": opts.aion_version,
     });
-
-    let bundle_json = if opts.release {
-        serde_json::to_string(&bundle_payload).unwrap()
-    } else {
-        serde_json::to_string_pretty(&bundle_payload).unwrap()
-    };
     let version_json = serde_json::to_string_pretty(&version_payload).unwrap();
 
-    let bundle_json_path = opts.out_dir.join("aion_bundle.json");
-    let version_json_path = opts.out_dir.join("version.json");
-    let proto_path = opts.out_dir.join("schema.proto");
-    let index_html_path = opts.out_dir.join("index.html");
-    let runtime_js_path = opts.out_dir.join("aion_runtime.js");
-    let runtime_css_path = opts.out_dir.join("aion_runtime.css");
+    let bundle_json_path = public_dir.join(bundle_filename);
+    let version_json_path = public_dir.join("version.json");
+    let proto_path = public_dir.join("schema.proto");
+    let index_html_path = public_dir.join("index.html");
+    let runtime_js_path = public_dir.join("aion_runtime.js");
+    let runtime_css_path = public_dir.join("aion_runtime.css");
 
     fs::write(&bundle_json_path, &bundle_json)
-        .map_err(|e| format!("write aion_bundle.json: {e}"))?;
+        .map_err(|e| format!("write {bundle_filename}: {e}"))?;
     fs::write(&version_json_path, &version_json)
         .map_err(|e| format!("write version.json: {e}"))?;
     fs::write(&proto_path, &proto).map_err(|e| format!("write schema.proto: {e}"))?;
 
-    let runtime_js = build_runtime_js(opts.wasm, &full_version, &cache_tag, opts.release);
+    let mut runtime_js = build_runtime_js(opts.wasm, &full_version, &cache_tag, opts.release);
+    if is_deferred {
+        runtime_js = runtime_js.replace("./aion_bundle.json?v=", "./core.bundle.json?v=");
+    }
     let runtime_css = web_runtime_core_css();
     fs::write(&runtime_js_path, &runtime_js)
         .map_err(|e| format!("write aion_runtime.js: {e}"))?;
@@ -279,7 +576,7 @@ pub fn build_web_bundle(
         .map_err(|e| format!("write aion_runtime.css: {e}"))?;
 
     let (html, wasm_path, wasm_size_bytes) = if opts.wasm {
-        let (wp, wsize) = compile_wasm_runtime(&opts.out_dir, opts.release)?;
+        let (wp, wsize) = compile_wasm_runtime(&public_dir, opts.release)?;
         (
             generate_wasm_index_html(&opts.app_name, &full_version, &cache_tag, &opts.aion_version),
             Some(wp.display().to_string()),
@@ -299,7 +596,7 @@ pub fn build_web_bundle(
         .filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
         .unwrap_or("en");
     let html = html.replacen("<html lang=\"en\">", &format!("<html lang=\"{lang_attr}\">"), 1);
-    let html = apply_pwa_assets(&opts.out_dir, &opts.app_name, &cache_tag, html);
+    let html = apply_pwa_assets(&public_dir, &opts.app_name, &cache_tag, html);
     fs::write(&index_html_path, &html).map_err(|e| format!("write index.html: {e}"))?;
 
     let total_size_bytes = bundle_json.len() as u64
@@ -308,7 +605,8 @@ pub fn build_web_bundle(
         + html.len() as u64
         + runtime_js.len() as u64
         + runtime_css.len() as u64
-        + wasm_size_bytes.unwrap_or(0);
+        + wasm_size_bytes.unwrap_or(0)
+        + extra_bytes;
 
     Ok(WebBuildResult {
         ok: true,
@@ -327,6 +625,9 @@ pub fn build_web_bundle(
         proto_path: proto_path.display().to_string(),
         wasm_path,
         wasm_size_bytes,
+        manifest_json_path,
+        modules_dir: modules_dir_str,
+        module_chunks: module_chunk_paths,
         total_size_bytes,
     })
 }

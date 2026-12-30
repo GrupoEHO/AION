@@ -185,6 +185,140 @@ impl AionWasmApp {
         serde_json::to_string(&val)
             .map_err(|e| JsValue::from_str(&format!("serialize proto output JSON error: {e}")))
     }
+
+    /// Incrementally merges a deferred module chunk (`{ module, entry, nodes }`) into the
+    /// live WASM `Program` and `SignalStore`, attaching `entry` to the deferred `ROUTER`.
+    pub fn merge_chunk(&mut self, chunk_json: &str) -> Result<String, JsValue> {
+        let val: serde_json::Value = serde_json::from_str(chunk_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid chunk JSON: {e}")))?;
+        let module_name = val
+            .get("module")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| JsValue::from_str("chunk JSON missing `module` field"))?
+            .to_string();
+        let entry_id = val
+            .get("entry")
+            .and_then(|v| v.as_str())
+            .map(NodeId::new);
+        let nodes_val = val
+            .get("nodes")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+        let mut nodes: Vec<aion_ast::FlatNode> = serde_json::from_value(nodes_val)
+            .map_err(|e| JsValue::from_str(&format!("invalid chunk nodes AST: {e}")))?;
+        for n in &mut nodes {
+            if n.module_id.is_none() {
+                n.module_id = Some(module_name.clone());
+            }
+        }
+
+        // Append non-duplicate nodes to self.program
+        let existing_ids: std::collections::HashSet<NodeId> =
+            self.program.nodes.iter().map(|n| n.id.clone()).collect();
+        for n in &nodes {
+            if !existing_ids.contains(&n.id) {
+                self.program.nodes.push(n.clone());
+            }
+        }
+
+        // Attach entry screen to ROUTER (prefer `deferred:true`, fallback to first ROUTER)
+        if let Some(ref eid) = entry_id {
+            let target_router_idx = self
+                .program
+                .nodes
+                .iter()
+                .position(|n| matches!(&n.kind, NodeKind::Ui(ui) if ui.widget == "ROUTER" && ui.has_flag("deferred")))
+                .or_else(|| {
+                    self.program
+                        .nodes
+                        .iter()
+                        .position(|n| matches!(&n.kind, NodeKind::Ui(ui) if ui.widget == "ROUTER"))
+                });
+            if let Some(idx) = target_router_idx {
+                if let NodeKind::Ui(ref mut ui) = self.program.nodes[idx].kind {
+                    if let aion_ast::UiBody::Children(ref mut ch) = ui.body {
+                        if !ch.contains(eid) {
+                            ch.push(eid.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        let added_signals = self.signals.merge_module_nodes(&module_name, &nodes);
+        let delta = self.signals_subset_map(&added_signals);
+        Ok(json!({
+            "ok": true,
+            "module": module_name,
+            "delta": delta,
+        })
+        .to_string())
+    }
+
+    /// Unloads a deferred module from the live WASM `Program` and `SignalStore`.
+    pub fn unload_module(&mut self, module_name: &str) -> Result<String, JsValue> {
+        let mut removed_node_ids: std::collections::HashSet<NodeId> =
+            std::collections::HashSet::new();
+        self.program.nodes.retain(|n| {
+            if n.module_id.as_deref() == Some(module_name) {
+                removed_node_ids.insert(n.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for n in &mut self.program.nodes {
+            if let NodeKind::Ui(ref mut ui) = n.kind {
+                if ui.widget == "ROUTER" {
+                    if let aion_ast::UiBody::Children(ref mut ch) = ui.body {
+                        ch.retain(|id| !removed_node_ids.contains(id));
+                    }
+                }
+            }
+        }
+        let removed_signals = self.signals.unload_module(module_name);
+        let removed_strs: Vec<&str> = removed_signals.iter().map(|id| id.as_str()).collect();
+        Ok(json!({
+            "ok": true,
+            "module": module_name,
+            "removedSignals": removed_strs,
+        })
+        .to_string())
+    }
+
+    /// Unloads all deferred modules from the live WASM `Program` and `SignalStore`.
+    pub fn unload_all_modules(&mut self) -> Result<String, JsValue> {
+        let mut removed_node_ids: std::collections::HashSet<NodeId> =
+            std::collections::HashSet::new();
+        self.program.nodes.retain(|n| {
+            if n.module_id.is_some() {
+                removed_node_ids.insert(n.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for n in &mut self.program.nodes {
+            if let NodeKind::Ui(ref mut ui) = n.kind {
+                if ui.widget == "ROUTER" {
+                    if let aion_ast::UiBody::Children(ref mut ch) = ui.body {
+                        ch.retain(|id| !removed_node_ids.contains(id));
+                    }
+                }
+            }
+        }
+        let removed_signals = self.signals.unload_all_modules();
+        let removed_strs: Vec<&str> = removed_signals.iter().map(|id| id.as_str()).collect();
+        Ok(json!({
+            "ok": true,
+            "removedSignals": removed_strs,
+        })
+        .to_string())
+    }
+
+    pub fn is_module_loaded(&self, module_name: &str) -> bool {
+        self.signals.is_module_loaded(module_name)
+    }
 }
 
 impl AionWasmApp {
@@ -262,6 +396,7 @@ mod tests {
                     sensitive: false,
                 }),
                 source_file: None,
+            module_id: None,
             },
             aion_ast::FlatNode {
                 id: NodeId::new("#N0"),
@@ -279,6 +414,7 @@ mod tests {
                     events: vec![],
                 }),
                 source_file: None,
+            module_id: None,
             },
             aion_ast::FlatNode {
                 id: NodeId::new("#N1"),
@@ -297,6 +433,7 @@ mod tests {
                     events: vec![],
                 }),
                 source_file: None,
+            module_id: None,
             },
         ]);
 
@@ -327,6 +464,7 @@ mod tests {
                     sensitive: false,
                 }),
                 source_file: None,
+            module_id: None,
             },
             aion_ast::FlatNode {
                 id: NodeId::new("#C_double"),
@@ -349,6 +487,7 @@ mod tests {
                     },
                 }),
                 source_file: None,
+            module_id: None,
             },
         ]);
 

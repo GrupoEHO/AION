@@ -1586,6 +1586,8 @@ impl<'a> Checker<'a> {
                                 | "FMT_TIME"
                                 | "FMT_MONEY"
                                 | "FMT_DATE"
+                                | "PARSE_DATE"
+                                | "DATE_PARSE"
                                 | "TO_STR"
                                 | "LOG"
                         ) {

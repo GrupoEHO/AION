@@ -1350,25 +1350,95 @@ impl<'a> Checker<'a> {
                                 };
                                 if !matches!(
                                     tval,
-                                    Some("text" | "password" | "email" | "number" | "date" | "time" | "range" | "color")
+                                    Some(
+                                        "text"
+                                            | "password"
+                                            | "email"
+                                            | "number"
+                                            | "date"
+                                            | "time"
+                                            | "datetime"
+                                            | "range"
+                                            | "color"
+                                    )
                                 ) {
                                     self.diagnostics.push(
                                         Diagnostic::error(
                                             "E_TYPE_MISMATCH",
                                             Phase::Checker,
                                             format!(
-                                                "invalid INP `type` on `{}`: expected text, password, email, number, date, time, range, or color",
+                                                "invalid INP `type` on `{}`: expected text, password, email, number, date, time, datetime, range, or color",
                                                 node.id
                                             ),
                                             node.span,
                                         )
                                         .with_node_id(node.id.as_str())
-                                        .with_expected("text | password | email | number | date | time | range | color")
+                                        .with_expected("text | password | email | number | date | time | datetime | range | color")
                                         .with_found(format!("{value:?}")),
                                     );
                                 }
-                            } else if matches!(key.as_str(), "min" | "max" | "step") && ui.widget == "INP" {
-                                if !matches!(value.as_ref(), UiArg::Int(_) | UiArg::Float(_)) {
+                            } else if matches!(key.as_str(), "min" | "max") && ui.widget == "INP" {
+                                let inp_type = ui.get_named("type").and_then(|a| match a {
+                                    UiArg::Ident(s) | UiArg::Str(s) => Some(s.as_str()),
+                                    _ => None,
+                                });
+                                let is_temporal = matches!(inp_type, Some("date" | "time" | "datetime"));
+                                if is_temporal {
+                                    match value.as_ref() {
+                                        UiArg::Str(_) => {}
+                                        UiArg::NodeRef(sig_id) => {
+                                            match self.signal_or_computed_ty(sig_id) {
+                                                Some(AionType::Str) | Some(AionType::Ts) | Some(AionType::Any) => {}
+                                                Some(other) => {
+                                                    self.diagnostics.push(
+                                                        Diagnostic::error(
+                                                            "E_TYPE_MISMATCH",
+                                                            Phase::Checker,
+                                                            format!(
+                                                                "`{key}` on date/time INP `{}` expects `str` or `ts`, found `{sig_id}:{other}`",
+                                                                node.id
+                                                            ),
+                                                            node.span,
+                                                        )
+                                                        .with_node_id(node.id.as_str())
+                                                        .with_expected("str | ts | #S_str | #C_str")
+                                                        .with_found(other.to_string()),
+                                                    );
+                                                }
+                                                None => {
+                                                    self.diagnostics.push(
+                                                        Diagnostic::error(
+                                                            "E_UNKNOWN_NODE",
+                                                            Phase::Checker,
+                                                            format!(
+                                                                "`{key}` on `{}` references undefined signal `{sig_id}`",
+                                                                node.id
+                                                            ),
+                                                            node.span,
+                                                        )
+                                                        .with_node_id(node.id.as_str()),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        _ => {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E_TYPE_MISMATCH",
+                                                    Phase::Checker,
+                                                    format!(
+                                                        "`{key}` on date/time INP `{}` expects a date string or `#S_str`/`#C_str`",
+                                                        node.id
+                                                    ),
+                                                    node.span,
+                                                )
+                                                .with_node_id(node.id.as_str())
+                                                .with_expected("str | #S_str | #C_str")
+                                                .with_found(format!("{value:?}")),
+                                            );
+                                        }
+                                    }
+                                } else if !matches!(value.as_ref(), UiArg::Int(_) | UiArg::Float(_)) {
                                     self.diagnostics.push(
                                         Diagnostic::error(
                                             "E_TYPE_MISMATCH",
@@ -1378,6 +1448,125 @@ impl<'a> Checker<'a> {
                                         )
                                         .with_node_id(node.id.as_str())
                                         .with_expected("i32 | f64"),
+                                    );
+                                }
+                            } else if key == "step" && ui.widget == "INP" {
+                                if !matches!(value.as_ref(), UiArg::Int(_) | UiArg::Float(_)) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!("`step` on `{}` expects a number", node.id),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("i32 | f64"),
+                                    );
+                                }
+                            } else if matches!(key.as_str(), "format" | "display_format" | "locale")
+                                && ui.widget == "INP"
+                            {
+                                match value.as_ref() {
+                                    UiArg::Str(_) => {}
+                                    UiArg::NodeRef(sig_id) => {
+                                        if !matches!(
+                                            self.signal_or_computed_ty(sig_id),
+                                            Some(AionType::Str) | Some(AionType::Any)
+                                        ) {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E_TYPE_MISMATCH",
+                                                    Phase::Checker,
+                                                    format!("`{key}` on `{}` expects `str`", node.id),
+                                                    node.span,
+                                                )
+                                                .with_node_id(node.id.as_str())
+                                                .with_expected("str"),
+                                            );
+                                        }
+                                    }
+                                    _ => {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_TYPE_MISMATCH",
+                                                Phase::Checker,
+                                                format!("`{key}` on `{}` expects a string literal or `#S_str`", node.id),
+                                                node.span,
+                                            )
+                                            .with_node_id(node.id.as_str())
+                                            .with_expected("str")
+                                            .with_found(format!("{value:?}")),
+                                        );
+                                    }
+                                }
+                            } else if key == "first_day" && ui.widget == "INP" {
+                                if !matches!(value.as_ref(), UiArg::Int(0 | 1)) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_PROP",
+                                            Phase::Checker,
+                                            format!("`first_day` on `{}` must be `0` (Sunday) or `1` (Monday)", node.id),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("0 | 1")
+                                        .with_found(format!("{value:?}")),
+                                    );
+                                }
+                            } else if key == "clearable" && ui.widget == "INP" {
+                                match value.as_ref() {
+                                    UiArg::Bool(_) => {}
+                                    UiArg::NodeRef(sig_id) => {
+                                        if !matches!(
+                                            self.signal_or_computed_ty(sig_id),
+                                            Some(AionType::Bool) | Some(AionType::Any)
+                                        ) {
+                                            self.diagnostics.push(
+                                                Diagnostic::error(
+                                                    "E_TYPE_MISMATCH",
+                                                    Phase::Checker,
+                                                    format!("`clearable` on `{}` requires `bool`", node.id),
+                                                    node.span,
+                                                )
+                                                .with_node_id(node.id.as_str())
+                                                .with_expected("bool"),
+                                            );
+                                        }
+                                    }
+                                    _ => {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_TYPE_MISMATCH",
+                                                Phase::Checker,
+                                                format!("`clearable` on `{}` requires strict `bool` or `#S_bool`", node.id),
+                                                node.span,
+                                            )
+                                            .with_node_id(node.id.as_str())
+                                            .with_expected("bool | #S_bool | #C_bool")
+                                            .with_found(format!("{value:?}")),
+                                        );
+                                    }
+                                }
+                            } else if key == "picker_mode" && ui.widget == "INP" {
+                                let pm = match value.as_ref() {
+                                    UiArg::Ident(s) | UiArg::Str(s) => Some(s.as_str()),
+                                    _ => None,
+                                };
+                                if !matches!(pm, Some("calendar" | "native")) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "invalid `picker_mode` on `{}`: expected `calendar` or `native`",
+                                                node.id
+                                            ),
+                                            node.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("calendar | native")
+                                        .with_found(format!("{value:?}"))
+                                        .with_fix_hint("Use `picker_mode:\"calendar\"` or `picker_mode:\"native\"`."),
                                     );
                                 }
                             } else if matches!(key.as_str(), "cols" | "cols_mobile" | "cols_tablet" | "cols_desktop") {
@@ -2341,16 +2530,18 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
-                } else if !has_err_handler && name.contains('.') {
+                } else if !has_err_handler
+                    && (name.contains('.') || name == "LOAD_MODULE" || name == "NAV")
+                {
                     let mut ext_visited = HashSet::new();
                     if let Some(ext_call) = self.action_async_ext_call(action, &mut ext_visited) {
                         self.emit_missing_err_handler(
                             node_id,
                             event_name,
                             format!(
-                                "UI node `{node_id}` invokes async `#EXT` call `{ext_call}` in `@{event_name}` without a mandatory `@err` handler"
+                                "UI node `{node_id}` invokes async call `{ext_call}` in `@{event_name}` without a mandatory `@err` handler"
                             ),
-                            format!("@{event_name}->{ext_call}(...)"),
+                            format!("@{event_name}->{ext_call}"),
                             span,
                         );
                     }
@@ -2665,6 +2856,72 @@ impl<'a> Checker<'a> {
                 let _ = self.eval_expr(node_id, &args[1], ui_locals, None);
             }
             "BEEP" => {}
+            "LOAD_MODULE" | "UNLOAD_MODULE" => {
+                if args.len() != 1 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!("`{name}` in `{node_id}` expects 1 module name argument, found {}", args.len()),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected(format!("{name}(\"module_name\")")),
+                    );
+                } else {
+                    let arg_ty = self.eval_expr(node_id, &args[0], ui_locals, None);
+                    if !matches!(arg_ty, AionType::Str | AionType::Any) {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_TYPE_MISMATCH",
+                                Phase::Checker,
+                                format!("`{name}` in `{node_id}` expects a `str` module name, found `{arg_ty}`"),
+                                args[0].span,
+                            )
+                            .with_node_id(node_id)
+                            .with_expected("str")
+                            .with_found(arg_ty.to_string()),
+                        );
+                    }
+                    if let ExprKind::Str(mod_name) = &args[0].kind {
+                        if !self.deferred_modules.contains_key(mod_name) {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_UNKNOWN_MODULE",
+                                    Phase::Checker,
+                                    format!(
+                                        "`{name}(\"{mod_name}\")` in `{node_id}` references undeclared deferred module `{mod_name}`"
+                                    ),
+                                    args[0].span,
+                                )
+                                .with_node_id(node_id)
+                                .with_expected("declared #USE_DEFERRED module alias")
+                                .with_found(mod_name.clone())
+                                .with_fix_hint(format!(
+                                    "Declare `#USE_DEFERRED:{mod_name} \"libs/{mod_name}.aion\" entry:#N_scr_{mod_name}` in your entry `.aion` file."
+                                )),
+                            );
+                        }
+                    }
+                }
+            }
+            "UNLOAD_MODULES" => {
+                if args.len() > 1 {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E_ARG_COUNT",
+                            Phase::Checker,
+                            format!("`UNLOAD_MODULES` in `{node_id}` expects 0 or 1 argument, found {}", args.len()),
+                            span,
+                        )
+                        .with_node_id(node_id)
+                        .with_expected("UNLOAD_MODULES()"),
+                    );
+                }
+                for a in args {
+                    let _ = self.eval_expr(node_id, a, ui_locals, None);
+                }
+            }
             "CLIPBOARD" => {
                 if args.len() != 1 {
                     self.diagnostics.push(

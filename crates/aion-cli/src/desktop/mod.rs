@@ -357,7 +357,18 @@ pub fn build_desktop_standalone(
     };
     build_web_bundle(program, &web_opts)?;
     let mut web_assets = Vec::new();
-    collect_dir_files_recursive(&tmp_web_dir, &tmp_web_dir, &mut web_assets)?;
+    let web_root = if tmp_web_dir.join("public").is_dir() {
+        tmp_web_dir.join("public")
+    } else {
+        tmp_web_dir.clone()
+    };
+    collect_dir_files_recursive(&web_root, &web_root, &mut web_assets)?;
+    let project_meta = crate::web_build::ProjectMeta::load_from_dir(Path::new("."));
+    if tmp_web_dir.join("modules").is_dir()
+        && project_meta.deferred_modules.policy_for("desktop") == "embedded"
+    {
+        collect_dir_files_recursive(&tmp_web_dir.join("modules"), &tmp_web_dir, &mut web_assets)?;
+    }
     let _ = fs::remove_dir_all(&tmp_web_dir);
 
     let wasm_exts = collect_wasm_exts_for_program(program, opts.ext_dir.as_deref())?;
@@ -450,6 +461,28 @@ pub fn build_desktop_app(
         ..Default::default()
     };
     build_web_bundle(program, &web_opts)?;
+    if assets_dir.join("public").is_dir() {
+        let pub_dir = assets_dir.join("public");
+        if let Ok(entries) = fs::read_dir(&pub_dir) {
+            for ent in entries.flatten() {
+                let dst = assets_dir.join(ent.file_name());
+                let _ = fs::rename(ent.path(), dst);
+            }
+        }
+        let _ = fs::remove_dir_all(&pub_dir);
+        if assets_dir.join("core.bundle.json").is_file()
+            && !assets_dir.join("aion_bundle.json").is_file()
+        {
+            let _ = fs::copy(
+                assets_dir.join("core.bundle.json"),
+                assets_dir.join("aion_bundle.json"),
+            );
+        }
+        let project_meta = crate::web_build::ProjectMeta::load_from_dir(Path::new("."));
+        if project_meta.deferred_modules.policy_for("desktop") != "embedded" {
+            let _ = fs::remove_dir_all(assets_dir.join("modules"));
+        }
+    }
 
     // 2. Optionally compile local `#SRV` + `#API` endpoints into an embedded Rust module.
     let should_embed =
@@ -836,7 +869,7 @@ fn main() -> wry::Result<()> {{
             let path = request.uri().path();
             let (mime, body): (&str, &'static [u8]) = match path {{
                 "/" | "/index.html" => ("text/html; charset=utf-8", INDEX_HTML),
-                "/aion_bundle.json" => ("application/json; charset=utf-8", BUNDLE_JSON),
+                "/aion_bundle.json" | "/core.bundle.json" => ("application/json; charset=utf-8", BUNDLE_JSON),
                 "/aion_runtime.js" => ("application/javascript; charset=utf-8", RUNTIME_JS),
                 "/aion_runtime.css" => ("text/css; charset=utf-8", RUNTIME_CSS),
                 "/version.json" => ("application/json; charset=utf-8", VERSION_JSON),

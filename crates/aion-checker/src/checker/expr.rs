@@ -655,6 +655,9 @@ impl<'a> Checker<'a> {
                         }
                         AionType::Unknown
                     }
+                    AionType::Map(_, val_ty) if matches!(val_ty.as_ref(), AionType::Any) => {
+                        AionType::Any
+                    }
                     AionType::Any => AionType::Any,
                     AionType::Unknown => AionType::Unknown,
                     _ => AionType::Unknown,
@@ -755,6 +758,32 @@ impl<'a> Checker<'a> {
                                 let _ = self.eval_expr(node_id, arg, locals, api_ctx);
                             }
                             return AionType::F64;
+                        }
+                        "MODULE_LOADED" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            if let Some(first) = args.first() {
+                                self.check_std_arg_type(node_id, fname, first, &AionType::Str, locals, api_ctx);
+                                if let ExprKind::Str(mod_name) = &first.kind {
+                                    if !self.deferred_modules.is_empty()
+                                        && !self.deferred_modules.contains_key(mod_name)
+                                    {
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_UNKNOWN_MODULE",
+                                                Phase::Checker,
+                                                format!(
+                                                    "`MODULE_LOADED(\"{mod_name}\")` in `{node_id}` references undeclared deferred module `{mod_name}`"
+                                                ),
+                                                first.span,
+                                            )
+                                            .with_node_id(node_id)
+                                            .with_expected("declared #USE_DEFERRED module alias")
+                                            .with_found(mod_name.clone()),
+                                        );
+                                    }
+                                }
+                            }
+                            return AionType::Bool;
                         }
                         "TRIM" | "LOWER" | "UPPER" | "REPLACE" => {
                             self.check_std_arity(node_id, fname, args, expr.span);
@@ -1508,7 +1537,7 @@ impl<'a> Checker<'a> {
                                 _ => AionType::Str,
                             };
                         }
-                        "DATE_PARSE" | "DATE_ADD" => {
+                        "DATE_PARSE" | "PARSE_DATE" | "DATE_ADD" => {
                             self.check_std_arity(node_id, fname, args, expr.span);
                             for arg in args {
                                 let _ = self.eval_expr(node_id, arg, locals, api_ctx);
@@ -1607,12 +1636,82 @@ impl<'a> Checker<'a> {
                             return AionType::Bool;
                         }
                         "SUBSTR" | "PAD_LEFT" | "PAD_RIGHT" | "URL_ENCODE" | "URL_DECODE"
-                        | "BASE64_ENCODE" | "BASE64_DECODE" | "CSV_STRINGIFY" => {
+                        | "CSV_STRINGIFY" => {
                             self.check_std_arity(node_id, fname, args, expr.span);
                             for arg in args {
                                 let _ = self.eval_expr(node_id, arg, locals, api_ctx);
                             }
                             return AionType::Str;
+                        }
+                        "BASE64_ENCODE" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            if let Some(arg) = args.first() {
+                                let arg_ty = self.eval_expr(node_id, arg, locals, api_ctx);
+                                let valid = matches!(
+                                    &arg_ty,
+                                    AionType::Bytes | AionType::Str | AionType::Any
+                                ) || matches!(
+                                    &arg_ty,
+                                    AionType::List(inner)
+                                        if matches!(
+                                            inner.as_ref(),
+                                            AionType::I32
+                                                | AionType::I64
+                                                | AionType::U64
+                                                | AionType::Any
+                                        )
+                                );
+                                if !valid {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "`BASE64_ENCODE` expects `bytes` or `str`, found `{arg_ty}`"
+                                            ),
+                                            arg.span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected("bytes | str")
+                                        .with_found(format!("{arg_ty}"))
+                                        .with_fix_hint(
+                                            "Pass `bytes` (e.g. file.bytes or CANVAS_TO_PNG(...)) or `str` to BASE64_ENCODE(...)",
+                                        ),
+                                    );
+                                }
+                            }
+                            for arg in args.iter().skip(1) {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::Str;
+                        }
+                        "BASE64_DECODE" => {
+                            self.check_std_arity(node_id, fname, args, expr.span);
+                            if let Some(arg) = args.first() {
+                                let arg_ty = self.eval_expr(node_id, arg, locals, api_ctx);
+                                if !matches!(arg_ty, AionType::Str | AionType::Any) {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_TYPE_MISMATCH",
+                                            Phase::Checker,
+                                            format!(
+                                                "`BASE64_DECODE` expects `str`, found `{arg_ty}`"
+                                            ),
+                                            arg.span,
+                                        )
+                                        .with_node_id(node_id)
+                                        .with_expected("str")
+                                        .with_found(format!("{arg_ty}"))
+                                        .with_fix_hint(
+                                            "Pass a Base64-encoded `str` to BASE64_DECODE(...)",
+                                        ),
+                                    );
+                                }
+                            }
+                            for arg in args.iter().skip(1) {
+                                let _ = self.eval_expr(node_id, arg, locals, api_ctx);
+                            }
+                            return AionType::Bytes;
                         }
                         "CSV_PARSE" => {
                             self.check_std_arity(node_id, fname, args, expr.span);

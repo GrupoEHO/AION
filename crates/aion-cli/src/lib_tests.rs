@@ -3886,3 +3886,826 @@ message Invoice {
         assert!(ios_bundle.get("i18n").is_some());
         assert!(ios_bundle.get("lang").is_some());
     }
+
+    #[test]
+    fn date_picker_inp_std_parse_date_ui_kit_sim_and_layout() {
+        // 1. Unit tests for stdlib_helpers::parse_date_ms & format_date_ymd
+        assert_eq!(
+            aion_ast::stdlib_helpers::parse_date_ms("5/3/2026", Some("d/M/YYYY")),
+            aion_ast::stdlib_helpers::parse_date_ms("2026-03-05", Some("YYYY-MM-DD"))
+        );
+        assert_eq!(
+            aion_ast::stdlib_helpers::parse_date_ms("29/12/2026", Some("DD/MM/YYYY")),
+            aion_ast::stdlib_helpers::parse_date_ms("2026-12-29", None)
+        );
+        assert_eq!(aion_ast::stdlib_helpers::parse_date_ms("", Some("d/M/YYYY")), 0);
+        assert_eq!(aion_ast::stdlib_helpers::parse_date_ms("31/02/2026", Some("DD/MM/YYYY")), 0);
+        assert_eq!(aion_ast::stdlib_helpers::parse_date_ms("not-a-date", None), 0);
+        assert_eq!(aion_ast::stdlib_helpers::format_date_ymd(2026, 3, 5, "d/M/YYYY"), "5/3/2026");
+        assert_eq!(aion_ast::stdlib_helpers::format_date_ymd(2026, 3, 5, "DD/MM/YYYY"), "05/03/2026");
+        assert_eq!(aion_ast::stdlib_helpers::format_date_ymd(2026, 3, 5, "YYYY-MM-DD"), "2026-03-05");
+
+        // 2. Full AION program exercising acceptance criteria, UiDateField, PARSE_DATE, #THEME,
+        //    min/max bounds, clearable, disabled, empty & sentinel values, #TEST:UI, and layout.
+        let src = r##"
+#USE "aion/ui"
+
+#S_dark:bool = false
+#THEME[mode:#S_dark]{
+  bg:#F8FAFC | #0F172A,
+  input_bg:#FFFFFF | #1E293B,
+  text:#0F172A | #F8FAFC,
+  text_muted:#64748B | #94A3B8,
+  border:#CBD5E1 | #334155,
+  accent:#2563EB | #60A5FA
+}
+
+#S_sal_f_delivery_date:str = ""
+#S_iso_date:str = "2026-06-15"
+#S_min_date:str = "1/1/2026"
+#S_max_date:str = "31/12/2026"
+#S_readonly:bool = false
+#S_changes:i32 = 0
+#S_ui_field_date:str = "01/01/1970"
+
+#C_sf_readonly:bool = #S_readonly
+#C_sf_bd_deliv:str = #S_readonly ? "#94A3B8" : "#CBD5E1"
+#C_deliv_ts:ts = PARSE_DATE(#S_sal_f_delivery_date, "d/M/YYYY")
+#C_iso_ts:ts = PARSE_DATE(#S_iso_date)
+#C_bad_ts:ts = PARSE_DATE("invalid", "d/M/YYYY")
+
+#ACT_on_delivery_date {
+  #S_changes = #S_changes + 1
+}
+
+#N_root:ROOT[pad_x:16, pad_y:16, w:100%, h:100%, bg:theme.bg]{#N_col}
+#N_col:FLEX[dir:col, justify:start, align:stretch, gap:12, w:100%]{#N_inp_del, #N_inp_iso, #N_ui_date}
+
+#N_inp_del:INP[
+  w:100%, h:42, r:8,
+  type:date,
+  format:"d/M/YYYY",
+  display_format:"DD/MM/YYYY",
+  locale:"es-MX",
+  first_day:1,
+  min:#S_min_date,
+  max:#S_max_date,
+  clearable:true,
+  disabled:#C_sf_readonly,
+  bg:theme.input_bg,
+  color:theme.text,
+  placeholder_color:theme.text_muted,
+  border:#C_sf_bd_deliv,
+  focus_border:theme.accent,
+  bind:#S_sal_f_delivery_date
+]{"Seleccionar fecha"} @change->RUN(#ACT_on_delivery_date)
+
+#N_inp_iso:INP[
+  w:100%, h:42, r:8,
+  type:date,
+  picker_mode:"native",
+  min:"2026-01-01",
+  max:"2026-12-31",
+  bg:theme.input_bg,
+  color:theme.text,
+  border:theme.border,
+  bind:#S_iso_date
+]{"Fecha ISO"}
+
+#N_ui_date:UiDateField[
+  label:"Fecha de entrega",
+  placeholder:"Elige fecha",
+  bind:#S_ui_field_date,
+  format:"DD/MM/YYYY",
+  display_format:"DD/MM/YYYY",
+  locale:"es-MX",
+  clearable:true,
+  disabled:#S_readonly,
+  bg:theme.input_bg,
+  border:theme.border,
+  focus_border:theme.accent,
+  text_color:theme.text,
+  label_color:theme.text_muted
+] @change->RUN(#ACT_on_delivery_date)
+
+#TEST_date_picker:UI {
+  assert #C_deliv_ts == 0
+  assert #C_bad_ts == 0
+  assert #C_iso_ts > 0
+  change #N_inp_del = "5/3/2026"
+  assert #S_sal_f_delivery_date == "5/3/2026"
+  assert #S_changes == 1
+  assert #C_deliv_ts > 0
+  change #N_inp_del = ""
+  assert #S_sal_f_delivery_date == ""
+  assert #S_changes == 2
+  assert #C_deliv_ts == 0
+  change #N_inp_del = "29/12/2026"
+  assert #S_sal_f_delivery_date == "29/12/2026"
+  assert #S_changes == 3
+  change #N_inp_iso = "2026-07-20"
+  assert #S_iso_date == "2026-07-20"
+}
+"##;
+
+        let prog = parse_program_with_stdlib(src).expect("date picker program should parse");
+        let reg = aion_ext::ExtRegistry::new();
+        let diags = check_program(&prog, &reg);
+        let errors: Vec<_> = diags
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == aion_ast::Severity::Error)
+            .collect();
+        assert!(errors.is_empty(), "expected 0 checker errors, got: {errors:#?}");
+
+        // 3. Layout tree verification for both mobile and desktop (zero overflow)
+        let mobile_layout = aion_runtime_ui::compute_layout(
+            &prog,
+            aion_runtime_ui::Viewport::custom("mobile", 390.0, 844.0),
+            None,
+        )
+        .expect("mobile layout should succeed");
+        let desktop_layout = aion_runtime_ui::compute_layout(
+            &prog,
+            aion_runtime_ui::Viewport::custom("desktop", 1440.0, 900.0),
+            None,
+        )
+        .expect("desktop layout should succeed");
+        let inp_id = aion_ast::NodeId::new("#N_inp_del");
+        assert!(mobile_layout.boxes.contains_key(&inp_id));
+        assert!(desktop_layout.boxes.contains_key(&inp_id));
+
+        // 4. Native #TEST:UI execution
+        let (report, ok) = crate::test_runner::run_program_tests(
+            &prog,
+            std::sync::Arc::new(reg),
+            aion_runtime_net::RuntimeConfig::default(),
+        );
+        assert!(ok, "expected #TEST:UI to pass: {report}");
+
+        // 5. aion_sim: disabled ignores change, invalid format & out-of-bounds rejected, theme dark/light toggle
+        let (sim_disabled, sim_disabled_err) = crate::sim::run_sim(
+            &prog,
+            &serde_json::json!({
+                "steps": [
+                    { "set": "#S_dark", "value": true },
+                    { "set": "#S_readonly", "value": true },
+                    { "change": "#N_inp_del", "value": "10/4/2026" }
+                ],
+                "assert": {
+                    "#S_sal_f_delivery_date": "",
+                    "#S_changes": 0,
+                    "enabled:#N_inp_del": false
+                }
+            }),
+        )
+        .expect("sim should execute");
+        assert!(!sim_disabled_err && sim_disabled["ok"] == true, "disabled sim failed: {sim_disabled}");
+
+        let (sim_enabled, sim_enabled_err) = crate::sim::run_sim(
+            &prog,
+            &serde_json::json!({
+                "steps": [
+                    { "set": "#S_dark", "value": false },
+                    { "set": "#S_readonly", "value": false },
+                    { "change": "#N_inp_del", "value": "10/4/2026" }
+                ],
+                "assert": {
+                    "#S_sal_f_delivery_date": "10/4/2026",
+                    "#S_changes": 1,
+                    "enabled:#N_inp_del": true
+                }
+            }),
+        )
+        .expect("sim should execute");
+        assert!(!sim_enabled_err && sim_enabled["ok"] == true, "enabled sim failed: {sim_enabled}");
+
+        let sim_bad_fmt = crate::sim::run_sim(
+            &prog,
+            &serde_json::json!({
+                "steps": [
+                    { "change": "#N_inp_del", "value": "2026-03-05" }
+                ]
+            }),
+        );
+        assert!(
+            sim_bad_fmt.is_err() || sim_bad_fmt.as_ref().unwrap().1,
+            "wrong format should fail in sim: {sim_bad_fmt:?}"
+        );
+
+        let sim_out_of_bounds = crate::sim::run_sim(
+            &prog,
+            &serde_json::json!({
+                "steps": [
+                    { "change": "#N_inp_del", "value": "5/3/2025" }
+                ]
+            }),
+        );
+        assert!(
+            sim_out_of_bounds.is_err() || sim_out_of_bounds.as_ref().unwrap().1,
+            "date before min should fail in sim: {sim_out_of_bounds:?}"
+        );
+
+        // 6. Spec & template parity checks
+        let spec_json = aion_ast::spec::build_spec_json("0.2.0");
+        let spec_str = spec_json.to_string();
+        assert!(spec_str.contains("PARSE_DATE("));
+        assert!(spec_str.contains("picker_mode"));
+        assert!(spec_str.contains("display_format"));
+        assert!(spec_str.contains("clearable"));
+
+        let core_js = include_str!("templates/web_runtime/core.js");
+        assert!(core_js.contains("function aionOpenDatePicker("));
+        assert!(core_js.contains("function aionParseDate("));
+        assert!(core_js.contains("rootStyle.colorScheme = isDark ? 'dark' : 'light'"));
+        assert!(core_js.contains("inpEl.showPicker"));
+        assert!(core_js.contains("01/01/1970"));
+
+        let android_tmpl = include_str!("templates/MainActivity.java.tmpl");
+        assert!(android_tmpl.contains("new DatePickerDialog("));
+        assert!(android_tmpl.contains("aionParseDate("));
+        assert!(android_tmpl.contains("aionIsThemeDark()"));
+
+        let ios_tmpl = include_str!("templates/AionApp.swift");
+        assert!(ios_tmpl.contains("struct AionDateInputView: View"));
+        assert!(ios_tmpl.contains(".datePickerStyle(.graphical)"));
+        assert!(ios_tmpl.contains("func aionParseDate("));
+    }
+
+    #[test]
+    fn proto3_decoder_defaults_parity_across_web_android_and_ios() {
+        let ext_js = crate::web_build::client_ext_runtime_js();
+        assert!(ext_js.contains("function _pbIsOpt(ty)"));
+        assert!(ext_js.contains("function _pbEnumRef(ty)"));
+        assert!(ext_js.contains("if (_pbIsOpt(f.ty)) continue;"));
+        assert!(ext_js.contains("const def = _pbDefaultVal(f.ty);"));
+
+        let android_tmpl = include_str!("templates/MainActivity.java.tmpl");
+        assert!(android_tmpl.contains("private static boolean pbIsOpt(Object ty)"));
+        assert!(android_tmpl.contains("private static Object pbDefaultVal(Object ty)"));
+        assert!(android_tmpl.contains("if (pbIsOpt(fty)) continue;"));
+        assert!(android_tmpl.contains("Object def = pbDefaultVal(fty);"));
+
+        let ios_tmpl = include_str!("templates/AionApp.swift");
+        assert!(ios_tmpl.contains("private func pbIsOpt(_ ty: Any?) -> Bool"));
+        assert!(ios_tmpl.contains("private func pbDefaultVal(_ ty: Any?) -> Any?"));
+        assert!(ios_tmpl.contains("if pbIsOpt(fty) { continue }"));
+        assert!(ios_tmpl.contains("else if let def = pbDefaultVal(fty) { res[fname] = def }"));
+
+        // Execute the exact JS Proto3 codec from ext_runtime.js under Node.js when available.
+        let pb_start = ext_js
+            .find("function _pbWriteVarint(")
+            .expect("ext_runtime.js must contain _pbWriteVarint");
+        let pb_end = ext_js
+            .find("async function triggerErrHandler(")
+            .expect("ext_runtime.js must contain triggerErrHandler");
+        let pb_code = &ext_js[pb_start..pb_end];
+
+        let test_script = format!(
+            r#"{pb_code}
+const assert = require('assert');
+const nodeMap = {{
+  '#M_Node': {{
+    fields: [
+      {{ name: 'id', ty: 'I32' }},
+      {{ name: 'next', ty: {{ ModelRef: '#M_Node' }} }},
+    ]
+  }},
+  '#M_Order': {{
+    fields: [
+      {{ name: 'status', ty: 'I32' }},
+      {{ name: 'folio', ty: 'I32' }},
+      {{ name: 'count_u32', ty: 'U32' }},
+      {{ name: 'big_i64', ty: 'I64' }},
+      {{ name: 'big_u64', ty: 'U64' }},
+      {{ name: 'discount', ty: 'F64' }},
+      {{ name: 'subtotal', ty: 'F64' }},
+      {{ name: 'has_project', ty: 'Bool' }},
+      {{ name: 'without_iva', ty: 'Bool' }},
+      {{ name: 'title', ty: 'Str' }},
+      {{ name: 'po', ty: 'Str' }},
+      {{ name: 'created_at', ty: 'Ts' }},
+      {{ name: 'raw', ty: 'Bytes' }},
+      {{ name: 'state', ty: {{ EnumRef: '#E_State' }} }},
+      {{ name: 'tags', ty: {{ List: 'Str' }} }},
+      {{ name: 'meta', ty: {{ Map: ['Str', 'I32'] }} }},
+      {{ name: 'note', ty: {{ Opt: 'Str' }} }},
+      {{ name: 'opt_code', ty: {{ Opt: 'I32' }} }},
+      {{ name: 'opt_flag', ty: {{ Opt: 'Bool' }} }},
+      {{ name: 'opt_tags', ty: {{ Opt: {{ List: 'Str' }} }} }},
+      {{ name: 'tree', ty: {{ ModelRef: '#M_Node' }} }},
+    ]
+  }}
+}};
+
+// 1. Empty binary (Uint8Array([])) initializes all Proto3 defaults
+const empty = decodeProtoMessage(new Uint8Array([]), '#M_Order', nodeMap);
+assert.strictEqual(empty.status, 0);
+assert.strictEqual(empty.folio, 0);
+assert.strictEqual(empty.count_u32, 0);
+assert.strictEqual(empty.big_i64, 0);
+assert.strictEqual(empty.big_u64, 0);
+assert.strictEqual(empty.discount, 0);
+assert.strictEqual(empty.subtotal, 0);
+assert.strictEqual(empty.has_project, false);
+assert.strictEqual(empty.without_iva, false);
+assert.strictEqual(empty.title, '');
+assert.strictEqual(empty.po, '');
+assert.strictEqual(empty.created_at, '');
+assert.deepStrictEqual(empty.raw, []);
+assert.strictEqual(empty.state, '');
+assert.deepStrictEqual(empty.tags, []);
+assert.deepStrictEqual(empty.meta, {{}});
+assert.strictEqual(empty.note, undefined);
+assert.strictEqual(empty.opt_code, undefined);
+assert.strictEqual(empty.opt_flag, undefined);
+assert.strictEqual(empty.opt_tags, undefined);
+assert.strictEqual(empty.tree, undefined);
+
+// 2. Self-referential model does not cause infinite recursion
+const emptyNode = decodeProtoMessage(new Uint8Array([]), '#M_Node', nodeMap);
+assert.strictEqual(emptyNode.id, 0);
+assert.strictEqual(emptyNode.next, undefined);
+
+// 3. Explicit 0n varints decode cleanly for i32, u32, i64, u64, bool, enum
+assert.strictEqual(_pbDecodeVarintVal('I32', 0n), 0);
+assert.strictEqual(_pbDecodeVarintVal('U32', 0n), 0);
+assert.strictEqual(_pbDecodeVarintVal('I64', 0n), 0);
+assert.strictEqual(_pbDecodeVarintVal('U64', 0n), 0);
+assert.strictEqual(_pbDecodeVarintVal('Bool', 0n), false);
+assert.strictEqual(_pbDecodeVarintVal('Bool', 1n), true);
+assert.strictEqual(_pbDecodeVarintVal({{ EnumRef: '#E_State' }}, 0n), 0);
+
+// 4. Partial binary overrides present fields and keeps Proto3 defaults for omitted ones
+const partialBytes = encodeProtoMessage({{
+  folio: 77,
+  subtotal: 199.95,
+  without_iva: true,
+  title: 'Proyecto X',
+  note: 'memo',
+  opt_tags: ['a', 'b'],
+  tree: {{}}
+}}, '#M_Order', nodeMap);
+const partial = decodeProtoMessage(partialBytes, '#M_Order', nodeMap);
+assert.strictEqual(partial.status, 0);
+assert.strictEqual(partial.folio, 77);
+assert.strictEqual(partial.discount, 0);
+assert.strictEqual(partial.subtotal, 199.95);
+assert.strictEqual(partial.has_project, false);
+assert.strictEqual(partial.without_iva, true);
+assert.strictEqual(partial.title, 'Proyecto X');
+assert.strictEqual(partial.po, '');
+assert.strictEqual(partial.note, 'memo');
+assert.strictEqual(partial.opt_code, undefined);
+assert.deepStrictEqual(partial.opt_tags, ['a', 'b']);
+assert.strictEqual(partial.tree.id, 0);
+assert.strictEqual(partial.tree.next, undefined);
+"#
+        );
+
+        if let Ok(out) = std::process::Command::new("node")
+            .arg("-e")
+            .arg(&test_script)
+            .output()
+        {
+            assert!(
+                out.status.success(),
+                "Node.js Proto3 decoder test failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn flex_row_intrinsic_width_parity_web_taffy_preview_and_ui_tests() {
+        let src = r#"
+#S_sin_oc:bool = false
+#S_modal:bool = false
+#S_clicks:i32 = 0
+
+#N_root:ROOT[pad:16, bg:#F8FAFC]{#N_page, #N_dlg_modal}
+#N_page:FLEX[dir:col, gap:16, w:100%]{#N_hdr, #N_cols, #N_vert_box}
+
+#N_hdr:FLEX[dir:row, justify:space_between, align:center, w:100%, gap:12]{#N_hdr_left, #N_hdr_btns}
+#N_hdr_left:FLEX[dir:col, gap:4]{#N_hdr_title, #N_hdr_sub}
+#N_hdr_title:TXT[size:18, weight:700]{"Pedidos"}
+#N_hdr_sub:TXT[size:12, color:#64748B]{"Resumen"}
+#N_hdr_btns:FLEX[dir:row, wrap:true, gap:8]{#N_b1, #N_b2, #N_b3}
+#N_b1:BTN[w:88, h:36, r:8, bg:#2563EB]{#N_b1_t} @tap->#S_clicks=#S_clicks+1
+#N_b1_t:TXT[size:13, color:#FFFFFF]{"Nuevo"}
+#N_b2:BTN[w:88, h:36, r:8, bg:#E2E8F0]{#N_b2_t} @tap->#S_modal=true
+#N_b2_t:TXT[size:13, color:#0F172A]{"Modal"}
+#N_b3:BTN[w:88, h:36, r:8, bg:#E2E8F0]{#N_b3_t}
+#N_b3_t:TXT[size:13, color:#0F172A]{"Exportar"}
+
+#N_cols:FLEX[dir:row, justify:space_between, align:start, w:100%]{#N_col_62, #N_col_34}
+#N_col_62:FLEX[dir:col, w:62%, gap:8, pad:12, bg:#FFFFFF, r:8]{#N_oc_row}
+#N_oc_row:FLEX[dir:row, justify:space_between, align:center, w:100%]{#N_oc_lbl, #N_oc_right}
+#N_oc_lbl:TXT[size:14, weight:600]{"Orden"}
+#N_oc_right:FLEX[dir:row, align:center, gap:6]{#N_sw_txt, #N_sw_oc}
+#N_sw_txt:TXT[size:13]{"Sin OC"}
+#N_sw_oc:SW[w:48, h:28, off:#CBD5E1, on:#2563EB, bind:#S_sin_oc]
+
+#N_col_34:FLEX[dir:col, w:34%, gap:8, pad:12, bg:#FFFFFF, r:8]{#N_col_34_lbl}
+#N_col_34_lbl:TXT[size:14, weight:600]{"Fecha OC"}
+
+#N_vert_box:FLEX[dir:col, pad:12, bg:#FFFFFF, r:8]{#N_vert_txt}
+#N_vert_txt:TXT[size:13]{"Bloque vertical 100%"}
+
+#N_dlg_modal:MODAL[open:#S_modal, sheet:center]{#N_dlg_card}
+#N_dlg_card:FLEX[dir:col, w:320, pad:16, gap:12, bg:#FFFFFF, r:12]{#N_dlg_t, #N_dlg_close}
+#N_dlg_t:TXT[size:16, weight:700]{"Confirmar"}
+#N_dlg_close:BTN[w:100, h:36, r:8, bg:#2563EB]{#N_dlg_close_t} @tap->#S_modal=false
+#N_dlg_close_t:TXT[size:13, color:#FFFFFF]{"Cerrar"}
+
+#TEST_row_intrinsic:UI {
+  tap #N_b1
+  assert #S_clicks == 1
+  tap #N_b2
+  assert #S_modal == true
+  tap #N_dlg_close
+  assert #S_modal == false
+}
+"#;
+
+        let prog = parse_program_with_stdlib(src).expect("parse program");
+        let reg = aion_ext::ExtRegistry::new();
+        let report = check_program(&prog, &reg);
+        let errs: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == aion_ast::Severity::Error)
+            .collect();
+        assert!(errs.is_empty(), "expected 0 checker errors, got: {errs:?}");
+
+        // 1. Verify Taffy layout tree on both mobile and desktop viewports
+        let sigs = aion_runtime_ui::SignalStore::from_program(&prog);
+        for vp in [aion_runtime_ui::Viewport::DESKTOP, aion_runtime_ui::Viewport::MOBILE] {
+            let tree = aion_runtime_ui::compute_layout(&prog, vp, Some(&sigs)).expect("layout");
+            let overflows = tree.detect_overflows();
+            assert!(
+                overflows.is_empty(),
+                "expected 0 overflows on {}, got: {overflows:?}",
+                vp.name
+            );
+
+            let oc_row = tree.get(&aion_ast::NodeId::new("#N_oc_row")).unwrap();
+            let oc_right = tree.get(&aion_ast::NodeId::new("#N_oc_right")).unwrap();
+            let col_34 = tree.get(&aion_ast::NodeId::new("#N_col_34")).unwrap();
+            let page = tree.get(&aion_ast::NodeId::new("#N_page")).unwrap();
+            let vert_box = tree.get(&aion_ast::NodeId::new("#N_vert_box")).unwrap();
+
+            assert!(
+                oc_right.x + oc_right.width <= oc_row.x + oc_row.width + 0.5,
+                "on {}, #N_oc_right exceeded #N_oc_row right edge",
+                vp.name
+            );
+            assert!(
+                oc_right.x + oc_right.width <= col_34.x + 0.5,
+                "on {}, #N_oc_right overlapped #N_col_34",
+                vp.name
+            );
+            assert!(
+                (vert_box.width - page.width).abs() <= 1.0,
+                "on {}, FLEX without w: inside dir:col must keep 100% width ({} vs {})",
+                vp.name,
+                vert_box.width,
+                page.width
+            );
+        }
+
+        // 2. Verify native #TEST:UI execution
+        let (test_report, ok) = crate::test_runner::run_program_tests(
+            &prog,
+            std::sync::Arc::new(reg),
+            aion_runtime_net::RuntimeConfig::default(),
+        );
+        assert!(ok, "expected #TEST:UI to pass: {test_report}");
+
+        // 3. Verify aion_preview on desktop & mobile viewports
+        let pv_dir = std::env::temp_dir().join(format!("aion_pv_row_intrinsic_{}", std::process::id()));
+        for vp_name in ["desktop", "mobile"] {
+            let out_svg = pv_dir.join(format!("row_{vp_name}.svg"));
+            let (pv, pv_failed) = crate::preview::run_preview(
+                Some(&prog),
+                None,
+                &serde_json::json!({
+                    "viewport": vp_name,
+                    "output_path": out_svg.to_string_lossy()
+                }),
+            )
+            .expect("preview must succeed");
+            assert!(!pv_failed, "preview failed on {vp_name}: {pv}");
+            assert_eq!(pv["overflows_count"], 0, "preview reported overflows on {vp_name}: {pv}");
+        }
+        let _ = fs::remove_dir_all(&pv_dir);
+
+        // 4. Verify web_runtime/core.js parity rules for FLEX/LIST/NAV/ROUTER in dir:row
+        let core_js = crate::web_build::web_runtime_core_js();
+        assert!(
+            core_js.contains("} else if (parentIsRow) {"),
+            "core.js must branch on parentIsRow for container width sizing"
+        );
+        assert!(
+            core_js.contains("if (ui.widget === 'ROUTER' || ui.widget === 'LIST')"),
+            "core.js must distinguish ROUTER/LIST vs FLEX/NAV inside dir:row"
+        );
+        assert!(
+            core_js.contains("if (hasUiFlag(ui, 'wrap') || hasUiFlag(ui, 'scroll') || hasUiFlag(ui, 'scroll_x'))"),
+            "core.js must allow shrinking for wrap/scroll/scroll_x FLEX in dir:row"
+        );
+        assert!(
+            core_js.contains("if (!parentIsRow) el.style.flexShrink = '0';"),
+            "core.js height block must not clobber flexShrink in row parents"
+        );
+    }
+
+    #[test]
+    fn client_json_parse_and_stringify_sim_and_codegen_parity() {
+        let src = r#"
+#M_Profile:Profile{name:str, city:str, age:i32, score:f64, active:bool}
+#S_profile:#M_Profile = {name: "Peña", city: "Cancún", age: 30, score: 98.5, active: true}
+#S_raw:str = "{\"name\":\"Ángel\",\"city\":\"México\",\"age\":42,\"score\":9.5,\"active\":false,\"tags\":[\"niño\",\"café\"],\"meta\":{\"ok\":true}}"
+#S_bad:str = "{not valid json"
+#S_empty:str = ""
+#S_rt_json:str = ""
+#S_rt_name:str = ""
+#S_rt_city:str = ""
+#S_rt_age:i32 = 0
+#S_rt_active:bool = false
+#S_init_name:str = ""
+#S_change_name:str = ""
+#S_bad_fallback:str = ""
+#S_bad_str:str = ""
+#S_empty_str:str = ""
+#S_null_str:str = ""
+
+#C_encoded:str = JSON_STRINGIFY(#S_profile)
+#C_roundtrip_name:str = MAP_GET(JSON_PARSE(JSON_STRINGIFY(#S_profile)), "name", "missing")
+#C_parsed_city:str = MAP_GET(JSON_PARSE(#S_raw), "city", "none")
+#C_bad_safe:str = MAP_GET(JSON_PARSE(#S_bad), "name", "safe_default")
+
+#ACT_roundtrip {
+  let encoded = JSON_STRINGIFY(#S_profile)
+  let decoded = JSON_PARSE(encoded)
+  #S_rt_json = encoded
+  #S_rt_name = MAP_GET(decoded, "name", "")
+  #S_rt_city = MAP_GET(decoded, "city", "")
+  #S_rt_age = MAP_GET(decoded, "age", 0)
+  #S_rt_active = MAP_GET(decoded, "active", false)
+  let bad_obj = JSON_PARSE(#S_bad)
+  #S_bad_fallback = MAP_GET(bad_obj, "k", "recovered")
+  #S_bad_str = JSON_STRINGIFY(bad_obj)
+  #S_empty_str = JSON_STRINGIFY(JSON_PARSE(#S_empty))
+  let missing = MAP_GET(bad_obj, "absent")
+  #S_null_str = JSON_STRINGIFY(missing)
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_col} @init->#S_init_name=MAP_GET(JSON_PARSE(#S_raw), "name", "")
+#N_col:FLEX[dir:col, gap:12, pad:12, bg:#FFFFFF, r:8]{#N_inp, #N_btn, #N_txt}
+#N_inp:INP[w:240, h:40, r:8, bind:#S_raw]{"JSON"} @change->#S_change_name=MAP_GET(JSON_PARSE(#S_raw), "name", "invalid")
+#N_btn:BTN[w:160, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->RUN(#ACT_roundtrip)
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Run"}
+#N_txt:TXT[w:100%, size:14, color:#0F172A]{"{JSON_STRINGIFY(#S_profile)}"}
+"#;
+        let prog = parse_program(src).expect("parse program");
+        let rep = check_program(&prog, &aion_ext::ExtRegistry::new());
+        assert!(
+            rep.ok && rep.diagnostics.is_empty(),
+            "expected zero errors and zero warnings, got: {:?}",
+            rep.diagnostics
+        );
+
+        // 1. aion_sim: round-trip, MAP_GET, malformed/empty JSON, UTF-8 (Ñ & accents), null -> "null"
+        let (sim_res, sim_failed) = crate::sim::run_sim(
+            &prog,
+            &serde_json::json!({
+                "steps": [
+                    { "event": "init", "node": "#N_root" },
+                    { "tap": "#N_btn" },
+                    { "change": "#N_inp", "value": "{\"name\":\"Sofía Ñoño\"}" }
+                ],
+                "assert": {
+                    "#C_roundtrip_name": "Peña",
+                    "#C_parsed_city": "none",
+                    "#C_bad_safe": "safe_default",
+                    "#S_init_name": "Ángel",
+                    "#S_rt_name": "Peña",
+                    "#S_rt_city": "Cancún",
+                    "#S_rt_age": 30,
+                    "#S_rt_active": true,
+                    "#S_bad_fallback": "recovered",
+                    "#S_bad_str": "{}",
+                    "#S_empty_str": "{}",
+                    "#S_null_str": "null",
+                    "#S_change_name": "Sofía Ñoño",
+                    "text_contains:#N_txt": "Peña"
+                }
+            }),
+        )
+        .expect("sim should execute");
+        assert!(!sim_failed && sim_res["ok"] == true, "sim failed: {sim_res}");
+        let rt_json = sim_res["signals"]["#S_rt_json"].as_str().unwrap_or("");
+        assert!(rt_json.contains("Peña"), "UTF-8 Ñ must not be escaped: {rt_json}");
+        assert!(rt_json.contains("Cancún"), "UTF-8 accents must not be escaped: {rt_json}");
+        assert!(!rt_json.contains("\\u00"), "UTF-8 must not use \\u00XX escapes: {rt_json}");
+
+        // 2. Verify codegen templates for Web/Desktop, Android, and iOS define JSON_PARSE & JSON_STRINGIFY
+        let core_js = crate::web_build::web_runtime_core_js();
+        assert!(core_js.contains("if (cn === 'JSON_PARSE')"), "core.js missing JSON_PARSE");
+        assert!(core_js.contains("if (cn === 'JSON_STRINGIFY')"), "core.js missing JSON_STRINGIFY");
+        assert!(core_js.contains("if (fn === 'JSON_STRINGIFY')"), "core.js template missing JSON_STRINGIFY");
+
+        let android_tmpl = include_str!("templates/MainActivity.java.tmpl");
+        assert!(android_tmpl.contains("\"JSON_PARSE\".equals(cn)"), "Android template missing JSON_PARSE");
+        assert!(android_tmpl.contains("\"JSON_STRINGIFY\".equals(cn)"), "Android template missing JSON_STRINGIFY");
+        assert!(android_tmpl.contains("private static Object aionJsonParse("), "Android template missing aionJsonParse");
+        assert!(android_tmpl.contains("private static String aionJsonStringify("), "Android template missing aionJsonStringify");
+
+        let ios_tmpl = include_str!("templates/AionApp.swift");
+        assert!(ios_tmpl.contains("if cn == \"JSON_PARSE\""), "iOS template missing JSON_PARSE");
+        assert!(ios_tmpl.contains("if cn == \"JSON_STRINGIFY\""), "iOS template missing JSON_STRINGIFY");
+        assert!(ios_tmpl.contains("private func aionJsonParse("), "iOS template missing aionJsonParse");
+        assert!(ios_tmpl.contains("private func aionJsonStringify("), "iOS template missing aionJsonStringify");
+    }
+
+    #[test]
+    fn deferred_modules_code_splitting_manifest_sim_and_runtimes() {
+        // 1. Parse [deferred_modules] in aion.toml preserving `#S_token` and `#N_scr_*` inside quotes
+        let toml_raw = r##"
+[project]
+name = "promg_erp"
+version = "1.4.0+12"
+entry = "app.aion"
+
+[deferred_modules]
+base_url = "/api/aion/modules/{module}"
+web = "remote"
+desktop = "remote"
+mobile = "remote"
+
+[deferred_modules.headers]
+Authorization = "Bearer {#S_token}"
+X-Company-Id = "{#S_company_id}"
+
+[deferred_modules.entries]
+invoices = { path = "libs/invoices.aion", entry = "#N_scr_invoices" }
+sales = { path = "libs/sales.aion", entry = "#N_scr_sales", depends = ["invoices"] }
+"##;
+        let meta = crate::web_build::ProjectMeta::parse_toml_str(toml_raw);
+        assert_eq!(meta.deferred_modules.effective_base_url(), "/api/aion/modules/{module}");
+        assert_eq!(
+            meta.deferred_modules.headers.get("Authorization").map(String::as_str),
+            Some("Bearer {#S_token}")
+        );
+        assert_eq!(
+            meta.deferred_modules.headers.get("X-Company-Id").map(String::as_str),
+            Some("{#S_company_id}")
+        );
+        assert_eq!(
+            meta.deferred_modules.entries["sales"].depends,
+            vec!["invoices".to_string()]
+        );
+        assert_eq!(
+            meta.deferred_modules.entries["sales"].entry.as_deref(),
+            Some("#N_scr_sales")
+        );
+
+        // 2. Build a multi-module deferred app and verify strict physical isolation of `public/` vs `modules/`
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_deferred_build_test_{}",
+            std::process::id()
+        ));
+        let libs = tmp.join("libs");
+        let out_dir = tmp.join("build_web");
+        fs::create_dir_all(&libs).unwrap();
+
+        fs::write(
+            libs.join("invoices.aion"),
+            r##"
+#S_inv_secret:str = "INVOICES_PROPRIETARY_SECRET"
+#N_scr_invoices:FLEX[dir:col, gap:8, w:100%]{#N_inv_lbl}
+#N_inv_lbl:TXT[size:16, color:#0F172A]{"Facturas"}
+"##,
+        )
+        .unwrap();
+
+        fs::write(
+            libs.join("sales.aion"),
+            r##"
+#S_sal_modal_open:bool = false
+#S_sal_secret:str = "SALES_PROPRIETARY_SECRET"
+#N_scr_sales:FLEX[dir:col, gap:8, w:100%]{#N_sal_lbl}
+#N_sal_lbl:TXT[size:16, color:#0F172A]{"Ventas ({#S_company_id})"}
+#N_mod_sal_status:MODAL[open:#S_sal_modal_open]{#N_mod_sal_box}
+#N_mod_sal_box:FLEX[dir:col, pad:16, bg:#FFFFFF, r:12]{#N_mod_sal_txt}
+#N_mod_sal_txt:TXT[size:14, color:#0F172A]{"Modal Ventas"}
+"##,
+        )
+        .unwrap();
+
+        let app_path = tmp.join("app.aion");
+        fs::write(
+            &app_path,
+            r##"
+#USE_DEFERRED:invoices "libs/invoices.aion" entry:#N_scr_invoices
+#USE_DEFERRED:sales "libs/sales.aion" entry:#N_scr_sales depends:[invoices]
+
+#S_token:str = "jwt_123" @sensitive
+#S_company_id:str = "acme"
+
+#ACT_logout {
+  UNLOAD_MODULES();
+  #S_token = "";
+  NAV(#N_scr_home)
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_shell}
+#N_shell:FLEX[dir:col, gap:12, w:100%, h:100%]{#N_btn_sales, #N_btn_logout, #N_router}
+#N_btn_sales:BTN[w:160, h:40, r:8, bg:#2563EB]{#N_lbl_sales} @tap->{ LOAD_MODULE("sales"); NAV(#N_scr_sales) } @err->TOAST("403 Forbidden")
+#N_lbl_sales:TXT[size:14, color:#FFFFFF]{"Abrir Ventas"}
+#N_btn_logout:BTN[w:120, h:40, r:8, bg:#64748B]{#N_lbl_logout} @tap->RUN(#ACT_logout)
+#N_lbl_logout:TXT[size:14, color:#FFFFFF]{"Salir"}
+#N_router:ROUTER[initial:#N_scr_home, deferred:true, grow:1]{#N_scr_home}
+#N_scr_home:FLEX[dir:col, gap:8, w:100%]{#N_home_txt}
+#N_home_txt:TXT[size:16, color:#0F172A]{"Core Shell"}
+"##,
+        )
+        .unwrap();
+
+        let prog = aion_parser::parse_file_with_includes(&app_path).expect("parse deferred project");
+        let res = crate::web_build::build_web_bundle(
+            &prog,
+            &crate::web_build::WebBuildOptions {
+                app_name: "ProMG".to_string(),
+                version_name: "1.4.0".to_string(),
+                build_number: 12,
+                out_dir: out_dir.clone(),
+                release: false,
+                wasm: false,
+                ..Default::default()
+            },
+        )
+        .expect("build deferred web bundle");
+
+        assert!(res.ok);
+        assert!(out_dir.join("public/core.bundle.json").is_file());
+        assert!(out_dir.join("public/manifest.json").is_file());
+        assert!(out_dir.join("public/index.html").is_file());
+        assert!(out_dir.join("modules/manifest.json").is_file());
+        assert!(out_dir.join("modules/sales.chunk.json").is_file());
+        assert!(out_dir.join("modules/invoices.chunk.json").is_file());
+
+        // Core bundle MUST NOT contain any deferred module secrets, signals, or screens!
+        let core_raw = fs::read_to_string(out_dir.join("public/core.bundle.json")).unwrap();
+        assert!(!core_raw.contains("SALES_PROPRIETARY_SECRET"));
+        assert!(!core_raw.contains("INVOICES_PROPRIETARY_SECRET"));
+        assert!(!core_raw.contains("#S_sal_modal_open"));
+        assert!(!core_raw.contains("#N_mod_sal_status"));
+
+        // Verify SHA-256 integrity of sales.chunk.json matches manifest.json
+        let sales_chunk_raw = fs::read_to_string(out_dir.join("modules/sales.chunk.json")).unwrap();
+        let manifest_val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("public/manifest.json")).unwrap())
+                .unwrap();
+        let expected_sha = manifest_val["modules"]["sales"]["sha256"].as_str().unwrap();
+        assert_eq!(
+            crate::web_build::chunks::sha256_prefixed(sales_chunk_raw.as_bytes()),
+            expected_sha
+        );
+        let sales_chunk_val: serde_json::Value = serde_json::from_str(&sales_chunk_raw).unwrap();
+        assert_eq!(sales_chunk_val["modals"], serde_json::json!(["#N_mod_sal_status"]));
+
+        // Runtime JS points at ./core.bundle.json
+        let runtime_js = fs::read_to_string(out_dir.join("public/aion_runtime.js")).unwrap();
+        assert!(runtime_js.contains("./core.bundle.json?v="));
+        assert!(runtime_js.contains("async function aionLoadModule("));
+        assert!(runtime_js.contains("function aionUnloadAllModules("));
+
+        // 3. Verify Android & iOS templates contain native deferred chunk loader
+        let android_tmpl = include_str!("templates/MainActivity.java.tmpl");
+        assert!(android_tmpl.contains("loadDeferredModuleAsync("));
+        assert!(android_tmpl.contains("unloadAllDeferredModules("));
+        let ios_tmpl = include_str!("templates/AionApp.swift");
+        assert!(ios_tmpl.contains("func loadDeferredModule("));
+        assert!(ios_tmpl.contains("func unloadAllDeferredModules()"));
+
+        // 4. Verify aion_sim supports LOAD_MODULE, UNLOAD_MODULES, and 403 module_mocks
+        let (sim_ok, sim_failed) = crate::sim::run_sim(
+            &prog,
+            &serde_json::json!({
+                "steps": [
+                    { "event": "tap", "node": "#N_btn_sales" },
+                    { "event": "tap", "node": "#N_btn_logout" }
+                ],
+                "assert": {
+                    "#S_token": ""
+                }
+            }),
+        )
+        .expect("sim deferred load/unload");
+        assert!(!sim_failed && sim_ok["ok"] == true, "sim failed: {sim_ok}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }

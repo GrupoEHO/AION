@@ -1077,9 +1077,27 @@ impl<'a> SvgCtx<'a> {
                 }
                 let bound_val = self.bound_signal_text(node);
                 let placeholder = self.body_strings(node).first().cloned().unwrap_or_default();
-                let is_empty = bound_val.as_deref().unwrap_or("").is_empty();
+                let inp_type = self.prop_str(node, "type", None).unwrap_or_default();
+                let raw_val = bound_val.as_deref().unwrap_or("").trim();
+                let is_empty = raw_val.is_empty()
+                    || (inp_type.eq_ignore_ascii_case("date")
+                        && (raw_val == "01/01/1970" || raw_val == "1/1/1970"));
                 let display = if !is_empty {
-                    bound_val.unwrap_or_default()
+                    if inp_type.eq_ignore_ascii_case("date") {
+                        let fmt = self.prop_str(node, "format", None).unwrap_or_else(|| "YYYY-MM-DD".to_string());
+                        let disp_fmt = self.prop_str(node, "display_format", None).unwrap_or_default();
+                        let target_fmt = if disp_fmt.trim().is_empty() { fmt.as_str() } else { disp_fmt.as_str() };
+                        if let Some(ts) = aion_ast::stdlib_helpers::parse_date_strict_ms(raw_val, &fmt)
+                            .or_else(|| aion_ast::stdlib_helpers::parse_date_strict_ms(raw_val, "YYYY-MM-DD"))
+                        {
+                            let (y, m, d, _, _, _, _) = aion_ast::stdlib_helpers::date_parts_utc(ts);
+                            aion_ast::stdlib_helpers::format_date_ymd(y, m, d, target_fmt)
+                        } else {
+                            raw_val.to_string()
+                        }
+                    } else {
+                        bound_val.unwrap_or_default()
+                    }
                 } else {
                     self.resolve_text(&placeholder, locals)
                 };

@@ -21,8 +21,47 @@
     .aion-skeleton { background: linear-gradient(90deg, #E2E8F0 25%, #F1F5F9 50%, #E2E8F0 75%) !important; background-size: 200% 100% !important; animation: aionShimmer 1.4s ease-in-out infinite !important; color: transparent !important; border-color: transparent !important; pointer-events: none !important; }
     .aion-inp { border: 1px solid #CBD5E1; padding: 0 12px; color: #0F172A; font-size: 14px; outline: none; }
     .aion-inp::placeholder { color: var(--aion-ph, #94A3B8); }
-    .aion-inp { transition: border-color .18s ease, box-shadow .18s ease; }
+    .aion-inp { transition: border-color .18s ease, box-shadow .18s ease, opacity .15s ease; }
     .aion-inp:focus { border-color: var(--aion-focus-border, #2563EB) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--aion-focus-border, #2563EB) 22%, transparent); }
+    .aion-inp:disabled { opacity: 0.48; cursor: not-allowed; }
+    .aion-date-field { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px 0 12px; border: 1px solid #CBD5E1; font-size: 14px; cursor: pointer; user-select: none; outline: none; min-width: 0; transition: border-color .18s ease, box-shadow .18s ease, opacity .15s ease; }
+    .aion-date-field:focus-visible, .aion-date-field[aria-expanded="true"] { border-color: var(--aion-focus-border, #2563EB) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--aion-focus-border, #2563EB) 22%, transparent); }
+    .aion-date-field[aria-disabled="true"] { opacity: 0.48; cursor: not-allowed; }
+    .aion-date-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+    .aion-date-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .aion-date-clear { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 0; border-radius: 999px; background: transparent; color: inherit; opacity: 0.65; cursor: pointer; padding: 0; font-size: 15px; line-height: 1; transition: background 120ms ease, opacity 120ms ease; }
+    .aion-date-clear:hover { opacity: 1; background: rgba(148,163,184,.2); }
+    .aion-dp-backdrop { position: fixed; inset: 0; z-index: 9995; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15,23,42,.48); backdrop-filter: blur(2px); animation: aionFadeIn 140ms ease; }
+    .aion-dp-dialog { width: min(336px, calc(100vw - 24px)); border-radius: 16px; overflow: hidden; background: var(--aion-dp-bg, #FFFFFF); color: var(--aion-dp-fg, #0F172A); border: 1px solid var(--aion-dp-border, #E2E8F0); box-shadow: 0 20px 44px rgba(15,23,42,.28); animation: aionScaleIn 150ms ease; display: flex; flex-direction: column; }
+    .aion-dp-header { padding: 16px 20px 14px; background: var(--aion-dp-accent, #2563EB); color: #FFFFFF; display: flex; flex-direction: column; gap: 4px; }
+    .aion-dp-eyebrow { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; opacity: 0.85; }
+    .aion-dp-selected { font-size: 22px; font-weight: 700; line-height: 1.25; }
+    .aion-dp-nav { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px 6px; }
+    .aion-dp-month-btn { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--aion-dp-fg, #0F172A); font-size: 14px; font-weight: 700; padding: 6px 10px; border-radius: 8px; cursor: pointer; text-transform: capitalize; }
+    .aion-dp-month-btn:hover { background: var(--aion-dp-hover, rgba(148,163,184,.16)); }
+    .aion-dp-nav-arrows { display: inline-flex; gap: 4px; }
+    .aion-dp-icon-btn { width: 32px; height: 32px; border: 0; border-radius: 999px; background: transparent; color: var(--aion-dp-fg, #0F172A); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; font-size: 16px; }
+    .aion-dp-icon-btn:hover { background: var(--aion-dp-hover, rgba(148,163,184,.16)); }
+    .aion-dp-weekdays { display: grid; grid-template-columns: repeat(7, 1fr); padding: 0 12px 4px; text-align: center; font-size: 11px; font-weight: 600; color: var(--aion-dp-muted, #64748B); text-transform: uppercase; }
+    .aion-dp-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; padding: 4px 12px 10px; }
+    .aion-dp-day { width: 38px; height: 38px; margin: 0 auto; border: 1.5px solid transparent; border-radius: 999px; background: transparent; color: var(--aion-dp-fg, #0F172A); font-size: 13px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: background 110ms ease, color 110ms ease, border-color 110ms ease; }
+    .aion-dp-day:hover:not(:disabled) { background: var(--aion-dp-hover, rgba(148,163,184,.18)); }
+    .aion-dp-day:focus-visible { outline: 2px solid var(--aion-dp-accent, #2563EB); outline-offset: 1px; }
+    .aion-dp-day.is-today { border-color: var(--aion-dp-accent, #2563EB); font-weight: 700; }
+    .aion-dp-day.is-selected { background: var(--aion-dp-accent, #2563EB) !important; color: #FFFFFF !important; border-color: var(--aion-dp-accent, #2563EB); font-weight: 700; }
+    .aion-dp-day:disabled { opacity: 0.3; cursor: not-allowed; }
+    .aion-dp-years { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 10px 14px; max-height: 252px; overflow-y: auto; }
+    .aion-dp-year { height: 36px; border: 0; border-radius: 999px; background: transparent; color: var(--aion-dp-fg, #0F172A); font-size: 13px; font-weight: 600; cursor: pointer; }
+    .aion-dp-year:hover { background: var(--aion-dp-hover, rgba(148,163,184,.18)); }
+    .aion-dp-year.is-selected { background: var(--aion-dp-accent, #2563EB); color: #FFFFFF; }
+    .aion-dp-footer { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 12px 12px; border-top: 1px solid var(--aion-dp-border, rgba(148,163,184,.2)); }
+    .aion-dp-footer-grp { display: inline-flex; align-items: center; gap: 4px; }
+    .aion-dp-btn { border: 0; border-radius: 8px; padding: 7px 11px; font-size: 13px; font-weight: 600; cursor: pointer; background: transparent; color: var(--aion-dp-accent, #2563EB); transition: background 120ms ease, opacity 120ms ease; }
+    .aion-dp-btn:hover:not(:disabled) { background: var(--aion-dp-hover, rgba(148,163,184,.16)); }
+    .aion-dp-btn:disabled { opacity: 0.38; cursor: not-allowed; }
+    .aion-dp-btn.is-muted { color: var(--aion-dp-muted, #64748B); }
+    .aion-dp-btn.is-primary { background: var(--aion-dp-accent, #2563EB); color: #FFFFFF; }
+    .aion-dp-btn.is-primary:hover:not(:disabled) { filter: brightness(1.06); }
     .aion-inp-wrap { position: relative; display: block; overflow: visible !important; }
     .aion-inp-wrap > .aion-inp { width: 100%; height: 100%; box-sizing: border-box; }
     .aion-inp-lbl { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); padding: 0 4px; font-size: 14px; color: var(--aion-ph, #64748B); background: transparent; pointer-events: none; transition: top .16s ease, transform .16s ease, font-size .16s ease, color .16s ease, background .16s ease; white-space: nowrap; }

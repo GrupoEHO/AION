@@ -228,6 +228,29 @@ function aionBeforeInitProgramCaches() {
   }
 }
 
+function aionWasmMergeChunk(chunk) {
+  if (!wasmApp || typeof wasmApp.merge_chunk !== 'function') return;
+  try {
+    const raw = wasmApp.merge_chunk(JSON.stringify(chunk));
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.delta) Object.assign(signals, parsed.delta);
+  } catch (_) {}
+}
+
+function aionWasmUnloadModule(modName) {
+  if (!wasmApp || typeof wasmApp.unload_module !== 'function') return;
+  try {
+    wasmApp.unload_module(String(modName));
+  } catch (_) {}
+}
+
+function aionWasmUnloadAllModules() {
+  if (!wasmApp || typeof wasmApp.unload_all_modules !== 'function') return;
+  try {
+    wasmApp.unload_all_modules();
+  } catch (_) {}
+}
+
 function aionOnApiResult() {}
 function aionAfterSignalsUI() {}
 

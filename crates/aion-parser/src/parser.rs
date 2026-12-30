@@ -603,6 +603,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             id: NodeId::new(id),
             span: to_span(src, range),
             source_file: None,
+            module_id: None,
             kind: NodeKind::Cfg(CfgNode { kind, vars }),
         });
 
@@ -622,6 +623,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                 id: NodeId::new(format!("#EXT:{alias}")),
                 span: to_span(src, range),
                 source_file: None,
+            module_id: None,
                 kind: NodeKind::Ext(ExtNode {
                     alias,
                     module_id: module_id.to_string(),
@@ -690,6 +692,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             id: NodeId::new(id),
             span: to_span(src, range),
             source_file: None,
+            module_id: None,
             kind: NodeKind::Srv(SrvNode { protocol, props }),
         });
 
@@ -706,6 +709,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             id: NodeId::new(id),
             span: to_span(src, range),
             source_file: None,
+            module_id: None,
             kind: NodeKind::Mw(MwNode {
                 kind,
                 ctx_param,
@@ -727,6 +731,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                 id: NodeId::new(id),
                 span: to_span(src, range),
                 source_file: None,
+            module_id: None,
                 kind: NodeKind::Model(ModelNode { name, fields }),
             });
 
@@ -804,6 +809,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                     id: NodeId::new(id),
                     span: to_span(src, range),
                     source_file: None,
+            module_id: None,
                     kind: NodeKind::Api(ApiNode {
                         srv_ref: NodeId::new(srv_ref),
                         method,
@@ -834,6 +840,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                     id: NodeId::new(id),
                     span: to_span(src, range),
                     source_file: None,
+            module_id: None,
                     kind: NodeKind::Signal(SignalNode {
                         ty,
                         init,
@@ -1131,6 +1138,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         id: NodeId::new(id),
         span: to_span(src, range),
         source_file: None,
+            module_id: None,
         kind: NodeKind::Computed(ComputedNode { ty, expr }),
     });
 
@@ -1149,6 +1157,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         id: NodeId::new(id),
         span: to_span(src, range),
         source_file: None,
+            module_id: None,
         kind: NodeKind::Enum(EnumNode { variants }),
     });
 
@@ -1172,6 +1181,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             id: NodeId::new(id),
             span: to_span(src, range),
             source_file: None,
+            module_id: None,
             kind: NodeKind::Action(ActionNode { params, actions }),
         });
 
@@ -1187,7 +1197,62 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                 id,
                 span: to_span(src, range),
                 source_file: None,
-                kind: NodeKind::Use(UseNode { path, namespace }),
+                module_id: None,
+                kind: NodeKind::Use(UseNode {
+                    path,
+                    namespace,
+                    deferred: false,
+                    entry: None,
+                    depends: Vec::new(),
+                }),
+            }
+        });
+
+    let deferred_use_node = select! { Token::NodeTag(t) if t == "#USE_DEFERRED" => () }
+        .ignore_then(just(Token::Colon))
+        .ignore_then(ident_parser())
+        .then(string_parser())
+        .then(
+            choice((
+                select! { Token::Ident(s) if s == "entry" => () }
+                    .ignore_then(just(Token::Colon))
+                    .ignore_then(node_tag_parser().map(NodeId::new))
+                    .map(|id| (Some(id), None)),
+                select! { Token::Ident(s) if s == "depends" => () }
+                    .ignore_then(just(Token::Colon))
+                    .ignore_then(
+                        ident_parser()
+                            .separated_by(just(Token::Comma))
+                            .allow_trailing()
+                            .delimited_by(just(Token::LBracket), just(Token::RBracket)),
+                    )
+                    .map(|deps| (None, Some(deps))),
+            ))
+            .repeated(),
+        )
+        .map_with_span(move |((alias, path), attrs), range| {
+            let mut entry = None;
+            let mut depends = Vec::new();
+            for (e, d) in attrs {
+                if let Some(eid) = e {
+                    entry = Some(eid);
+                }
+                if let Some(ds) = d {
+                    depends.extend(ds);
+                }
+            }
+            FlatNode {
+                id: NodeId::new(format!("#USE_DEFERRED:{alias}")),
+                span: to_span(src, range),
+                source_file: None,
+                module_id: None,
+                kind: NodeKind::Use(UseNode {
+                    path,
+                    namespace: Some(alias),
+                    deferred: true,
+                    entry,
+                    depends,
+                }),
             }
         });
 
@@ -1214,6 +1279,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                 id: NodeId::new(id),
                 span: to_span(src, range),
                 source_file: None,
+            module_id: None,
                 kind: NodeKind::Ui(UiNode {
                     widget,
                     args,
@@ -1254,6 +1320,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
                 id: NodeId::new(id),
                 span: to_span(src, range),
                 source_file: None,
+            module_id: None,
                 kind: NodeKind::Component(ComponentNode {
                     name,
                     params,
@@ -1279,6 +1346,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             id: NodeId::new(id),
             span: to_span(src, range),
             source_file: None,
+            module_id: None,
             kind: NodeKind::Fn(FnNode {
                 params,
                 ret_ty: ret_ty.unwrap_or(AionType::Any),
@@ -1305,6 +1373,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             id: NodeId::new(id),
             span: to_span(src, range),
             source_file: None,
+            module_id: None,
             kind: NodeKind::Job(JobNode { kind, props, body }),
         });
 
@@ -1327,6 +1396,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             id: NodeId::new(id),
             span: to_span(src, range),
             source_file: None,
+            module_id: None,
             kind: NodeKind::Task(TaskNode { kind, props, body }),
         });
 
@@ -1364,6 +1434,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             id: NodeId::new(id),
             span: to_span(src, range),
             source_file: None,
+            module_id: None,
             kind: NodeKind::Theme(ThemeNode {
                 mode_signal,
                 tokens,
@@ -1516,6 +1587,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
             id: NodeId::new(id),
             span: to_span(src, range),
             source_file: None,
+            module_id: None,
             kind: NodeKind::Test(TestNode { kind, steps }),
         });
 
@@ -1523,6 +1595,7 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         cfg_node,
         ext_node,
         use_node,
+        deferred_use_node,
         srv_node,
         mw_node,
         api_node,

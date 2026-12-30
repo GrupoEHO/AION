@@ -50,6 +50,9 @@ pub fn date_parse_ms(s: &str) -> i64 {
     let (Ok(y), Ok(m), Ok(d)) = (ys.parse::<i64>(), ms.parse::<i64>(), ds.parse::<i64>()) else {
         return 0;
     };
+    if !(1..=12).contains(&m) || !(1..=days_in_month(y, m)).contains(&d) {
+        return 0;
+    }
     let days = days_from_civil(y, m, d);
     let mut secs = days * 86_400;
     if !time_part.is_empty() {
@@ -61,6 +64,146 @@ pub fn date_parse_ms(s: &str) -> i64 {
         secs += h * 3600 + min * 60 + sec;
     }
     secs * 1000
+}
+
+/// Strictly parses `value` according to `fmt` (e.g. `"YYYY-MM-DD"`, `"d/M/YYYY"`, `"DD/MM/YYYY"`,
+/// `"DD/MM/YYYY HH:mm"`, etc.) and returns `Some(utc_epoch_ms)` if valid, or `None` if invalid.
+pub fn parse_date_strict_ms(value: &str, fmt: &str) -> Option<i64> {
+    let val = value.trim();
+    let f = fmt.trim();
+    if val.is_empty() || f.is_empty() {
+        return None;
+    }
+    let vb = val.as_bytes();
+    let fb = f.as_bytes();
+    let mut vi = 0usize;
+    let mut fi = 0usize;
+
+    let mut year: Option<i64> = None;
+    let mut month: Option<i64> = None;
+    let mut day: Option<i64> = None;
+    let mut hour: i64 = 0;
+    let mut minute: i64 = 0;
+    let mut second: i64 = 0;
+
+    let read_digits = |bytes: &[u8], pos: &mut usize, min_len: usize, max_len: usize| -> Option<i64> {
+        let start = *pos;
+        let mut end = start;
+        while end < bytes.len() && (end - start) < max_len && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end - start < min_len {
+            return None;
+        }
+        let s = std::str::from_utf8(&bytes[start..end]).ok()?;
+        *pos = end;
+        s.parse::<i64>().ok()
+    };
+
+    while fi < fb.len() {
+        let rest = &f[fi..];
+        if rest.starts_with("YYYY") {
+            year = Some(read_digits(vb, &mut vi, 4, 4)?);
+            fi += 4;
+        } else if rest.starts_with("MM") {
+            month = Some(read_digits(vb, &mut vi, 2, 2)?);
+            fi += 2;
+        } else if rest.starts_with('M') {
+            month = Some(read_digits(vb, &mut vi, 1, 2)?);
+            fi += 1;
+        } else if rest.starts_with("DD") || rest.starts_with("dd") {
+            day = Some(read_digits(vb, &mut vi, 2, 2)?);
+            fi += 2;
+        } else if rest.starts_with('D') || rest.starts_with('d') {
+            day = Some(read_digits(vb, &mut vi, 1, 2)?);
+            fi += 1;
+        } else if rest.starts_with("HH") {
+            hour = read_digits(vb, &mut vi, 2, 2)?;
+            fi += 2;
+        } else if rest.starts_with('H') {
+            hour = read_digits(vb, &mut vi, 1, 2)?;
+            fi += 1;
+        } else if rest.starts_with("mm") {
+            minute = read_digits(vb, &mut vi, 2, 2)?;
+            fi += 2;
+        } else if rest.starts_with("ss") {
+            second = read_digits(vb, &mut vi, 2, 2)?;
+            fi += 2;
+        } else {
+            if vi >= vb.len() || vb[vi] != fb[fi] {
+                return None;
+            }
+            vi += 1;
+            fi += 1;
+        }
+    }
+
+    if vi != vb.len() {
+        return None;
+    }
+
+    let y = year?;
+    let m = month?;
+    let d = day?;
+    if !(1..=9999).contains(&y)
+        || !(1..=12).contains(&m)
+        || !(1..=days_in_month(y, m)).contains(&d)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+    let days = days_from_civil(y, m, d);
+    Some((days * 86_400 + hour * 3600 + minute * 60 + second) * 1000)
+}
+
+/// Parses `value` into UTC epoch ms using optional `fmt` (e.g. `"d/M/YYYY"`, `"DD/MM/YYYY"`,
+/// `"YYYY-MM-DD"`). Returns `0` for empty or invalid inputs without panicking.
+pub fn parse_date_ms(value: &str, fmt: Option<&str>) -> i64 {
+    let t = value.trim();
+    if t.is_empty() {
+        return 0;
+    }
+    if let Some(f) = fmt.map(str::trim).filter(|f| !f.is_empty()) {
+        return parse_date_strict_ms(t, f).unwrap_or(0);
+    }
+    date_parse_ms(t)
+}
+
+/// Formats a `(year, month, day)` triple using tokens `YYYY`, `MM`, `M`, `DD`, `dd`, `D`, `d`.
+pub fn format_date_ymd(year: i32, month: i32, day: i32, fmt: &str) -> String {
+    let f = if fmt.trim().is_empty() {
+        "YYYY-MM-DD"
+    } else {
+        fmt.trim()
+    };
+    let mut out = String::with_capacity(f.len() + 4);
+    let mut i = 0;
+    while i < f.len() {
+        let rest = &f[i..];
+        if rest.starts_with("YYYY") {
+            out.push_str(&format!("{year:04}"));
+            i += 4;
+        } else if rest.starts_with("MM") {
+            out.push_str(&format!("{month:02}"));
+            i += 2;
+        } else if rest.starts_with('M') {
+            out.push_str(&month.to_string());
+            i += 1;
+        } else if rest.starts_with("DD") || rest.starts_with("dd") {
+            out.push_str(&format!("{day:02}"));
+            i += 2;
+        } else if rest.starts_with('D') || rest.starts_with('d') {
+            out.push_str(&day.to_string());
+            i += 1;
+        } else {
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 /// Breaks a UTC epoch ms timestamp into `(year, month, day, hour, minute, second, weekday)` where Sunday=0.
@@ -172,9 +315,8 @@ pub fn url_decode(s: &str) -> String {
 
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// Standard RFC 4648 Base64 encoding for UTF-8 strings.
-pub fn base64_encode(s: &str) -> String {
-    let bytes = s.as_bytes();
+/// Standard RFC 4648 Base64 encoding for arbitrary bytes (with `=` padding).
+pub fn base64_encode_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
@@ -197,20 +339,44 @@ pub fn base64_encode(s: &str) -> String {
     out
 }
 
-/// Standard RFC 4648 Base64 decoding to UTF-8 string.
-pub fn base64_decode(s: &str) -> String {
+/// Standard RFC 4648 Base64 encoding for UTF-8 strings.
+pub fn base64_encode(s: &str) -> String {
+    base64_encode_bytes(s.as_bytes())
+}
+
+/// Standard RFC 4648 Base64 decoding to raw bytes.
+///
+/// Tolerates ASCII whitespace (` `, `\n`, `\r`, `\t`) and omitted `=` padding.
+/// Returns an empty `Vec<u8>` on invalid Base64 input without panicking.
+pub fn base64_decode_bytes(s: &str) -> Vec<u8> {
     let mut vals = Vec::with_capacity(s.len());
+    let mut saw_pad = false;
+    let mut pad_count = 0usize;
     for b in s.bytes() {
-        let v = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
-            _ => continue,
-        };
-        vals.push(v);
+        match b {
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            b'=' => {
+                saw_pad = true;
+                pad_count += 1;
+                if pad_count > 2 {
+                    return Vec::new();
+                }
+                continue;
+            }
+            _ if saw_pad => return Vec::new(),
+            b'A'..=b'Z' => vals.push(b - b'A'),
+            b'a'..=b'z' => vals.push(b - b'a' + 26),
+            b'0'..=b'9' => vals.push(b - b'0' + 52),
+            b'+' | b'-' => vals.push(62),
+            b'/' | b'_' => vals.push(63),
+            _ => return Vec::new(),
+        }
+    }
+    if vals.is_empty() || vals.len() % 4 == 1 {
+        return Vec::new();
+    }
+    if saw_pad && (vals.len() + pad_count) % 4 != 0 {
+        return Vec::new();
     }
     let mut out = Vec::with_capacity(vals.len() * 3 / 4);
     for chunk in vals.chunks(4) {
@@ -225,7 +391,12 @@ pub fn base64_decode(s: &str) -> String {
             out.push((chunk[2] << 6) | chunk[3]);
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
+}
+
+/// Standard RFC 4648 Base64 decoding to UTF-8 string.
+pub fn base64_decode(s: &str) -> String {
+    String::from_utf8_lossy(&base64_decode_bytes(s)).into_owned()
 }
 
 /// Parses CSV text (first row headers, RFC 4180 quoted fields) into `Vec<BTreeMap<String, String>>`.

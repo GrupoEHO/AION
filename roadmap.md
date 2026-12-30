@@ -95,7 +95,7 @@
   - Suite de conformidad multiplataforma (`aion conformance`) y benchmarks reproducibles (AION vs React+TS vs Flutter, y backend AION vs Go vs Node vs Rust).
 - [x] **7.3 Plugins `#EXT` Dinámicos (WASM + Nativos) y Dispositivo:**
   - Runtime WebAssembly (`wasmi` con *fuel*, sandbox de capacidades y *pooling* de instancias), `aion ext install/sync` vía GitHub y `aion.lock` con pinning SHA-256.
-  - Plugins nativos y de dispositivo: `aion/desktop@1.0.0`, `aion/biometrics@1.0.0` (con soporte `Info.plist` en iOS y servicios híbridos cliente), `aion/camera`, `aion/barcode`, `aion/fcm`, `aion/firestore`, `aion/firebase-storage`, `aion/ws`, `aion/pdf`, `aion/sat`.
+  - Plugins nativos y de dispositivo: `aion/desktop@1.0.0`, `aion/biometrics@1.0.0` (con soporte `Info.plist` en iOS y servicios híbridos cliente), `aion/camera`, `aion/barcode`, `aion/fcm`, `aion/firestore`, `aion/firebase-storage`, `aion/ws`, `aion/pdf@1.2.0` (QR vectorial nativo `qr` y panel fiscal CFDI 4.0 `qr_panel`), `aion/sat`.
 - [x] **7.4 Ergonomía MCP Extendida (16 herramientas):**
   - `aion_create`, `aion_spec`, `aion_query`, `aion_sim` (simulador headless determinista), `aion check --fix` con `suggested_patch` y herramientas `aion_build_*`.
 
@@ -318,3 +318,11 @@
 ## Hito 32: Paridad DX (`aion dev ios`) y Verificación Integral `[COMPLETADO]`
 - [x] **32.1 `aion dev ios` con Hot Reload por polling HTTP:** Nuevo módulo `crates/aion-cli/src/ios_dev.rs` (`/__aion/dev/poll?since=` + `/__aion/dev/bundle.json`) conectado en `main.rs`, con `startDevHotReload()` en `AionApp.swift` y `dev_server_url` en `IosBuildOptions`.
 - [x] **32.2 Pruebas y paridad:** Añadido `mobile_hitos_29_32_android_and_ios_hardening_parity` en `lib_tests.rs`, `swiftc -parse` verificado en `AionApp.swift`, `cargo test --workspace` y `aion conformance --targets sim,web,android,ios` en verde.
+
+---
+
+## Hito 33: Selectores de Fecha Material/Nativos (`INP[type:date]`) y `PARSE_DATE` `[COMPLETADO]`
+- [x] **33.1 Propiedades estáticas y `PARSE_DATE`:** Extendido `INP` (sin romper las 16 primitivas congeladas) con `format`, `display_format`, `locale`, `first_day` (`0|1`), `min`/`max` dinámicos (`#S_*`/`#C_*` o literal), `clearable`, `disabled` (en todo `INP`) y `picker_mode` (`calendar|native`), más `PARSE_DATE(value, fmt?) -> ts` en `aion/std` (devuelve `0` en entradas vacías o inválidas) y `#CMP_UiDateField` actualizado en `stdlib/ui.aion`.
+- [x] **33.2 UI Multiplataforma:** Calendario modal/popover estilo Flutter/Material en Web/Desktop (`core.js`/`core.css`) sincronizado con `#THEME` (`color-scheme`, `accent`, modo año, teclado, Hoy/Limpiar/Cancelar/Aceptar, sentinel `"01/01/1970"` y `showPicker()` en modo `native`); `DatePickerDialog` nativo en Android (`MainActivity.java.tmpl`); y `UIDatePicker` `.graphical` en sheet modal en iOS (`AionApp.swift`).
+- [x] **33.3 Simulación y verificación:** Validación de `format`, `min`/`max`, limpieza con `""` y `disabled` en `aion_sim` y `#TEST:UI`, actualización de `aion_spec` y docs, y test integral `date_picker_inp_std_parse_date_ui_kit_sim_and_layout` con 0 fallos en `cargo test --workspace`.
+

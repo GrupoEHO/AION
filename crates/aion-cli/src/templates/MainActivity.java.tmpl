@@ -4,7 +4,11 @@
 package __AION_PACKAGE__;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.DatePickerDialog;
 import android.app.Notification;
+import android.content.DialogInterface;
+import java.util.Calendar;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.ClipData;
@@ -30,6 +34,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -527,7 +532,6 @@ public class MainActivity extends Activity {
                 btn.setOnClickListener(v -> { if (btn.isEnabled()) handleNodeClick(ui); });
                 view = btn;
             } else if ("INP".equals(widget)) {
-                EditText inp = new EditText(this);
                 final float radius = getUiFloat(args, "r", 2, 8f) * scale;
                 final String bgRaw = getUiString(args, "bg", 3, "#FFFFFF");
                 final String boundSig = getUiString(args, "bind", 4, null);
@@ -537,6 +541,162 @@ public class MainActivity extends Activity {
                 final boolean hasFloatLabel = floatLabelRaw != null && !floatLabelRaw.isEmpty();
                 final String colorRaw = getUiString(args, "color", -1, "#0F172A");
                 final String phColorRaw = getUiString(args, "placeholder_color", -1, "#94A3B8");
+                final String disabledRaw = getUiString(args, "disabled", -1, null);
+                final boolean disabledLit = hasUiFlag(args, "disabled");
+                String inpType = getUiString(args, "type", -1, "text");
+                boolean multiline = hasUiFlag(args, "multiline");
+                if (!multiline && "date".equalsIgnoreCase(inpType)) {
+                    final String fmtRaw = getUiString(args, "format", -1, "YYYY-MM-DD");
+                    final String dispFmtRaw = getUiString(args, "display_format", -1, "");
+                    final String localeRaw = getUiString(args, "locale", -1, "es-MX");
+                    final int firstDayArg = (int) getUiFloat(args, "first_day", -1, -1f);
+                    final String minRaw = getUiString(args, "min", -1, null);
+                    final String maxRaw = getUiString(args, "max", -1, null);
+                    final String clearableRaw = getUiString(args, "clearable", -1, null);
+                    final boolean clearableLit = hasUiFlag(args, "clearable");
+                    final String phTpl = (body != null && "text".equals(body.optString("body_kind")))
+                        ? body.getJSONObject("value").optString("template", "") : "";
+
+                    LinearLayout dateBox = new LinearLayout(this);
+                    dateBox.setOrientation(LinearLayout.HORIZONTAL);
+                    dateBox.setGravity(Gravity.CENTER_VERTICAL);
+                    int padX = Math.round(12f * scale);
+                    dateBox.setPadding(padX, 0, Math.round(10f * scale), 0);
+
+                    TextView dateTxt = new TextView(this);
+                    dateTxt.setTextSize(TypedValue.COMPLEX_UNIT_PX, 14f * scale);
+                    dateTxt.setSingleLine(true);
+                    dateTxt.setEllipsize(TextUtils.TruncateAt.END);
+                    LinearLayout.LayoutParams txtLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    dateBox.addView(dateTxt, txtLp);
+
+                    TextView clrBtn = new TextView(this);
+                    clrBtn.setText("\u00D7");
+                    clrBtn.setTextSize(TypedValue.COMPLEX_UNIT_PX, 17f * scale);
+                    clrBtn.setGravity(Gravity.CENTER);
+                    clrBtn.setPadding(Math.round(6f * scale), 0, Math.round(6f * scale), 0);
+                    clrBtn.setVisibility(View.GONE);
+                    dateBox.addView(clrBtn);
+
+                    TextView calGlyph = new TextView(this);
+                    calGlyph.setText("\uD83D\uDCC5");
+                    calGlyph.setTextSize(TypedValue.COMPLEX_UNIT_PX, 15f * scale);
+                    calGlyph.setPadding(Math.round(4f * scale), 0, 0, 0);
+                    dateBox.addView(calGlyph);
+
+                    final Runnable[] applyDateHolder = new Runnable[1];
+                    Runnable applyDateStyle = () -> {
+                        boolean isDis = disabledLit || (disabledRaw != null && (disabledRaw.startsWith("#S") || disabledRaw.startsWith("#C")) && truthy(signals.get(disabledRaw)));
+                        boolean isClr = clearableLit || (clearableRaw != null && (clearableRaw.startsWith("#S") || clearableRaw.startsWith("#C")) && truthy(signals.get(clearableRaw)));
+                        dateBox.setEnabled(!isDis);
+                        dateBox.setAlpha(isDis ? 0.48f : 1.0f);
+                        String activeBorder = borderRaw != null ? resolveColor(borderRaw, "#CBD5E1") : "#CBD5E1";
+                        dateBox.setBackground(makeBoxDrawable(resolveColor(bgRaw, "#FFFFFF"), radius, activeBorder, strokePx));
+
+                        String fmt = resolveDatePropStr(fmtRaw, "YYYY-MM-DD");
+                        String dispFmt = resolveDatePropStr(dispFmtRaw, "");
+                        if (dispFmt.isEmpty()) dispFmt = fmt;
+                        String rawVal = boundSig != null && signals.get(boundSig) != null ? formatSignalScalar(signals.get(boundSig)) : "";
+                        int[] parts = aionParseDateFlexible(rawVal, fmt);
+                        if (parts != null) {
+                            dateTxt.setText(aionFormatDateParts(parts[0], parts[1], parts[2], dispFmt));
+                            dateTxt.setTextColor(parseColorSafe(resolveColor(colorRaw, "#0F172A"), Color.BLACK));
+                        } else {
+                            String ph = resolveText(phTpl, null);
+                            dateTxt.setText(ph.isEmpty() ? dispFmt : ph);
+                            dateTxt.setTextColor(parseColorSafe(resolveColor(phColorRaw, "#94A3B8"), Color.GRAY));
+                        }
+                        clrBtn.setTextColor(parseColorSafe(resolveColor(phColorRaw, "#94A3B8"), Color.GRAY));
+                        clrBtn.setVisibility((isClr && parts != null && !isDis) ? View.VISIBLE : View.GONE);
+                    };
+                    applyDateHolder[0] = applyDateStyle;
+                    styleUpdaters.add(applyDateStyle);
+                    applyDateStyle.run();
+
+                    clrBtn.setOnClickListener(v -> {
+                        if (!dateBox.isEnabled() || boundSig == null) return;
+                        mutateSignal(boundSig, coerceSignal(boundSig, ""));
+                        recomputeComputedSignals();
+                        savePersistedSignals();
+                        updateTexts();
+                        applyDateHolder[0].run();
+                        runNodeEvent(ui, "change", null, -1);
+                    });
+
+                    dateBox.setOnClickListener(v -> {
+                        if (!dateBox.isEnabled()) return;
+                        String fmt = resolveDatePropStr(fmtRaw, "YYYY-MM-DD");
+                        String loc = resolveDatePropStr(localeRaw, "es-MX");
+                        boolean isEs = loc.toLowerCase(Locale.ROOT).startsWith("es");
+                        String rawVal = boundSig != null && signals.get(boundSig) != null ? formatSignalScalar(signals.get(boundSig)) : "";
+                        int[] curP = aionParseDateFlexible(rawVal, fmt);
+                        Calendar cal = Calendar.getInstance();
+                        int initY = curP != null ? curP[0] : cal.get(Calendar.YEAR);
+                        int initM = curP != null ? (curP[1] - 1) : cal.get(Calendar.MONTH);
+                        int initD = curP != null ? curP[2] : cal.get(Calendar.DAY_OF_MONTH);
+                        int themeRes = aionIsThemeDark() ? AlertDialog.THEME_DEVICE_DEFAULT_DARK : AlertDialog.THEME_DEVICE_DEFAULT_LIGHT;
+                        DatePickerDialog dlg = new DatePickerDialog(MainActivity.this, themeRes, (dp, y, m0, d) -> {
+                            if (boundSig != null) {
+                                String formatted = aionFormatDateParts(y, m0 + 1, d, fmt);
+                                mutateSignal(boundSig, coerceSignal(boundSig, formatted));
+                                recomputeComputedSignals();
+                                savePersistedSignals();
+                                updateTexts();
+                                applyDateHolder[0].run();
+                                runNodeEvent(ui, "change", null, -1);
+                            }
+                        }, initY, initM, initD);
+                        int[] minP = minRaw != null ? aionParseDateFlexible(resolveDatePropStr(minRaw, ""), fmt) : null;
+                        int[] maxP = maxRaw != null ? aionParseDateFlexible(resolveDatePropStr(maxRaw, ""), fmt) : null;
+                        if (minP != null) {
+                            Calendar mc = Calendar.getInstance();
+                            mc.set(minP[0], minP[1] - 1, minP[2], 0, 0, 0);
+                            mc.set(Calendar.MILLISECOND, 0);
+                            dlg.getDatePicker().setMinDate(mc.getTimeInMillis());
+                        }
+                        if (maxP != null) {
+                            Calendar xc = Calendar.getInstance();
+                            xc.set(maxP[0], maxP[1] - 1, maxP[2], 23, 59, 59);
+                            xc.set(Calendar.MILLISECOND, 999);
+                            dlg.getDatePicker().setMaxDate(xc.getTimeInMillis());
+                        }
+                        if (Build.VERSION.SDK_INT >= 21) {
+                            int fd = (firstDayArg == 0) ? Calendar.SUNDAY : (firstDayArg == 1 ? Calendar.MONDAY : (isEs ? Calendar.MONDAY : Calendar.SUNDAY));
+                            dlg.getDatePicker().setFirstDayOfWeek(fd);
+                        }
+                        boolean isClr = clearableLit || (clearableRaw != null && (clearableRaw.startsWith("#S") || clearableRaw.startsWith("#C")) && truthy(signals.get(clearableRaw)));
+                        dlg.setButton(DialogInterface.BUTTON_POSITIVE, isEs ? "Aceptar" : "OK", dlg);
+                        dlg.setButton(DialogInterface.BUTTON_NEGATIVE, isEs ? "Cancelar" : "Cancel", (d, w) -> {});
+                        if (isClr) {
+                            dlg.setButton(DialogInterface.BUTTON_NEUTRAL, isEs ? "Limpiar" : "Clear", (d, w) -> {
+                                if (boundSig != null) {
+                                    mutateSignal(boundSig, coerceSignal(boundSig, ""));
+                                    recomputeComputedSignals();
+                                    savePersistedSignals();
+                                    updateTexts();
+                                    applyDateHolder[0].run();
+                                    runNodeEvent(ui, "change", null, -1);
+                                }
+                            });
+                        } else {
+                            dlg.setButton(DialogInterface.BUTTON_NEUTRAL, isEs ? "Hoy" : "Today", (d, w) -> {
+                                Calendar tc = Calendar.getInstance();
+                                if (boundSig != null) {
+                                    String formatted = aionFormatDateParts(tc.get(Calendar.YEAR), tc.get(Calendar.MONTH) + 1, tc.get(Calendar.DAY_OF_MONTH), fmt);
+                                    mutateSignal(boundSig, coerceSignal(boundSig, formatted));
+                                    recomputeComputedSignals();
+                                    savePersistedSignals();
+                                    updateTexts();
+                                    applyDateHolder[0].run();
+                                    runNodeEvent(ui, "change", null, -1);
+                                }
+                            });
+                        }
+                        dlg.show();
+                    });
+                    view = dateBox;
+                } else {
+                EditText inp = new EditText(this);
                 final boolean[] inpFocused = new boolean[] { false };
                 final TextView floatLbl = hasFloatLabel ? new TextView(this) : null;
                 if (floatLbl != null) {
@@ -544,8 +704,6 @@ public class MainActivity extends Activity {
                     floatLbl.setPadding(Math.round(4f * scale), 0, Math.round(4f * scale), 0);
                     floatLbl.setSingleLine(true);
                 }
-                String inpType = getUiString(args, "type", -1, "text");
-                boolean multiline = hasUiFlag(args, "multiline");
                 if (multiline) {
                     inp.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
                     inp.setSingleLine(false);
@@ -567,6 +725,9 @@ public class MainActivity extends Activity {
                     inp.setHint(resolveText(body.getJSONObject("value").optString("template", ""), null));
                 }
                 Runnable applyInpStyle = () -> {
+                    boolean isDis = disabledLit || (disabledRaw != null && (disabledRaw.startsWith("#S") || disabledRaw.startsWith("#C")) && truthy(signals.get(disabledRaw)));
+                    inp.setEnabled(!isDis);
+                    inp.setAlpha(isDis ? 0.48f : 1.0f);
                     String activeBorder = inpFocused[0]
                         ? resolveColor(focusBorderRaw, "#2563EB")
                         : (borderRaw != null ? resolveColor(borderRaw, "#CBD5E1") : null);
@@ -631,6 +792,7 @@ public class MainActivity extends Activity {
                     view = wrap;
                 } else {
                     view = inp;
+                }
                 }
             } else if ("SEL".equals(widget) || "SELECT".equals(widget)) {
                 final float radius = getUiFloat(args, "r", 2, 8f) * scale;
@@ -2044,6 +2206,198 @@ public class MainActivity extends Activity {
         }
     }
 
+    private final Map<String, List<String>> loadedDeferredModuleNodes = new HashMap<>();
+    private final Map<String, List<String>> loadedDeferredModuleSignals = new HashMap<>();
+    private final Set<String> inFlightDeferredModules = java.util.Collections.synchronizedSet(new HashSet<>());
+
+    private String findDeferredModuleByEntry(String targetId) {
+        if (bundle == null || targetId == null) return null;
+        JSONObject def = bundle.optJSONObject("deferred");
+        JSONObject mods = def != null ? def.optJSONObject("modules") : null;
+        if (mods == null) return null;
+        Iterator<String> it = mods.keys();
+        while (it.hasNext()) {
+            String name = it.next();
+            JSONObject meta = mods.optJSONObject(name);
+            if (meta != null && targetId.equals(meta.optString("entry", ""))) return name;
+        }
+        return null;
+    }
+
+    private void loadDeferredModuleAsync(final String modName, final JSONObject callerUi, final Runnable onReady) {
+        if (loadedDeferredModuleNodes.containsKey(modName)) {
+            if (onReady != null) onReady.run();
+            return;
+        }
+        if (bundle == null) return;
+        JSONObject def = bundle.optJSONObject("deferred");
+        JSONObject mods = def != null ? def.optJSONObject("modules") : null;
+        JSONObject modMeta = mods != null ? mods.optJSONObject(modName) : null;
+        if (modMeta == null) {
+            if (callerUi != null) runNodeEvent(callerUi, "err", null, -1);
+            return;
+        }
+        if (!inFlightDeferredModules.add(modName)) return;
+
+        final JSONObject loader = def.optJSONObject("loader");
+        final String baseTpl = loader != null ? loader.optString("baseUrl", "/api/aion/modules/{module}") : "/api/aion/modules/{module}";
+        final String resolvedUrl;
+        if (baseTpl.startsWith("http://") || baseTpl.startsWith("https://")) {
+            resolvedUrl = baseTpl.replace("{module}", modName);
+        } else {
+            String base = apiBaseUrl != null ? apiBaseUrl.replaceAll("/+$", "") : "";
+            resolvedUrl = base + baseTpl.replace("{module}", modName);
+        }
+        final Map<String, String> reqHeaders = new HashMap<>();
+        String bh = bundle.optString("buildHash", "");
+        if (!bh.isEmpty()) reqHeaders.put("X-Aion-Build", bh);
+        JSONObject hdrs = loader != null ? loader.optJSONObject("headers") : null;
+        if (hdrs != null) {
+            Iterator<String> hk = hdrs.keys();
+            while (hk.hasNext()) {
+                String k = hk.next();
+                reqHeaders.put(k, resolveText(hdrs.optString(k, ""), null));
+            }
+        }
+        final JSONArray deps = modMeta.optJSONArray("depends");
+
+        new Thread(() -> {
+            try {
+                if (deps != null) {
+                    for (int di = 0; di < deps.length(); di++) {
+                        String dep = deps.optString(di, "");
+                        if (!dep.isEmpty() && !loadedDeferredModuleNodes.containsKey(dep)) {
+                            fetchAndMergeChunkSync(dep, def, callerUi);
+                        }
+                    }
+                }
+                fetchAndMergeChunkSync(modName, def, callerUi);
+                mainHandler.post(() -> {
+                    inFlightDeferredModules.remove(modName);
+                    if (onReady != null) onReady.run();
+                });
+            } catch (Exception ex) {
+                mainHandler.post(() -> {
+                    inFlightDeferredModules.remove(modName);
+                    if (callerUi != null) runNodeEvent(callerUi, "err", null, -1);
+                });
+            }
+        }).start();
+    }
+
+    private void fetchAndMergeChunkSync(String modName, JSONObject def, JSONObject callerUi) throws Exception {
+        JSONObject loader = def.optJSONObject("loader");
+        String baseTpl = loader != null ? loader.optString("baseUrl", "/api/aion/modules/{module}") : "/api/aion/modules/{module}";
+        String urlStr = (baseTpl.startsWith("http://") || baseTpl.startsWith("https://"))
+            ? baseTpl.replace("{module}", modName)
+            : (apiBaseUrl != null ? apiBaseUrl.replaceAll("/+$", "") : "") + baseTpl.replace("{module}", modName);
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection();
+        conn.setRequestMethod("GET");
+        conn.setRequestProperty("Accept", "application/json");
+        String bh = bundle != null ? bundle.optString("buildHash", "") : "";
+        if (!bh.isEmpty()) conn.setRequestProperty("X-Aion-Build", bh);
+        JSONObject hdrs = loader != null ? loader.optJSONObject("headers") : null;
+        if (hdrs != null) {
+            Iterator<String> hk = hdrs.keys();
+            while (hk.hasNext()) {
+                String k = hk.next();
+                conn.setRequestProperty(k, resolveText(hdrs.optString(k, ""), null));
+            }
+        }
+        int code = conn.getResponseCode();
+        if (code != 200) throw new RuntimeException("HTTP " + code);
+        java.io.InputStream is = conn.getInputStream();
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+        is.close();
+        final JSONObject chunk = new JSONObject(baos.toString("UTF-8"));
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        mainHandler.post(() -> {
+            try { mergeDeferredChunkOnUi(modName, chunk); } finally { latch.countDown(); }
+        });
+        latch.await();
+    }
+
+    private void mergeDeferredChunkOnUi(String modName, JSONObject chunk) {
+        if (loadedDeferredModuleNodes.containsKey(modName)) return;
+        List<String> addedNodes = new ArrayList<>();
+        List<String> addedSigs = new ArrayList<>();
+        JSONArray nodes = chunk.optJSONArray("nodes");
+        JSONObject progNodesObj = bundle.optJSONObject("program");
+        JSONArray progNodes = progNodesObj != null ? progNodesObj.optJSONArray("nodes") : null;
+        JSONObject chunkSigs = chunk.optJSONObject("signals");
+        if (nodes != null) {
+            for (int i = 0; i < nodes.length(); i++) {
+                JSONObject n = nodes.optJSONObject(i);
+                if (n == null) continue;
+                String id = n.optString("id", "");
+                JSONObject kind = n.optJSONObject("kind");
+                if (id.isEmpty() || kind == null) continue;
+                if (!nodeMap.containsKey(id)) {
+                    nodeMap.put(id, kind);
+                    addedNodes.add(id);
+                    if (progNodes != null) progNodes.put(n);
+                }
+                String nt = kind.optString("node_type", "");
+                if (("signal".equals(nt) || "computed".equals(nt)) && !signals.containsKey(id)) {
+                    Object v = (chunkSigs != null && chunkSigs.has(id)) ? chunkSigs.opt(id) : null;
+                    signals.put(id, v);
+                    addedSigs.add(id);
+                }
+            }
+        }
+        String entry = chunk.optString("entry", "");
+        if (!entry.isEmpty()) {
+            for (Map.Entry<String, JSONObject> e : nodeMap.entrySet()) {
+                JSONObject ui = e.getValue();
+                if ("ui".equals(ui.optString("node_type")) && "ROUTER".equals(ui.optString("widget"))) {
+                    JSONObject body = ui.optJSONObject("body");
+                    if (body != null && "children".equals(body.optString("body_kind"))) {
+                        JSONArray ch = body.optJSONArray("value");
+                        if (ch != null) {
+                            boolean exists = false;
+                            for (int ci = 0; ci < ch.length(); ci++) {
+                                if (entry.equals(ch.optString(ci))) { exists = true; break; }
+                            }
+                            if (!exists) ch.put(entry);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        loadedDeferredModuleNodes.put(modName, addedNodes);
+        loadedDeferredModuleSignals.put(modName, addedSigs);
+    }
+
+    private void unloadDeferredModule(String modName) {
+        List<String> nIds = loadedDeferredModuleNodes.remove(modName);
+        List<String> sIds = loadedDeferredModuleSignals.remove(modName);
+        if (nIds != null) {
+            Set<String> nSet = new HashSet<>(nIds);
+            for (String nid : nIds) nodeMap.remove(nid);
+            for (Map.Entry<String, JSONObject> e : nodeMap.entrySet()) {
+                JSONObject ui = e.getValue();
+                if ("ui".equals(ui.optString("node_type")) && "ROUTER".equals(ui.optString("widget"))) {
+                    if (nSet.contains(activeScreens.get(e.getKey()))) {
+                        activeScreens.remove(e.getKey());
+                    }
+                }
+            }
+        }
+        if (sIds != null) {
+            for (String sid : sIds) signals.remove(sid);
+        }
+        applyRouterVisibility();
+    }
+
+    private void unloadAllDeferredModules() {
+        List<String> names = new ArrayList<>(loadedDeferredModuleNodes.keySet());
+        for (String name : names) unloadDeferredModule(name);
+    }
+
     private void navigateTo(String targetId) {
         for (Map.Entry<String, JSONObject> e : nodeMap.entrySet()) {
             JSONObject ui = e.getValue();
@@ -2284,9 +2638,32 @@ public class MainActivity extends Activity {
                     JSONObject first = gArgs.optJSONObject(0);
                     JSONObject fk = first != null ? first.optJSONObject("kind") : null;
                     if (fk != null) {
-                        String target = fk.optString("value", null);
-                        if (target != null) navigateTo(target);
+                        final String target = fk.optString("value", null);
+                        if (target != null) {
+                            String defMod = findDeferredModuleByEntry(target);
+                            if (defMod != null && !loadedDeferredModuleNodes.containsKey(defMod)) {
+                                loadDeferredModuleAsync(defMod, ui, () -> navigateTo(target));
+                            } else {
+                                navigateTo(target);
+                            }
+                        }
                     }
+                    continue;
+                }
+                if ("LOAD_MODULE".equals(gName) && gArgs != null && gArgs.length() > 0) {
+                    Object rawMod = evalExpr(gArgs.optJSONObject(0), null, itemCtx, indexCtx);
+                    String modName = rawMod == null ? "" : String.valueOf(rawMod);
+                    if (!modName.isEmpty()) loadDeferredModuleAsync(modName, ui, null);
+                    continue;
+                }
+                if ("UNLOAD_MODULE".equals(gName) && gArgs != null && gArgs.length() > 0) {
+                    Object rawMod = evalExpr(gArgs.optJSONObject(0), null, itemCtx, indexCtx);
+                    String modName = rawMod == null ? "" : String.valueOf(rawMod);
+                    if (!modName.isEmpty()) unloadDeferredModule(modName);
+                    continue;
+                }
+                if ("UNLOAD_MODULES".equals(gName)) {
+                    unloadAllDeferredModules();
                     continue;
                 }
                 if ("BEEP".equals(gName)) {
@@ -3286,6 +3663,11 @@ public class MainActivity extends Activity {
             }
             String cn = ck != null ? ck.optString("value") : "";
             if ("UID".equals(cn)) return UUID.randomUUID().toString();
+            if ("MODULE_LOADED".equals(cn)) {
+                Object rawMn = (cargs != null && cargs.length() > 0) ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : "";
+                String mn = rawMn == null ? "" : String.valueOf(rawMn);
+                return loadedDeferredModuleNodes.containsKey(mn);
+            }
             if ("NOW".equals(cn)) return (double) System.currentTimeMillis();
             if ("FMT_TIME".equals(cn)) {
                 long s = Math.max(0L, (long) Math.floor(toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0)));
@@ -3613,9 +3995,29 @@ public class MainActivity extends Activity {
             if ("UPPER".equals(cn)) { Object v = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : ""; return v == null ? "" : String.valueOf(v).toUpperCase(Locale.US); }
             if ("LEN".equals(cn)) {
                 Object v = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                if (v instanceof byte[]) return ((byte[]) v).length;
                 if (v instanceof JSONArray) return ((JSONArray) v).length();
                 if (v instanceof JSONObject) return ((JSONObject) v).length();
                 return v == null ? 0 : String.valueOf(v).length();
+            }
+            if ("BASE64_ENCODE".equals(cn)) {
+                Object v = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                return Base64.encodeToString(aionToBytes(v), Base64.NO_WRAP);
+            }
+            if ("BASE64_DECODE".equals(cn)) {
+                Object v = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                if (v == null) return new byte[0];
+                try {
+                    String s = String.valueOf(v).replaceAll("\\s+", "");
+                    if (s.isEmpty()) return new byte[0];
+                    int rem = s.length() % 4;
+                    if (rem == 1) return new byte[0];
+                    if (rem == 2) s = s + "==";
+                    else if (rem == 3) s = s + "=";
+                    return Base64.decode(s, Base64.DEFAULT);
+                } catch (IllegalArgumentException e) {
+                    return new byte[0];
+                }
             }
             if ("CONTAINS".equals(cn)) {
                 Object h = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
@@ -3638,6 +4040,20 @@ public class MainActivity extends Activity {
                 Object rawO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
                 Object fmtO = (cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : null;
                 return aionFmtDate(rawO, fmtO);
+            }
+            if ("PARSE_DATE".equals(cn) || "DATE_PARSE".equals(cn)) {
+                Object rawO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                Object fmtO = (cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : null;
+                return (double) aionParseDate(rawO, fmtO);
+            }
+            if ("JSON_PARSE".equals(cn)) {
+                Object rawO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                boolean expectObj = cargs != null && cargs.length() >= 2;
+                return aionJsonParse(rawO, expectObj);
+            }
+            if ("JSON_STRINGIFY".equals(cn)) {
+                Object valO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                return aionJsonStringify(valO);
             }
             if ("CLIPBOARD".equals(cn)) {
                 Object txtO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : "";
@@ -3917,30 +4333,35 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
 
+    private byte[] aionToBytes(Object rawData) {
+        if (rawData instanceof byte[]) return (byte[]) rawData;
+        if (rawData instanceof JSONObject) {
+            JSONObject obj = (JSONObject) rawData;
+            if (obj.has("bytes")) return aionToBytes(obj.opt("bytes"));
+            return new byte[0];
+        }
+        if (rawData instanceof JSONArray) {
+            JSONArray arr = (JSONArray) rawData;
+            byte[] out = new byte[arr.length()];
+            for (int i = 0; i < arr.length(); i++) {
+                Object el = arr.opt(i);
+                out[i] = el instanceof Number ? ((Number) el).byteValue() : 0;
+            }
+            return out;
+        }
+        if (rawData != null) {
+            return String.valueOf(rawData).getBytes(StandardCharsets.UTF_8);
+        }
+        return new byte[0];
+    }
+
     private void aionSaveBlob(Object rawData, String filename, String mime) {
         try {
-            byte[] bytes = new byte[0];
+            byte[] bytes = aionToBytes(rawData);
             String outName = (filename != null && !filename.isEmpty() && !"null".equals(filename)) ? filename : "download";
             if (rawData instanceof JSONObject) {
                 JSONObject obj = (JSONObject) rawData;
                 if (obj.has("name") && "download".equals(outName)) outName = obj.optString("name", outName);
-                JSONArray arr = obj.optJSONArray("bytes");
-                if (arr != null) {
-                    bytes = new byte[arr.length()];
-                    for (int i = 0; i < arr.length(); i++) {
-                        Object el = arr.opt(i);
-                        bytes[i] = el instanceof Number ? ((Number) el).byteValue() : 0;
-                    }
-                }
-            } else if (rawData instanceof JSONArray) {
-                JSONArray arr = (JSONArray) rawData;
-                bytes = new byte[arr.length()];
-                for (int i = 0; i < arr.length(); i++) {
-                    Object el = arr.opt(i);
-                    bytes[i] = el instanceof Number ? ((Number) el).byteValue() : 0;
-                }
-            } else if (rawData != null) {
-                bytes = String.valueOf(rawData).getBytes(StandardCharsets.UTF_8);
             }
             String safeMime = (mime != null && !mime.isEmpty()) ? mime : "application/octet-stream";
             if (Build.VERSION.SDK_INT >= 29) {
@@ -4267,6 +4688,36 @@ public class MainActivity extends Activity {
         return (u instanceof String) ? ((String) u).toLowerCase() : "";
     }
 
+    private static boolean pbIsOpt(Object ty) {
+        if (ty instanceof JSONObject) {
+            JSONObject o = (JSONObject) ty;
+            return o.has("opt") || o.has("Opt");
+        }
+        return false;
+    }
+
+    private static String pbEnumRef(Object ty) {
+        Object u = pbUnwrapOpt(ty);
+        if (u instanceof JSONObject) {
+            JSONObject o = (JSONObject) u;
+            if (o.has("enum_ref")) return o.optString("enum_ref", null);
+            if (o.has("EnumRef")) return o.optString("EnumRef", null);
+        }
+        return null;
+    }
+
+    private static Object pbDefaultVal(Object ty) {
+        String prim = pbPrim(ty);
+        if ("i32".equals(prim)) return Integer.valueOf(0);
+        if ("u32".equals(prim) || "i64".equals(prim) || "u64".equals(prim)) return Long.valueOf(0L);
+        if ("f64".equals(prim)) return Double.valueOf(0.0);
+        if ("bool".equals(prim)) return Boolean.FALSE;
+        if ("str".equals(prim) || "ts".equals(prim) || pbEnumRef(ty) != null) return "";
+        if ("bytes".equals(prim) || pbListType(ty) != null) return new JSONArray();
+        if (pbMapType(ty) != null || pbModelRef(ty) != null) return new JSONObject();
+        return null;
+    }
+
     private static String pbModelRef(Object ty) {
         Object u = pbUnwrapOpt(ty);
         if (u instanceof JSONObject) {
@@ -4339,7 +4790,7 @@ public class MainActivity extends Activity {
         Object listTy = pbListType(ty);
         JSONArray mapTy = pbMapType(ty);
         try {
-            if ("i32".equals(prim) || "i64".equals(prim) || "u64".equals(prim) || "bool".equals(prim)) {
+            if ("i32".equals(prim) || "u32".equals(prim) || "i64".equals(prim) || "u64".equals(prim) || "bool".equals(prim)) {
                 pbWriteVarint(out, (((long) tag) << 3) | 0L);
                 if ("bool".equals(prim)) {
                     pbWriteVarint(out, truthy(val) ? 1L : 0L);
@@ -4369,7 +4820,7 @@ public class MainActivity extends Activity {
                 pbWriteVarint(out, (((long) tag) << 3) | 2L);
                 pbWriteVarint(out, b.length);
                 out.write(b);
-            } else if ("str".equals(prim) || "ts".equals(prim)) {
+            } else if ("str".equals(prim) || "ts".equals(prim) || pbEnumRef(ty) != null) {
                 byte[] b = String.valueOf(val).getBytes(StandardCharsets.UTF_8);
                 pbWriteVarint(out, (((long) tag) << 3) | 2L);
                 pbWriteVarint(out, b.length);
@@ -4421,6 +4872,7 @@ public class MainActivity extends Activity {
     private static Object pbDecodeVarintVal(Object ty, long raw) {
         String prim = pbPrim(ty);
         if ("bool".equals(prim)) return raw != 0L;
+        if ("u32".equals(prim)) return Long.valueOf(raw & 0xFFFFFFFFL);
         if ("i64".equals(prim) || "u64".equals(prim) || "ts".equals(prim)) return Long.valueOf(raw);
         return Integer.valueOf((int) raw);
     }
@@ -4437,8 +4889,14 @@ public class MainActivity extends Activity {
                     byTag.put(pbFieldTag(f, i), f);
                     String fname = f.optString("name", "");
                     Object fty = f.opt("ty");
+                    if (pbIsOpt(fty)) continue;
                     if (pbListType(fty) != null) res.put(fname, new JSONArray());
                     else if (pbMapType(fty) != null) res.put(fname, new JSONObject());
+                    else if (pbModelRef(fty) != null) continue;
+                    else {
+                        Object def = pbDefaultVal(fty);
+                        if (def != null) res.put(fname, def);
+                    }
                 }
             }
             int pos = 0;
@@ -4502,7 +4960,8 @@ public class MainActivity extends Activity {
                             JSONObject entry = decodeProtoMessage(slice, entryFlds);
                             JSONObject mObj = res.optJSONObject(fname);
                             if (mObj == null) { mObj = new JSONObject(); res.put(fname, mObj); }
-                            mObj.put(entry.optString("key", ""), entry.opt("value"));
+                            Object mv = entry.has("value") ? entry.opt("value") : pbDefaultVal(mapTy.opt(1));
+                            mObj.put(entry.optString("key", ""), mv);
                         } else if (listTy != null) {
                             JSONArray arr = res.optJSONArray(fname);
                             if (arr == null) { arr = new JSONArray(); res.put(fname, arr); }
@@ -4532,6 +4991,195 @@ public class MainActivity extends Activity {
             }
         } catch (Exception ignored) {}
         return res;
+    }
+
+    private boolean aionIsThemeDark() {
+        try {
+            JSONArray nodes = bundle.getJSONObject("program").getJSONArray("nodes");
+            for (int i = 0; i < nodes.length(); i++) {
+                JSONObject k = nodes.getJSONObject(i).optJSONObject("kind");
+                if (k != null && "theme".equals(k.optString("node_type"))) {
+                    String ms = k.optString("mode_signal", "");
+                    if (!ms.isEmpty()) return truthy(signals.get(ms));
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    private String resolveDatePropStr(String raw, String fallback) {
+        if (raw == null || raw.trim().isEmpty()) return fallback;
+        String s = raw.trim();
+        if (s.startsWith("#S") || s.startsWith("#C")) {
+            Object v = signals.get(s);
+            return v == null ? fallback : formatSignalScalar(v);
+        }
+        return s;
+    }
+
+    private static int aionDaysInMonth(int y, int m) {
+        switch (m) {
+            case 1: case 3: case 5: case 7: case 8: case 10: case 12: return 31;
+            case 4: case 6: case 9: case 11: return 30;
+            case 2: return ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)) ? 29 : 28;
+            default: return 0;
+        }
+    }
+
+    private static int[] aionParseDateParts(String raw, String fmt) {
+        if (raw == null) return null;
+        String val = raw.trim();
+        if (val.isEmpty()) return null;
+        String f = fmt != null ? fmt.trim() : "";
+        if (!f.isEmpty()) {
+            int vi = 0, fi = 0;
+            int y = -1, m = -1, d = -1, h = 0, min = 0, sec = 0;
+            while (fi < f.length()) {
+                String rest = f.substring(fi);
+                int minL = 0, maxL = 0, slot = 0;
+                if (rest.startsWith("YYYY")) { minL = 4; maxL = 4; slot = 1; fi += 4; }
+                else if (rest.startsWith("MM")) { minL = 2; maxL = 2; slot = 2; fi += 2; }
+                else if (rest.startsWith("M")) { minL = 1; maxL = 2; slot = 2; fi += 1; }
+                else if (rest.startsWith("DD") || rest.startsWith("dd")) { minL = 2; maxL = 2; slot = 3; fi += 2; }
+                else if (rest.startsWith("D") || rest.startsWith("d")) { minL = 1; maxL = 2; slot = 3; fi += 1; }
+                else if (rest.startsWith("HH")) { minL = 2; maxL = 2; slot = 4; fi += 2; }
+                else if (rest.startsWith("mm")) { minL = 2; maxL = 2; slot = 5; fi += 2; }
+                else if (rest.startsWith("ss")) { minL = 2; maxL = 2; slot = 6; fi += 2; }
+                if (slot > 0) {
+                    int s = vi;
+                    while (vi < val.length() && (vi - s) < maxL && Character.isDigit(val.charAt(vi))) vi++;
+                    if (vi - s < minL) return null;
+                    int num = Integer.parseInt(val.substring(s, vi));
+                    if (slot == 1) y = num;
+                    else if (slot == 2) m = num;
+                    else if (slot == 3) d = num;
+                    else if (slot == 4) h = num;
+                    else if (slot == 5) min = num;
+                    else sec = num;
+                } else {
+                    if (vi >= val.length() || val.charAt(vi) != f.charAt(fi)) return null;
+                    vi++; fi++;
+                }
+            }
+            if (vi != val.length() || y < 1 || m < 1 || m > 12 || d < 1 || d > aionDaysInMonth(y, m)) return null;
+            return new int[] { y, m, d, h, min, sec };
+        }
+        Matcher iso = Pattern.compile("^(\\d{4})-(\\d{2})-(\\d{2})(?:[T ](\\d{2}):(\\d{2})(?::(\\d{2}))?)?").matcher(val);
+        if (iso.find()) {
+            int y = Integer.parseInt(iso.group(1));
+            int m = Integer.parseInt(iso.group(2));
+            int d = Integer.parseInt(iso.group(3));
+            int h = iso.group(4) != null ? Integer.parseInt(iso.group(4)) : 0;
+            int min = iso.group(5) != null ? Integer.parseInt(iso.group(5)) : 0;
+            int sec = iso.group(6) != null ? Integer.parseInt(iso.group(6)) : 0;
+            if (m < 1 || m > 12 || d < 1 || d > aionDaysInMonth(y, m)) return null;
+            return new int[] { y, m, d, h, min, sec };
+        }
+        return null;
+    }
+
+    private static int[] aionParseDateFlexible(String raw, String fmt) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.isEmpty() || "01/01/1970".equals(s) || "1/1/1970".equals(s)) return null;
+        int[] p = (fmt != null && !fmt.isEmpty()) ? aionParseDateParts(s, fmt) : null;
+        if (p == null) p = aionParseDateParts(s, "YYYY-MM-DD");
+        return p;
+    }
+
+    private static long aionParseDate(Object rawObj, Object fmtObj) {
+        if (rawObj == null) return 0L;
+        String val = String.valueOf(rawObj).trim();
+        if (val.isEmpty()) return 0L;
+        String fmt = fmtObj != null ? String.valueOf(fmtObj).trim() : "";
+        if (fmt.isEmpty()) {
+            try { return Long.parseLong(val); } catch (Exception ignored) {}
+        }
+        int[] p = aionParseDateParts(val, fmt);
+        if (p == null) return 0L;
+        Calendar c = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+        c.setTimeInMillis(0);
+        c.set(p[0], p[1] - 1, p[2], p[3], p[4], p[5]);
+        return c.getTimeInMillis();
+    }
+
+    private static Object aionJsonParse(Object rawObj, boolean expectObject) {
+        if (rawObj == null || rawObj == JSONObject.NULL) return new JSONObject();
+        String s = String.valueOf(rawObj).trim();
+        if (s.isEmpty()) return new JSONObject();
+        try {
+            Object parsed;
+            if (s.startsWith("{")) {
+                parsed = new JSONObject(s);
+            } else if (s.startsWith("[")) {
+                parsed = new JSONArray(s);
+            } else if (s.startsWith("\"")
+                    || "true".equals(s)
+                    || "false".equals(s)
+                    || "null".equals(s)
+                    || s.matches("^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$")) {
+                JSONArray wrap = new JSONArray("[" + s + "]");
+                if (wrap.length() != 1) return new JSONObject();
+                parsed = wrap.get(0);
+                if (parsed == JSONObject.NULL) parsed = null;
+            } else {
+                return new JSONObject();
+            }
+            if (expectObject && !(parsed instanceof JSONObject)) return new JSONObject();
+            return parsed;
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    private static String aionJsonStringify(Object val) {
+        if (val == null || val == JSONObject.NULL) return "null";
+        try {
+            if (val instanceof JSONObject) return ((JSONObject) val).toString();
+            if (val instanceof JSONArray) return ((JSONArray) val).toString();
+            if (val instanceof Boolean) return ((Boolean) val).toString();
+            if (val instanceof Number) {
+                double d = ((Number) val).doubleValue();
+                if (Double.isNaN(d) || Double.isInfinite(d)) return "null";
+                if (val instanceof Integer || val instanceof Long) return String.valueOf(val);
+                if (d == Math.rint(d) && Math.abs(d) < 9e15) return String.valueOf((long) d);
+                return String.valueOf(d);
+            }
+            if (val instanceof String) return JSONObject.quote((String) val);
+            if (val instanceof java.util.Map) {
+                JSONObject obj = new JSONObject();
+                for (java.util.Map.Entry<?, ?> e : ((java.util.Map<?, ?>) val).entrySet()) {
+                    obj.put(String.valueOf(e.getKey()), e.getValue());
+                }
+                return obj.toString();
+            }
+            if (val instanceof java.util.Collection) {
+                JSONArray arr = new JSONArray();
+                for (Object item : (java.util.Collection<?>) val) {
+                    arr.put(item);
+                }
+                return arr.toString();
+            }
+            return JSONObject.quote(String.valueOf(val));
+        } catch (Exception e) {
+            return "null";
+        }
+    }
+
+    private static String aionFormatDateParts(int y, int m, int d, String fmt) {
+        String f = (fmt == null || fmt.trim().isEmpty()) ? "YYYY-MM-DD" : fmt.trim();
+        StringBuilder sb = new StringBuilder();
+        int i = 0;
+        while (i < f.length()) {
+            String r = f.substring(i);
+            if (r.startsWith("YYYY")) { sb.append(String.format(Locale.US, "%04d", y)); i += 4; }
+            else if (r.startsWith("MM")) { sb.append(String.format(Locale.US, "%02d", m)); i += 2; }
+            else if (r.startsWith("M")) { sb.append(m); i += 1; }
+            else if (r.startsWith("DD") || r.startsWith("dd")) { sb.append(String.format(Locale.US, "%02d", d)); i += 2; }
+            else if (r.startsWith("D") || r.startsWith("d")) { sb.append(d); i += 1; }
+            else { sb.append(f.charAt(i)); i += 1; }
+        }
+        return sb.toString();
     }
 
     private static String aionFmtDate(Object rawObj, Object fmtObj) {

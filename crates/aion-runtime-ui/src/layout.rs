@@ -307,15 +307,17 @@ pub fn compute_layout(
                 bottom: length(0.0_f32),
             };
         }
-        // ROUTER nested inside a FLEX (e.g. persistent sidebar + ROUTER in FLEX[dir:row]
-        // or top NAV + ROUTER in FLEX[dir:col]) must size along its parent's main axis
-        // using available remaining space instead of forcing width/height 100% of the viewport.
-        if ui.widget == "ROUTER" {
-            let explicit_w = responsive_width(ui, None, viewport);
-            let explicit_h = arg_as_dim(ui.get_named("h"));
-            let explicit_grow = arg_as_f32(ui.get_named("grow"));
-            let parent_is_row = parent_ui.map_or(false, |p| {
-                if p.widget == "NAV" {
+        let parent_is_grid = parent_ui.map_or(false, |p| {
+            if !matches!(p.widget.as_str(), "FLEX" | "LIST") {
+                return false;
+            }
+            let cols_arg = responsive_named(p, "cols_mobile", "cols_tablet", "cols_desktop", viewport)
+                .or_else(|| p.get_named("cols"));
+            arg_as_f32(cols_arg).map_or(false, |n| n.round() > 0.0)
+        });
+        let parent_is_row = !parent_is_grid
+            && parent_ui.map_or(false, |p| {
+                if p.widget == "NAV" || p.widget == "BTN" {
                     return true;
                 }
                 if p.widget != "FLEX" {
@@ -325,6 +327,13 @@ pub fn compute_layout(
                     .or_else(|| p.get_arg("dir", 0));
                 matches!(arg_as_ident(dir_arg), Some("h") | Some("row"))
             });
+        // ROUTER nested inside a FLEX (e.g. persistent sidebar + ROUTER in FLEX[dir:row]
+        // or top NAV + ROUTER in FLEX[dir:col]) must size along its parent's main axis
+        // using available remaining space instead of forcing width/height 100% of the viewport.
+        if ui.widget == "ROUTER" {
+            let explicit_w = responsive_width(ui, None, viewport);
+            let explicit_h = arg_as_dim(ui.get_named("h"));
+            let explicit_grow = arg_as_f32(ui.get_named("grow"));
             let parent_is_col = matches!(parent_widget, Some("ROOT"))
                 || (parent_widget == Some("FLEX") && !parent_is_row);
 
@@ -348,6 +357,47 @@ pub fn compute_layout(
                 }
             }
         }
+        // Container widgets inside a row parent (`FLEX[dir:row]`, `NAV`, `BTN`) without
+        // explicit `w:` must not force `width: 100%` (which would cause horizontal overflow
+        // or swallow sibling space). Match Web/Desktop CSS Flexbox & Android/iOS parity:
+        // - `FLEX` / `NAV`: intrinsic content width (`auto`), shrinking only when `grow > 0`,
+        //   `wrap`, `scroll`, or `scroll_x` is active.
+        // - `LIST`: expands to remaining row space (`flex: 1 1 0`, `min-width: 0`) just like
+        //   `ROUTER`, filling 100% when sole child and remaining space alongside siblings.
+        if parent_is_row {
+            let explicit_grow = arg_as_f32(ui.get_named("grow")).unwrap_or(0.0);
+            if ui.widget == "FLEX" && responsive_width(ui, None, viewport).is_none() {
+                style.size.width = auto();
+                if explicit_grow > 0.0 || ui.has_flag("wrap") || scrollable || is_scroll_x {
+                    style.flex_shrink = 1.0;
+                    if ui.get_named("min_w").is_none() {
+                        style.min_size.width = length(0.0_f32);
+                    }
+                } else {
+                    style.flex_shrink = 0.0;
+                }
+            } else if ui.widget == "NAV" && responsive_width(ui, Some(0), viewport).is_none() {
+                style.size.width = auto();
+                if explicit_grow > 0.0 {
+                    style.flex_grow = explicit_grow;
+                    style.flex_shrink = 1.0;
+                    if ui.get_named("min_w").is_none() {
+                        style.min_size.width = length(0.0_f32);
+                    }
+                } else {
+                    style.flex_shrink = 0.0;
+                }
+            } else if ui.widget == "LIST" && responsive_width(ui, None, viewport).is_none() {
+                let grow = if explicit_grow > 0.0 { explicit_grow } else { 1.0 };
+                style.size.width = auto();
+                style.flex_grow = grow;
+                style.flex_shrink = 1.0;
+                style.flex_basis = length(0.0_f32);
+                if ui.get_named("min_w").is_none() {
+                    style.min_size.width = length(0.0_f32);
+                }
+            }
+        }
         // Nested FLEX nodes without an explicit `h:` should size to content (`auto`)
         // instead of forcing `height: 100%`, which previously stretched every sibling
         // card/header/list-row to equal fractions or full list height.
@@ -363,7 +413,19 @@ pub fn compute_layout(
                 || parent_is_right_modal;
             if !fills_parent {
                 style.size.height = auto();
-                if scrollable && style.flex_grow == 0.0 && parent_widget != Some("MODAL") {
+                let has_explicit_grow = ui.get_named("grow").is_some();
+                let has_fixed_main_axis = if parent_is_row {
+                    responsive_width(ui, None, viewport).is_some()
+                } else {
+                    responsive_named(ui, "h_mobile", "h_tablet", "h_desktop", viewport).is_some()
+                        || ui.get_named("h").is_some()
+                };
+                if scrollable
+                    && !has_explicit_grow
+                    && !has_fixed_main_axis
+                    && style.flex_grow == 0.0
+                    && parent_widget != Some("MODAL")
+                {
                     style.flex_grow = 1.0;
                 }
             }
@@ -1462,6 +1524,7 @@ mod modal_flow_tests {
             }),
             span: Span::default(),
             source_file: None,
+            module_id: None,
         }
     }
 
@@ -1534,6 +1597,415 @@ mod modal_flow_tests {
             (drawer.height - 800.0).abs() < 1.0,
             "right modal drawer without h: should fill viewport height, got {}",
             drawer.height
+        );
+    }
+
+    #[test]
+    fn flex_in_row_sizes_intrinsically_without_overflow_or_column_overlap() {
+        // Scenario 1: 62% column + 34% column; inside 62% column is a space_between row
+        // with a label and an unsized FLEX[dir:row, gap:6]{TXT, SW}.
+        let prog = Program {
+            nodes: vec![
+                mk_ui(
+                    "#N_root",
+                    "ROOT",
+                    vec![named("w", UiArg::Percent(100.0)), named("h", UiArg::Percent(100.0))],
+                    UiBody::Children(vec![NodeId::new("#N_cols")]),
+                ),
+                mk_ui(
+                    "#N_cols",
+                    "FLEX",
+                    vec![
+                        named("dir", UiArg::Ident("row".into())),
+                        named("justify", UiArg::Ident("space_between".into())),
+                        named("w", UiArg::Percent(100.0)),
+                    ],
+                    UiBody::Children(vec![NodeId::new("#N_col_left"), NodeId::new("#N_col_right")]),
+                ),
+                mk_ui(
+                    "#N_col_left",
+                    "FLEX",
+                    vec![
+                        named("dir", UiArg::Ident("col".into())),
+                        named("w", UiArg::Percent(62.0)),
+                        named("gap", UiArg::Int(8)),
+                    ],
+                    UiBody::Children(vec![NodeId::new("#N_row"), NodeId::new("#N_col_child")]),
+                ),
+                mk_ui(
+                    "#N_row",
+                    "FLEX",
+                    vec![
+                        named("dir", UiArg::Ident("row".into())),
+                        named("justify", UiArg::Ident("space_between".into())),
+                        named("align", UiArg::Ident("center".into())),
+                        named("w", UiArg::Percent(100.0)),
+                    ],
+                    UiBody::Children(vec![NodeId::new("#N_lbl"), NodeId::new("#N_right")]),
+                ),
+                mk_ui(
+                    "#N_lbl",
+                    "TXT",
+                    vec![named("size", UiArg::Int(14))],
+                    UiBody::Text {
+                        template: "Orden".into(),
+                        interpolations: vec![],
+                    },
+                ),
+                mk_ui(
+                    "#N_right",
+                    "FLEX",
+                    vec![
+                        named("dir", UiArg::Ident("row".into())),
+                        named("align", UiArg::Ident("center".into())),
+                        named("gap", UiArg::Int(6)),
+                    ],
+                    UiBody::Children(vec![NodeId::new("#N_sw_lbl"), NodeId::new("#N_sw")]),
+                ),
+                mk_ui(
+                    "#N_sw_lbl",
+                    "TXT",
+                    vec![named("size", UiArg::Int(13))],
+                    UiBody::Text {
+                        template: "Sin OC".into(),
+                        interpolations: vec![],
+                    },
+                ),
+                mk_ui(
+                    "#N_sw",
+                    "SW",
+                    vec![named("w", UiArg::Int(48)), named("h", UiArg::Int(28))],
+                    UiBody::Empty,
+                ),
+                // Scenario 3: FLEX without w: inside dir:col must still take 100% of parent width.
+                mk_ui(
+                    "#N_col_child",
+                    "FLEX",
+                    vec![named("dir", UiArg::Ident("col".into()))],
+                    UiBody::Children(vec![NodeId::new("#N_col_child_txt")]),
+                ),
+                mk_ui(
+                    "#N_col_child_txt",
+                    "TXT",
+                    vec![named("size", UiArg::Int(12))],
+                    UiBody::Text {
+                        template: "Detalle".into(),
+                        interpolations: vec![],
+                    },
+                ),
+                mk_ui(
+                    "#N_col_right",
+                    "FLEX",
+                    vec![
+                        named("dir", UiArg::Ident("col".into())),
+                        named("w", UiArg::Percent(34.0)),
+                    ],
+                    UiBody::Children(vec![NodeId::new("#N_right_col_txt")]),
+                ),
+                mk_ui(
+                    "#N_right_col_txt",
+                    "TXT",
+                    vec![named("size", UiArg::Int(14))],
+                    UiBody::Text {
+                        template: "Fecha OC".into(),
+                        interpolations: vec![],
+                    },
+                ),
+            ],
+        };
+
+        for vp in [Viewport::DESKTOP, Viewport::MOBILE] {
+            let tree = compute_layout(&prog, vp, None).expect("compute layout");
+            let overflows = tree.detect_overflows();
+            assert!(
+                overflows.is_empty(),
+                "expected 0 overflows on {}, got: {:?}",
+                vp.name,
+                overflows
+            );
+            let col_left = tree.get(&NodeId::new("#N_col_left")).unwrap();
+            let col_right = tree.get(&NodeId::new("#N_col_right")).unwrap();
+            let row = tree.get(&NodeId::new("#N_row")).unwrap();
+            let right = tree.get(&NodeId::new("#N_right")).unwrap();
+            let col_child = tree.get(&NodeId::new("#N_col_child")).unwrap();
+
+            // #N_right must size to its intrinsic content (TXT + gap + SW), NOT 100% of #N_row.
+            assert!(
+                right.width < row.width * 0.75,
+                "on {}, #N_right width ({}) should be intrinsic, not full row width ({})",
+                vp.name,
+                right.width,
+                row.width
+            );
+            // #N_right must be flush right inside #N_row (justify:space_between) without overflowing.
+            assert!(
+                (right.x + right.width - (row.x + row.width)).abs() <= 1.0,
+                "on {}, #N_right right edge ({}) must align with #N_row right edge ({})",
+                vp.name,
+                right.x + right.width,
+                row.x + row.width
+            );
+            // #N_right must never overlap #N_col_right.
+            assert!(
+                right.x + right.width <= col_right.x + 0.5,
+                "on {}, #N_right ({}..{}) overlapped #N_col_right (x={})",
+                vp.name,
+                right.x,
+                right.x + right.width,
+                col_right.x
+            );
+            // #N_col_child (FLEX without w: in dir:col) must still fill 100% of #N_col_left.
+            assert!(
+                (col_child.width - col_left.width).abs() <= 1.0,
+                "on {}, FLEX without w: inside dir:col must stay 100% ({} vs {})",
+                vp.name,
+                col_child.width,
+                col_left.width
+            );
+        }
+    }
+
+    #[test]
+    fn header_row_with_col_title_and_wrapped_buttons_sizes_without_overflow() {
+        // Scenario 2: FLEX[dir:row, justify:space_between, w:100%]{FLEX[dir:col]{...}, FLEX[dir:row, wrap:true]{BTN, BTN, BTN}}
+        let prog = Program {
+            nodes: vec![
+                mk_ui(
+                    "#N_root",
+                    "ROOT",
+                    vec![named("w", UiArg::Percent(100.0)), named("h", UiArg::Percent(100.0))],
+                    UiBody::Children(vec![NodeId::new("#N_hdr")]),
+                ),
+                mk_ui(
+                    "#N_hdr",
+                    "FLEX",
+                    vec![
+                        named("dir", UiArg::Ident("row".into())),
+                        named("justify", UiArg::Ident("space_between".into())),
+                        named("align", UiArg::Ident("center".into())),
+                        named("w", UiArg::Percent(100.0)),
+                        named("gap", UiArg::Int(12)),
+                    ],
+                    UiBody::Children(vec![NodeId::new("#N_title_grp"), NodeId::new("#N_actions")]),
+                ),
+                mk_ui(
+                    "#N_title_grp",
+                    "FLEX",
+                    vec![named("dir", UiArg::Ident("col".into())), named("gap", UiArg::Int(4))],
+                    UiBody::Children(vec![NodeId::new("#N_t1"), NodeId::new("#N_t2")]),
+                ),
+                mk_ui(
+                    "#N_t1",
+                    "TXT",
+                    vec![named("size", UiArg::Int(20))],
+                    UiBody::Text {
+                        template: "Pedidos".into(),
+                        interpolations: vec![],
+                    },
+                ),
+                mk_ui(
+                    "#N_t2",
+                    "TXT",
+                    vec![named("size", UiArg::Int(13))],
+                    UiBody::Text {
+                        template: "Resumen".into(),
+                        interpolations: vec![],
+                    },
+                ),
+                mk_ui(
+                    "#N_actions",
+                    "FLEX",
+                    vec![
+                        named("dir", UiArg::Ident("row".into())),
+                        named("wrap", UiArg::Bool(true)),
+                        named("gap", UiArg::Int(8)),
+                    ],
+                    UiBody::Children(vec![
+                        NodeId::new("#N_b1"),
+                        NodeId::new("#N_b2"),
+                        NodeId::new("#N_b3"),
+                    ]),
+                ),
+                mk_ui(
+                    "#N_b1",
+                    "BTN",
+                    vec![named("w", UiArg::Int(90)), named("h", UiArg::Int(36))],
+                    UiBody::Empty,
+                ),
+                mk_ui(
+                    "#N_b2",
+                    "BTN",
+                    vec![named("w", UiArg::Int(90)), named("h", UiArg::Int(36))],
+                    UiBody::Empty,
+                ),
+                mk_ui(
+                    "#N_b3",
+                    "BTN",
+                    vec![named("w", UiArg::Int(90)), named("h", UiArg::Int(36))],
+                    UiBody::Empty,
+                ),
+            ],
+        };
+
+        for vp in [Viewport::DESKTOP, Viewport::MOBILE] {
+            let tree = compute_layout(&prog, vp, None).expect("compute layout");
+            let overflows = tree.detect_overflows();
+            assert!(
+                overflows.is_empty(),
+                "expected 0 overflows on {}, got: {:?}",
+                vp.name,
+                overflows
+            );
+            let hdr = tree.get(&NodeId::new("#N_hdr")).unwrap();
+            let title = tree.get(&NodeId::new("#N_title_grp")).unwrap();
+            let actions = tree.get(&NodeId::new("#N_actions")).unwrap();
+            assert!(
+                title.x + title.width <= actions.x + 0.5,
+                "on {}, title ({}..{}) must not overlap actions (x={})",
+                vp.name,
+                title.x,
+                title.x + title.width,
+                actions.x
+            );
+            assert!(
+                actions.x + actions.width <= hdr.x + hdr.width + 0.5,
+                "on {}, actions ({}..{}) must fit within header ({}..{})",
+                vp.name,
+                actions.x,
+                actions.x + actions.width,
+                hdr.x,
+                hdr.x + hdr.width
+            );
+        }
+    }
+
+    #[test]
+    fn scroll_flex_in_row_respects_fixed_width_and_explicit_grow_zero() {
+        let make_prog = |side_args: Vec<UiArg>| Program {
+            nodes: vec![
+                mk_ui(
+                    "#N_root",
+                    "ROOT",
+                    vec![named("w", UiArg::Percent(100.0)), named("h", UiArg::Percent(100.0))],
+                    UiBody::Children(vec![NodeId::new("#N_row")]),
+                ),
+                mk_ui(
+                    "#N_row",
+                    "FLEX",
+                    vec![
+                        named("dir", UiArg::Ident("row".into())),
+                        named("justify", UiArg::Ident("start".into())),
+                        named("align", UiArg::Ident("stretch".into())),
+                        named("w", UiArg::Percent(100.0)),
+                        named("h", UiArg::Percent(100.0)),
+                    ],
+                    UiBody::Children(vec![NodeId::new("#N_side"), NodeId::new("#N_main")]),
+                ),
+                mk_ui(
+                    "#N_side",
+                    "FLEX",
+                    side_args,
+                    UiBody::Children(vec![NodeId::new("#N_st")]),
+                ),
+                mk_ui(
+                    "#N_st",
+                    "TXT",
+                    vec![named("size", UiArg::Int(12))],
+                    UiBody::Text {
+                        template: "Side".into(),
+                        interpolations: vec![],
+                    },
+                ),
+                mk_ui(
+                    "#N_main",
+                    "FLEX",
+                    vec![
+                        named("dir", UiArg::Ident("col".into())),
+                        named("grow", UiArg::Int(1)),
+                        named("w_mobile", UiArg::Percent(100.0)),
+                    ],
+                    UiBody::Children(vec![NodeId::new("#N_mt")]),
+                ),
+                mk_ui(
+                    "#N_mt",
+                    "TXT",
+                    vec![named("size", UiArg::Int(12))],
+                    UiBody::Text {
+                        template: "Main".into(),
+                        interpolations: vec![],
+                    },
+                ),
+            ],
+        };
+
+        // Case 1: scroll:true + w_desktop:240 + grow:0 (exact repro)
+        let prog_both = make_prog(vec![
+            named("dir", UiArg::Ident("col".into())),
+            named("w_mobile", UiArg::Percent(100.0)),
+            named("w_desktop", UiArg::Int(240)),
+            named("scroll", UiArg::Bool(true)),
+            named("grow", UiArg::Int(0)),
+        ]);
+        let tree_both = compute_layout(&prog_both, Viewport::DESKTOP, None).expect("layout");
+        assert!(tree_both.detect_overflows().is_empty());
+        let side = tree_both.get(&NodeId::new("#N_side")).unwrap();
+        let main = tree_both.get(&NodeId::new("#N_main")).unwrap();
+        assert!(
+            (side.width - 240.0).abs() <= 0.5 && (side.height - 900.0).abs() <= 0.5,
+            "expected #N_side 240x900, got {}x{}",
+            side.width,
+            side.height
+        );
+        assert!(
+            (main.width - 1200.0).abs() <= 0.5 && (main.height - 900.0).abs() <= 0.5,
+            "expected #N_main 1200x900, got {}x{}",
+            main.width,
+            main.height
+        );
+
+        // Case 2: scroll:true + w_desktop:240 (without explicit grow:0)
+        let prog_fixed_w = make_prog(vec![
+            named("dir", UiArg::Ident("col".into())),
+            named("w_mobile", UiArg::Percent(100.0)),
+            named("w_desktop", UiArg::Int(240)),
+            named("scroll", UiArg::Bool(true)),
+        ]);
+        let tree_fixed_w = compute_layout(&prog_fixed_w, Viewport::DESKTOP, None).expect("layout");
+        assert!(tree_fixed_w.detect_overflows().is_empty());
+        let side_w = tree_fixed_w.get(&NodeId::new("#N_side")).unwrap();
+        let main_w = tree_fixed_w.get(&NodeId::new("#N_main")).unwrap();
+        assert!(
+            (side_w.width - 240.0).abs() <= 0.5 && (side_w.height - 900.0).abs() <= 0.5,
+            "expected #N_side 240x900 without grow:0, got {}x{}",
+            side_w.width,
+            side_w.height
+        );
+        assert!(
+            (main_w.width - 1200.0).abs() <= 0.5 && (main_w.height - 900.0).abs() <= 0.5,
+            "expected #N_main 1200x900 without grow:0, got {}x{}",
+            main_w.width,
+            main_w.height
+        );
+
+        // Case 3: scroll:true + grow:0 (without fixed width) keeps intrinsic width
+        let prog_grow_zero = make_prog(vec![
+            named("dir", UiArg::Ident("col".into())),
+            named("scroll", UiArg::Bool(true)),
+            named("grow", UiArg::Int(0)),
+        ]);
+        let tree_gz = compute_layout(&prog_grow_zero, Viewport::DESKTOP, None).expect("layout");
+        assert!(tree_gz.detect_overflows().is_empty());
+        let side_gz = tree_gz.get(&NodeId::new("#N_side")).unwrap();
+        let main_gz = tree_gz.get(&NodeId::new("#N_main")).unwrap();
+        assert!(
+            side_gz.width < 100.0,
+            "expected #N_side with scroll:true + grow:0 to keep intrinsic width, got {}",
+            side_gz.width
+        );
+        assert!(
+            main_gz.width > 1300.0,
+            "expected #N_main with grow:1 to take remaining width, got {}",
+            main_gz.width
         );
     }
 }

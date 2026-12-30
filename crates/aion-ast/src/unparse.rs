@@ -47,7 +47,16 @@ pub fn format_flat_node(node: &FlatNode, out: &mut String) {
             let _ = write!(out, "#EXT:{} = \"{}\"", ext.alias, ext.raw_spec);
         }
         NodeKind::Use(u) => {
-            if let Some(ns) = &u.namespace {
+            if u.deferred {
+                let alias = u.namespace.as_deref().unwrap_or("mod");
+                let _ = write!(out, "#USE_DEFERRED:{alias} {}", escape_str(&u.path));
+                if let Some(entry) = &u.entry {
+                    let _ = write!(out, " entry:{entry}");
+                }
+                if !u.depends.is_empty() {
+                    let _ = write!(out, " depends:[{}]", u.depends.join(", "));
+                }
+            } else if let Some(ns) = &u.namespace {
                 let _ = write!(out, "#USE:{ns} {}", escape_str(&u.path));
             } else {
                 let _ = write!(out, "#USE {}", escape_str(&u.path));

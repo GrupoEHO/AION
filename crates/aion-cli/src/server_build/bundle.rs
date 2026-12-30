@@ -373,6 +373,82 @@ async fn aion_sleep(cancel: &AtomicBool, ms: i32) {
     }
 }
 
+fn aion_parse_date(raw: &str, fmt: Option<&str>) -> i64 {
+    let val = raw.trim();
+    if val.is_empty() {
+        return 0;
+    }
+    let days_in_month = |y: i64, m: i64| -> i64 {
+        match m {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => if (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) { 29 } else { 28 },
+            _ => 0,
+        }
+    };
+    let days_from_civil = |y: i64, m: i64, d: i64| -> i64 {
+        let yr = if m <= 2 { y - 1 } else { y };
+        let era = if yr >= 0 { yr } else { yr - 399 } / 400;
+        let yoe = yr - era * 400;
+        let mp = if m > 2 { m - 3 } else { m + 9 };
+        let doy = (153 * mp + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 719_468
+    };
+    if let Some(f) = fmt.map(str::trim).filter(|f| !f.is_empty()) {
+        let vb = val.as_bytes();
+        let fb = f.as_bytes();
+        let (mut vi, mut fi) = (0usize, 0usize);
+        let (mut year, mut month, mut day) = (None, None, None);
+        let (mut hour, mut minute, mut second) = (0i64, 0i64, 0i64);
+        let read_d = |pos: &mut usize, min_l: usize, max_l: usize| -> Option<i64> {
+            let s = *pos;
+            let mut e = s;
+            while e < vb.len() && (e - s) < max_l && vb[e].is_ascii_digit() { e += 1; }
+            if e - s < min_l { return None; }
+            *pos = e;
+            std::str::from_utf8(&vb[s..e]).ok()?.parse().ok()
+        };
+        while fi < fb.len() {
+            let r = &f[fi..];
+            if r.starts_with("YYYY") { year = read_d(&mut vi, 4, 4); fi += 4; }
+            else if r.starts_with("MM") { month = read_d(&mut vi, 2, 2); fi += 2; }
+            else if r.starts_with('M') { month = read_d(&mut vi, 1, 2); fi += 1; }
+            else if r.starts_with("DD") || r.starts_with("dd") { day = read_d(&mut vi, 2, 2); fi += 2; }
+            else if r.starts_with('D') || r.starts_with('d') { day = read_d(&mut vi, 1, 2); fi += 1; }
+            else if r.starts_with("HH") { hour = match read_d(&mut vi, 2, 2) { Some(v) => v, None => return 0 }; fi += 2; }
+            else if r.starts_with("mm") { minute = match read_d(&mut vi, 2, 2) { Some(v) => v, None => return 0 }; fi += 2; }
+            else if r.starts_with("ss") { second = match read_d(&mut vi, 2, 2) { Some(v) => v, None => return 0 }; fi += 2; }
+            else {
+                if vi >= vb.len() || vb[vi] != fb[fi] { return 0; }
+                vi += 1; fi += 1;
+            }
+        }
+        if vi != vb.len() { return 0; }
+        let (Some(y), Some(m), Some(d)) = (year, month, day) else { return 0; };
+        if !(1..=12).contains(&m) || !(1..=days_in_month(y, m)).contains(&d) || !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || !(0..=59).contains(&second) {
+            return 0;
+        }
+        return (days_from_civil(y, m, d) * 86_400 + hour * 3600 + minute * 60 + second) * 1000;
+    }
+    if let Ok(n) = val.parse::<i64>() { return n; }
+    let (dp, tp) = val.split_once('T').or_else(|| val.split_once(' ')).unwrap_or((val, ""));
+    let mut it = dp.split('-');
+    let (Some(ys), Some(ms), Some(ds)) = (it.next(), it.next(), it.next()) else { return 0; };
+    let (Ok(y), Ok(m), Ok(d)) = (ys.parse::<i64>(), ms.parse::<i64>(), ds.parse::<i64>()) else { return 0; };
+    if !(1..=12).contains(&m) || !(1..=days_in_month(y, m)).contains(&d) { return 0; }
+    let mut secs = days_from_civil(y, m, d) * 86_400;
+    if !tp.is_empty() {
+        let clean = tp.trim_end_matches('Z').split('.').next().unwrap_or("");
+        let mut ti = clean.split(':');
+        let h: i64 = ti.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mn: i64 = ti.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let sc: i64 = ti.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        secs += h * 3600 + mn * 60 + sc;
+    }
+    secs * 1000
+}
+
 fn aion_fmt_date(val: &serde_json::Value, fmt: &str) -> String {
     let raw = aion_val_to_str(val);
     let trimmed = raw.trim();

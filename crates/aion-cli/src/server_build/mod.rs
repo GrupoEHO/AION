@@ -698,13 +698,13 @@ impl<'a> CodegenCtx<'a> {
                         "TRIM" | "UPPER" | "LOWER" | "REPLACE" | "JOIN" | "TO_STR"
                         | "REGEX_REPLACE" | "UID" | "JSON_STRINGIFY" | "FMT_DATE"
                         | "SUBSTR" | "PAD_LEFT" | "PAD_RIGHT" | "URL_ENCODE" | "URL_DECODE"
-                        | "BASE64_ENCODE" | "BASE64_DECODE" | "CSV_STRINGIFY" => RType::Str,
+                        | "BASE64_ENCODE" | "CSV_STRINGIFY" => RType::Str,
                         "LEN" | "COUNT" | "TO_INT" | "RAND_INT" => RType::I32,
                         "ROUND" | "ABS" | "FLOOR" | "CEIL" | "MIN" | "MAX" | "CLAMP"
                         | "SQRT" | "POW" | "HYPOT" | "SIN" | "COS" | "TAN" | "ASIN" | "ACOS"
                         | "ATAN" | "ATAN2" | "LN" | "LOG10" | "EXP" | "LERP" | "SIGN"
                         | "RAD" | "DEG" | "PI" | "AVG"
-                        | "DATE_PARSE" | "DATE_ADD" | "DATE_DIFF" | "RAND"
+                        | "DATE_PARSE" | "PARSE_DATE" | "DATE_ADD" | "DATE_DIFF" | "RAND"
                         | "TO_FLOAT" | "NOW" => RType::F64,
                         "CONTAINS" | "REGEX_MATCH" | "STARTS_WITH" | "ENDS_WITH" => RType::Bool,
                         "SPLIT" | "REGEX_FIND" | "KEYS" => RType::List(Box::new(RType::Str)),
@@ -1921,6 +1921,16 @@ impl<'a> CodegenCtx<'a> {
                     "\"YYYY-MM-DD HH:mm\"".to_string()
                 };
                 Ok(format!("aion_fmt_date(&serde_json::json!({v}), {fmt})"))
+            }
+            "PARSE_DATE" | "DATE_PARSE" => {
+                let v = self.emit_str_ref(&args[0], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                let fmt = if let Some(f) = args.get(1) {
+                    let fs = self.emit_str_ref(f, locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                    format!("Some({fs})")
+                } else {
+                    "None".to_string()
+                };
+                Ok(format!("(aion_parse_date({v}, {fmt}) as f64)"))
             }
             "FILTER" => {
                 let list = self.emit_expr(&args[0], locals, in_fields, None, ctx_ident, in_fn, borrowed_locals)?;

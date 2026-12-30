@@ -61,6 +61,7 @@ mod tests {
                 sensitive: false,
             }),
             source_file: None,
+            module_id: None,
         };
         let n0 = FlatNode {
             id: NodeId::new("#N0"),
@@ -75,6 +76,7 @@ mod tests {
                 events: vec![],
             }),
             source_file: None,
+            module_id: None,
         };
 
         let report = prog

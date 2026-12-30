@@ -274,14 +274,23 @@ fn decode_message(
     let mut by_tag: HashMap<u32, (&str, &AionType)> = HashMap::with_capacity(fields.len());
     for (name, ty, tag) in fields {
         by_tag.insert(*tag, (*name, *ty));
-        match unwrap_opt(ty) {
-            AionType::List(_) => {
+        if matches!(ty, AionType::Opt(_)) {
+            continue;
+        }
+        match ty {
+            AionType::List(_) | AionType::Bytes => {
                 res.insert((*name).to_string(), Value::Array(Vec::new()));
             }
             AionType::Map(_, _) => {
                 res.insert((*name).to_string(), Value::Object(Map::new()));
             }
-            _ => {}
+            AionType::ModelRef(_) => {}
+            other => {
+                let def = default_proto_value(other);
+                if !def.is_null() {
+                    res.insert((*name).to_string(), def);
+                }
+            }
         }
     }
 
@@ -507,6 +516,7 @@ mod tests {
                 id: NodeId::new("#M_Company"),
                 span: Span::default(),
                 source_file: None,
+            module_id: None,
                 kind: NodeKind::Model(ModelNode {
                     name: "Company".to_string(),
                     fields: vec![
@@ -521,6 +531,7 @@ mod tests {
                 id: NodeId::new("#M_Summary"),
                 span: Span::default(),
                 source_file: None,
+            module_id: None,
                 kind: NodeKind::Model(ModelNode {
                     name: "Summary".to_string(),
                     fields: vec![fld("total", AionType::I32), fld("label", AionType::Str)],
@@ -530,6 +541,7 @@ mod tests {
                 id: NodeId::new("#M_Dashboard"),
                 span: Span::default(),
                 source_file: None,
+            module_id: None,
                 kind: NodeKind::Model(ModelNode {
                     name: "Dashboard".to_string(),
                     fields: vec![
@@ -549,6 +561,7 @@ mod tests {
                 id: NodeId::new("#API_dash"),
                 span: Span::default(),
                 source_file: None,
+            module_id: None,
                 kind: NodeKind::Api(ApiNode {
                     srv_ref: NodeId::new("#SRV_main"),
                     method: HttpMethod::Post,
@@ -638,6 +651,7 @@ mod tests {
             id: NodeId::new("#M_ErpStats"),
             span: Span::default(),
             source_file: None,
+            module_id: None,
             kind: NodeKind::Model(ModelNode {
                 name: "ErpStats".to_string(),
                 fields: vec![users_count, big_signed, big_unsigned, totals, labels],
@@ -657,5 +671,118 @@ mod tests {
         assert_eq!(&encoded[0..2], &[0xC0, 0x01]);
         let decoded = decode_model(&prog, "#M_ErpStats", &encoded).unwrap();
         assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn decodes_empty_and_partial_proto3_messages_with_defaults_and_preserves_opts() {
+        let prog = Program::new(vec![
+            FlatNode {
+                id: NodeId::new("#M_Node"),
+                span: Span::default(),
+                source_file: None,
+            module_id: None,
+                kind: NodeKind::Model(ModelNode {
+                    name: "Node".to_string(),
+                    fields: vec![
+                        fld("id", AionType::I32),
+                        fld("next", AionType::ModelRef(NodeId::new("#M_Node"))),
+                    ],
+                }),
+            },
+            FlatNode {
+                id: NodeId::new("#M_Order"),
+                span: Span::default(),
+                source_file: None,
+            module_id: None,
+                kind: NodeKind::Model(ModelNode {
+                    name: "Order".to_string(),
+                    fields: vec![
+                        fld("status", AionType::I32),
+                        fld("folio", AionType::I32),
+                        fld("count_u32", AionType::U32),
+                        fld("big_i64", AionType::I64),
+                        fld("big_u64", AionType::U64),
+                        fld("discount", AionType::F64),
+                        fld("subtotal", AionType::F64),
+                        fld("has_project", AionType::Bool),
+                        fld("without_iva", AionType::Bool),
+                        fld("title", AionType::Str),
+                        fld("po", AionType::Str),
+                        fld("created_at", AionType::Ts),
+                        fld("raw", AionType::Bytes),
+                        fld("state", AionType::EnumRef(NodeId::new("#E_State"))),
+                        fld("tags", AionType::List(Box::new(AionType::Str))),
+                        fld(
+                            "meta",
+                            AionType::Map(Box::new(AionType::Str), Box::new(AionType::I32)),
+                        ),
+                        fld("note", AionType::Opt(Box::new(AionType::Str))),
+                        fld("opt_code", AionType::Opt(Box::new(AionType::I32))),
+                        fld("opt_flag", AionType::Opt(Box::new(AionType::Bool))),
+                        fld(
+                            "opt_tags",
+                            AionType::Opt(Box::new(AionType::List(Box::new(AionType::Str)))),
+                        ),
+                        fld("tree", AionType::ModelRef(NodeId::new("#M_Node"))),
+                    ],
+                }),
+            },
+        ]);
+
+        // 1. Empty binary: all omitted non-opt scalars/list/map/bytes get Proto3 defaults;
+        //    opt<T> and absent ModelRef stay omitted (preserving `??` and avoiding recursion).
+        let empty_decoded = decode_model(&prog, "#M_Order", &[]).unwrap();
+        let obj = empty_decoded.as_object().unwrap();
+        assert_eq!(obj.get("status"), Some(&json!(0)));
+        assert_eq!(obj.get("folio"), Some(&json!(0)));
+        assert_eq!(obj.get("count_u32"), Some(&json!(0)));
+        assert_eq!(obj.get("big_i64"), Some(&json!(0)));
+        assert_eq!(obj.get("big_u64"), Some(&json!(0)));
+        assert_eq!(obj.get("discount"), Some(&json!(0.0)));
+        assert_eq!(obj.get("subtotal"), Some(&json!(0.0)));
+        assert_eq!(obj.get("has_project"), Some(&json!(false)));
+        assert_eq!(obj.get("without_iva"), Some(&json!(false)));
+        assert_eq!(obj.get("title"), Some(&json!("")));
+        assert_eq!(obj.get("po"), Some(&json!("")));
+        assert_eq!(obj.get("created_at"), Some(&json!("")));
+        assert_eq!(obj.get("raw"), Some(&json!([])));
+        assert_eq!(obj.get("state"), Some(&json!("")));
+        assert_eq!(obj.get("tags"), Some(&json!([])));
+        assert_eq!(obj.get("meta"), Some(&json!({})));
+        assert!(!obj.contains_key("note"));
+        assert!(!obj.contains_key("opt_code"));
+        assert!(!obj.contains_key("opt_flag"));
+        assert!(!obj.contains_key("opt_tags"));
+        assert!(!obj.contains_key("tree"));
+
+        // 2. Self-referential model with empty bytes must not recurse infinitely.
+        let empty_node = decode_model(&prog, "#M_Node", &[]).unwrap();
+        assert_eq!(empty_node, json!({ "id": 0 }));
+
+        // 3. Partial message: present fields override defaults; omitted fields keep defaults.
+        let partial_bytes = encode_model(
+            &prog,
+            "#M_Order",
+            &json!({
+                "folio": 1042,
+                "subtotal": 250.5,
+                "without_iva": true,
+                "title": "Quote A",
+                "note": "urgent"
+            }),
+        )
+        .unwrap();
+        let partial = decode_model(&prog, "#M_Order", &partial_bytes).unwrap();
+        let pobj = partial.as_object().unwrap();
+        assert_eq!(pobj.get("status"), Some(&json!(0)));
+        assert_eq!(pobj.get("folio"), Some(&json!(1042)));
+        assert_eq!(pobj.get("discount"), Some(&json!(0.0)));
+        assert_eq!(pobj.get("subtotal"), Some(&json!(250.5)));
+        assert_eq!(pobj.get("has_project"), Some(&json!(false)));
+        assert_eq!(pobj.get("without_iva"), Some(&json!(true)));
+        assert_eq!(pobj.get("title"), Some(&json!("Quote A")));
+        assert_eq!(pobj.get("po"), Some(&json!("")));
+        assert_eq!(pobj.get("note"), Some(&json!("urgent")));
+        assert!(!pobj.contains_key("opt_code"));
     }
 }

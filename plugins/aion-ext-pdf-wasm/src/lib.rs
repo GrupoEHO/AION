@@ -2,6 +2,7 @@ use std::slice;
 
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use miniz_oxide::inflate::decompress_to_vec_zlib_with_limit;
+use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
 
 /// AION WASM Plugin ABI v1 allocator export.
@@ -254,7 +255,24 @@ fn measure_text(s: &str, font_size: f64, bold: bool) -> f64 {
     (total_em / 1000.0) * font_size
 }
 
+fn measure_text_font(s: &str, font_size: f64, bold: bool, mono: bool) -> f64 {
+    if mono {
+        return (s.chars().count() as f64) * 0.6 * font_size;
+    }
+    measure_text(s, font_size, bold)
+}
+
 fn wrap_text(text: &str, max_width: f64, font_size: f64, bold: bool) -> Vec<String> {
+    wrap_text_font(text, max_width, font_size, bold, false)
+}
+
+fn wrap_text_font(
+    text: &str,
+    max_width: f64,
+    font_size: f64,
+    bold: bool,
+    mono: bool,
+) -> Vec<String> {
     if max_width <= 8.0 {
         return vec![text.to_string()];
     }
@@ -271,20 +289,22 @@ fn wrap_text(text: &str, max_width: f64, font_size: f64, bold: bool) -> Vec<Stri
             } else {
                 format!("{current} {word}")
             };
-            if measure_text(&candidate, font_size, bold) <= max_width {
+            if measure_text_font(&candidate, font_size, bold, mono) <= max_width {
                 current = candidate;
             } else {
                 if !current.is_empty() {
                     lines.push(current);
                 }
-                if measure_text(word, font_size, bold) <= max_width {
+                if measure_text_font(word, font_size, bold, mono) <= max_width {
                     current = word.to_string();
                 } else {
-                    // Hard-break very long token
+                    // Hard-break very long token (e.g. SAT seals / Cadena Original without spaces)
                     let mut chunk = String::new();
                     for ch in word.chars() {
                         let next = format!("{chunk}{ch}");
-                        if !chunk.is_empty() && measure_text(&next, font_size, bold) > max_width {
+                        if !chunk.is_empty()
+                            && measure_text_font(&next, font_size, bold, mono) > max_width
+                        {
                             lines.push(chunk);
                             chunk = ch.to_string();
                         } else {
@@ -951,16 +971,23 @@ fn parse_image(data: &[u8], flatten_bg: Option<Rgb>) -> Result<EmbeddedImage, St
     Err("bad_request: unsupported header.logo format (expected PNG or JPEG)".to_string())
 }
 
-fn draw_text(
+fn draw_text_styled(
     buf: &mut String,
     text: &str,
     x: f64,
     y: f64,
     size: f64,
     bold: bool,
+    mono: bool,
     color: Rgb,
 ) {
-    let font = if bold { "/F2" } else { "/F1" };
+    let font = if mono {
+        "/F3"
+    } else if bold {
+        "/F2"
+    } else {
+        "/F1"
+    };
     buf.push_str(&format!(
         "q {} BT {} {:.1} Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
         color.fill_cmd(),
@@ -970,6 +997,73 @@ fn draw_text(
         y,
         pdf_escape_winansi(text)
     ));
+}
+
+fn draw_text(
+    buf: &mut String,
+    text: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    bold: bool,
+    color: Rgb,
+) {
+    draw_text_styled(buf, text, x, y, size, bold, false, color);
+}
+
+fn parse_qr_ecc(raw: Option<&str>) -> QrCodeEcc {
+    match raw.unwrap_or("M").trim().to_ascii_uppercase().as_str() {
+        "L" => QrCodeEcc::Low,
+        "Q" => QrCodeEcc::Quartile,
+        "H" => QrCodeEcc::High,
+        _ => QrCodeEcc::Medium,
+    }
+}
+
+/// Draw a 100% vector QR code directly into the PDF content stream using `x y w h re f` rectangles.
+/// Includes a crisp white quiet-zone background and merges horizontally adjacent dark modules per row.
+fn draw_qr_vector(
+    buf: &mut String,
+    data: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    ecc: QrCodeEcc,
+    quiet_modules: u32,
+) -> Result<(), String> {
+    let qr = QrCode::encode_text(data, ecc)
+        .map_err(|e| format!("bad_request: failed to encode QR code: {e:?}"))?;
+    let modules = qr.size();
+    let qz = quiet_modules.clamp(2, 8) as i32;
+    let total_modules = modules + 2 * qz;
+    let mod_size = size / (total_modules as f64);
+
+    // Crisp white quiet-zone + QR backing
+    buf.push_str(&format!(
+        "q 1.000 1.000 1.000 rg {x:.2} {y:.2} {size:.2} {size:.2} re f\n"
+    ));
+    // Pure black dark modules drawn as vector rectangles (`x y w h re f`)
+    buf.push_str("0.000 0.000 0.000 rg\n");
+    for row in 0..modules {
+        let py = y + ((total_modules - qz - 1 - row) as f64) * mod_size;
+        let mut col = 0;
+        while col < modules {
+            if !qr.get_module(col, row) {
+                col += 1;
+                continue;
+            }
+            let start_col = col;
+            while col < modules && qr.get_module(col, row) {
+                col += 1;
+            }
+            let run_len = col - start_col;
+            let px = x + ((qz + start_col) as f64) * mod_size;
+            let rw = (run_len as f64) * mod_size;
+            buf.push_str(&format!("{px:.3} {py:.3} {rw:.3} {mod_size:.3} re f\n"));
+        }
+    }
+    buf.push_str("Q\n");
+    Ok(())
 }
 
 fn draw_text_aligned(
@@ -1153,16 +1247,18 @@ fn build_pdf_from_pages_with_images(
     // 4: Font Helvetica-Bold (WinAnsiEncoding)
     // Optional 5: Image XObject (/Im1) if logo present
     // Optional 6: SMask Image XObject (/DeviceGray FlateDecode) if logo has alpha
+    // Next: Font Courier (/F3, WinAnsiEncoding) for monospaced fiscal seals/hashes
     // Pages follow immediately after base objects.
     let n = page_streams.len().max(1);
     let img_obj_id = if logo.is_some() { Some(5usize) } else { None };
     let has_smask = logo.and_then(|l| l.smask_zlib.as_ref()).is_some();
     let smask_obj_id = if has_smask { Some(6usize) } else { None };
-    let first_page_id = match (img_obj_id, smask_obj_id) {
+    let courier_obj_id = match (img_obj_id, smask_obj_id) {
         (Some(_), Some(_)) => 7usize,
         (Some(_), None) => 6usize,
         _ => 5usize,
     };
+    let first_page_id = courier_obj_id + 1;
     let kids: Vec<String> = (0..n)
         .map(|i| format!("{} 0 R", first_page_id + 2 * i))
         .collect();
@@ -1220,6 +1316,11 @@ fn build_pdf_from_pages_with_images(
         }
     }
 
+    objects.push(
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+    );
+
     let xobj_res = if let Some(id) = img_obj_id {
         format!(" /XObject << /Im1 {id} 0 R >>")
     } else {
@@ -1230,7 +1331,7 @@ fn build_pdf_from_pages_with_images(
         let content_id = first_page_id + 2 * i + 1;
         objects.push(
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.0} {ph:.0}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>{xobj_res} >> /Contents {content_id} 0 R >>"
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.0} {ph:.0}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 {courier_obj_id} 0 R >>{xobj_res} >> /Contents {content_id} 0 R >>"
             )
             .into_bytes(),
         );
@@ -2138,6 +2239,265 @@ fn render_structured_document(spec: &serde_json::Map<String, Value>) -> Result<V
                 }
                 y -= 8.0;
             }
+            "qr" => {
+                let data = bobj
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if data.is_empty() {
+                    return Err("bad_request: qr block requires non-empty `data`".to_string());
+                }
+                let size = bobj
+                    .get("size")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(72.0)
+                    .clamp(24.0, content_w.min(400.0));
+                let ecc = parse_qr_ecc(bobj.get("ecc").and_then(Value::as_str));
+                let quiet_zone = bobj
+                    .get("quiet_zone")
+                    .or_else(|| bobj.get("quiet"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(4)
+                    .clamp(2, 8) as u32;
+                let align = bobj
+                    .get("align")
+                    .and_then(Value::as_str)
+                    .unwrap_or("left")
+                    .to_ascii_lowercase();
+                let caption = value_as_str(bobj.get("caption"));
+                let radius = block_radius(bobj);
+                let has_border = bobj.get("border").and_then(Value::as_bool).unwrap_or(false);
+                let bg_opt = bobj
+                    .get("bg")
+                    .and_then(Value::as_str)
+                    .map(|s| Rgb::from_hex(s, theme.card_bg));
+                let has_card = has_border || bg_opt.is_some();
+                let pad = if has_card { 8.0 } else { 0.0 };
+
+                let cap_font_size = 7.5;
+                let cap_line_h = 10.0;
+                let inner_w = if caption.is_empty() {
+                    size
+                } else {
+                    size.max(96.0).min((content_w - pad * 2.0).max(size))
+                };
+                let cap_lines = if caption.is_empty() {
+                    Vec::new()
+                } else {
+                    wrap_text(&caption, inner_w, cap_font_size, false)
+                };
+                let cap_h = if cap_lines.is_empty() {
+                    0.0
+                } else {
+                    5.0 + (cap_lines.len() as f64) * cap_line_h
+                };
+
+                let box_w = (inner_w + pad * 2.0).min(content_w);
+                let box_h = pad * 2.0 + size + cap_h;
+
+                if y - box_h < min_y {
+                    start_new_page(&mut pages, &mut cur, &mut y);
+                }
+
+                let box_x = match align.as_str() {
+                    "center" => m_left + ((content_w - box_w) / 2.0).max(0.0),
+                    "right" => m_left + (content_w - box_w).max(0.0),
+                    _ => m_left,
+                };
+                let box_y = y - box_h;
+
+                if has_card {
+                    let stroke = if has_border {
+                        Some((theme.border, 0.7))
+                    } else {
+                        None
+                    };
+                    draw_rounded_rect(
+                        &mut cur,
+                        box_x,
+                        box_y,
+                        box_w,
+                        box_h,
+                        radius,
+                        bg_opt,
+                        stroke,
+                    );
+                }
+
+                let qr_x = box_x + pad + ((inner_w - size) / 2.0).max(0.0);
+                let qr_y = y - pad - size;
+                draw_qr_vector(&mut cur, data, qr_x, qr_y, size, ecc, quiet_zone)?;
+
+                if !cap_lines.is_empty() {
+                    let mut cy = qr_y - 5.0;
+                    for line in &cap_lines {
+                        draw_text_aligned(
+                            &mut cur,
+                            line,
+                            box_x + pad,
+                            inner_w,
+                            cy - cap_font_size,
+                            cap_font_size,
+                            false,
+                            theme.muted,
+                            "center",
+                        );
+                        cy -= cap_line_h;
+                    }
+                }
+                y = box_y - 12.0;
+            }
+            "qr_panel" => {
+                let data = bobj
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if data.is_empty() {
+                    return Err("bad_request: qr_panel block requires non-empty `data`".to_string());
+                }
+                let size = bobj
+                    .get("size")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(78.0)
+                    .clamp(32.0, (content_w * 0.45).max(48.0));
+                let ecc = parse_qr_ecc(bobj.get("ecc").and_then(Value::as_str));
+                let quiet_zone = bobj
+                    .get("quiet_zone")
+                    .or_else(|| bobj.get("quiet"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(4)
+                    .clamp(2, 8) as u32;
+                let title = value_as_str(bobj.get("title"));
+                let radius = bobj
+                    .get("radius")
+                    .or_else(|| bobj.get("r"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(6.0)
+                    .max(0.0);
+                let bg = bobj
+                    .get("bg")
+                    .and_then(Value::as_str)
+                    .map(|s| Rgb::from_hex(s, theme.card_bg))
+                    .unwrap_or(theme.card_bg);
+                let has_border = bobj.get("border").and_then(Value::as_bool).unwrap_or(true);
+
+                let pad = 10.0;
+                let gap = 12.0;
+                let title_h = if title.is_empty() { 0.0 } else { 15.0 };
+                let qr_x = m_left + pad;
+                let right_x = qr_x + size + gap;
+                let right_w = (m_left + content_w - pad - right_x).max(60.0);
+
+                struct PreparedQrItem {
+                    label: String,
+                    lines: Vec<String>,
+                    mono: bool,
+                    font_size: f64,
+                    line_h: f64,
+                }
+
+                let mut prepared: Vec<PreparedQrItem> = Vec::new();
+                if let Some(arr) = bobj.get("items").and_then(Value::as_array) {
+                    for it in arr {
+                        let Some(o) = it.as_object() else {
+                            continue;
+                        };
+                        let label = value_as_str(o.get("label"));
+                        let val = value_as_str(o.get("value"));
+                        let mono = o.get("mono").and_then(Value::as_bool).unwrap_or(false);
+                        let font_size = if mono { 6.8 } else { 7.5 };
+                        let line_h = font_size * 1.32;
+                        let lines = wrap_text_font(&val, right_w, font_size, false, mono);
+                        prepared.push(PreparedQrItem {
+                            label,
+                            lines,
+                            mono,
+                            font_size,
+                            line_h,
+                        });
+                    }
+                }
+
+                let mut right_h = 0.0;
+                for (idx, item) in prepared.iter().enumerate() {
+                    if !item.label.is_empty() {
+                        right_h += 9.5;
+                    }
+                    right_h += (item.lines.len() as f64) * item.line_h;
+                    if idx + 1 < prepared.len() {
+                        right_h += 4.0;
+                    }
+                }
+
+                let body_h = size.max(right_h);
+                let card_h = pad * 2.0 + title_h + body_h;
+
+                if y - card_h < min_y {
+                    start_new_page(&mut pages, &mut cur, &mut y);
+                }
+
+                let card_y = y - card_h;
+                let stroke = if has_border {
+                    Some((theme.border, 0.7))
+                } else {
+                    None
+                };
+                draw_rounded_rect(
+                    &mut cur,
+                    m_left,
+                    card_y,
+                    content_w,
+                    card_h,
+                    radius,
+                    Some(bg),
+                    stroke,
+                );
+
+                let mut cy = y - pad;
+                if !title.is_empty() {
+                    draw_text(
+                        &mut cur,
+                        &title.to_uppercase(),
+                        m_left + pad,
+                        cy - 9.0,
+                        8.5,
+                        true,
+                        theme.primary,
+                    );
+                    cy -= title_h;
+                }
+
+                let qr_y = cy - size;
+                draw_qr_vector(&mut cur, data, qr_x, qr_y, size, ecc, quiet_zone)?;
+
+                let mut iy = cy;
+                for (idx, item) in prepared.iter().enumerate() {
+                    if !item.label.is_empty() {
+                        draw_text(&mut cur, &item.label, right_x, iy - 7.0, 7.0, true, theme.muted);
+                        iy -= 9.5;
+                    }
+                    for line in &item.lines {
+                        draw_text_styled(
+                            &mut cur,
+                            line,
+                            right_x,
+                            iy - item.font_size,
+                            item.font_size,
+                            false,
+                            item.mono,
+                            theme.text,
+                        );
+                        iy -= item.line_h;
+                    }
+                    if idx + 1 < prepared.len() {
+                        iy -= 4.0;
+                    }
+                }
+
+                y = card_y - 12.0;
+            }
             _ => {}
         }
     }
@@ -2676,5 +3036,200 @@ mod tests {
         assert!(extracted.contains("Nota interna"));
         assert!(extracted.contains("TOTAL"));
         assert_eq!(count_pdf_pages(&pdf), 1);
+    }
+
+    #[test]
+    fn renders_vector_qr_block_with_ecc_alignment_caption_and_long_utf8() {
+        let sat_url = "https://verificacfdi.facturaelectronica.sat.gob.mx/default.aspx?id=550E8400-E29B-41D4-A716-446655440000&re=AAA010101AAA&rr=XAXX010101000&tt=0000012345.670000&fe=AbCd1234";
+        let long_utf8 = format!(
+            "{sat_url}&nota={}",
+            "Facturación_Electrónica_CFDI_4.0_México_ñÑáéíóú_".repeat(8)
+        );
+        assert!(long_utf8.chars().count() > 500, "test payload must exceed 500 chars");
+
+        for ecc in ["L", "M", "Q", "H"] {
+            let spec = json!({
+                "page_size": "A4",
+                "blocks": [
+                    {
+                        "type": "qr",
+                        "data": sat_url,
+                        "size": 72.0,
+                        "ecc": ecc,
+                        "align": "left",
+                        "caption": "Verificación SAT CFDI 4.0",
+                        "radius": 6.0,
+                        "border": true,
+                        "bg": "#F8FAFC"
+                    },
+                    {
+                        "type": "qr",
+                        "data": long_utf8,
+                        "size": 96.0,
+                        "ecc": ecc,
+                        "align": "center",
+                        "quiet_zone": 3
+                    },
+                    {
+                        "type": "qr",
+                        "data": "https://aion.dev/verify/right",
+                        "size": 64.0,
+                        "align": "right"
+                    }
+                ]
+            });
+            let pdf = render_structured_document(spec.as_object().unwrap())
+                .unwrap_or_else(|e| panic!("qr render failed for ecc={ecc}: {e}"));
+            assert!(pdf.starts_with(b"%PDF-1.4"));
+            assert_eq!(count_pdf_pages(&pdf), 1);
+            let txt = String::from_utf8_lossy(&pdf);
+            let rect_count = txt.matches(" re f\n").count();
+            assert!(
+                rect_count > 100,
+                "expected >100 vector QR rectangles (`re f`) for ecc={ecc}, got {rect_count}"
+            );
+            assert!(txt.contains(" c "), "expected Bézier curves for rounded qr card");
+            let extracted = extract_pdf_text(&pdf);
+            assert!(extracted.contains("Verificación SAT CFDI 4.0"));
+        }
+    }
+
+    #[test]
+    fn renders_cfdi_qr_panel_with_long_spaceless_sat_seals_and_mono_font() {
+        let sat_url = "https://verificacfdi.facturaelectronica.sat.gob.mx/default.aspx?id=550E8400-E29B-41D4-A716-446655440000&re=EKU9003173C9&rr=XAXX010101000&tt=0000001044.000000&fe=Z9x8Y7w6";
+        let sello_cfdi = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7v8k9mN2pQ4rS6tU8vW0xY2zA4bC6dE8fG0hI2jK4lM6nO8pQ0rS2tU4vW6xY8zA0bC2dE4fG6hI8jK0lM2nO4pQ6rS8tU0vW2xY4zA6bC8dE0fG2hI4jK6lM8nO0pQ2rS4tU6vW8xY0zA2bC4dE6fG8hI0jK2lM4nO6pQ8rS0tU2vW4xY6zA8bC0dE2fG4hI6jK8lM0nO2pQ4rS6tU8vW0xY2zA4bC6dE8fG0hI2jK4lM6nO8pQ0rS2tU4vW6xY8zA0bC2dE4fG6hI8jK0lM2nO4pQ6rS8tU0vW2xY4zA==";
+        let sello_sat = "QWERTYUIOPASDFGHJKLZXCVBNM0123456789+/qwertyuiopasdfghjklzxcvbnm".repeat(6);
+        let cadena_original = format!(
+            "||1.1|550E8400-E29B-41D4-A716-446655440000|2026-12-29T17:12:43|SAT970701NN3|{sello_cfdi}|00001000000504465028||"
+        );
+        assert!(sello_cfdi.len() > 300 && !sello_cfdi.contains(' '));
+        assert!(sello_sat.len() > 300 && !sello_sat.contains(' '));
+        assert!(cadena_original.len() > 350 && !cadena_original.contains(' '));
+
+        // Verify direct wrapping of >300-char spaceless string fits right column width
+        let right_w = 400.0;
+        let wrapped_mono = wrap_text_font(sello_cfdi, right_w, 6.8, false, true);
+        assert!(
+            wrapped_mono.len() >= 3,
+            "expected >300-char seal to wrap into multiple lines, got {}",
+            wrapped_mono.len()
+        );
+        for line in &wrapped_mono {
+            assert!(
+                measure_text_font(line, 6.8, false, true) <= right_w + 0.01,
+                "wrapped mono line overflowed right_w: {}",
+                line
+            );
+        }
+        assert_eq!(wrapped_mono.concat(), sello_cfdi);
+
+        let spec = json!({
+            "page_size": "A4",
+            "margin": 36,
+            "blocks": [
+                {
+                    "type": "qr_panel",
+                    "title": "Timbre Fiscal Digital (CFDI 4.0)",
+                    "data": sat_url,
+                    "size": 78.0,
+                    "ecc": "M",
+                    "radius": 6.0,
+                    "bg": "#F8FAFC",
+                    "items": [
+                        { "label": "Folio Fiscal (UUID)", "value": "550E8400-E29B-41D4-A716-446655440000", "mono": true },
+                        { "label": "Sello Digital del CFDI", "value": sello_cfdi, "mono": true },
+                        { "label": "Sello del SAT", "value": sello_sat, "mono": true },
+                        { "label": "Cadena Original del Complemento de Certificación Digital del SAT", "value": cadena_original, "mono": false }
+                    ]
+                }
+            ]
+        });
+
+        let pdf = render_structured_document(spec.as_object().unwrap()).expect("qr_panel ok");
+        assert!(pdf.starts_with(b"%PDF-1.4"));
+        assert_eq!(count_pdf_pages(&pdf), 1);
+        let raw = String::from_utf8_lossy(&pdf);
+        assert!(raw.contains("/BaseFont /Courier"), "expected Courier font resource");
+        assert!(raw.contains("/F3 6.8 Tf"), "expected /F3 mono font for SAT seals");
+        assert!(raw.matches(" re f\n").count() > 50, "expected vector QR modules");
+        let extracted = extract_pdf_text(&pdf);
+        assert!(extracted.contains("TIMBRE FISCAL DIGITAL (CFDI 4.0)"));
+        assert!(extracted.contains("Sello Digital del CFDI"));
+        assert!(extracted.contains("Sello del SAT"));
+        assert!(extracted.contains("550E8400-E29B-41D4-A716-446655440000"));
+    }
+
+    #[test]
+    fn paginates_qr_and_qr_panel_cleanly_near_bottom_edge() {
+        let sat_url = "https://verificacfdi.facturaelectronica.sat.gob.mx/default.aspx?id=550E8400-E29B-41D4-A716-446655440000&re=AAA010101AAA&rr=XAXX010101000&tt=100.00&fe=12345678";
+        let sello = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".repeat(10);
+
+        // Push cursor near bottom of A4 page (842pt height, 36pt margin -> ~744pt usable)
+        let spec_panel = json!({
+            "page_size": "A4",
+            "margin": 36,
+            "blocks": [
+                { "type": "spacer", "height": 680.0 },
+                {
+                    "type": "qr_panel",
+                    "title": "Datos Fiscales",
+                    "data": sat_url,
+                    "size": 78.0,
+                    "items": [
+                        { "label": "Sello Digital del CFDI", "value": sello, "mono": true }
+                    ]
+                }
+            ],
+            "footer": {
+                "left": "CFDI 4.0",
+                "right_template": "Página {page} de {pages}"
+            }
+        });
+        let pdf_panel = render_structured_document(spec_panel.as_object().unwrap()).expect("paginated qr_panel");
+        assert_eq!(count_pdf_pages(&pdf_panel), 2, "qr_panel near bottom edge must paginate to page 2");
+        let extracted = extract_pdf_text(&pdf_panel);
+        assert!(extracted.contains("Página 2 de 2"));
+        assert!(extracted.contains("DATOS FISCALES"));
+
+        // Same check for standalone qr block near bottom edge
+        let spec_qr = json!({
+            "page_size": "A4",
+            "margin": 36,
+            "blocks": [
+                { "type": "spacer", "height": 700.0 },
+                {
+                    "type": "qr",
+                    "data": sat_url,
+                    "size": 80.0,
+                    "caption": "Escanea para verificar",
+                    "border": true,
+                    "radius": 6.0
+                }
+            ]
+        });
+        let pdf_qr = render_structured_document(spec_qr.as_object().unwrap()).expect("paginated qr");
+        assert_eq!(count_pdf_pages(&pdf_qr), 2, "qr block near bottom edge must paginate to page 2");
+    }
+
+    #[test]
+    fn rejects_empty_data_in_qr_and_qr_panel() {
+        for btype in ["qr", "qr_panel"] {
+            for data_val in [json!(""), json!("   "), Value::Null] {
+                let spec = json!({
+                    "page_size": "A4",
+                    "blocks": [
+                        {
+                            "type": btype,
+                            "data": data_val
+                        }
+                    ]
+                });
+                let err = render_structured_document(spec.as_object().unwrap()).unwrap_err();
+                assert!(
+                    err.contains("bad_request"),
+                    "expected bad_request for {btype} with data={data_val:?}, got {err}"
+                );
+            }
+        }
     }
 }

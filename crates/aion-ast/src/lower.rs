@@ -33,7 +33,7 @@ pub fn expand_components(program: &Program) -> Result<Program, Vec<Diagnostic>> 
             }
             NodeKind::Ui(ui) => {
                 if let Some((cmp, _cmp_id)) = components.get(&ui.widget).copied() {
-                    let expanded = expand_single_instance(
+                    let mut expanded = expand_single_instance(
                         &node.id,
                         node.span,
                         ui,
@@ -42,6 +42,11 @@ pub fn expand_components(program: &Program) -> Result<Program, Vec<Diagnostic>> 
                         0,
                         &mut diagnostics,
                     );
+                    if node.module_id.is_some() {
+                        for n in &mut expanded {
+                            n.module_id = node.module_id.clone();
+                        }
+                    }
                     out_nodes.extend(expanded);
                 } else {
                     out_nodes.push(node.clone());

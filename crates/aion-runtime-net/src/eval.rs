@@ -1066,6 +1066,11 @@ fn eval_std_fn(
             let s = args.first().map(ext_value_to_string).unwrap_or_default();
             ExtValue::Ts(aion_ast::stdlib_helpers::date_parse_ms(&s))
         }
+        "PARSE_DATE" => {
+            let s = args.first().map(ext_value_to_string).unwrap_or_default();
+            let fmt = args.get(1).map(ext_value_to_string);
+            ExtValue::Ts(aion_ast::stdlib_helpers::parse_date_ms(&s, fmt.as_deref()))
+        }
         "DATE_ADD" => {
             let ts = args.first().map(ext_as_f64).unwrap_or(0.0) as i64;
             let amt = args.get(1).map(ext_as_f64).unwrap_or(0.0) as i64;
@@ -1227,12 +1232,29 @@ fn eval_std_fn(
             ExtValue::Str(aion_ast::stdlib_helpers::url_decode(&s))
         }
         "BASE64_ENCODE" => {
-            let s = args.first().map(ext_value_to_string).unwrap_or_default();
-            ExtValue::Str(aion_ast::stdlib_helpers::base64_encode(&s))
+            fn ext_to_bytes(v: &ExtValue) -> Vec<u8> {
+                match v {
+                    ExtValue::Bytes(b) => b.clone(),
+                    ExtValue::Str(s) => s.as_bytes().to_vec(),
+                    ExtValue::List(items) => items
+                        .iter()
+                        .filter_map(|it| match it {
+                            ExtValue::I32(n) => Some((*n & 0xFF) as u8),
+                            ExtValue::F64(f) => Some((*f as i64 & 0xFF) as u8),
+                            _ => None,
+                        })
+                        .collect(),
+                    ExtValue::Map(m) => m.get("bytes").map(ext_to_bytes).unwrap_or_default(),
+                    ExtValue::Void => Vec::new(),
+                    other => ext_value_to_string(other).into_bytes(),
+                }
+            }
+            let bytes = args.first().map(ext_to_bytes).unwrap_or_default();
+            ExtValue::Str(aion_ast::stdlib_helpers::base64_encode_bytes(&bytes))
         }
         "BASE64_DECODE" => {
             let s = args.first().map(ext_value_to_string).unwrap_or_default();
-            ExtValue::Str(aion_ast::stdlib_helpers::base64_decode(&s))
+            ExtValue::Bytes(aion_ast::stdlib_helpers::base64_decode_bytes(&s))
         }
         "CSV_PARSE" => {
             let s = args.first().map(ext_value_to_string).unwrap_or_default();

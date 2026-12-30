@@ -214,21 +214,85 @@ pub fn build_ios_app(
     let reg = crate::build_registry_with_ext_dir(None, opts.ext_dir.as_deref()).unwrap_or_default();
     let plugin_bundle = collect_ios_ext_plugins(program, &reg)?;
     let icons = aion_ext::collect_program_icons(program, &reg);
-    let native_program = crate::native_args::native_program_json(program);
     let project_meta = crate::web_build::ProjectMeta::load_from_dir(Path::new("."));
+    let use_remote_deferred = crate::web_build::chunks::has_deferred_modules(program)
+        && project_meta.deferred_modules.policy_for("mobile") != "embedded";
+
+    let (final_program_json, final_signals, final_layout, build_hash_opt, deferred_manifest_opt) =
+        if use_remote_deferred {
+            let desktop_layout = compute_layout(program, Viewport::DESKTOP, Some(&signal_store))
+                .unwrap_or_else(|_| layout.clone());
+            let split = crate::web_build::chunks::split_lowered_program(
+                program,
+                &signal_store,
+                &layout,
+                &desktop_layout,
+                &reg,
+                None,
+                &project_meta.full_version(),
+                true,
+            )?;
+            let mut core_sigs = serde_json::Map::new();
+            for n in &split.core_program.nodes {
+                if matches!(n.kind, NodeKind::Signal(_) | NodeKind::Computed(_)) {
+                    if let Some(val) = signal_store.get(&n.id) {
+                        core_sigs.insert(
+                            n.id.as_str().to_string(),
+                            serde_json::to_value(val).unwrap_or(serde_json::Value::Null),
+                        );
+                    }
+                }
+            }
+            let core_layout =
+                crate::web_build::chunks::filter_layout_tree(&layout, &split.core_ids);
+            let manifest = crate::web_build::chunks::build_deferred_manifest(
+                project_meta.name.as_deref().unwrap_or("AION App"),
+                &project_meta.full_version(),
+                &split.build_hash,
+                "aion_bundle.json",
+                "",
+                &project_meta,
+                &split.chunks,
+                opts.dev_server_url
+                    .as_deref()
+                    .map(|_| "/__aion/modules/{module}"),
+            );
+            (
+                crate::native_args::native_program_json(&split.core_program),
+                core_sigs,
+                core_layout,
+                Some(split.build_hash),
+                Some(manifest),
+            )
+        } else {
+            (
+                crate::native_args::native_program_json(program),
+                initial_signals,
+                layout,
+                None,
+                None,
+            )
+        };
+
     let mut bundle_payload = json!({
         "apiBaseUrl": api_base_url,
-        "program": native_program,
-        "signals": initial_signals,
+        "program": final_program_json,
+        "signals": final_signals,
         "icons": icons,
         "extServices": plugin_bundle.service_classes,
         "sqliteAliases": plugin_bundle.sqlite_aliases,
         "clientEnv": project_meta.client_env,
         "lang": project_meta.lang.clone().unwrap_or_else(|| "en".to_string()),
         "i18n": project_meta.i18n,
-        "layout": layout,
+        "layout": final_layout,
         "proto": proto,
     });
+    if let Some(bh) = build_hash_opt {
+        bundle_payload["buildHash"] = json!(bh);
+    }
+    if let Some(dm) = deferred_manifest_opt {
+        bundle_payload["deferred"] = dm;
+    }
     if let Some(dev_url) = &opts.dev_server_url {
         bundle_payload["devServerUrl"] = json!(dev_url);
     }
