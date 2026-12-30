@@ -1,18 +1,118 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use aion_ast::{Expr, ExprKind, HttpMethod, NodeKind, Program, TestStmt};
-use aion_ext::ExtRegistry;
-use aion_runtime_net::{build_router, RuntimeConfig};
+use aion_ast::{Expr, ExprKind, FlatNode, HttpMethod, NodeKind, Program, TestStmt};
+use aion_ext::{ExtRegistry, MockExtReply};
+use aion_runtime_net::{build_router, json_to_ext_value, RuntimeConfig};
 use axum::body::Body;
 use axum::http::{Method, Request};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use crate::sim::run_ui_test_steps;
+use crate::sim::{run_prop_test_steps, run_ui_test_steps};
 
-/// Executes all `#TEST_<name>:UI` and `#TEST_<name>:API` blocks in a parsed AION program.
-/// Returns `(report_json, all_passed)`.
+/// Executes a single `#TEST_*` node (`UI`, `API`, or `PROP`).
+/// Returns `Some((result_json, passed))` if `node` is a `NodeKind::Test`, or `None` otherwise.
+pub(crate) fn run_single_test_node(
+    program: &Program,
+    node: &FlatNode,
+    registry: &Arc<ExtRegistry>,
+    config: &RuntimeConfig,
+    api_router_cache: &mut Option<Result<axum::Router, String>>,
+) -> Option<(Value, bool)> {
+    let NodeKind::Test(test_node) = &node.kind else {
+        return None;
+    };
+
+    if test_node.kind == "PROP" {
+        let prop_rep = run_prop_test_steps(program, test_node);
+        return if prop_rep.passed {
+            Some((
+                json!({
+                    "id": node.id.as_str(),
+                    "kind": "PROP",
+                    "passed": true,
+                    "cases": prop_rep.cases_run,
+                    "seed": prop_rep.seed
+                }),
+                true,
+            ))
+        } else {
+            Some((
+                json!({
+                    "id": node.id.as_str(),
+                    "kind": "PROP",
+                    "passed": false,
+                    "cases": prop_rep.cases_run,
+                    "seed": prop_rep.seed,
+                    "shrink_steps": prop_rep.shrink_steps,
+                    "counterexample": prop_rep.counterexample,
+                    "error": prop_rep.error.unwrap_or_else(|| "property failed".to_string())
+                }),
+                false,
+            ))
+        };
+    }
+
+    let outcome = match test_node.kind.as_str() {
+        "UI" => run_ui_test_steps(program, &test_node.steps),
+        "API" => {
+            let has_overrides = test_node.steps.iter().any(|s| {
+                matches!(
+                    s,
+                    TestStmt::MockExt { .. }
+                        | TestStmt::ProvideClock { .. }
+                        | TestStmt::ProvideEnv { .. }
+                        | TestStmt::ProvideFs { .. }
+                )
+            });
+            if has_overrides {
+                match build_overridden_api_router(program, registry, config, &test_node.steps) {
+                    Ok(router) => run_api_test_steps(&router, &test_node.steps),
+                    Err(e) => Err(e),
+                }
+            } else {
+                if api_router_cache.is_none() {
+                    *api_router_cache = Some(
+                        build_router(program.clone(), registry.clone(), config.clone())
+                            .map_err(|e| format!("failed to build in-memory API router: {e}")),
+                    );
+                }
+                match api_router_cache.as_ref() {
+                    Some(Ok(router)) => run_api_test_steps(router, &test_node.steps),
+                    Some(Err(e)) => Err(e.clone()),
+                    None => Err("failed to initialize in-memory API router".to_string()),
+                }
+            }
+        }
+        other => Err(format!(
+            "unsupported test kind `{other}` (expected UI, API, or PROP)"
+        )),
+    };
+
+    match outcome {
+        Ok(()) => Some((
+            json!({
+                "id": node.id.as_str(),
+                "kind": test_node.kind,
+                "passed": true
+            }),
+            true,
+        )),
+        Err(err) => Some((
+            json!({
+                "id": node.id.as_str(),
+                "kind": test_node.kind,
+                "passed": false,
+                "error": err
+            }),
+            false,
+        )),
+    }
+}
+
+/// Executes all `#TEST_<name>:UI`, `#TEST_<name>:API`, and `#TEST_<name>:PROP` blocks
+/// in a parsed AION program. Returns `(report_json, all_passed)`.
 pub fn run_program_tests(
     program: &Program,
     registry: Arc<ExtRegistry>,
@@ -21,49 +121,18 @@ pub fn run_program_tests(
     let mut results = Vec::new();
     let mut passed = 0usize;
     let mut failed = 0usize;
-
     let mut api_router_cache: Option<Result<axum::Router, String>> = None;
 
     for node in &program.nodes {
-        let NodeKind::Test(test_node) = &node.kind else {
-            continue;
-        };
-
-        let outcome = match test_node.kind.as_str() {
-            "UI" => run_ui_test_steps(program, &test_node.steps),
-            "API" => {
-                if api_router_cache.is_none() {
-                    api_router_cache = Some(
-                        build_router(program.clone(), registry.clone(), config.clone())
-                            .map_err(|e| format!("failed to build in-memory API router: {e}")),
-                    );
-                }
-                match api_router_cache.as_ref().unwrap() {
-                    Ok(router) => run_api_test_steps(router, &test_node.steps),
-                    Err(e) => Err(e.clone()),
-                }
-            }
-            other => Err(format!("unsupported test kind `{other}` (expected UI or API)")),
-        };
-
-        match outcome {
-            Ok(()) => {
+        if let Some((res_json, ok)) =
+            run_single_test_node(program, node, &registry, &config, &mut api_router_cache)
+        {
+            if ok {
                 passed += 1;
-                results.push(json!({
-                    "id": node.id.as_str(),
-                    "kind": test_node.kind,
-                    "passed": true
-                }));
-            }
-            Err(err) => {
+            } else {
                 failed += 1;
-                results.push(json!({
-                    "id": node.id.as_str(),
-                    "kind": test_node.kind,
-                    "passed": false,
-                    "error": err
-                }));
             }
+            results.push(res_json);
         }
     }
 
@@ -76,6 +145,97 @@ pub fn run_program_tests(
         "results": results,
     });
     (report, ok)
+}
+
+fn build_overridden_api_router(
+    program: &Program,
+    base_registry: &Arc<ExtRegistry>,
+    base_config: &RuntimeConfig,
+    steps: &[TestStmt],
+) -> Result<axum::Router, String> {
+    let mut reg = (**base_registry).clone();
+    let mut cfg = base_config.clone();
+
+    let mut ext_map: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for node in &program.nodes {
+        if let NodeKind::Ext(e) = &node.kind {
+            ext_map.insert(e.alias.clone(), (e.module_id.clone(), e.version_req.clone()));
+        }
+    }
+
+    let mut per_alias_queues: BTreeMap<String, BTreeMap<String, VecDeque<MockExtReply>>> =
+        BTreeMap::new();
+    let mut per_alias_sticky: BTreeMap<String, BTreeMap<String, MockExtReply>> = BTreeMap::new();
+    let mut touched_aliases: BTreeSet<String> = BTreeSet::new();
+
+    for step in steps {
+        match step {
+            TestStmt::MockExt {
+                target,
+                value,
+                once,
+                ..
+            } => {
+                let Some((alias, fn_name)) = target.split_once('.') else {
+                    return Err(format!(
+                        "invalid `provide ext` target `{target}` (expected `alias.fn`)"
+                    ));
+                };
+                let jval = eval_const_expr_to_json(value);
+                let reply = if let Some(err_msg) = jval.get("$err").and_then(Value::as_str) {
+                    MockExtReply::Err(err_msg.to_string())
+                } else {
+                    MockExtReply::Value(json_to_ext_value(&jval))
+                };
+                touched_aliases.insert(alias.to_string());
+                if *once {
+                    per_alias_queues
+                        .entry(alias.to_string())
+                        .or_default()
+                        .entry(fn_name.to_string())
+                        .or_default()
+                        .push_back(reply);
+                } else {
+                    per_alias_sticky
+                        .entry(alias.to_string())
+                        .or_default()
+                        .insert(fn_name.to_string(), reply);
+                }
+            }
+            TestStmt::ProvideClock { value, .. } => {
+                let jval = eval_const_expr_to_json(value);
+                let raw = match jval {
+                    Value::String(s) => s,
+                    Value::Number(n) => n.to_string(),
+                    other => other.to_string(),
+                };
+                cfg = cfg.with_env("AION_TEST_NOW_MS", raw);
+            }
+            TestStmt::ProvideEnv { key, value, .. } => {
+                let jval = eval_const_expr_to_json(value);
+                let raw = match jval {
+                    Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                cfg = cfg.with_env(key.clone(), raw);
+            }
+            TestStmt::ProvideFs { .. } => {}
+            _ => {}
+        }
+    }
+
+    for alias in touched_aliases {
+        let (module_id, version_req) = ext_map
+            .get(&alias)
+            .cloned()
+            .unwrap_or_else(|| (alias.clone(), "1.0".to_string()));
+        let queues = per_alias_queues.remove(&alias).unwrap_or_default();
+        let sticky = per_alias_sticky.remove(&alias).unwrap_or_default();
+        reg.apply_mock_overrides(&module_id, &version_req, queues, sticky);
+    }
+
+    build_router(program.clone(), Arc::new(reg), cfg)
+        .map_err(|e| format!("failed to build in-memory API router: {e}"))
 }
 
 fn run_api_test_steps(router: &axum::Router, steps: &[TestStmt]) -> Result<(), String> {
@@ -470,6 +630,209 @@ mod tests {
                 .count()
                 >= 2,
             "expected E_TYPE_MISMATCH for non-opt null and missing structural field: {bad_rep:?}"
+        );
+    }
+
+    #[test]
+    fn declarative_provide_ext_clock_fs_and_env_work_in_ui_and_api_tests() {
+        let src = r##"
+#CFG:ENV{API_KEY}
+#EXT:pay = "acme/pay@1.0"
+#EXT:fs = "aion/fs@1.0"
+
+#S_ts:f64 = NOW()
+#S_doc:str = ""
+#S_tx:str = ""
+#S_err:str = ""
+
+#SRV_p:HTTP[port:8080]
+#API_charge:#SRV_p.POST["/v1/charge"] IN{amount:f64} OUT{tx:str, key:str, ts:f64} {
+  let r = pay.charge(in.amount) ? ERR(402, "declined")
+  {tx: r.id, key: CFG.API_KEY, ts: NOW()} -> RET
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#FFFFFF]{#N_col} @init->#S_doc=fs.read_text("notes/welcome.txt") @err->#S_err="init_err"
+#N_col:FLEX[dir:col, gap:8]{#N_btn}
+#N_btn:BTN[w:140, h:44, r:8, bg:#2563EB]{#N_lbl} @tap->{ let res = pay.charge(50.0); #S_tx = res.id } @err->#S_err="pay_err"
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Pay"}
+
+#TEST_ui_provide:UI {
+  provide clock "2026-06-15T12:00:00Z"
+  provide fs "notes/welcome.txt" => "hola-aion"
+  provide ext_once "pay.charge" => { ok: true, id: "tx_first" }
+  provide ext "pay.charge" => { ok: true, id: "tx_sticky" }
+  assert FMT_DATE(#S_ts, "YYYY-MM-DD") == "2026-06-15"
+  assert #S_doc == "hola-aion"
+  tap #N_btn
+  assert #S_tx == "tx_first"
+  tap #N_btn
+  assert #S_tx == "tx_sticky"
+}
+
+#TEST_api_provide:API {
+  provide clock "2026-06-15T12:00:00Z"
+  provide env "API_KEY" => "sec_123"
+  provide ext_once "pay.charge" => { "$err": "card_declined" }
+  provide ext "pay.charge" => { ok: true, id: "tx_ok" }
+  call POST "/v1/charge" { amount: 99.0 } => status 402
+  call POST "/v1/charge" { amount: 99.0 } => status 200
+}
+"##;
+        let prog = parse_program(src).expect("should parse declarative provide blocks");
+        let mut reg = crate::build_registry(None).expect("build base registry");
+        reg.register_manifest_json(
+            r#"{
+                "abi": 1,
+                "id": "acme/pay",
+                "ver": "1.0.0",
+                "caps": ["net"],
+                "types": {},
+                "errs": ["card_declined"],
+                "fns": {
+                    "charge": {
+                        "args": [{ "n": "amount", "t": "f64" }],
+                        "ret": "map<str, any>",
+                        "async": true,
+                        "scope": ["client", "server"]
+                    }
+                }
+            }"#,
+        )
+        .expect("register acme/pay manifest");
+        let reg = Arc::new(reg);
+
+        let check_rep = check_program(&prog, &reg);
+        assert!(check_rep.ok, "checker failed: {check_rep:?}");
+
+        // Formatting roundtrip preserves `provide ext`, `provide ext_once`, `provide clock/fs/env`
+        let formatted = aion_ast::format_program(&prog);
+        let reparsed = parse_program(&formatted).expect("reparse formatted program");
+        assert!(check_program(&reparsed, &reg).ok);
+
+        let (report, ok) = run_program_tests(&prog, reg, RuntimeConfig::default());
+        assert!(ok, "declarative provide tests failed: {report}");
+        assert_eq!(report["passed"], json!(2));
+        assert_eq!(report["failed"], json!(0));
+    }
+
+    #[test]
+    fn checker_validates_provide_targets_and_constraints() {
+        let mut reg = crate::build_registry(None).expect("build base registry");
+        reg.register_manifest_json(
+            r#"{
+                "abi": 1,
+                "id": "acme/pay",
+                "ver": "1.0.0",
+                "caps": ["net"],
+                "types": {},
+                "errs": [],
+                "fns": {
+                    "charge": { "args": [{ "n": "amount", "t": "f64" }], "ret": "bool", "async": true, "scope": ["client", "server"] }
+                }
+            }"#,
+        )
+        .expect("register acme/pay manifest");
+
+        let bad = r##"
+#EXT:pay = "acme/pay@1.0"
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#FFFFFF]{#N_lbl}
+#N_lbl:TXT[size:14, weight:600, color:#0F172A]{"Hi"}
+
+#TEST_bad_provide:UI {
+  provide ext "badtarget" => true
+  provide ext "ghost.ping" => true
+  provide ext "pay.charg" => true
+  provide clock "not-a-date"
+  provide fs "../secret.txt" => "oops"
+  provide env "" => "x"
+}
+"##;
+        let prog = parse_program(bad).expect("parse bad provide");
+        let rep = check_program(&prog, &reg);
+        assert!(!rep.ok);
+        let codes: Vec<&str> = rep.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        assert!(codes.contains(&"E_INVALID_EXT_TARGET"), "codes: {codes:?}");
+        assert!(codes.contains(&"E_UNKNOWN_EXT_ALIAS"), "codes: {codes:?}");
+        assert!(codes.contains(&"E_UNKNOWN_EXT_FN"), "codes: {codes:?}");
+        assert!(
+            rep.diagnostics
+                .iter()
+                .filter(|d| d.code == "E_INVALID_PROP")
+                .count()
+                >= 3,
+            "expected >=3 E_INVALID_PROP diagnostics: {:?}",
+            rep.diagnostics
+        );
+    }
+
+    #[test]
+    fn property_based_test_passes_invariants_and_roundtrips_formatting() {
+        let src = r##"
+#E_Mode:ENUM{Normal, Boost}
+#S_val:i32 = 50
+#S_mode:#E_Mode = #E_Mode.Normal
+#C_clamped:f64 = CLAMP(#S_val, 0, 100)
+
+#ACT_apply(delta:i32, m:#E_Mode, boost:bool) {
+  let step = boost ? delta * 2 : delta;
+  #S_val = TO_INT(CLAMP(#S_val + step, 0, 100));
+  #S_mode = m
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#FFFFFF]{#N_lbl}
+#N_lbl:TXT[size:14, weight:600, color:#0F172A]{"{#S_val}"}
+
+#TEST_clamp_invariant:PROP[cases:40, seed:7] {
+  forall delta:i32[min:-80, max:80], m:#E_Mode, boost:bool
+  run #ACT_apply(delta, m, boost)
+  assert #S_val >= 0 && #S_val <= 100
+  assert #C_clamped == #S_val
+  assert #S_mode == m
+}
+"##;
+        let prog = parse_program(src).expect("should parse #TEST:PROP");
+        let reg = Arc::new(ExtRegistry::new());
+        let check_rep = check_program(&prog, &reg);
+        assert!(check_rep.ok, "checker failed: {check_rep:?}");
+
+        // Formatting roundtrip preserves `PROP[cases:40, seed:7]` and `forall`
+        let formatted = aion_ast::format_program(&prog);
+        let reparsed = parse_program(&formatted).expect("formatted PROP should reparse");
+        assert!(check_program(&reparsed, &reg).ok);
+
+        let (report, ok) = run_program_tests(&prog, reg, RuntimeConfig::default());
+        assert!(ok, "property test failed: {report}");
+        assert_eq!(report["passed"], json!(1));
+        assert_eq!(report["results"][0]["kind"], json!("PROP"));
+        assert_eq!(report["results"][0]["cases"], json!(40));
+        assert_eq!(report["results"][0]["seed"], json!(7));
+    }
+
+    #[test]
+    fn property_based_test_finds_and_shrinks_counterexample_deterministically() {
+        let src = r##"
+#S_val:i32 = 0
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#FFFFFF]{#N_lbl}
+#N_lbl:TXT[size:14, weight:600, color:#0F172A]{"{#S_val}"}
+
+#TEST_shrink_boundary:PROP[cases:50, seed:1337] {
+  forall x:i32[min:0, max:100]
+  set #S_val = x
+  assert #S_val < 10
+}
+"##;
+        let prog = parse_program(src).expect("parse shrink test");
+        let reg = Arc::new(ExtRegistry::new());
+        assert!(check_program(&prog, &reg).ok);
+
+        let (report, ok) = run_program_tests(&prog, reg, RuntimeConfig::default());
+        assert!(!ok, "expected property test to fail: {report}");
+        let res = &report["results"][0];
+        assert_eq!(res["passed"], json!(false));
+        assert_eq!(res["counterexample"]["x"], json!(10), "expected minimal counterexample x=10, got: {res}");
+        assert!(
+            res["shrink_steps"].as_u64().unwrap_or(0) >= 1,
+            "expected shrink_steps >= 1: {res}"
         );
     }
 }

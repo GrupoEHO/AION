@@ -243,7 +243,16 @@ pub fn format_flat_node(node: &FlatNode, out: &mut String) {
             let _ = write!(out, "{}}}", toks.join(", "));
         }
         NodeKind::Test(t) => {
-            let _ = writeln!(out, "{}:{} {{", node.id, t.kind);
+            if t.props.is_empty() {
+                let _ = writeln!(out, "{}:{} {{", node.id, t.kind);
+            } else {
+                let props: Vec<String> = t
+                    .props
+                    .iter()
+                    .map(|p| format!("{}:{}", p.key, format_prop_value(&p.value)))
+                    .collect();
+                let _ = writeln!(out, "{}:{}[{}] {{", node.id, t.kind, props.join(", "));
+            }
             for step in &t.steps {
                 out.push_str("  ");
                 match step {
@@ -288,10 +297,38 @@ pub fn format_flat_node(node: &FlatNode, out: &mut String) {
                         format_expr(value, out);
                         out.push('\n');
                     }
-                    crate::ast::TestStmt::MockExt { target, value, .. } => {
-                        let _ = write!(out, "mock ext {} => ", escape_str(target));
+                    crate::ast::TestStmt::MockExt {
+                        target,
+                        value,
+                        once,
+                        ..
+                    } => {
+                        if *once {
+                            let _ = write!(out, "provide ext_once {} => ", escape_str(target));
+                        } else {
+                            let _ = write!(out, "provide ext {} => ", escape_str(target));
+                        }
                         format_expr(value, out);
                         out.push('\n');
+                    }
+                    crate::ast::TestStmt::ProvideClock { value, .. } => {
+                        out.push_str("provide clock ");
+                        format_expr(value, out);
+                        out.push('\n');
+                    }
+                    crate::ast::TestStmt::ProvideFs { path, content, .. } => {
+                        let _ = write!(out, "provide fs {} => ", escape_str(path));
+                        format_expr(content, out);
+                        out.push('\n');
+                    }
+                    crate::ast::TestStmt::ProvideEnv { key, value, .. } => {
+                        let _ = write!(out, "provide env {} => ", escape_str(key));
+                        format_expr(value, out);
+                        out.push('\n');
+                    }
+                    crate::ast::TestStmt::Forall { vars, .. } => {
+                        let formatted: Vec<String> = vars.iter().map(format_field_def).collect();
+                        let _ = writeln!(out, "forall {}", formatted.join(", "));
                     }
                     crate::ast::TestStmt::Assert { expr, .. } => {
                         out.push_str("assert ");

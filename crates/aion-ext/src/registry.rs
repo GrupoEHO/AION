@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use thiserror::Error;
 
@@ -57,6 +57,7 @@ pub struct WasmComponentDescriptor {
 }
 
 /// Execution backend attached to an `#EXT` manifest.
+#[derive(Clone)]
 pub enum ExtBackend {
     /// Compile-time contract verification only (JSON manifest loaded).
     ManifestOnly,
@@ -93,13 +94,85 @@ impl ExtBackend {
     }
 }
 
+#[derive(Clone)]
 pub struct RegisteredExt {
     pub manifest: ExtManifest,
     pub backend: ExtBackend,
 }
 
+/// Declarative mock reply returned by `provide ext` / `provide ext_once` in `#TEST` blocks.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MockExtReply {
+    Value(ExtValue),
+    Err(String),
+}
+
+/// Scoped overlay plugin wrapping an optional fallback backend with deterministic test mocks.
+pub struct MockOverlayPlugin {
+    manifest: ExtManifest,
+    fallback: Option<ExtBackend>,
+    queues: Mutex<BTreeMap<String, VecDeque<MockExtReply>>>,
+    sticky: BTreeMap<String, MockExtReply>,
+}
+
+impl MockOverlayPlugin {
+    pub fn new(
+        manifest: ExtManifest,
+        fallback: Option<ExtBackend>,
+        queues: BTreeMap<String, VecDeque<MockExtReply>>,
+        sticky: BTreeMap<String, MockExtReply>,
+    ) -> Self {
+        Self {
+            manifest,
+            fallback,
+            queues: Mutex::new(queues),
+            sticky,
+        }
+    }
+}
+
+impl ExtPlugin for MockOverlayPlugin {
+    fn manifest(&self) -> &ExtManifest {
+        &self.manifest
+    }
+
+    fn invoke(&self, fn_name: &str, args: Vec<ExtValue>) -> Result<ExtValue, ExtRuntimeError> {
+        let queued = {
+            let mut guard = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get_mut(fn_name).and_then(|q| q.pop_front())
+        };
+        if let Some(reply) = queued {
+            return match reply {
+                MockExtReply::Value(v) => Ok(v),
+                MockExtReply::Err(message) => Err(ExtRuntimeError::InvocationFailed {
+                    module_id: self.manifest.id.clone(),
+                    fn_name: fn_name.to_string(),
+                    message,
+                }),
+            };
+        }
+        if let Some(reply) = self.sticky.get(fn_name) {
+            return match reply {
+                MockExtReply::Value(v) => Ok(v.clone()),
+                MockExtReply::Err(message) => Err(ExtRuntimeError::InvocationFailed {
+                    module_id: self.manifest.id.clone(),
+                    fn_name: fn_name.to_string(),
+                    message: message.clone(),
+                }),
+            };
+        }
+        match &self.fallback {
+            Some(ExtBackend::NativeRust(plugin)) => plugin.invoke(fn_name, args),
+            Some(ExtBackend::WasmRuntime(plugin)) => plugin.invoke(fn_name, args),
+            _ => Err(ExtRuntimeError::NoRuntimeBackend {
+                module_id: self.manifest.id.clone(),
+            }),
+        }
+    }
+}
+
 /// Registry of `#EXT` ABI manifests and optional runtime plugin backends.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ExtRegistry {
     /// Keyed by `(module_id, exact_semver)`.
     entries: BTreeMap<(String, String), RegisteredExt>,
@@ -287,6 +360,65 @@ impl ExtRegistry {
             .keys()
             .map(|(id, ver)| (id.as_str(), ver.as_str()))
             .collect()
+    }
+
+    /// Installs or overlays deterministic mock replies for `module_id@version_req` in this registry.
+    /// Unmocked functions continue delegating to any previously registered backend.
+    pub fn apply_mock_overrides(
+        &mut self,
+        module_id: &str,
+        version_req: &str,
+        queues: BTreeMap<String, VecDeque<MockExtReply>>,
+        sticky: BTreeMap<String, MockExtReply>,
+    ) {
+        let existing = self.resolve_entry(module_id, version_req).cloned();
+        let (manifest, fallback) = match existing {
+            Some(entry) => (entry.manifest, Some(entry.backend)),
+            None => {
+                let req = version_req
+                    .trim()
+                    .trim_start_matches('^')
+                    .trim_start_matches('~');
+                let parts: Vec<&str> = req.split('.').collect();
+                let ver = match parts.as_slice() {
+                    [maj] => format!("{maj}.0.0"),
+                    [maj, min] => format!("{maj}.{min}.0"),
+                    [maj, min, pat] => format!("{maj}.{min}.{pat}"),
+                    _ => "1.0.0".to_string(),
+                };
+                let manifest = ExtManifest {
+                    abi: 1,
+                    id: module_id.to_string(),
+                    ver,
+                    caps: Vec::new(),
+                    types: BTreeMap::new(),
+                    errs: Vec::new(),
+                    fns: BTreeMap::new(),
+                    widgets: BTreeMap::new(),
+                    icons: BTreeMap::new(),
+                    web: None,
+                    android: None,
+                    ios: None,
+                    rust: None,
+                    c: None,
+                };
+                (manifest, None)
+            }
+        };
+        let key = (manifest.id.clone(), manifest.ver.clone());
+        let overlay = Arc::new(MockOverlayPlugin::new(
+            manifest.clone(),
+            fallback,
+            queues,
+            sticky,
+        ));
+        self.entries.insert(
+            key,
+            RegisteredExt {
+                manifest,
+                backend: ExtBackend::NativeRust(overlay),
+            },
+        );
     }
 
     pub fn list_modules_detailed(&self) -> Vec<(&str, &str, &'static str, &[ExtCapability])> {

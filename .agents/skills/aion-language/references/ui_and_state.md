@@ -111,12 +111,28 @@ Never create multiple `#SRV` servers or `.aion` apps for separate screens:
 - **Deferred modules & lazy routing:** Declare `#USE_DEFERRED:<alias> "libs/<mod>.aion" entry:#N_scr_<mod> [depends:[...]]` with `ROUTER[initial:#N_home, deferred:true]`. Load via `LOAD_MODULE("alias")` or auto-load on `NAV(#N_scr_<mod>)` (both require `@err`). Top-level `MODAL` nodes inside deferred modules register automatically when the chunk mounts. Purge all loaded chunks in memory on logout/tenant switch via `UNLOAD_MODULES()` or `UNLOAD_MODULE("alias")`.
 - **Client media & files:** `PICK_FILE(accept?) -> map<str,any>`, `PICK_FILES(accept?) -> list<map<str,any>>` (`{ name, mime, bytes }`), `CANVAS_TO_PNG(#N_canvas) -> bytes`, `DOWNLOAD(data, filename?, mime?)`, `BASE64_ENCODE(data: bytes|str) -> str` (RFC 4648 with `=` padding), `BASE64_DECODE(b64: str) -> bytes` (tolerates whitespace/missing padding, returns empty `bytes` on invalid input).
 
-## 7. Native UI Tests (`#TEST:UI`)
+## 7. Native UI Tests (`#TEST:UI`) & Declarative Effect Handlers (`provide`)
 ```aion
 #TEST_flow:UI {
+  provide clock "2026-06-15T12:00:00Z"
+  provide fs "notes/demo.txt" => "hola"
+  provide ext_once "pay.charge" => { ok: true, id: "tx_1" }
+  provide ext "pay.charge" => { ok: true, id: "tx_default" }
   tap #N_btn
   change #N_inp = "Ana"
   assert #S_ok
 }
 ```
-Run with `aion test <file.aion>`.
+- Leading `provide clock` (ISO-8601 or Unix ms), `provide fs "path" => "content"`, `provide ext "alias.fn" => <expr>` (sticky), and `provide ext_once "alias.fn" => <expr>` (FIFO queue, supports `{ "$err": "msg" }`) are pre-applied before initial `#S`/`#C` evaluation and `@init`.
+- All `provide` targets and types are statically checked by `aion-checker` (`E_INVALID_EXT_TARGET`, `E_UNKNOWN_EXT_ALIAS`, `E_UNKNOWN_EXT_FN`, `E_INVALID_PROP`).
+- **Property-based tests (`#TEST_*:PROP`) with automatic shrinking:**
+  ```aion
+  #TEST_clamp_invariant:PROP[cases:64, seed:42] {
+    forall delta:i32[min:-100, max:100], mode:#E_Mode, flag:bool
+    run #ACT_apply(delta, mode, flag)
+    assert #S_val >= 0 && #S_val <= 100
+  }
+  ```
+  - Generates deterministic inputs (SplitMix64 PRNG, boundary values first) for `i32`, `u32`, `i64`, `u64`, `f64`, `bool`, `str` (`min_len`/`max_len`), and `#E_*` enums; respects `[min:..., max:...]` constraints.
+  - On failure, automatically shrinks the failing assignment to the minimal counterexample and reports `counterexample`, `shrink_steps`, `cases`, and `seed`.
+- Run with `aion test <file.aion>` (or MCP `aion_test`).

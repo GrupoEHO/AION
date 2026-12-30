@@ -641,19 +641,19 @@ fn aion_fs_exists(path: &str) -> Result<bool, &'static str> {
 
 fn aion_fs_read_text(lock: &Mutex<()>, path: &str) -> Result<String, &'static str> {
     let p = aion_fs_safe(path)?;
-    let _g = lock.lock().unwrap();
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
     fs::read_to_string(&p).map_err(|_| "io_error")
 }
 
 fn aion_fs_write_text(lock: &Mutex<()>, path: &str, content: &str) -> Result<(), &'static str> {
     let p = aion_fs_safe(path)?;
-    let _g = lock.lock().unwrap();
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
     fs::write(&p, content).map_err(|_| "io_error")
 }
 
 fn aion_fs_append_line(lock: &Mutex<()>, path: &str, line: &str) -> Result<(), &'static str> {
     let p = aion_fs_safe(path)?;
-    let _g = lock.lock().unwrap();
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = OpenOptions::new().create(true).append(true).open(&p).map_err(|_| "io_error")?;
     writeln!(f, "{line}").map_err(|_| "io_error")
 }
@@ -813,12 +813,12 @@ fn aion_sqlite_open(slot: &Mutex<Option<rusqlite::Connection>>, path: &str) -> R
         rusqlite::Connection::open(path)
     }
     .map_err(|e| e.to_string())?;
-    *slot.lock().unwrap() = Some(conn);
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(conn);
     Ok(())
 }
 
 fn aion_sqlite_exec(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str, params: &serde_json::Value) -> Result<i32, String> {
-    let guard = slot.lock().unwrap();
+    let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
     let conn = guard.as_ref().ok_or_else(|| "not_connected".to_string())?;
     let vals: Vec<rusqlite::types::Value> = params
         .as_array()
@@ -829,7 +829,7 @@ fn aion_sqlite_exec(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str, param
 }
 
 fn aion_sqlite_query(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str, params: &serde_json::Value) -> Result<Vec<serde_json::Value>, String> {
-    let guard = slot.lock().unwrap();
+    let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
     let conn = guard.as_ref().ok_or_else(|| "not_connected".to_string())?;
     let vals: Vec<rusqlite::types::Value> = params
         .as_array()
@@ -857,7 +857,7 @@ fn aion_sqlite_query_one(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str, 
 }
 
 fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Result<(), String> {
-    let guard = slot.lock().unwrap();
+    let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
     let conn = guard.as_ref().ok_or_else(|| "not_connected".to_string())?;
     conn.execute_batch(sql).map_err(|e| e.to_string())
 }
@@ -1202,7 +1202,7 @@ type AionJobCancelMap = Arc<HashMap<&'static str, AionJobCancelSlot>>;
 fn aion_cancel_targets(cancel_map: &AionJobCancelMap, targets: &[&str]) {
     for target in targets {
         if let Some(slot) = cancel_map.get(target) {
-            if let Some(flag) = slot.lock().unwrap().as_ref() {
+            if let Some(flag) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 flag.store(true, Ordering::SeqCst);
             }
         }
@@ -1246,7 +1246,7 @@ fn aion_spawn_jobs(state: AppState) {
                     match {overlap:?} {{
                         "skip" => continue,
                         "cancel_prev" => {{
-                            if let Some(prev) = active_cancel.lock().unwrap().as_ref() {{
+                            if let Some(prev) = active_cancel.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {{
                                 prev.store(true, Ordering::SeqCst);
                             }}
                         }}
@@ -1255,7 +1255,7 @@ fn aion_spawn_jobs(state: AppState) {
                 }}
                 aion_cancel_targets(&all_cancels, &[{cancels_lit}]);
                 let cancel = Arc::new(AtomicBool::new(false));
-                *active_cancel.lock().unwrap() = Some(Arc::clone(&cancel));
+                *active_cancel.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&cancel));
                 running.store(true, Ordering::SeqCst);
                 let run_st = st.clone();
                 let run_flag = Arc::clone(&running);

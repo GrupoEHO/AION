@@ -749,7 +749,7 @@ fn eval_expr(
 
             // 3. Built-in `aion/std` backend functions
             if let ExprKind::Ident(fname) = &callee.kind {
-                if let Some(res) = eval_std_fn(fname, eval_args, ctx)? {
+                if let Some(res) = eval_std_fn(fname, eval_args, ctx, env.config)? {
                     return Ok(res);
                 }
             }
@@ -847,6 +847,7 @@ fn eval_std_fn(
     name: &str,
     args: Vec<ExtValue>,
     ctx: &RequestContext,
+    config: &RuntimeConfig,
 ) -> Result<Option<ExtValue>, RuntimeNetError> {
     let res = match name {
         "TRIM" => {
@@ -1439,10 +1440,26 @@ fn eval_std_fn(
             ExtValue::Str(format!("id_{ts}_{seq}"))
         }
         "NOW" => {
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
+            let ts = config
+                .get_env("AION_TEST_NOW_MS")
+                .and_then(|raw| {
+                    let trimmed = raw.trim();
+                    trimmed.parse::<f64>().ok().filter(|v| v.is_finite()).or_else(|| {
+                        let ms = aion_ast::stdlib_helpers::date_parse_ms(trimmed);
+                        if ms > 0 || trimmed.starts_with("1970-01-01") {
+                            Some(ms as f64)
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .map(|ms| ms / 1000.0)
+                .unwrap_or_else(|| {
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs_f64())
+                        .unwrap_or(0.0)
+                });
             ExtValue::F64(ts)
         }
         "REGEX_MATCH" => {

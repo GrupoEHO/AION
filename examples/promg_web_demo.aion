@@ -16,7 +16,7 @@
 
 // Interfaz Gráfica Plana (Zero Nesting) — validada para móvil (390x844) y desktop (1440x900)
 #N_root:ROOT[pad_x:0, pad_y:0, w:100%, h:100%, bg:#F8FAFC]{#N_main}
-#N_main:FLEX[dir:col, justify:start, align:center, gap:16]{#N_nav, #N_title, #N_counter, #N_inp_draft, #N_btn_send, #N_footer}
+#N_main:FLEX[dir:col, justify:start, align:center, gap:16, pad:16]{#N_nav, #N_title, #N_counter, #N_inp_draft, #N_btn_send, #N_footer}
 #N_nav:NAV[w:100%, h:56, bg:#0F172A]{#N_nav_title}
 #N_title:TXT[size:22, weight:700, color:#0F172A]{"PROMG · Demo Web AION"}
 #N_counter:TXT[size:16, weight:600, color:#2563EB]{"Feedbacks enviados: {#S_total}"}

@@ -20,13 +20,39 @@ jobs:
       - name: Build release CLI binary
         run: cargo build --release --bin aion
 
-      - name: Verify examples check & native UI/API tests
+      - name: Verify all examples check & native UI/API tests
         run: |
-          ./target/release/aion check examples/scara_teach_pendant.aion
+          for f in examples/*.aion; do
+            echo "Checking $f"
+            ./target/release/aion check "$f"
+          done
           ./target/release/aion test examples/scara_teach_pendant.aion
-          ./target/release/aion check examples/task_tracker_v02.aion
 
       - name: Hard Real-Time C99 (-Wall -Wextra -Werror) & Jitter Benchmark
         run: |
           ./target/release/aion build rt examples/scara_teach_pendant.aion --target linux-rt --out /tmp/aion_ci_rt
           ./target/release/aion rt bench examples/scara_teach_pendant.aion --ticks 1000
+
+  verify-excluded-plugins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test native excluded plugins (aion-ext-mongo)
+        run: cargo test --manifest-path plugins/aion-ext-mongo/Cargo.toml
+
+      - name: Test WASM plugins with native unit tests (pdf, sat)
+        run: |
+          cargo test --manifest-path plugins/aion-ext-pdf-wasm/Cargo.toml
+          cargo test --manifest-path plugins/aion-ext-sat-wasm/Cargo.toml
+
+      - name: Check all WASM #EXT plugins for wasm32-unknown-unknown
+        run: |
+          for p in plugins/*-wasm/Cargo.toml; do
+            echo "Checking $p (wasm32-unknown-unknown)"
+            cargo check --manifest-path "$p" --target wasm32-unknown-unknown
+          done

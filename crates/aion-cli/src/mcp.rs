@@ -66,14 +66,18 @@ pub fn serve_mcp_stdio<R: BufRead, W: Write>(
                         message: format!("parse error: {err}"),
                     }),
                 };
-                writeln!(writer, "{}", serde_json::to_string(&resp).unwrap())?;
+                let serialized = serde_json::to_string(&resp)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                writeln!(writer, "{serialized}")?;
                 writer.flush()?;
                 continue;
             }
         };
 
         if let Some(resp) = handle_mcp_request(req, registry) {
-            writeln!(writer, "{}", serde_json::to_string(&resp).unwrap())?;
+            let serialized = serde_json::to_string(&resp)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                writeln!(writer, "{serialized}")?;
             writer.flush()?;
         }
     }
@@ -369,7 +373,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "aion_test",
-            "description": "Execute all native `#TEST_*:UI` and `#TEST_*:API` blocks in an AION program headlessly in milliseconds and return structured pass/fail JSON.",
+            "description": "Execute all native `#TEST_*:UI`, `#TEST_*:API`, and `#TEST_*:PROP` property-based blocks headlessly in milliseconds with incremental content-addressed `#ID` subgraph caching and return structured pass/fail JSON.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -610,6 +614,10 @@ fn load_program_from_args(args: &Value) -> Result<Result<Program, Vec<aion_ast::
     Err("missing required string argument `file_path` or `source`".to_string())
 }
 
+fn to_json_val<T: Serialize>(value: T) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|e| format!("serialization error: {e}"))
+}
+
 fn call_tool(
     name: &str,
     args: &Value,
@@ -624,13 +632,25 @@ fn call_tool(
             if !auto_fix {
                 match load_program_from_args(args)? {
                     Ok(prog) => {
-                        let report = check_program(&prog, registry);
+                        let (report, meta) = crate::cache::check_program_cached(&prog, registry);
                         let is_err = !report.ok;
-                        Ok((serde_json::to_value(report).unwrap(), is_err))
+                        let mut val = to_json_val(report)?;
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert(
+                                "cache".to_string(),
+                                json!({
+                                    "hit": meta.hit,
+                                    "changed_nodes": meta.changed_nodes,
+                                    "total_nodes": meta.total_nodes,
+                                    "program_hash": meta.program_hash
+                                }),
+                            );
+                        }
+                        Ok((val, is_err))
                     }
                     Err(diags) => {
                         let report = DiagnosticReport::from_diagnostics(diags);
-                        Ok((serde_json::to_value(report).unwrap(), true))
+                        Ok((to_json_val(report)?, true))
                     }
                 }
             } else {
@@ -662,7 +682,7 @@ fn call_tool(
                     }
                 }
                 let is_err = !res.report.ok;
-                let mut val = serde_json::to_value(&res.report).unwrap();
+                let mut val = to_json_val(&res.report)?;
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("applied_fixes".to_string(), json!(res.applied_fixes));
                     if let Some(formatted) = res.formatted_source {
@@ -707,7 +727,7 @@ fn call_tool(
                     Ok(p) => p,
                     Err(diags) => {
                         let report = DiagnosticReport::from_diagnostics(diags);
-                        return Ok((serde_json::to_value(report).unwrap(), true));
+                        return Ok((to_json_val(report)?, true));
                     }
                 };
 
@@ -867,7 +887,7 @@ fn call_tool(
                         Ok(p) => p,
                         Err(diags) => {
                             let report = DiagnosticReport::from_diagnostics(diags);
-                            return Ok((serde_json::to_value(report).unwrap(), true));
+                            return Ok((to_json_val(report)?, true));
                         }
                     };
                     let file_ops = &grouped_ops[canon];
@@ -915,7 +935,7 @@ fn call_tool(
                     Ok(expanded) => expanded,
                     Err(diags) => {
                         let report = DiagnosticReport::from_diagnostics(diags);
-                        return Ok((serde_json::to_value(report).unwrap(), true));
+                        return Ok((to_json_val(report)?, true));
                     }
                 };
                 let check_report = check_program(&program_to_check, registry);
@@ -970,11 +990,11 @@ fn call_tool(
                     }
                     if include_ast {
                         if let Some(prog) = primary_patched_prog {
-                            obj.insert("program".to_string(), serde_json::to_value(prog).unwrap());
+                            obj.insert("program".to_string(), to_json_val(prog)?);
                         } else {
                             obj.insert(
                                 "program".to_string(),
-                                serde_json::to_value(&program_to_check).unwrap(),
+                                to_json_val(&program_to_check)?,
                             );
                         }
                     }
@@ -992,7 +1012,7 @@ fn call_tool(
                     Ok(p) => p,
                     Err(diags) => {
                         let report = DiagnosticReport::from_diagnostics(diags);
-                        return Ok((serde_json::to_value(report).unwrap(), true));
+                        return Ok((to_json_val(report)?, true));
                     }
                 };
                 match apply_patches_to_source(&source_str, &prog, &ops) {
@@ -1001,7 +1021,7 @@ fn call_tool(
                             Ok(expanded) => expanded,
                             Err(diags) => {
                                 let report = DiagnosticReport::from_diagnostics(diags);
-                                return Ok((serde_json::to_value(report).unwrap(), true));
+                                return Ok((to_json_val(report)?, true));
                             }
                         };
                         let check_report = check_program(&program_to_check, registry);
@@ -1047,7 +1067,7 @@ fn call_tool(
                             if include_ast {
                                 obj.insert(
                                     "program".to_string(),
-                                    serde_json::to_value(patched_prog).unwrap(),
+                                    to_json_val(patched_prog)?,
                                 );
                             }
                         }
@@ -1246,14 +1266,14 @@ fn call_tool(
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
             let prog = match aion_ast::expand_components(&raw_prog) {
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
             let signals = SignalStore::from_program(&prog);
@@ -1278,7 +1298,7 @@ fn call_tool(
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
             let res = crate::query::run_query(&prog, args)?;
@@ -1290,10 +1310,11 @@ fn call_tool(
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
-            crate::sim::run_sim(&prog, args)
+            let (payload, is_err, _hit) = crate::cache::run_sim_cached(&prog, args)?;
+            Ok((payload, is_err))
         }
         "aion_preview" => {
             let mode = args
@@ -1311,7 +1332,7 @@ fn call_tool(
                     Ok(p) => Some(p),
                     Err(diags) => {
                         let report = DiagnosticReport::from_diagnostics(diags);
-                        return Ok((serde_json::to_value(report).unwrap(), true));
+                        return Ok((to_json_val(report)?, true));
                     }
                 }
             } else {
@@ -1324,17 +1345,17 @@ fn call_tool(
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
-            let check_rep = check_program(&prog, registry);
+            let (check_rep, _) = crate::cache::check_program_cached(&prog, registry);
             if !check_rep.ok {
-                return Ok((serde_json::to_value(check_rep).unwrap(), true));
+                return Ok((to_json_val(check_rep)?, true));
             }
             let reg = std::sync::Arc::new(
                 crate::build_registry_with_ext_dir(None, None).unwrap_or_default(),
             );
-            let (test_rep, ok) = crate::test_runner::run_program_tests(
+            let (test_rep, ok) = crate::cache::run_tests_cached(
                 &prog,
                 reg,
                 aion_runtime_net::RuntimeConfig::default(),
@@ -1396,12 +1417,12 @@ fn call_tool(
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
             let report = check_program(&prog, registry);
             if !report.ok {
-                return Ok((serde_json::to_value(report).unwrap(), true));
+                return Ok((to_json_val(report)?, true));
             }
             let mut opts = crate::android::AndroidBuildOptions::default();
             if let Some(v) = args.get("app_id").and_then(Value::as_str) {
@@ -1428,7 +1449,7 @@ fn call_tool(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             match crate::android::build_android_aab(&prog, &opts) {
-                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Ok(res) => Ok((to_json_val(res)?, false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }
         }
@@ -1437,12 +1458,12 @@ fn call_tool(
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
             let report = check_program(&prog, registry);
             if !report.ok {
-                return Ok((serde_json::to_value(report).unwrap(), true));
+                return Ok((to_json_val(report)?, true));
             }
             let mut opts = crate::web_build::WebBuildOptions::default();
             if let Some(v) = args.get("app_name").and_then(Value::as_str) {
@@ -1463,7 +1484,7 @@ fn call_tool(
             opts.release = args.get("release").and_then(Value::as_bool).unwrap_or(true);
             opts.wasm = args.get("wasm").and_then(Value::as_bool).unwrap_or(false);
             match crate::web_build::build_web_bundle(&prog, &opts) {
-                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Ok(res) => Ok((to_json_val(res)?, false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }
         }
@@ -1472,12 +1493,12 @@ fn call_tool(
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
             let report = check_program(&prog, registry);
             if !report.ok {
-                return Ok((serde_json::to_value(report).unwrap(), true));
+                return Ok((to_json_val(report)?, true));
             }
             let mut opts = crate::ios::IosBuildOptions::default();
             if let Some(v) = args.get("bundle_id").and_then(Value::as_str) {
@@ -1513,7 +1534,7 @@ fn call_tool(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             match crate::ios::build_ios_app(&prog, &opts) {
-                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Ok(res) => Ok((to_json_val(res)?, false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }
         }
@@ -1522,12 +1543,12 @@ fn call_tool(
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
             let report = check_program(&prog, registry);
             if !report.ok {
-                return Ok((serde_json::to_value(report).unwrap(), true));
+                return Ok((to_json_val(report)?, true));
             }
             let mut opts = crate::windows::WindowsBuildOptions::default();
             if let Some(v) = args.get("app_name").and_then(Value::as_str) {
@@ -1560,7 +1581,7 @@ fn call_tool(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             match crate::windows::build_windows_exe(&prog, &opts) {
-                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Ok(res) => Ok((to_json_val(res)?, false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }
         }
@@ -1569,12 +1590,12 @@ fn call_tool(
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
             let report = check_program(&prog, registry);
             if !report.ok {
-                return Ok((serde_json::to_value(report).unwrap(), true));
+                return Ok((to_json_val(report)?, true));
             }
             let mut opts = crate::desktop::DesktopBuildOptions::default();
             if let Some(fp) = args.get("file_path").and_then(Value::as_str) {
@@ -1651,7 +1672,7 @@ fn call_tool(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             match crate::desktop::build_desktop_app(&prog, &opts) {
-                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Ok(res) => Ok((to_json_val(res)?, false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }
         }
@@ -1660,12 +1681,12 @@ fn call_tool(
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
             let report = check_program(&prog, registry);
             if !report.ok {
-                return Ok((serde_json::to_value(report).unwrap(), true));
+                return Ok((to_json_val(report)?, true));
             }
             let mut opts = crate::server_build::ServerBuildOptions::default();
             if let Some(v) = args.get("app_name").and_then(Value::as_str) {
@@ -1705,7 +1726,7 @@ fn call_tool(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             match crate::server_build::build_server(&prog, &opts) {
-                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Ok(res) => Ok((to_json_val(res)?, false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }
         }
@@ -1714,12 +1735,12 @@ fn call_tool(
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
             let report = check_program(&prog, registry);
             if !report.ok {
-                return Ok((serde_json::to_value(report).unwrap(), true));
+                return Ok((to_json_val(report)?, true));
             }
             let mut opts = crate::esp32::Esp32BuildOptions::default();
             if let Some(v) = args.get("app_name").and_then(Value::as_str) {
@@ -1740,7 +1761,7 @@ fn call_tool(
                 .unwrap_or(true);
             opts.flash = args.get("flash").and_then(Value::as_bool).unwrap_or(false);
             match crate::esp32::generate_esp32_project(&prog, &opts) {
-                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Ok(res) => Ok((to_json_val(res)?, false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }
         }
@@ -1749,12 +1770,12 @@ fn call_tool(
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
             let report = check_program(&prog, registry);
             if !report.ok {
-                return Ok((serde_json::to_value(report).unwrap(), true));
+                return Ok((to_json_val(report)?, true));
             }
             let mut opts = crate::rt_build::RtBuildOptions::default();
             if let Some(v) = args.get("app_name").and_then(Value::as_str) {
@@ -1771,7 +1792,7 @@ fn call_tool(
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             match crate::rt_build::generate_rt_project(&prog, &opts) {
-                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Ok(res) => Ok((to_json_val(res)?, false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }
         }
@@ -1780,12 +1801,12 @@ fn call_tool(
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    return Ok((serde_json::to_value(report).unwrap(), true));
+                    return Ok((to_json_val(report)?, true));
                 }
             };
             let report = check_program(&prog, registry);
             if !report.ok {
-                return Ok((serde_json::to_value(report).unwrap(), true));
+                return Ok((to_json_val(report)?, true));
             }
             let mut opts = crate::embedded::EmbeddedBuildOptions::default();
             if let Some(v) = args.get("app_name").and_then(Value::as_str) {
@@ -1812,7 +1833,7 @@ fn call_tool(
                 .unwrap_or(false);
             opts.offline = args.get("offline").and_then(Value::as_bool).unwrap_or(false);
             match crate::embedded::build_embedded_standalone(&prog, &opts) {
-                Ok(res) => Ok((serde_json::to_value(res).unwrap(), false)),
+                Ok(res) => Ok((to_json_val(res)?, false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),
             }
         }

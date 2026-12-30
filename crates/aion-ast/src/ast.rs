@@ -244,10 +244,13 @@ pub struct ThemeToken {
     pub span: Span,
 }
 
-/// First-class declarative test block: `#TEST_name:UI { ... }` or `#TEST_name:API { ... }`.
+/// First-class declarative test block: `#TEST_name:UI { ... }`, `#TEST_name:API { ... }`,
+/// or `#TEST_name:PROP[cases:64, seed:42] { forall ...; ... }`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TestNode {
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<SrvProp>,
     pub steps: Vec<TestStmt>,
 }
 
@@ -287,6 +290,26 @@ pub enum TestStmt {
     MockExt {
         target: String,
         value: Expr,
+        #[serde(default, skip_serializing_if = "is_false")]
+        once: bool,
+        span: Span,
+    },
+    ProvideClock {
+        value: Expr,
+        span: Span,
+    },
+    ProvideFs {
+        path: String,
+        content: Expr,
+        span: Span,
+    },
+    ProvideEnv {
+        key: String,
+        value: Expr,
+        span: Span,
+    },
+    Forall {
+        vars: Vec<FieldDef>,
         span: Span,
     },
     Assert {

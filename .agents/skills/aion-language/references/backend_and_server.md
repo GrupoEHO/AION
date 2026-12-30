@@ -100,10 +100,17 @@ Works across Backend, Desktop (`rusqlite` IPC), Android (`SQLiteDatabase`), iOS 
 
 ## 8. Standalone Server Packaging & `#TEST:API`
 - `aion build server` (or MCP `aion_build_server`) packages into a zero-Rust `AIONBIN1` executable in `<100ms` (pass `--embed-web` to embed `build/web`, `--codegen-rust` for legacy Cargo codegen).
-- Native in-memory API test:
+- Native in-memory API test with declarative `provide` effect handlers:
   ```aion
   #TEST_api:API {
-    call POST "/v1/users" { name: "Ana" } => status 200
+    provide clock "2026-06-15T12:00:00Z"
+    provide env "API_KEY" => "test_key"
+    provide ext_once "pay.charge" => { "$err": "card_declined" }
+    provide ext "pay.charge" => { ok: true, id: "tx_ok" }
+    call POST "/v1/charge" { amount: 99.0 } => status 402
+    call POST "/v1/charge" { amount: 99.0 } => status 200
   }
   ```
-  Run with `aion test <file.aion>`.
+  - `provide ext` / `provide ext_once` overlays deterministic replies on `#EXT` aliases without touching unmocked functions.
+  - `provide clock` fixes `NOW()` for that test block; `provide env` overrides `CFG.<KEY>` in-memory.
+  - Run with `aion test <file.aion>` (or MCP `aion_test`).

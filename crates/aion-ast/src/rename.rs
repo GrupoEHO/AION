@@ -494,6 +494,16 @@ fn rename_test_stmt(step: &mut TestStmt, remap: &HashMap<NodeId, NodeId>) -> boo
             rename_node_id(signal, remap) | rename_expr(value, remap)
         }
         TestStmt::MockExt { value, .. } => rename_expr(value, remap),
+        TestStmt::ProvideClock { value, .. } => rename_expr(value, remap),
+        TestStmt::ProvideFs { content, .. } => rename_expr(content, remap),
+        TestStmt::ProvideEnv { value, .. } => rename_expr(value, remap),
+        TestStmt::Forall { vars, .. } => {
+            let mut changed = false;
+            for v in vars {
+                changed |= rename_field_def(v, remap);
+            }
+            changed
+        }
         TestStmt::Assert { expr, .. } => rename_expr(expr, remap),
         TestStmt::ApiCall {
             payload, headers, ..

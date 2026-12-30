@@ -662,26 +662,94 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn check_tests(&mut self) {
-        let empty_locals: HashMap<String, AionType> = HashMap::new();
         for node in &self.program.nodes {
             if let NodeKind::Test(t) = &node.kind {
-                if t.kind != "UI" && t.kind != "API" {
+                if t.kind != "UI" && t.kind != "API" && t.kind != "PROP" {
                     self.diagnostics.push(
                         Diagnostic::error(
                             "E_INVALID_TEST",
                             Phase::Checker,
                             format!(
-                                "test `{}` has unsupported kind `{}` (expected `UI` or `API`)",
+                                "test `{}` has unsupported kind `{}` (expected `UI`, `API`, or `PROP`)",
                                 node.id, t.kind
                             ),
                             node.span,
                         )
                         .with_node_id(node.id.as_str())
-                        .with_expected("UI | API")
+                        .with_expected("UI | API | PROP")
                         .with_found(t.kind.clone()),
                     );
                     continue;
                 }
+                for prop in &t.props {
+                    if t.kind != "PROP" {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_INVALID_PROP",
+                                Phase::Checker,
+                                format!(
+                                    "test `{}` property `{}` is only supported on `:PROP` tests",
+                                    node.id, prop.key
+                                ),
+                                prop.span,
+                            )
+                            .with_node_id(node.id.as_str()),
+                        );
+                        continue;
+                    }
+                    match prop.key.as_str() {
+                        "cases" => match prop.value {
+                            PropValue::Int(n) if (1..=10_000).contains(&n) => {}
+                            _ => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!(
+                                            "test `{}` `cases` must be an integer in 1..=10000",
+                                            node.id
+                                        ),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("1..=10000"),
+                                );
+                            }
+                        },
+                        "seed" => match prop.value {
+                            PropValue::Int(_) => {}
+                            _ => {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!("test `{}` `seed` must be an integer", node.id),
+                                        prop.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("i32"),
+                                );
+                            }
+                        },
+                        other => {
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    "E_INVALID_PROP",
+                                    Phase::Checker,
+                                    format!(
+                                        "test `{}` has unknown property `{other}` (expected `cases` or `seed`)",
+                                        node.id
+                                    ),
+                                    prop.span,
+                                )
+                                .with_node_id(node.id.as_str())
+                                .with_expected("cases | seed")
+                                .with_found(other.to_string()),
+                            );
+                        }
+                    }
+                }
+                let mut test_locals: HashMap<String, AionType> = HashMap::new();
                 for step in &t.steps {
                     match step {
                         TestStmt::Tap { node: target, span, .. }
@@ -703,7 +771,7 @@ impl<'a> Checker<'a> {
                                 );
                             }
                             if let TestStmt::Change { value, .. } = step {
-                                let _ = self.eval_expr(node.id.as_str(), value, &empty_locals, None);
+                                let _ = self.eval_expr(node.id.as_str(), value, &test_locals, None);
                             }
                         }
                         TestStmt::Set { signal, value, span } => {
@@ -722,7 +790,7 @@ impl<'a> Checker<'a> {
                                 );
                             } else if let Some((sig, _)) = self.signals.get(signal).copied() {
                                 let actual =
-                                    self.eval_expr(node.id.as_str(), value, &empty_locals, None);
+                                    self.eval_expr(node.id.as_str(), value, &test_locals, None);
                                 if actual != AionType::Unknown && !actual.is_assignable_to(&sig.ty)
                                 {
                                     self.diagnostics.push(
@@ -775,7 +843,7 @@ impl<'a> Checker<'a> {
                                 } else {
                                     for (p, a) in act.params.iter().zip(args.iter()) {
                                         let actual =
-                                            self.eval_expr(node.id.as_str(), a, &empty_locals, None);
+                                            self.eval_expr(node.id.as_str(), a, &test_locals, None);
                                         if actual != AionType::Unknown
                                             && !actual.is_assignable_to(&p.ty)
                                         {
@@ -811,8 +879,72 @@ impl<'a> Checker<'a> {
                                 );
                             }
                         }
+                        TestStmt::Forall { vars, span } => {
+                            if t.kind != "PROP" {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_TEST",
+                                        Phase::Checker,
+                                        format!(
+                                            "test `{}` uses `forall`, which is only valid inside `#TEST_*:PROP` blocks",
+                                            node.id
+                                        ),
+                                        *span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("#TEST_<name>:PROP")
+                                    .with_found(t.kind.clone()),
+                                );
+                                continue;
+                            }
+                            self.check_field_defs(node.id.as_str(), vars);
+                            for v in vars {
+                                let supported = matches!(
+                                    v.ty,
+                                    AionType::I32
+                                        | AionType::U32
+                                        | AionType::I64
+                                        | AionType::U64
+                                        | AionType::F64
+                                        | AionType::Bool
+                                        | AionType::Str
+                                        | AionType::EnumRef(_)
+                                );
+                                if !supported {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_TEST",
+                                            Phase::Checker,
+                                            format!(
+                                                "test `{}` `forall` variable `{}` has unsupported generator type `{}` (supported: i32, u32, i64, u64, f64, bool, str, #E_*)",
+                                                node.id, v.name, v.ty
+                                            ),
+                                            v.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("i32 | u32 | i64 | u64 | f64 | bool | str | #E_*")
+                                        .with_found(v.ty.to_string()),
+                                    );
+                                }
+                                if test_locals.insert(v.name.clone(), v.ty.clone()).is_some() {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_TEST",
+                                            Phase::Checker,
+                                            format!(
+                                                "test `{}` declares duplicate `forall` variable `{}`",
+                                                node.id, v.name
+                                            ),
+                                            v.span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_found(v.name.clone()),
+                                    );
+                                }
+                            }
+                        }
                         TestStmt::Assert { expr, .. } => {
-                            let ty = self.eval_expr(node.id.as_str(), expr, &empty_locals, None);
+                            let ty = self.eval_expr(node.id.as_str(), expr, &test_locals, None);
                             if ty != AionType::Unknown
                                 && ty != AionType::Any
                                 && ty != AionType::Bool
@@ -833,17 +965,251 @@ impl<'a> Checker<'a> {
                                 );
                             }
                         }
-                        TestStmt::MockExt { value, .. } => {
-                            let _ = self.eval_expr(node.id.as_str(), value, &empty_locals, None);
+                        TestStmt::MockExt {
+                            target,
+                            value,
+                            span,
+                            ..
+                        } => {
+                            let _ = self.eval_expr(node.id.as_str(), value, &test_locals, None);
+                            let Some((alias, method)) = target.split_once('.') else {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_EXT_TARGET",
+                                        Phase::Checker,
+                                        format!(
+                                            "test `{}` `provide ext` target `{target}` must follow `alias.method`",
+                                            node.id
+                                        ),
+                                        *span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("alias.method")
+                                    .with_found(target.clone())
+                                    .with_fix_hint(
+                                        "Use `provide ext \"alias.method\" => <value>` where `alias` is declared by `#EXT:alias = \"...\"`.",
+                                    ),
+                                );
+                                continue;
+                            };
+                            if alias.is_empty() || method.is_empty() || method.contains('.') {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_EXT_TARGET",
+                                        Phase::Checker,
+                                        format!(
+                                            "test `{}` `provide ext` target `{target}` must follow `alias.method`",
+                                            node.id
+                                        ),
+                                        *span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("alias.method")
+                                    .with_found(target.clone()),
+                                );
+                                continue;
+                            }
+                            match self.ext_nodes.get(alias) {
+                                Some((_, Some(manifest), _)) => {
+                                    if !manifest.fns.contains_key(method) {
+                                        let mut valid: Vec<&str> =
+                                            manifest.fns.keys().map(String::as_str).collect();
+                                        valid.sort_unstable();
+                                        let hint = match closest_match(method, &valid, 2) {
+                                            Some(s) => format!(
+                                                "Did you mean `{alias}.{s}`? Available functions on `{}`: {}.",
+                                                manifest.id,
+                                                valid.join(", ")
+                                            ),
+                                            None => format!(
+                                                "Available functions on `{}`: {}.",
+                                                manifest.id,
+                                                valid.join(", ")
+                                            ),
+                                        };
+                                        self.diagnostics.push(
+                                            Diagnostic::error(
+                                                "E_UNKNOWN_EXT_FN",
+                                                Phase::Checker,
+                                                format!(
+                                                    "test `{}` mocks unknown function `{method}` on `#EXT:{alias}` (`{}`)",
+                                                    node.id, manifest.id
+                                                ),
+                                                *span,
+                                            )
+                                            .with_node_id(node.id.as_str())
+                                            .with_expected(valid.join(", "))
+                                            .with_found(target.clone())
+                                            .with_fix_hint(hint),
+                                        );
+                                    }
+                                }
+                                Some((_, None, _)) => {
+                                    // #EXT alias declared without loaded ABI manifest: allow mocking.
+                                }
+                                None => {
+                                    let mut aliases: Vec<&str> =
+                                        self.ext_nodes.keys().map(String::as_str).collect();
+                                    aliases.sort_unstable();
+                                    let expected_str = if aliases.is_empty() {
+                                        "declared #EXT:<alias>".to_string()
+                                    } else {
+                                        aliases.join(", ")
+                                    };
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_UNKNOWN_EXT_ALIAS",
+                                            Phase::Checker,
+                                            format!(
+                                                "test `{}` mocks undeclared `#EXT` alias `{alias}` in `{target}`",
+                                                node.id
+                                            ),
+                                            *span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected(expected_str)
+                                        .with_found(alias.to_string())
+                                        .with_fix_hint(format!(
+                                            "Declare `#EXT:{alias} = \"org/pkg@1.0\"` or mock an existing `#EXT` alias."
+                                        )),
+                                    );
+                                }
+                            }
+                        }
+                        TestStmt::ProvideClock { value, span } => {
+                            let ty = self.eval_expr(node.id.as_str(), value, &test_locals, None);
+                            if !matches!(
+                                ty,
+                                AionType::Str
+                                    | AionType::I32
+                                    | AionType::I64
+                                    | AionType::F64
+                                    | AionType::Ts
+                                    | AionType::Any
+                                    | AionType::Unknown
+                            ) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_TYPE_MISMATCH",
+                                        Phase::Checker,
+                                        format!(
+                                            "test `{}` `provide clock` expects ISO-8601 `str` or unix ms `i32`/`f64`, found `{ty}`",
+                                            node.id
+                                        ),
+                                        value.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("str | i32 | f64")
+                                    .with_found(ty.to_string()),
+                                );
+                            } else if let ExprKind::Str(raw) = &value.kind {
+                                let trimmed = raw.trim();
+                                let looks_valid = trimmed.parse::<f64>().is_ok()
+                                    || (trimmed.len() >= 10
+                                        && trimmed.as_bytes().get(4) == Some(&b'-')
+                                        && trimmed.as_bytes().get(7) == Some(&b'-'));
+                                if !looks_valid {
+                                    self.diagnostics.push(
+                                        Diagnostic::error(
+                                            "E_INVALID_PROP",
+                                            Phase::Checker,
+                                            format!(
+                                                "test `{}` `provide clock` literal `{raw}` is not a valid ISO-8601 timestamp or unix ms string",
+                                                node.id
+                                            ),
+                                            *span,
+                                        )
+                                        .with_node_id(node.id.as_str())
+                                        .with_expected("YYYY-MM-DDTHH:MM:SSZ or unix ms")
+                                        .with_found(raw.clone()),
+                                    );
+                                }
+                            }
+                        }
+                        TestStmt::ProvideFs {
+                            path,
+                            content,
+                            span,
+                        } => {
+                            if path.is_empty()
+                                || path.contains('\0')
+                                || path.split(['/', '\\']).any(|seg| seg == "..")
+                            {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!(
+                                            "test `{}` `provide fs` has invalid virtual path `{path}`",
+                                            node.id
+                                        ),
+                                        *span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("non-empty path without `..`")
+                                    .with_found(path.clone()),
+                                );
+                            }
+                            let ty = self.eval_expr(node.id.as_str(), content, &test_locals, None);
+                            if !matches!(ty, AionType::Str | AionType::Any | AionType::Unknown) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_TYPE_MISMATCH",
+                                        Phase::Checker,
+                                        format!(
+                                            "test `{}` `provide fs` content expects `str`, found `{ty}`",
+                                            node.id
+                                        ),
+                                        content.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("str")
+                                    .with_found(ty.to_string()),
+                                );
+                            }
+                        }
+                        TestStmt::ProvideEnv { key, value, span } => {
+                            if key.trim().is_empty() {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_INVALID_PROP",
+                                        Phase::Checker,
+                                        format!(
+                                            "test `{}` `provide env` requires a non-empty variable name",
+                                            node.id
+                                        ),
+                                        *span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("non-empty env var key"),
+                                );
+                            }
+                            let ty = self.eval_expr(node.id.as_str(), value, &test_locals, None);
+                            if !matches!(ty, AionType::Str | AionType::Any | AionType::Unknown) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_TYPE_MISMATCH",
+                                        Phase::Checker,
+                                        format!(
+                                            "test `{}` `provide env` value expects `str`, found `{ty}`",
+                                            node.id
+                                        ),
+                                        value.span,
+                                    )
+                                    .with_node_id(node.id.as_str())
+                                    .with_expected("str")
+                                    .with_found(ty.to_string()),
+                                );
+                            }
                         }
                         TestStmt::ApiCall {
                             payload, headers, ..
                         } => {
                             if let Some(p) = payload {
-                                let _ = self.eval_expr(node.id.as_str(), p, &empty_locals, None);
+                                let _ = self.eval_expr(node.id.as_str(), p, &test_locals, None);
                             }
                             if let Some(h) = headers {
-                                let _ = self.eval_expr(node.id.as_str(), h, &empty_locals, None);
+                                let _ = self.eval_expr(node.id.as_str(), h, &test_locals, None);
                             }
                         }
                         TestStmt::Tick { .. } => {}
@@ -1971,6 +2337,94 @@ impl<'a> Checker<'a> {
                                 model.name,
                                 known.join(", ")
                             )),
+                        );
+                    }
+                }
+                true
+            }
+            (ExprKind::Object(entries), AionType::ExtType { ext_alias, name }) => {
+                let mut found_fields: Option<Vec<(String, String)>> = None;
+                let mut resolved_alias: Option<String> = None;
+                if let Some(alias) = ext_alias {
+                    if let Some((_, Some(manifest), _)) = self.ext_nodes.get(alias) {
+                        if let Some(fields) = manifest.types.get(name) {
+                            found_fields = Some(
+                                fields
+                                    .iter()
+                                    .map(|(k, v)| (k.clone(), v.clone()))
+                                    .collect(),
+                            );
+                            resolved_alias = Some(alias.clone());
+                        }
+                    }
+                } else {
+                    for (alias, (_, maybe_manifest, _)) in &self.ext_nodes {
+                        if let Some(manifest) = maybe_manifest {
+                            if let Some(fields) = manifest.types.get(name) {
+                                found_fields = Some(
+                                    fields
+                                        .iter()
+                                        .map(|(k, v)| (k.clone(), v.clone()))
+                                        .collect(),
+                                );
+                                resolved_alias = Some(alias.clone());
+                                break;
+                            }
+                        }
+                    }
+                }
+                let Some(fields) = found_fields else {
+                    return false;
+                };
+                let known: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+                for (k, v) in entries {
+                    if let Some((_, raw_ty)) = fields.iter().find(|(fk, _)| fk == k) {
+                        let fty = match AionType::parse(raw_ty).unwrap_or(AionType::Unknown) {
+                            AionType::ExtType { ext_alias: None, name: tn } => AionType::ExtType {
+                                ext_alias: resolved_alias.clone(),
+                                name: tn,
+                            },
+                            AionType::List(inner) => match *inner {
+                                AionType::ExtType { ext_alias: None, name: tn } => AionType::List(Box::new(
+                                    AionType::ExtType {
+                                        ext_alias: resolved_alias.clone(),
+                                        name: tn,
+                                    },
+                                )),
+                                other => AionType::List(Box::new(other)),
+                            },
+                            other => other,
+                        };
+                        if !self.check_expr_compatible(node_id, v, &fty, locals) {
+                            let actual = self.eval_expr(node_id, v, locals, None);
+                            if actual != AionType::Unknown && !actual.is_assignable_to(&fty) {
+                                self.diagnostics.push(
+                                    Diagnostic::error(
+                                        "E_TYPE_MISMATCH",
+                                        Phase::Ext,
+                                        format!(
+                                            "field `{k}` on external type `@{name}` expects `{fty}`, found `{actual}`"
+                                        ),
+                                        v.span,
+                                    )
+                                    .with_node_id(node_id)
+                                    .with_expected(fty.to_string())
+                                    .with_found(actual.to_string()),
+                                );
+                            }
+                        }
+                    } else {
+                        let _ = self.eval_expr(node_id, v, locals, None);
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E_UNKNOWN_FIELD",
+                                Phase::Ext,
+                                format!("object literal for external type `@{name}` has unknown field `{k}`"),
+                                v.span,
+                            )
+                            .with_node_id(node_id)
+                            .with_expected(known.join(", "))
+                            .with_found(k.clone()),
                         );
                     }
                 }

@@ -1521,6 +1521,69 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         .map_with_span(move |(target, value), range| TestStmt::MockExt {
             target,
             value,
+            once: false,
+            span: to_span(src, range),
+        });
+
+    let test_provide_ext = select! { Token::Ident(s) if s == "provide" => () }
+        .ignore_then(select! {
+            Token::Ident(s) if s == "ext" => false,
+            Token::Ident(s) if s == "ext_once" => true,
+        })
+        .then(string_parser())
+        .then_ignore(just(Token::FatArrow))
+        .then(expr_parser(src))
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(move |((once, target), value), range| TestStmt::MockExt {
+            target,
+            value,
+            once,
+            span: to_span(src, range),
+        });
+
+    let test_provide_clock = select! { Token::Ident(s) if s == "provide" => () }
+        .ignore_then(select! { Token::Ident(s) if s == "clock" => () })
+        .ignore_then(expr_parser(src))
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(move |value, range| TestStmt::ProvideClock {
+            value,
+            span: to_span(src, range),
+        });
+
+    let test_provide_fs = select! { Token::Ident(s) if s == "provide" => () }
+        .ignore_then(select! { Token::Ident(s) if s == "fs" => () })
+        .ignore_then(string_parser())
+        .then_ignore(just(Token::FatArrow))
+        .then(expr_parser(src))
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(move |(path, content), range| TestStmt::ProvideFs {
+            path,
+            content,
+            span: to_span(src, range),
+        });
+
+    let test_provide_env = select! { Token::Ident(s) if s == "provide" => () }
+        .ignore_then(select! { Token::Ident(s) if s == "env" => () })
+        .ignore_then(string_parser())
+        .then_ignore(just(Token::FatArrow))
+        .then(expr_parser(src))
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(move |(key, value), range| TestStmt::ProvideEnv {
+            key,
+            value,
+            span: to_span(src, range),
+        });
+
+    let test_forall = select! { Token::Ident(s) if s == "forall" => () }
+        .ignore_then(
+            field_def_parser(src)
+                .separated_by(just(Token::Comma))
+                .at_least(1)
+                .allow_trailing(),
+        )
+        .then_ignore(just(Token::Semi).or_not())
+        .map_with_span(move |vars, range| TestStmt::Forall {
+            vars,
             span: to_span(src, range),
         });
 
@@ -1570,25 +1633,39 @@ pub fn program_parser<'a>(src: &'a str) -> impl Parser<Token, Program, Error = S
         test_nav,
         test_run,
         test_set,
+        test_provide_ext,
+        test_provide_clock,
+        test_provide_fs,
+        test_provide_env,
+        test_forall,
         test_mock_ext,
         test_assert,
         test_api_call,
     ));
 
+    let test_props = srv_prop
+        .clone()
+        .separated_by(just(Token::Comma))
+        .allow_trailing()
+        .delimited_by(just(Token::LBracket), just(Token::RBracket))
+        .or_not()
+        .map(|p| p.unwrap_or_default());
+
     let test_node = select! { Token::NodeTag(t) if t.starts_with("#TEST") => t }
         .then_ignore(just(Token::Colon))
         .then(ident_parser())
+        .then(test_props)
         .then(
             test_stmt
                 .repeated()
                 .delimited_by(just(Token::LBrace), just(Token::RBrace)),
         )
-        .map_with_span(move |((id, kind), steps), range| FlatNode {
+        .map_with_span(move |(((id, kind), props), steps), range| FlatNode {
             id: NodeId::new(id),
             span: to_span(src, range),
             source_file: None,
             module_id: None,
-            kind: NodeKind::Test(TestNode { kind, steps }),
+            kind: NodeKind::Test(TestNode { kind, props, steps }),
         });
 
     let top_node = choice((

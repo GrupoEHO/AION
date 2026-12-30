@@ -52,6 +52,7 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
     let mut sqlite_dbs: BTreeMap<String, SqlitePlugin> = BTreeMap::new();
     let mut desktop_aliases: BTreeSet<String> = BTreeSet::new();
     let mut fs_aliases: BTreeSet<String> = BTreeSet::new();
+    let mut offline_aliases: BTreeSet<String> = BTreeSet::new();
     let mut ext_aliases: BTreeMap<String, String> = BTreeMap::new();
 
     let mut persisted_signals: Vec<String> = Vec::new();
@@ -67,6 +68,10 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
             }
             NodeKind::Ext(ext) if ext.module_id == "aion/fs" => {
                 fs_aliases.insert(ext.alias.clone());
+            }
+            NodeKind::Ext(ext) if ext.module_id == "aion/offline" => {
+                offline_aliases.insert(ext.alias.clone());
+                ext_aliases.insert(ext.alias.clone(), ext.module_id.clone());
             }
             NodeKind::Ext(ext) => {
                 ext_aliases.insert(ext.alias.clone(), ext.module_id.clone());
@@ -137,6 +142,8 @@ pub fn run_sim(program: &Program, args: &Value) -> Result<(Value, bool), String>
         sqlite_dbs,
         desktop_aliases,
         fs_aliases,
+        offline_aliases,
+        offline: SimOfflineState::from_args(args.get("online"), now_ms as i64),
         ext_aliases,
         ext_mocks,
         ext_calls: Vec::new(),
@@ -494,6 +501,24 @@ enum RtSignal {
     Fault(i32, String),
 }
 
+struct SimOfflineState {
+    online: bool,
+    now_ms: i64,
+    cache: BTreeMap<String, BTreeMap<String, String>>,
+    queues: BTreeMap<String, Vec<Value>>,
+}
+
+impl SimOfflineState {
+    fn from_args(online_arg: Option<&Value>, now_ms: i64) -> Self {
+        Self {
+            online: online_arg.and_then(Value::as_bool).unwrap_or(true),
+            now_ms,
+            cache: BTreeMap::new(),
+            queues: BTreeMap::new(),
+        }
+    }
+}
+
 struct SimContext<'a> {
     program: &'a Program,
     signals: &'a mut SignalStore,
@@ -501,6 +526,8 @@ struct SimContext<'a> {
     sqlite_dbs: BTreeMap<String, SqlitePlugin>,
     desktop_aliases: BTreeSet<String>,
     fs_aliases: BTreeSet<String>,
+    offline_aliases: BTreeSet<String>,
+    offline: SimOfflineState,
     ext_aliases: BTreeMap<String, String>,
     ext_mocks: SimExtMocks,
     ext_calls: Vec<Value>,
@@ -552,6 +579,14 @@ impl<'a> SimContext<'a> {
         Ok(())
     }
     fn exec_step(&mut self, step_idx: usize, step: &Value) -> Result<(), String> {
+        if let Some(online_val) = step.get("set_online").and_then(Value::as_bool) {
+            self.offline.online = online_val;
+            let ev = if online_val { "online" } else { "offline" };
+            self.trace.push(format!("SET_ONLINE {online_val} -> @{ev}"));
+            self.dispatch_global_event(ev)?;
+            return Ok(());
+        }
+
         if let Some(ev_name) = step.get("event").and_then(Value::as_str) {
             if ev_name == "init" {
                 self.dispatch_global_event("init")?;
@@ -1443,6 +1478,8 @@ impl<'a> SimContext<'a> {
                         return self.invoke_desktop(alias, field, args, locals);
                     } else if self.fs_aliases.contains(alias) {
                         return self.invoke_fs(alias, field, args, locals);
+                    } else if self.offline_aliases.contains(alias) {
+                        return self.invoke_offline(alias, field, args, locals);
                     } else if self.ext_aliases.contains_key(alias) {
                         return self.invoke_mock_ext(alias, field, args, locals);
                     }
@@ -1855,6 +1892,8 @@ impl<'a> SimContext<'a> {
                             let _ = self.invoke_desktop(alias, method, args, locals)?;
                         } else if self.fs_aliases.contains(alias) {
                             let _ = self.invoke_fs(alias, method, args, locals)?;
+                        } else if self.offline_aliases.contains(alias) {
+                            let _ = self.invoke_offline(alias, method, args, locals)?;
                         } else if self.ext_aliases.contains_key(alias) {
                             let _ = self.invoke_mock_ext(alias, method, args, locals)?;
                         }
@@ -2115,6 +2154,214 @@ impl<'a> SimContext<'a> {
         }
     }
 
+    fn invoke_offline(
+        &mut self,
+        alias: &str,
+        method: &str,
+        args: &[Expr],
+        locals: &BTreeMap<String, SignalValue>,
+    ) -> Result<SignalValue, String> {
+        let ev: Vec<SignalValue> = args
+            .iter()
+            .map(|a| self.signals.eval_expr(a, locals))
+            .collect();
+        let ev_json: Vec<Value> = ev
+            .iter()
+            .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+            .collect();
+        let alias_key = format!("{alias}.{method}");
+        self.ext_calls.push(json!({
+            "call": alias_key,
+            "module": "aion/offline",
+            "args": ev_json
+        }));
+        self.trace.push(format!("OFFLINE {alias_key}"));
+
+        // Allow optional ext_mocks override (e.g. simulating 403/409/500 during queue_drain).
+        if let Some(reply) = self
+            .ext_mocks
+            .take_reply(&alias_key, Some("aion/offline.queue_drain").filter(|_| method == "queue_drain"))
+        {
+            if let Some(err_msg) = reply.get("$err").and_then(Value::as_str) {
+                return Err(err_msg.to_string());
+            }
+            return Ok(json_to_signal_value(&reply));
+        }
+
+        let arg_str = |idx: usize| -> String {
+            ev.get(idx).map(|v| v.to_string()).unwrap_or_default()
+        };
+        let cid = {
+            let raw = arg_str(0);
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                "default".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+
+        match method {
+            "is_online" => Ok(SignalValue::Bool(self.offline.online)),
+            "cache_set" => {
+                let key = arg_str(1);
+                let val = arg_str(2);
+                if key.is_empty() {
+                    return Ok(SignalValue::Bool(false));
+                }
+                self.offline
+                    .cache
+                    .entry(cid)
+                    .or_default()
+                    .insert(key, val);
+                Ok(SignalValue::Bool(true))
+            }
+            "cache_get" => {
+                let key = arg_str(1);
+                let found = self
+                    .offline
+                    .cache
+                    .get(&cid)
+                    .and_then(|b| b.get(&key))
+                    .cloned()
+                    .unwrap_or_default();
+                Ok(SignalValue::Str(found))
+            }
+            "cache_del" => {
+                let key = arg_str(1);
+                if let Some(b) = self.offline.cache.get_mut(&cid) {
+                    b.remove(&key);
+                }
+                Ok(SignalValue::Bool(true))
+            }
+            "cache_clear" => {
+                self.offline.cache.remove(&cid);
+                Ok(SignalValue::Bool(true))
+            }
+            "queue_push" => {
+                let id_raw = arg_str(1);
+                let http_method = {
+                    let m = arg_str(2).trim().to_ascii_uppercase();
+                    if m.is_empty() { "POST".to_string() } else { m }
+                };
+                let path = arg_str(3).trim().to_string();
+                let payload_b64 = arg_str(4);
+                let content_type = {
+                    let ct = arg_str(5).trim().to_string();
+                    if ct.is_empty() {
+                        "application/x-protobuf".to_string()
+                    } else {
+                        ct
+                    }
+                };
+                if path.is_empty() {
+                    return Err("bad_request: queue_push requires path".to_string());
+                }
+                let next_idx = self.offline.queues.get(&cid).map(|q| q.len()).unwrap_or(0) + 1;
+                let id = if id_raw.trim().is_empty() {
+                    format!("q_{next_idx}")
+                } else {
+                    id_raw.trim().to_string()
+                };
+                let item = json!({
+                    "id": id,
+                    "cid": cid,
+                    "method": http_method,
+                    "path": path,
+                    "payload_b64": payload_b64,
+                    "content_type": content_type,
+                    "created_at": format!("{}", self.offline.now_ms),
+                    "retries": 0,
+                    "last_error": ""
+                });
+                self.offline
+                    .queues
+                    .entry(cid)
+                    .or_default()
+                    .push(item.clone());
+                Ok(json_to_signal_value(&item))
+            }
+            "queue_list" => {
+                let list = self.offline.queues.get(&cid).cloned().unwrap_or_default();
+                Ok(json_to_signal_value(&Value::Array(list)))
+            }
+            "queue_count" => {
+                let cnt = self.offline.queues.get(&cid).map(|q| q.len()).unwrap_or(0);
+                Ok(SignalValue::I32(cnt as i32))
+            }
+            "queue_remove" => {
+                let id = arg_str(1);
+                let mut removed = false;
+                if let Some(q) = self.offline.queues.get_mut(&cid) {
+                    let before = q.len();
+                    q.retain(|it| it.get("id").and_then(Value::as_str) != Some(id.as_str()));
+                    removed = q.len() != before;
+                }
+                Ok(SignalValue::Bool(removed))
+            }
+            "queue_fail" => {
+                let id = arg_str(1);
+                let err_msg = arg_str(2);
+                let mut updated = false;
+                if let Some(q) = self.offline.queues.get_mut(&cid) {
+                    for it in q.iter_mut() {
+                        if it.get("id").and_then(Value::as_str) == Some(id.as_str()) {
+                            let cur = it.get("retries").and_then(Value::as_i64).unwrap_or(0);
+                            if let Some(obj) = it.as_object_mut() {
+                                obj.insert("retries".to_string(), json!(cur + 1));
+                                obj.insert("last_error".to_string(), Value::String(err_msg.clone()));
+                                updated = true;
+                            }
+                        }
+                    }
+                }
+                Ok(SignalValue::Bool(updated))
+            }
+            "queue_clear" => {
+                self.offline.queues.remove(&cid);
+                Ok(SignalValue::Bool(true))
+            }
+            "queue_drain" => {
+                if !self.offline.online {
+                    let mut remaining_items =
+                        self.offline.queues.get(&cid).cloned().unwrap_or_default();
+                    let failed = if let Some(first) = remaining_items.first_mut() {
+                        let cur = first.get("retries").and_then(Value::as_i64).unwrap_or(0);
+                        if let Some(obj) = first.as_object_mut() {
+                            obj.insert("retries".to_string(), json!(cur + 1));
+                            obj.insert("last_error".to_string(), json!("Sin conexión"));
+                        }
+                        self.offline.queues.insert(cid.clone(), remaining_items.clone());
+                        1
+                    } else {
+                        0
+                    };
+                    let res = json!({
+                        "processed": 0,
+                        "succeeded": 0,
+                        "failed": failed,
+                        "conflicts": 0,
+                        "remaining": remaining_items.len(),
+                        "items": remaining_items
+                    });
+                    return Ok(json_to_signal_value(&res));
+                }
+                let drained = self.offline.queues.remove(&cid).unwrap_or_default();
+                let count = drained.len() as i32;
+                let res = json!({
+                    "processed": count,
+                    "succeeded": count,
+                    "failed": 0,
+                    "conflicts": 0,
+                    "remaining": 0,
+                    "items": []
+                });
+                Ok(json_to_signal_value(&res))
+            }
+            other => Err(format!("unknown aion/offline method `{other}`")),
+        }
+    }
+
     fn invoke_fs(
         &mut self,
         alias: &str,
@@ -2322,8 +2569,8 @@ fn json_values_match(actual: &Value, expected: &Value) -> bool {
 }
 
 /// Executes a declarative `#TEST_<name>:UI` block directly against a fresh deterministic
-/// `SimContext`, supporting interleaved `tap`, `change`, `tick`, `nav`, `run`, `set`,
-/// `mock ext`, and `assert <bool_expr>` steps.
+/// `SimContext`, supporting `provide ext`, `provide ext_once`, `provide clock`, `provide fs`,
+/// `provide env`, `tap`, `change`, `tick`, `nav`, `run`, `set`, `mock ext`, and `assert` steps.
 pub fn run_ui_test_steps(
     program: &Program,
     steps: &[aion_ast::TestStmt],
@@ -2335,14 +2582,66 @@ pub fn run_ui_test_steps(
             .unwrap_or_else(|| "IR lowering failed".to_string())
     })?;
     let expanded = lowered.into_program();
+    run_ui_test_steps_expanded(&expanded, steps, &BTreeMap::new())
+}
 
-    let now_ms = resolve_sim_now_ms(None)?;
-    let mut signals = SignalStore::from_program_with_now(&expanded, Some(now_ms));
+fn run_ui_test_steps_expanded(
+    expanded: &Program,
+    steps: &[aion_ast::TestStmt],
+    initial_locals: &BTreeMap<String, SignalValue>,
+) -> Result<(), String> {
+    // Pre-apply leading declarative `provide` statements before initializing signals and `@init`
+    // so `NOW()`, initial `fs` reads, and `@init` `#EXT` calls see deterministic handlers.
+    let mut initial_now_val: Option<Value> = None;
+    let mut initial_ext_mocks = SimExtMocks::default();
+    let mut initial_vfs: BTreeMap<String, String> = BTreeMap::new();
+    let mut pre_applied_count = 0usize;
+    for step in steps {
+        match step {
+            aion_ast::TestStmt::Forall { .. } => {
+                pre_applied_count += 1;
+            }
+            aion_ast::TestStmt::ProvideClock { value, .. } => {
+                initial_now_val = Some(crate::test_runner::eval_const_expr_to_json(value));
+                pre_applied_count += 1;
+            }
+            aion_ast::TestStmt::MockExt { target, value, once, .. } => {
+                let val = crate::test_runner::eval_const_expr_to_json(value);
+                if *once {
+                    initial_ext_mocks
+                        .queues
+                        .entry(target.clone())
+                        .or_default()
+                        .push_back(val);
+                } else {
+                    initial_ext_mocks.sticky.insert(target.clone(), val);
+                }
+                pre_applied_count += 1;
+            }
+            aion_ast::TestStmt::ProvideFs { path, content, .. } => {
+                let val = crate::test_runner::eval_const_expr_to_json(content);
+                let text = match val {
+                    Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                initial_vfs.insert(path.clone(), text);
+                pre_applied_count += 1;
+            }
+            aion_ast::TestStmt::ProvideEnv { .. } => {
+                pre_applied_count += 1;
+            }
+            _ => break,
+        }
+    }
+
+    let now_ms = resolve_sim_now_ms(initial_now_val.as_ref())?;
+    let mut signals = SignalStore::from_program_with_now(expanded, Some(now_ms));
     let mut signal_types: BTreeMap<NodeId, AionType> = BTreeMap::new();
     let mut active_route: Option<NodeId> = None;
     let mut sqlite_dbs: BTreeMap<String, SqlitePlugin> = BTreeMap::new();
     let mut desktop_aliases: BTreeSet<String> = BTreeSet::new();
     let mut fs_aliases: BTreeSet<String> = BTreeSet::new();
+    let mut offline_aliases: BTreeSet<String> = BTreeSet::new();
     let mut ext_aliases: BTreeMap<String, String> = BTreeMap::new();
 
     for node in &expanded.nodes {
@@ -2357,6 +2656,9 @@ pub fn run_ui_test_steps(
                     desktop_aliases.insert(e.alias.clone());
                 } else if e.module_id == "aion/fs" {
                     fs_aliases.insert(e.alias.clone());
+                } else if e.module_id == "aion/offline" {
+                    offline_aliases.insert(e.alias.clone());
+                    ext_aliases.insert(e.alias.clone(), e.module_id.clone());
                 } else {
                     ext_aliases.insert(e.alias.clone(), e.module_id.clone());
                 }
@@ -2371,17 +2673,19 @@ pub fn run_ui_test_steps(
     }
 
     let mut ctx = SimContext {
-        program: &expanded,
+        program: expanded,
         signals: &mut signals,
         signal_types: &signal_types,
         sqlite_dbs,
         desktop_aliases,
         fs_aliases,
+        offline_aliases,
+        offline: SimOfflineState::from_args(None, now_ms as i64),
         ext_aliases,
-        ext_mocks: SimExtMocks::default(),
+        ext_mocks: initial_ext_mocks,
         ext_calls: Vec::new(),
         desktop: SimDesktopState::from_args(None),
-        vfs: BTreeMap::new(),
+        vfs: initial_vfs,
         active_route,
         toasts: Vec::new(),
         beeps: 0,
@@ -2400,7 +2704,11 @@ pub fn run_ui_test_steps(
     ctx.dispatch_global_event("init")?;
 
     for (idx, step) in steps.iter().enumerate() {
+        if idx < pre_applied_count {
+            continue;
+        }
         match step {
+            aion_ast::TestStmt::Forall { .. } => {}
             aion_ast::TestStmt::Tap { node, index, .. } => {
                 let step_json = match index {
                     Some(i) => json!({ "tap": node.as_str(), "index": i }),
@@ -2409,7 +2717,7 @@ pub fn run_ui_test_steps(
                 ctx.exec_step(idx, &step_json)?;
             }
             aion_ast::TestStmt::Change { node, value, .. } => {
-                let val = ctx.signals.eval_expr(value, &BTreeMap::new());
+                let val = ctx.signals.eval_expr(value, initial_locals);
                 let step_json = json!({ "change": node.as_str(), "value": serde_json::to_value(&val).unwrap_or(Value::Null) });
                 ctx.exec_step(idx, &step_json)?;
             }
@@ -2422,21 +2730,37 @@ pub fn run_ui_test_steps(
                 ctx.exec_step(idx, &step_json)?;
             }
             aion_ast::TestStmt::Run { action, args, .. } => {
-                ctx.run_action_node(action, args, &BTreeMap::new(), 0)?;
+                ctx.run_action_node(action, args, initial_locals, 0)?;
             }
             aion_ast::TestStmt::Set { signal, value, .. } => {
-                let val = ctx.signals.eval_expr(value, &BTreeMap::new());
+                let val = ctx.signals.eval_expr(value, initial_locals);
                 let coerced = ctx.coerce_for_signal(signal, val);
                 ctx.signals
                     .set(signal, coerced)
                     .map_err(|e| format!("step #{idx}: {e}"))?;
             }
-            aion_ast::TestStmt::MockExt { target, value, .. } => {
+            aion_ast::TestStmt::MockExt { target, value, once, .. } => {
                 let val = crate::test_runner::eval_const_expr_to_json(value);
-                ctx.ext_mocks.sticky.insert(target.clone(), val);
+                if *once {
+                    ctx.ext_mocks.queues.entry(target.clone()).or_default().push_back(val);
+                } else {
+                    ctx.ext_mocks.sticky.insert(target.clone(), val);
+                }
             }
+            aion_ast::TestStmt::ProvideClock { value, .. } => {
+                let val = crate::test_runner::eval_const_expr_to_json(value);
+                let ms = resolve_sim_now_ms(Some(&val))
+                    .map_err(|e| format!("step #{idx}: {e}"))?;
+                ctx.signals.set_now_ms(Some(ms));
+                ctx.offline.now_ms = ms as i64;
+            }
+            aion_ast::TestStmt::ProvideFs { path, content, .. } => {
+                let val = ctx.signals.eval_expr(content, initial_locals);
+                ctx.vfs.insert(path.clone(), val.to_string());
+            }
+            aion_ast::TestStmt::ProvideEnv { .. } => {}
             aion_ast::TestStmt::Assert { expr, .. } => {
-                let res = ctx.signals.eval_expr(expr, &BTreeMap::new());
+                let res = ctx.signals.eval_expr(expr, initial_locals);
                 if !res.is_truthy() {
                     return Err(format!(
                         "step #{idx} (line {}): assertion failed (evaluated to `{res}`)",
@@ -2453,6 +2777,444 @@ pub fn run_ui_test_steps(
     }
 
     Ok(())
+}
+
+/// Result of executing a deterministic `#TEST_<name>:PROP[cases:N, seed:S]` block.
+#[derive(Debug, Clone)]
+pub struct PropTestReport {
+    pub cases_run: usize,
+    pub seed: u64,
+    pub passed: bool,
+    pub error: Option<String>,
+    pub counterexample: Option<BTreeMap<String, Value>>,
+    pub shrink_steps: usize,
+}
+
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn gen_range_i64(&mut self, lo: i64, hi: i64) -> i64 {
+        if lo >= hi {
+            return lo;
+        }
+        let span = (hi as i128 - lo as i128) as u128 + 1;
+        let r = (self.next_u64() as u128) % span;
+        (lo as i128 + r as i128) as i64
+    }
+
+    fn gen_f64_unit(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+}
+
+fn eval_constraint_num(expr: &Expr) -> Option<f64> {
+    match &expr.kind {
+        ExprKind::Int(n) => Some(*n as f64),
+        ExprKind::Float(f) => Some(*f),
+        ExprKind::Binary {
+            op: BinaryOp::Sub,
+            left,
+            right,
+        } => Some(eval_constraint_num(left)? - eval_constraint_num(right)?),
+        _ => None,
+    }
+}
+
+fn prop_int_bounds(field: &aion_ast::FieldDef, unsigned: bool) -> (i64, i64) {
+    let mut min_v: Option<i64> = None;
+    let mut max_v: Option<i64> = None;
+    for c in &field.constraints {
+        if c.key == "min" {
+            min_v = eval_constraint_num(&c.value).map(|v| v.ceil() as i64);
+        } else if c.key == "max" {
+            max_v = eval_constraint_num(&c.value).map(|v| v.floor() as i64);
+        }
+    }
+    let (mut lo, mut hi) = match (min_v, max_v) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(a), None) => (a, a.saturating_add(200)),
+        (None, Some(b)) => (if unsigned { 0 } else { b.saturating_sub(200) }, b),
+        (None, None) => {
+            if unsigned {
+                (0, 200)
+            } else {
+                (-100, 100)
+            }
+        }
+    };
+    if unsigned && lo < 0 {
+        lo = 0;
+    }
+    if hi < lo {
+        hi = lo;
+    }
+    (lo, hi)
+}
+
+fn prop_float_bounds(field: &aion_ast::FieldDef) -> (f64, f64) {
+    let mut min_v: Option<f64> = None;
+    let mut max_v: Option<f64> = None;
+    for c in &field.constraints {
+        if c.key == "min" {
+            min_v = eval_constraint_num(&c.value);
+        } else if c.key == "max" {
+            max_v = eval_constraint_num(&c.value);
+        }
+    }
+    let (lo, mut hi) = match (min_v, max_v) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(a), None) => (a, a + 200.0),
+        (None, Some(b)) => (b - 200.0, b),
+        (None, None) => (-100.0, 100.0),
+    };
+    if hi < lo {
+        hi = lo;
+    }
+    (lo, hi)
+}
+
+fn prop_str_bounds(field: &aion_ast::FieldDef) -> (usize, usize) {
+    let mut min_len: usize = 0;
+    let mut max_len: Option<usize> = None;
+    for c in &field.constraints {
+        if c.key == "min_len" {
+            if let Some(v) = eval_constraint_num(&c.value) {
+                min_len = v.max(0.0) as usize;
+            }
+        } else if c.key == "max_len" {
+            if let Some(v) = eval_constraint_num(&c.value) {
+                max_len = Some(v.max(0.0) as usize);
+            }
+        }
+    }
+    let hi = max_len.unwrap_or_else(|| min_len.max(16)).max(min_len);
+    (min_len, hi.min(64))
+}
+
+fn gen_prop_value(
+    field: &aion_ast::FieldDef,
+    expanded: &Program,
+    case_idx: usize,
+    rng: &mut SplitMix64,
+) -> Result<SignalValue, String> {
+    match &field.ty {
+        AionType::I32 | AionType::I64 => {
+            let (lo, hi) = prop_int_bounds(field, false);
+            let v = match case_idx {
+                0 => lo,
+                1 => hi,
+                2 => 0i64.clamp(lo, hi),
+                3 => 1i64.clamp(lo, hi),
+                4 => (-1i64).clamp(lo, hi),
+                _ => rng.gen_range_i64(lo, hi),
+            };
+            Ok(SignalValue::I32(v.clamp(i32::MIN as i64, i32::MAX as i64) as i32))
+        }
+        AionType::U32 | AionType::U64 => {
+            let (lo, hi) = prop_int_bounds(field, true);
+            let v = match case_idx {
+                0 => lo,
+                1 => hi,
+                2 => 0i64.clamp(lo, hi),
+                3 => 1i64.clamp(lo, hi),
+                _ => rng.gen_range_i64(lo, hi),
+            };
+            Ok(SignalValue::I32(v.clamp(0, i32::MAX as i64) as i32))
+        }
+        AionType::F64 => {
+            let (lo, hi) = prop_float_bounds(field);
+            let v = match case_idx {
+                0 => lo,
+                1 => hi,
+                2 => 0.0f64.clamp(lo, hi),
+                3 => 1.0f64.clamp(lo, hi),
+                _ => {
+                    let raw = lo + rng.gen_f64_unit() * (hi - lo);
+                    ((raw * 1000.0).round() / 1000.0).clamp(lo, hi)
+                }
+            };
+            Ok(SignalValue::F64(v))
+        }
+        AionType::Bool => {
+            let b = match case_idx {
+                0 => false,
+                1 => true,
+                _ => (rng.next_u64() & 1) == 1,
+            };
+            Ok(SignalValue::Bool(b))
+        }
+        AionType::Str => {
+            let (lo, hi) = prop_str_bounds(field);
+            let s = match case_idx {
+                0 => "a".repeat(lo),
+                1 => "z".repeat(hi.min(32)),
+                _ => {
+                    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_-";
+                    let len = rng.gen_range_i64(lo as i64, hi as i64) as usize;
+                    let mut out = String::with_capacity(len);
+                    for _ in 0..len {
+                        let ch = ALPHABET[(rng.next_u64() as usize) % ALPHABET.len()] as char;
+                        out.push(ch);
+                    }
+                    out
+                }
+            };
+            Ok(SignalValue::Str(s))
+        }
+        AionType::EnumRef(enum_id) => {
+            let Some(node) = expanded.get(enum_id) else {
+                return Err(format!("unknown enum `{enum_id}` in `forall`"));
+            };
+            let NodeKind::Enum(en) = &node.kind else {
+                return Err(format!("`{enum_id}` is not an `#E` enum"));
+            };
+            if en.variants.is_empty() {
+                return Err(format!("enum `{enum_id}` has no variants"));
+            }
+            let idx = if case_idx < en.variants.len() {
+                case_idx
+            } else {
+                (rng.next_u64() as usize) % en.variants.len()
+            };
+            Ok(SignalValue::Str(en.variants[idx].clone()))
+        }
+        other => Err(format!(
+            "unsupported `forall` generator type `{other}` for `{}`",
+            field.name
+        )),
+    }
+}
+
+fn shrink_prop_candidates(
+    field: &aion_ast::FieldDef,
+    current: &SignalValue,
+    expanded: &Program,
+) -> Vec<SignalValue> {
+    let mut out: Vec<SignalValue> = Vec::new();
+    match (&field.ty, current) {
+        (AionType::I32 | AionType::I64 | AionType::U32 | AionType::U64, SignalValue::I32(cur)) => {
+            let unsigned = matches!(field.ty, AionType::U32 | AionType::U64);
+            let (lo, hi) = prop_int_bounds(field, unsigned);
+            let cur_i = *cur as i64;
+            let origin = 0i64.clamp(lo, hi);
+            if cur_i == origin {
+                return out;
+            }
+            let diff = cur_i - origin;
+            let mut raw = vec![
+                origin,
+                lo,
+                origin + diff / 2,
+                origin + (diff * 3) / 4,
+                cur_i - diff.signum(),
+            ];
+            raw.sort_by_key(|v| (v - origin).abs());
+            raw.dedup();
+            for cand in raw {
+                let c = cand.clamp(lo, hi);
+                if c != cur_i && (c - origin).abs() < (cur_i - origin).abs() {
+                    out.push(SignalValue::I32(c.clamp(i32::MIN as i64, i32::MAX as i64) as i32));
+                }
+            }
+        }
+        (AionType::F64, SignalValue::F64(cur)) => {
+            let (lo, hi) = prop_float_bounds(field);
+            let origin = 0.0f64.clamp(lo, hi);
+            if (*cur - origin).abs() < 1e-6 {
+                return out;
+            }
+            let diff = *cur - origin;
+            let cands = [
+                origin,
+                cur.trunc().clamp(lo, hi),
+                (origin + diff * 0.5).clamp(lo, hi),
+                (*cur - diff.signum()).clamp(lo, hi),
+            ];
+            for c in cands {
+                if (c - *cur).abs() > 1e-6 && (c - origin).abs() < (*cur - origin).abs() {
+                    out.push(SignalValue::F64(c));
+                }
+            }
+        }
+        (AionType::Bool, SignalValue::Bool(true)) => {
+            out.push(SignalValue::Bool(false));
+        }
+        (AionType::Str, SignalValue::Str(s)) => {
+            let (lo, _) = prop_str_bounds(field);
+            if s.len() > lo {
+                if lo == 0 {
+                    out.push(SignalValue::Str(String::new()));
+                }
+                let mid = (s.len() / 2).max(lo);
+                if mid < s.len() {
+                    out.push(SignalValue::Str(s.chars().take(mid).collect()));
+                }
+                out.push(SignalValue::Str(s.chars().take(s.len() - 1).collect()));
+                if s.len() > 1 {
+                    out.push(SignalValue::Str(s.chars().skip(1).collect()));
+                }
+            }
+            if let Some(pos) = s.chars().position(|c| c != 'a') {
+                let mut chars: Vec<char> = s.chars().collect();
+                chars[pos] = 'a';
+                let simplified: String = chars.into_iter().collect();
+                if simplified != *s {
+                    out.push(SignalValue::Str(simplified));
+                }
+            }
+        }
+        (AionType::EnumRef(enum_id), SignalValue::Str(cur)) => {
+            if let Some(NodeKind::Enum(en)) = expanded.get(enum_id).map(|n| &n.kind) {
+                if let Some(pos) = en.variants.iter().position(|v| v == cur) {
+                    for earlier in &en.variants[..pos] {
+                        out.push(SignalValue::Str(earlier.clone()));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Executes a declarative `#TEST_<name>:PROP[cases:N, seed:S]` property-based test block
+/// with deterministic SplitMix64 generation, boundary-first sampling, and automatic greedy
+/// shrinking of failing counterexamples.
+pub fn run_prop_test_steps(
+    program: &Program,
+    test_node: &aion_ast::TestNode,
+) -> PropTestReport {
+    let mut cases: usize = 64;
+    let mut seed: u64 = 0xA10A_2026_5EED_0001;
+    for p in &test_node.props {
+        match (p.key.as_str(), &p.value) {
+            ("cases", PropValue::Int(n)) if *n >= 1 => cases = (*n as usize).min(10_000),
+            ("seed", PropValue::Int(n)) => seed = *n as u64,
+            _ => {}
+        }
+    }
+
+    let lowered = match aion_ir::LoweredProgram::for_simulator(program) {
+        Ok(l) => l,
+        Err(diags) => {
+            let msg = diags
+                .first()
+                .map(|d| d.message.clone())
+                .unwrap_or_else(|| "IR lowering failed".to_string());
+            return PropTestReport {
+                cases_run: 0,
+                seed,
+                passed: false,
+                error: Some(msg),
+                counterexample: None,
+                shrink_steps: 0,
+            };
+        }
+    };
+    let expanded = lowered.into_program();
+
+    let mut forall_vars: Vec<aion_ast::FieldDef> = Vec::new();
+    for step in &test_node.steps {
+        if let aion_ast::TestStmt::Forall { vars, .. } = step {
+            forall_vars.extend(vars.iter().cloned());
+        }
+    }
+
+    let mut rng = SplitMix64::new(seed);
+    for case_idx in 0..cases {
+        let mut assignment: BTreeMap<String, SignalValue> = BTreeMap::new();
+        for var in &forall_vars {
+            match gen_prop_value(var, &expanded, case_idx, &mut rng) {
+                Ok(val) => {
+                    assignment.insert(var.name.clone(), val);
+                }
+                Err(e) => {
+                    return PropTestReport {
+                        cases_run: case_idx + 1,
+                        seed,
+                        passed: false,
+                        error: Some(e),
+                        counterexample: None,
+                        shrink_steps: 0,
+                    };
+                }
+            }
+        }
+
+        if let Err(mut fail_err) =
+            run_ui_test_steps_expanded(&expanded, &test_node.steps, &assignment)
+        {
+            // Greedy deterministic shrinking toward the minimal failing counterexample.
+            let mut shrink_steps = 0usize;
+            let mut eval_budget = 256usize;
+            loop {
+                let mut improved = false;
+                for var in &forall_vars {
+                    if eval_budget == 0 {
+                        break;
+                    }
+                    let Some(cur_val) = assignment.get(&var.name).cloned() else {
+                        continue;
+                    };
+                    let candidates = shrink_prop_candidates(var, &cur_val, &expanded);
+                    for cand in candidates {
+                        if eval_budget == 0 {
+                            break;
+                        }
+                        eval_budget -= 1;
+                        let mut trial = assignment.clone();
+                        trial.insert(var.name.clone(), cand.clone());
+                        if let Err(new_err) =
+                            run_ui_test_steps_expanded(&expanded, &test_node.steps, &trial)
+                        {
+                            assignment = trial;
+                            fail_err = new_err;
+                            shrink_steps += 1;
+                            improved = true;
+                            break;
+                        }
+                    }
+                }
+                if !improved || eval_budget == 0 {
+                    break;
+                }
+            }
+
+            let ce_json: BTreeMap<String, Value> = assignment
+                .into_iter()
+                .map(|(k, v)| (k, serde_json::to_value(v).unwrap_or(Value::Null)))
+                .collect();
+            return PropTestReport {
+                cases_run: case_idx + 1,
+                seed,
+                passed: false,
+                error: Some(fail_err),
+                counterexample: Some(ce_json),
+                shrink_steps,
+            };
+        }
+    }
+
+    PropTestReport {
+        cases_run: cases,
+        seed,
+        passed: true,
+        error: None,
+        counterexample: None,
+        shrink_steps: 0,
+    }
 }
 
 #[cfg(test)]
@@ -2617,6 +3379,107 @@ mod hito_9_1_sim_tests {
         assert_eq!(res["signals"]["#S_rows"].as_array().unwrap().len(), 2);
         assert_eq!(res["signals"]["#S_rows"][0]["name"], json!("Ana"));
         assert_eq!(res["signals"]["#S_rows"][1]["idx"], json!(2));
+    }
+
+    #[test]
+    fn offline_ext_cache_cid_isolation_and_fifo_queue_drain() {
+        let src = r#"
+#EXT:off = "aion/offline@1.0"
+
+#S_online:bool = true
+#S_cache_a:str = ""
+#S_cache_b:str = ""
+#S_q_a:i32 = 0
+#S_q_b:i32 = 0
+#S_sync_res:@OfflineSyncResult = {processed:0, succeeded:0, failed:0, conflicts:0, remaining:0, items:[]}
+
+#ACT_save_cache {
+  off.cache_set("cid_a", "tasks", "{\"tasks\":[{\"id\":\"t1\"}]}");
+  off.cache_set("cid_b", "tasks", "{\"tasks\":[{\"id\":\"t2\"}]}");
+  #S_cache_a = off.cache_get("cid_a", "tasks");
+  #S_cache_b = off.cache_get("cid_b", "tasks")
+}
+
+#ACT_enqueue {
+  off.queue_push("cid_a", "m1", "POST", "/projects/tasks/newtask", BASE64_ENCODE("{\"name\":\"A\"}"), "application/json");
+  off.queue_push("cid_a", "m2", "PUT", "/projects/tasks/updatetask/1", BASE64_ENCODE("{\"name\":\"B\"}"), "application/json");
+  off.queue_push("cid_b", "m3", "POST", "/projects/tasks/newtask", BASE64_ENCODE("{\"name\":\"C\"}"), "application/json");
+  #S_q_a = off.queue_count("cid_a");
+  #S_q_b = off.queue_count("cid_b")
+}
+
+#ACT_drain_a {
+  #S_sync_res = off.queue_drain("cid_a", "https://api.example.com/v1", "tok", "0");
+  #S_q_a = off.queue_count("cid_a");
+  #S_q_b = off.queue_count("cid_b")
+}
+
+#ACT_clear_a {
+  off.cache_clear("cid_a");
+  off.queue_clear("cid_a");
+  #S_cache_a = off.cache_get("cid_a", "tasks");
+  #S_cache_b = off.cache_get("cid_b", "tasks");
+  #S_q_a = off.queue_count("cid_a");
+  #S_q_b = off.queue_count("cid_b")
+}
+
+#N_root:ROOT[w:100%, h:100%, bg:#FFFFFF]{#N_col} @offline->#S_online=off.is_online() @online->{#S_online=off.is_online(); RUN(#ACT_drain_a)} @err->TOAST("err")
+#N_col:FLEX[dir:col, gap:8, pad:16]{#N_b1, #N_b2, #N_b3}
+#N_b1:BTN[w:140, h:40, r:8, bg:#2563EB]{#N_l1} @tap->RUN(#ACT_save_cache)
+#N_l1:TXT[size:14, weight:600, color:#FFFFFF]{"Cache"}
+#N_b2:BTN[w:140, h:40, r:8, bg:#2563EB]{#N_l2} @tap->RUN(#ACT_enqueue)
+#N_l2:TXT[size:14, weight:600, color:#FFFFFF]{"Queue"}
+#N_b3:BTN[w:140, h:40, r:8, bg:#2563EB]{#N_l3} @tap->RUN(#ACT_clear_a)
+#N_l3:TXT[size:14, weight:600, color:#FFFFFF]{"Clear"}
+"#;
+        let prog = aion_parser::parse_program(src).expect("parse offline test");
+        let reg = crate::build_registry(None).expect("registry");
+        let rep = aion_checker::check_program(&prog, &reg);
+        assert!(rep.ok, "expected 0 errors, got: {:?}", rep.diagnostics);
+
+        let args = json!({
+            "online": false,
+            "steps": [
+                { "tap": "#N_b1" },
+                { "tap": "#N_b2" },
+                { "set_online": false },
+                { "set_online": true }
+            ],
+            "assert": {
+                "#S_online": true,
+                "#S_cache_a": "{\"tasks\":[{\"id\":\"t1\"}]}",
+                "#S_cache_b": "{\"tasks\":[{\"id\":\"t2\"}]}",
+                "#S_sync_res": {
+                    "processed": 2,
+                    "succeeded": 2,
+                    "failed": 0,
+                    "conflicts": 0,
+                    "remaining": 0,
+                    "items": []
+                },
+                "#S_q_a": 0,
+                "#S_q_b": 1
+            }
+        });
+        let (res, is_err) = run_sim(&prog, &args).expect("sim ok");
+        assert!(!is_err, "offline sim failed: {res}");
+
+        let args_clear = json!({
+            "online": false,
+            "steps": [
+                { "tap": "#N_b1" },
+                { "tap": "#N_b2" },
+                { "tap": "#N_b3" }
+            ],
+            "assert": {
+                "#S_cache_a": "",
+                "#S_cache_b": "{\"tasks\":[{\"id\":\"t2\"}]}",
+                "#S_q_a": 0,
+                "#S_q_b": 1
+            }
+        });
+        let (res2, is_err2) = run_sim(&prog, &args_clear).expect("sim clear ok");
+        assert!(!is_err2, "offline clear sim failed: {res2}");
     }
 
     #[test]
