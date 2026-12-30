@@ -421,7 +421,11 @@ pub fn build_desktop_standalone(
         mode: if opts.debug { "debug" } else { "release" }.to_string(),
         embedded_backend: should_embed,
         embedded_routes,
-        desktop_ipc: program_uses_ext(program, "aion/desktop"),
+        desktop_ipc: program_uses_ext(program, "aion/desktop")
+            || program_uses_ext(program, "aion/fs")
+            || program_uses_ext(program, "aion/sqlite")
+            || program_uses_ext(program, "aion/pdf")
+            || program_uses_ext(program, "aion/offline"),
         project_dir: opts.out_dir.display().to_string(),
         generate_only: false,
         binary_path: Some(bin_path.display().to_string()),
@@ -527,10 +531,17 @@ pub fn build_desktop_app(
     let has_fs_ext = program_uses_ext(program, "aion/fs");
     let has_sqlite_ext = program_uses_ext(program, "aion/sqlite");
     let has_pdf_ext = program_uses_ext(program, "aion/pdf");
-    let desktop_ipc = has_desktop_ext || has_fs_ext || has_sqlite_ext || has_pdf_ext;
+    let has_offline_ext = program_uses_ext(program, "aion/offline");
+    let desktop_ipc = has_desktop_ext || has_fs_ext || has_sqlite_ext || has_pdf_ext || has_offline_ext;
 
     if desktop_ipc {
-        let ipc_rs = generate_desktop_ipc_module(has_desktop_ext, has_fs_ext, has_sqlite_ext, has_pdf_ext);
+        let ipc_rs = generate_desktop_ipc_module(
+            has_desktop_ext,
+            has_fs_ext,
+            has_sqlite_ext,
+            has_pdf_ext,
+            has_offline_ext,
+        );
         fs::write(src_dir.join("desktop_ipc.rs"), ipc_rs)
             .map_err(|e| format!("failed to write src/desktop_ipc.rs: {e}"))?;
     }

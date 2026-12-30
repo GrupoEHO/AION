@@ -125,6 +125,7 @@ public class MainActivity extends Activity {
     private final Map<String, String> extWidgetClasses = new HashMap<>();
     private final Map<String, String> extServiceClasses = new HashMap<>();
     private final Set<String> sqliteAliases = new HashSet<>();
+    private final Set<String> offlineAliases = new HashSet<>();
     private final Map<String, String> clientEnv = new HashMap<>();
     private final Map<String, SQLiteDatabase> sqliteDbs = new HashMap<>();
     private final List<Runnable> extSignalListeners = new ArrayList<>();
@@ -232,6 +233,7 @@ public class MainActivity extends Activity {
         extWidgetClasses.clear();
         extServiceClasses.clear();
         sqliteAliases.clear();
+        offlineAliases.clear();
         clientEnv.clear();
         extSignalListeners.clear();
 
@@ -273,6 +275,13 @@ public class MainActivity extends Activity {
             for (int i = 0; i < sqArr.length(); i++) {
                 String al = sqArr.optString(i, "");
                 if (!al.isEmpty()) sqliteAliases.add(al);
+            }
+        }
+        JSONArray offArr = bundle.optJSONArray("offlineAliases");
+        if (offArr != null) {
+            for (int i = 0; i < offArr.length(); i++) {
+                String al = offArr.optString(i, "");
+                if (!al.isEmpty()) offlineAliases.add(al);
             }
         }
         JSONObject envObj = bundle.optJSONObject("clientEnv");
@@ -3388,6 +3397,199 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean isNetworkConnected() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                android.net.Network nw = cm.getActiveNetwork();
+                if (nw == null) return false;
+                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(nw);
+                return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            }
+            android.net.NetworkInfo ni = cm.getActiveNetworkInfo();
+            return ni != null && ni.isConnected();
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
+    private Object invokeOfflineBuiltIn(String method, JSONArray args) throws Exception {
+        if ("is_online".equals(method)) {
+            return isNetworkConnected();
+        }
+        SharedPreferences prefs = getSharedPreferences("aion_offline_store", MODE_PRIVATE);
+        String cid = args != null ? args.optString(0, "default").trim() : "default";
+        if (cid.isEmpty()) cid = "default";
+        String safeCid = android.util.Base64.encodeToString(cid.getBytes("UTF-8"), android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING);
+        String cachePrefix = "c:" + safeCid + ":";
+        String queueKey = "q:" + safeCid;
+        if ("cache_set".equals(method)) {
+            String key = args != null ? args.optString(1, "") : "";
+            String val = args != null ? args.optString(2, "") : "";
+            if (key.isEmpty()) return false;
+            prefs.edit().putString(cachePrefix + key, val).apply();
+            return true;
+        }
+        if ("cache_get".equals(method)) {
+            String key = args != null ? args.optString(1, "") : "";
+            return key.isEmpty() ? "" : prefs.getString(cachePrefix + key, "");
+        }
+        if ("cache_del".equals(method)) {
+            String key = args != null ? args.optString(1, "") : "";
+            prefs.edit().remove(cachePrefix + key).apply();
+            return true;
+        }
+        if ("cache_clear".equals(method)) {
+            SharedPreferences.Editor ed = prefs.edit();
+            for (String k : new HashSet<>(prefs.getAll().keySet())) {
+                if (k.startsWith(cachePrefix)) ed.remove(k);
+            }
+            ed.apply();
+            return true;
+        }
+        JSONArray queue;
+        try {
+            queue = new JSONArray(prefs.getString(queueKey, "[]"));
+        } catch (Exception ignored) {
+            queue = new JSONArray();
+        }
+        if ("queue_push".equals(method)) {
+            String id = args != null ? args.optString(1, "").trim() : "";
+            if (id.isEmpty()) id = "q_" + System.currentTimeMillis();
+            String httpMethod = args != null ? args.optString(2, "POST").trim().toUpperCase() : "POST";
+            String path = args != null ? args.optString(3, "").trim() : "";
+            String payloadB64 = args != null ? args.optString(4, "") : "";
+            String contentType = args != null ? args.optString(5, "application/x-protobuf").trim() : "application/x-protobuf";
+            if (contentType.isEmpty()) contentType = "application/x-protobuf";
+            JSONObject item = new JSONObject();
+            item.put("id", id);
+            item.put("cid", cid);
+            item.put("method", httpMethod);
+            item.put("path", path);
+            item.put("payload_b64", payloadB64);
+            item.put("content_type", contentType);
+            item.put("created_at", String.valueOf(System.currentTimeMillis()));
+            item.put("retries", 0);
+            item.put("last_error", "");
+            queue.put(item);
+            prefs.edit().putString(queueKey, queue.toString()).apply();
+            return item;
+        }
+        if ("queue_list".equals(method)) return queue;
+        if ("queue_count".equals(method)) return queue.length();
+        if ("queue_remove".equals(method)) {
+            String id = args != null ? args.optString(1, "") : "";
+            JSONArray next = new JSONArray();
+            boolean removed = false;
+            for (int i = 0; i < queue.length(); i++) {
+                JSONObject it = queue.optJSONObject(i);
+                if (it != null && id.equals(it.optString("id"))) { removed = true; continue; }
+                if (it != null) next.put(it);
+            }
+            prefs.edit().putString(queueKey, next.toString()).apply();
+            return removed;
+        }
+        if ("queue_fail".equals(method)) {
+            String id = args != null ? args.optString(1, "") : "";
+            String errMsg = args != null ? args.optString(2, "") : "";
+            boolean updated = false;
+            for (int i = 0; i < queue.length(); i++) {
+                JSONObject it = queue.optJSONObject(i);
+                if (it != null && id.equals(it.optString("id"))) {
+                    it.put("retries", it.optInt("retries", 0) + 1);
+                    it.put("last_error", errMsg);
+                    updated = true;
+                }
+            }
+            if (updated) prefs.edit().putString(queueKey, queue.toString()).apply();
+            return updated;
+        }
+        if ("queue_clear".equals(method)) {
+            prefs.edit().remove(queueKey).apply();
+            return true;
+        }
+        if ("queue_drain".equals(method)) {
+            String baseUrl = (args != null ? args.optString(1, "") : "").replaceAll("/+$", "");
+            String token = args != null ? args.optString(2, "") : "";
+            String cindx = args != null ? args.optString(3, "0") : "0";
+            int processed = 0, succeeded = 0, failed = 0, conflicts = 0;
+            JSONArray remaining = new JSONArray();
+            boolean stop = false;
+            for (int i = 0; i < queue.length(); i++) {
+                JSONObject it = queue.optJSONObject(i);
+                if (it == null) continue;
+                if (stop) { remaining.put(it); continue; }
+                if (!isNetworkConnected()) {
+                    it.put("retries", it.optInt("retries", 0) + 1);
+                    it.put("last_error", "Sin conexión");
+                    failed++;
+                    remaining.put(it);
+                    stop = true;
+                    continue;
+                }
+                processed++;
+                String path = it.optString("path", "");
+                String urlStr = baseUrl + (path.startsWith("/") ? path : ("/" + path));
+                String httpMethod = it.optString("method", "POST").toUpperCase();
+                String payloadB64 = it.optString("payload_b64", "");
+                String ct = it.optString("content_type", "application/x-protobuf");
+                java.net.HttpURLConnection conn = null;
+                try {
+                    conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection();
+                    conn.setRequestMethod(httpMethod);
+                    conn.setConnectTimeout(10000);
+                    conn.setReadTimeout(15000);
+                    conn.setRequestProperty("Accept", "application/json");
+                    conn.setRequestProperty("Cindx", cindx);
+                    if (!token.isEmpty()) {
+                        conn.setRequestProperty("Authorization", "Bearer " + token);
+                        conn.setRequestProperty("tokenID", token);
+                    }
+                    if (!"GET".equals(httpMethod) && !"DELETE".equals(httpMethod) && !payloadB64.isEmpty()) {
+                        conn.setDoOutput(true);
+                        conn.setRequestProperty("Content-Type", ct);
+                        byte[] bodyBytes = android.util.Base64.decode(payloadB64, android.util.Base64.DEFAULT);
+                        try (java.io.OutputStream os = conn.getOutputStream()) { os.write(bodyBytes); }
+                    }
+                    int code = conn.getResponseCode();
+                    if (code >= 200 && code < 300) {
+                        succeeded++;
+                    } else if (code >= 400 && code < 500) {
+                        it.put("retries", it.optInt("retries", 0) + 1);
+                        it.put("last_error", "HTTP " + code);
+                        conflicts++;
+                        remaining.put(it);
+                    } else {
+                        it.put("retries", it.optInt("retries", 0) + 1);
+                        it.put("last_error", "HTTP " + code);
+                        failed++;
+                        remaining.put(it);
+                        stop = true;
+                    }
+                } catch (Exception ex) {
+                    it.put("retries", it.optInt("retries", 0) + 1);
+                    it.put("last_error", ex.getMessage() != null ? ex.getMessage() : "network_error");
+                    failed++;
+                    remaining.put(it);
+                    stop = true;
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+            prefs.edit().putString(queueKey, remaining.toString()).apply();
+            JSONObject out = new JSONObject();
+            out.put("processed", processed);
+            out.put("succeeded", succeeded);
+            out.put("failed", failed);
+            out.put("conflicts", conflicts);
+            out.put("remaining", remaining.length());
+            out.put("items", remaining);
+            return out;
+        }
+        throw new RuntimeException("Unknown aion/offline method: " + method);
+    }
+
     private void dispatchExtServiceCall(
         final JSONObject ui,
         final JSONArray events,
@@ -3412,6 +3614,25 @@ public class MainActivity extends Activity {
         final AionExtHost host = createExtHost(ui, evalArgs, currentScale);
         executor.execute(() -> {
             try {
+                if (offlineAliases.contains(alias)) {
+                    Object res = invokeOfflineBuiltIn(method, evalArgs);
+                    mainHandler.post(() -> {
+                        try {
+                            if (targetSigId != null && !targetSigId.isEmpty()) {
+                                mutateSignal(targetSigId, coerceSignalObj(targetSigId, res));
+                                recomputeComputedSignals();
+                                savePersistedSignals();
+                                updateTexts();
+                            }
+                            if (nextIdx < chain.size()) {
+                                runActionChain(ui, events, chain, nextIdx, itemCtx, indexCtx, allowLoading);
+                            }
+                        } finally {
+                            if (showSpinner) hideLoadingOverlay();
+                        }
+                    });
+                    return;
+                }
                 String clsName = extServiceClasses.get(alias + "." + method);
                 if (clsName == null || clsName.isEmpty()) clsName = extServiceClasses.get(alias);
                 if (clsName == null || clsName.isEmpty()) {

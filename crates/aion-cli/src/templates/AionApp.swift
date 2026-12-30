@@ -181,6 +181,7 @@ final class AionStore: ObservableObject {
     var sqliteDbs: [String: OpaquePointer] = [:]
     var extServiceClasses: [String: String] = [:]
     var sqliteAliases: Set<String> = []
+    var offlineAliases: Set<String> = []
     var hasSqliteAliasesList: Bool = false
     var clientEnv: [String: String] = [:]
     var rootBgHex: String = "#F8FAFC"
@@ -237,6 +238,9 @@ final class AionStore: ObservableObject {
         if let sqAliases = root["sqliteAliases"] as? [String] {
             sqliteAliases = Set(sqAliases)
             hasSqliteAliasesList = true
+        }
+        if let offAliases = root["offlineAliases"] as? [String] {
+            offlineAliases = Set(offAliases)
         }
         if let env = root["clientEnv"] as? [String: String] {
             clientEnv = env
@@ -2282,6 +2286,178 @@ final class AionStore: ObservableObject {
         return (alias: alias, method: method, args: args)
     }
 
+    private func invokeOfflineBuiltIn(method: String, args: [Any]) -> Result<Any, Error> {
+        if method == "is_online" {
+            return .success(true)
+        }
+        let defaults = UserDefaults.standard
+        let rawCid = (args.first.map { stringifyValue($0) } ?? "default").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cid = rawCid.isEmpty ? "default" : rawCid
+        let safeCid = Data(cid.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let cachePrefix = "aion_off_c:\(safeCid):"
+        let queueKey = "aion_off_q:\(safeCid)"
+
+        if method == "cache_set" {
+            let key = args.count > 1 ? stringifyValue(args[1]) : ""
+            let val = args.count > 2 ? stringifyValue(args[2]) : ""
+            if key.isEmpty { return .success(false) }
+            defaults.set(val, forKey: cachePrefix + key)
+            return .success(true)
+        }
+        if method == "cache_get" {
+            let key = args.count > 1 ? stringifyValue(args[1]) : ""
+            if key.isEmpty { return .success("") }
+            return .success(defaults.string(forKey: cachePrefix + key) ?? "")
+        }
+        if method == "cache_del" {
+            let key = args.count > 1 ? stringifyValue(args[1]) : ""
+            defaults.removeObject(forKey: cachePrefix + key)
+            return .success(true)
+        }
+        if method == "cache_clear" {
+            for k in defaults.dictionaryRepresentation().keys where k.hasPrefix(cachePrefix) {
+                defaults.removeObject(forKey: k)
+            }
+            return .success(true)
+        }
+        var queue: [[String: Any]] = []
+        if let raw = defaults.string(forKey: queueKey),
+           let data = raw.data(using: .utf8),
+           let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            queue = arr
+        }
+        func saveQueue(_ q: [[String: Any]]) {
+            if q.isEmpty {
+                defaults.removeObject(forKey: queueKey)
+            } else if let d = try? JSONSerialization.data(withJSONObject: q),
+                      let s = String(data: d, encoding: .utf8) {
+                defaults.set(s, forKey: queueKey)
+            }
+        }
+        if method == "queue_push" {
+            let rawId = args.count > 1 ? stringifyValue(args[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let id = rawId.isEmpty ? "q_\(Int(Date().timeIntervalSince1970 * 1000))" : rawId
+            let httpMethod = (args.count > 2 ? stringifyValue(args[2]) : "POST").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let path = (args.count > 3 ? stringifyValue(args[3]) : "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let payloadB64 = args.count > 4 ? stringifyValue(args[4]) : ""
+            let rawCt = args.count > 5 ? stringifyValue(args[5]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let ct = rawCt.isEmpty ? "application/x-protobuf" : rawCt
+            let item: [String: Any] = [
+                "id": id,
+                "cid": cid,
+                "method": httpMethod,
+                "path": path,
+                "payload_b64": payloadB64,
+                "content_type": ct,
+                "created_at": "\(Int(Date().timeIntervalSince1970 * 1000))",
+                "retries": 0,
+                "last_error": ""
+            ]
+            queue.append(item)
+            saveQueue(queue)
+            return .success(item)
+        }
+        if method == "queue_list" { return .success(queue) }
+        if method == "queue_count" { return .success(queue.count) }
+        if method == "queue_remove" {
+            let id = args.count > 1 ? stringifyValue(args[1]) : ""
+            let next = queue.filter { ($0["id"] as? String) != id }
+            saveQueue(next)
+            return .success(next.count != queue.count)
+        }
+        if method == "queue_fail" {
+            let id = args.count > 1 ? stringifyValue(args[1]) : ""
+            let errMsg = args.count > 2 ? stringifyValue(args[2]) : ""
+            var updated = false
+            for i in 0..<queue.count where (queue[i]["id"] as? String) == id {
+                queue[i]["retries"] = ((queue[i]["retries"] as? Int) ?? 0) + 1
+                queue[i]["last_error"] = errMsg
+                updated = true
+            }
+            if updated { saveQueue(queue) }
+            return .success(updated)
+        }
+        if method == "queue_clear" {
+            defaults.removeObject(forKey: queueKey)
+            return .success(true)
+        }
+        if method == "queue_drain" {
+            let baseUrl = (args.count > 1 ? stringifyValue(args[1]) : "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let token = args.count > 2 ? stringifyValue(args[2]) : ""
+            let cindx = args.count > 3 ? stringifyValue(args[3]) : "0"
+            var processed = 0, succeeded = 0, failed = 0, conflicts = 0
+            var remaining: [[String: Any]] = []
+            var stop = false
+            for var it in queue {
+                if stop { remaining.append(it); continue }
+                let path = (it["path"] as? String) ?? ""
+                let fullUrlStr = baseUrl + (path.hasPrefix("/") ? path : "/\(path)")
+                guard let url = URL(string: fullUrlStr) else {
+                    it["retries"] = ((it["retries"] as? Int) ?? 0) + 1
+                    it["last_error"] = "invalid_url"
+                    conflicts += 1
+                    remaining.append(it)
+                    continue
+                }
+                processed += 1
+                var req = URLRequest(url: url, timeoutInterval: 15)
+                let httpMethod = ((it["method"] as? String) ?? "POST").uppercased()
+                req.httpMethod = httpMethod
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                req.setValue(cindx, forHTTPHeaderField: "Cindx")
+                if !token.isEmpty {
+                    req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                    req.setValue(token, forHTTPHeaderField: "tokenID")
+                }
+                let payloadB64 = (it["payload_b64"] as? String) ?? ""
+                if httpMethod != "GET" && httpMethod != "DELETE" && !payloadB64.isEmpty,
+                   let bodyData = Data(base64Encoded: payloadB64, options: .ignoreUnknownCharacters) {
+                    req.httpBody = bodyData
+                    req.setValue((it["content_type"] as? String) ?? "application/x-protobuf", forHTTPHeaderField: "Content-Type")
+                }
+                let sem = DispatchSemaphore(value: 0)
+                var statusCode = 0
+                var netErr: String? = nil
+                URLSession.shared.dataTask(with: req) { _, resp, err in
+                    if let e = err { netErr = e.localizedDescription }
+                    if let http = resp as? HTTPURLResponse { statusCode = http.statusCode }
+                    sem.signal()
+                }.resume()
+                sem.wait()
+                if let ne = netErr {
+                    it["retries"] = ((it["retries"] as? Int) ?? 0) + 1
+                    it["last_error"] = ne
+                    failed += 1
+                    remaining.append(it)
+                    stop = true
+                } else if (200..<300).contains(statusCode) {
+                    succeeded += 1
+                } else if (400..<500).contains(statusCode) {
+                    it["retries"] = ((it["retries"] as? Int) ?? 0) + 1
+                    it["last_error"] = "HTTP \(statusCode)"
+                    conflicts += 1
+                    remaining.append(it)
+                } else {
+                    it["retries"] = ((it["retries"] as? Int) ?? 0) + 1
+                    it["last_error"] = "HTTP \(statusCode)"
+                    failed += 1
+                    remaining.append(it)
+                    stop = true
+                }
+            }
+            saveQueue(remaining)
+            return .success([
+                "processed": processed,
+                "succeeded": succeeded,
+                "failed": failed,
+                "conflicts": conflicts,
+                "remaining": remaining.count,
+                "items": remaining
+            ] as [String: Any])
+        }
+        return .failure(NSError(domain: "AionOffline", code: -1, userInfo: [NSLocalizedDescriptionKey: "Unknown aion/offline method: \(method)"]))
+    }
+
     private func dispatchExtServiceCall(
         ui: [String: Any],
         events: [[String: Any]],
@@ -2298,6 +2474,29 @@ final class AionStore: ObservableObject {
     ) {
         if allowLoading && events.contains(where: { ($0["event"] as? String) == "loading" }) {
             runNodeEvent(ui, eventName: "loading", item: item, index: index)
+        }
+        if offlineAliases.contains(alias) {
+            let nextIdx = idx + 1
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self = self else { return }
+                let result = self.invokeOfflineBuiltIn(method: method, args: evArgs)
+                DispatchQueue.main.async {
+                    switch result {
+                    case .success(let val):
+                        if let sigId = targetSigId, !sigId.isEmpty {
+                            self.mutateSignal(sigId, value: val, coerce: true)
+                        }
+                        if nextIdx < chain.count {
+                            self.runActionChain(ui: ui, events: events, chain: chain, startIdx: nextIdx, item: item, index: index, allowLoading: allowLoading, onComplete: onComplete)
+                        } else {
+                            onComplete?()
+                        }
+                    case .failure(let err):
+                        self.triggerErr(ui: ui, events: events, item: item, index: index, fallback: "Error: \(err.localizedDescription)")
+                    }
+                }
+            }
+            return
         }
         let clsName = extServiceClasses["\(alias).\(method)"] ?? extServiceClasses[alias]
         guard let resolvedCls = clsName, !resolvedCls.isEmpty else {

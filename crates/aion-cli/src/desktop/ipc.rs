@@ -3,6 +3,7 @@ pub(super) fn generate_desktop_ipc_module(
     has_fs_ext: bool,
     has_sqlite_ext: bool,
     has_pdf_ext: bool,
+    has_offline_ext: bool,
 ) -> String {
     let mut src = String::with_capacity(12288);
     src.push_str(
@@ -1168,6 +1169,208 @@ fn dispatch_pdf(
 "#,
         );
     }
+    if has_offline_ext {
+        src.push_str(
+            r#"
+fn offline_store_path() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("XDG_DATA_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("aion-offline");
+    let _ = std::fs::create_dir_all(&dir);
+    let exe_key = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "default".to_string())
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect::<String>();
+    dir.join(format!("{exe_key}.json"))
+}
+
+fn offline_lock() -> &'static Mutex<()> {
+    static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn offline_read_store() -> Value {
+    let p = offline_store_path();
+    let Ok(raw) = std::fs::read_to_string(&p) else {
+        return json!({ "cache": {}, "queues": {} });
+    };
+    serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({ "cache": {}, "queues": {} }))
+}
+
+fn offline_write_store(store: &Value) -> Result<(), String> {
+    let p = offline_store_path();
+    let tmp = p.with_extension("json.tmp");
+    let body = serde_json::to_string(store).map_err(|e| format!("storage_error: {e}"))?;
+    std::fs::write(&tmp, body).map_err(|e| format!("storage_error: {e}"))?;
+    std::fs::rename(&tmp, &p).map_err(|e| format!("storage_error: {e}"))?;
+    Ok(())
+}
+
+fn offline_now_iso() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("{secs}")
+}
+
+fn dispatch_offline(method: &str, args: &[Value]) -> Result<Value, String> {
+    let _guard = offline_lock().lock().map_err(|_| "storage_error: lock poisoned".to_string())?;
+    let cid = args
+        .first()
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_string();
+    let mut store = offline_read_store();
+    if !store.is_object() {
+        store = json!({ "cache": {}, "queues": {} });
+    }
+    match method {
+        "cache_set" => {
+            let key = args.get(1).and_then(Value::as_str).unwrap_or("").to_string();
+            let val = args.get(2).and_then(Value::as_str).unwrap_or("").to_string();
+            if key.is_empty() { return Ok(Value::Bool(false)); }
+            let cache = store.as_object_mut().unwrap().entry("cache").or_insert_with(|| json!({}));
+            let bucket = cache.as_object_mut().unwrap().entry(cid).or_insert_with(|| json!({}));
+            bucket.as_object_mut().unwrap().insert(key, Value::String(val));
+            offline_write_store(&store)?;
+            Ok(Value::Bool(true))
+        }
+        "cache_get" => {
+            let key = args.get(1).and_then(Value::as_str).unwrap_or("");
+            let res = store
+                .get("cache")
+                .and_then(|c| c.get(&cid))
+                .and_then(|b| b.get(key))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            Ok(Value::String(res))
+        }
+        "cache_del" => {
+            let key = args.get(1).and_then(Value::as_str).unwrap_or("");
+            if let Some(b) = store.get_mut("cache").and_then(|c| c.get_mut(&cid)).and_then(Value::as_object_mut) {
+                b.remove(key);
+                offline_write_store(&store)?;
+            }
+            Ok(Value::Bool(true))
+        }
+        "cache_clear" => {
+            if let Some(c) = store.get_mut("cache").and_then(Value::as_object_mut) {
+                c.remove(&cid);
+                offline_write_store(&store)?;
+            }
+            Ok(Value::Bool(true))
+        }
+        "queue_push" => {
+            let id = args.get(1).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("q_{}", offline_now_iso()));
+            let http_method = args.get(2).and_then(Value::as_str).unwrap_or("POST").trim().to_uppercase();
+            let path = args.get(3).and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let payload_b64 = args.get(4).and_then(Value::as_str).unwrap_or("").to_string();
+            let content_type = args.get(5).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                .unwrap_or("application/x-protobuf").to_string();
+            if path.is_empty() {
+                return Err("bad_request: queue_push requires path".to_string());
+            }
+            let item = json!({
+                "id": id,
+                "cid": cid,
+                "method": http_method,
+                "path": path,
+                "payload_b64": payload_b64,
+                "content_type": content_type,
+                "created_at": offline_now_iso(),
+                "retries": 0,
+                "last_error": ""
+            });
+            let queues = store.as_object_mut().unwrap().entry("queues").or_insert_with(|| json!({}));
+            let q = queues.as_object_mut().unwrap().entry(cid).or_insert_with(|| json!([]));
+            q.as_array_mut().unwrap().push(item.clone());
+            offline_write_store(&store)?;
+            Ok(item)
+        }
+        "queue_list" => {
+            let list = store
+                .get("queues")
+                .and_then(|qs| qs.get(&cid))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            Ok(list)
+        }
+        "queue_count" => {
+            let cnt = store
+                .get("queues")
+                .and_then(|qs| qs.get(&cid))
+                .and_then(Value::as_array)
+                .map(|a| a.len())
+                .unwrap_or(0);
+            Ok(json!(cnt as i64))
+        }
+        "queue_remove" => {
+            let id = args.get(1).and_then(Value::as_str).unwrap_or("");
+            let mut removed = false;
+            if let Some(arr) = store.get_mut("queues").and_then(|qs| qs.get_mut(&cid)).and_then(Value::as_array_mut) {
+                let before = arr.len();
+                arr.retain(|it| it.get("id").and_then(Value::as_str) != Some(id));
+                removed = arr.len() != before;
+                if removed {
+                    offline_write_store(&store)?;
+                }
+            }
+            Ok(Value::Bool(removed))
+        }
+        "queue_fail" => {
+            let id = args.get(1).and_then(Value::as_str).unwrap_or("");
+            let err_msg = args.get(2).and_then(Value::as_str).unwrap_or("");
+            let mut updated = false;
+            if let Some(arr) = store.get_mut("queues").and_then(|qs| qs.get_mut(&cid)).and_then(Value::as_array_mut) {
+                for it in arr.iter_mut() {
+                    if it.get("id").and_then(Value::as_str) == Some(id) {
+                        let cur = it.get("retries").and_then(Value::as_i64).unwrap_or(0);
+                        if let Some(obj) = it.as_object_mut() {
+                            obj.insert("retries".to_string(), json!(cur + 1));
+                            obj.insert("last_error".to_string(), Value::String(err_msg.to_string()));
+                            updated = true;
+                        }
+                    }
+                }
+                if updated {
+                    offline_write_store(&store)?;
+                }
+            }
+            Ok(Value::Bool(updated))
+        }
+        "queue_clear" => {
+            if let Some(qs) = store.get_mut("queues").and_then(Value::as_object_mut) {
+                qs.remove(&cid);
+                offline_write_store(&store)?;
+            }
+            Ok(Value::Bool(true))
+        }
+        other => Err(format!("unknown aion/offline method `{other}`")),
+    }
+}
+"#,
+        );
+    } else {
+        src.push_str(
+            r#"
+fn dispatch_offline(_method: &str, _args: &[Value]) -> Result<Value, String> {
+    Err("aion/offline is not enabled".to_string())
+}
+"#,
+        );
+    }
     src.push_str(
         r#"
 fn handle_ipc_conn(
@@ -1266,6 +1469,7 @@ fn handle_ipc_conn(
         "aion/fs" => dispatch_fs(&req.method, &req.args, granted),
         "aion/sqlite" => dispatch_sqlite(dbs, &req.alias, &req.method, &req.args),
         "aion/pdf" => dispatch_pdf(proxy, &req.method, &req.args),
+        "aion/offline" => dispatch_offline(&req.method, &req.args),
         other => Err(format!("unsupported desktop client `#EXT` module `{other}`")),
     };
 

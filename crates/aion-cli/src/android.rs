@@ -22,6 +22,7 @@ struct AndroidPluginBundle {
     service_classes: BTreeMap<String, String>,
     receivers: Vec<String>,
     sqlite_aliases: Vec<String>,
+    offline_aliases: Vec<String>,
     source_files: Vec<PathBuf>,
 }
 
@@ -62,6 +63,9 @@ fn collect_android_ext_plugins(
         if let NodeKind::Ext(ext) = &node.kind {
             if ext.module_id == "aion/sqlite" {
                 out.sqlite_aliases.push(ext.alias.clone());
+            }
+            if ext.module_id == "aion/offline" {
+                out.offline_aliases.push(ext.alias.clone());
             }
             if let Some(entry) = reg.resolve_entry(&ext.module_id, &ext.version_req) {
                 if let Some(android) = &entry.manifest.android {
@@ -360,6 +364,7 @@ fn build_android_bundle_payload_with_plugins(
         "extWidgets": plugin_bundle.widget_classes,
         "extServices": plugin_bundle.service_classes,
         "sqliteAliases": plugin_bundle.sqlite_aliases,
+        "offlineAliases": plugin_bundle.offline_aliases,
         "clientEnv": project_meta.client_env,
         "lang": project_meta.lang.clone().unwrap_or_else(|| "en".to_string()),
         "i18n": project_meta.i18n,

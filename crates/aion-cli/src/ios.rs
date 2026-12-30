@@ -20,6 +20,7 @@ struct IosPluginBundle {
     info_plist: BTreeMap<String, String>,
     service_classes: BTreeMap<String, String>,
     sqlite_aliases: Vec<String>,
+    offline_aliases: Vec<String>,
 }
 
 fn collect_ios_ext_plugins(program: &Program, reg: &ExtRegistry) -> Result<IosPluginBundle, String> {
@@ -37,6 +38,9 @@ fn collect_ios_ext_plugins(program: &Program, reg: &ExtRegistry) -> Result<IosPl
         };
         if ext.module_id == "aion/sqlite" {
             out.sqlite_aliases.push(ext.alias.clone());
+        }
+        if ext.module_id == "aion/offline" {
+            out.offline_aliases.push(ext.alias.clone());
         }
         let Some(entry) = reg.resolve_entry(&ext.module_id, &ext.version_req) else {
             continue;
@@ -281,6 +285,7 @@ pub fn build_ios_app(
         "icons": icons,
         "extServices": plugin_bundle.service_classes,
         "sqliteAliases": plugin_bundle.sqlite_aliases,
+        "offlineAliases": plugin_bundle.offline_aliases,
         "clientEnv": project_meta.client_env,
         "lang": project_meta.lang.clone().unwrap_or_else(|| "en".to_string()),
         "i18n": project_meta.i18n,

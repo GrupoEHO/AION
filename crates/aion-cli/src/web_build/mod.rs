@@ -800,6 +800,20 @@ pub(crate) fn collect_web_ext_plugins_inner(
             continue;
         };
         let Some(web) = &entry.manifest.web else {
+            if matches!(entry.manifest.id.as_str(), "aion/offline" | "aion/ws") {
+                out.insert(
+                    ext.alias.clone(),
+                    json!({
+                        "moduleId": entry.manifest.id,
+                        "version": entry.manifest.ver,
+                        "builtin": true,
+                        "entry": serde_json::Value::Null,
+                        "wasmUrl": serde_json::Value::Null,
+                        "clientWasm": false,
+                        "dependencies": {},
+                    }),
+                );
+            }
             continue;
         };
         let (org, pkg) = entry

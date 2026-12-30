@@ -43,7 +43,7 @@ All external `#EXT` modules live in standalone GitHub repositories (`schema: 1`)
 | `aion/mavlink` (`1.0.0`) | `c` | MAVLink v2 UDP/serial C99 driver for `#JOB:RT` |
 | `aion/ros2` (`1.0.0`) | `c` | ROS 2 / micro-ROS C99 bridge for `#JOB:RT` |
 
-Additional local manifests in `manifests/`: `aion/desktop@1.0`, `aion/pdf@1.2` (`manifests/aion-pdf-1.2.0.json`), `aion/ws@1.0`, `aion/network@1.0`, `aion/maps@1.0`, `aion/icons-brand@1.0`, `aion/esp32-adc@1.0`, `aion/esp32-gpio@1.0`, `aion/esp32-i2c@1.0`, `aion/esp32-mqtt@1.0`, `aion/esp32-wifi@1.0`.
+Additional local manifests in `manifests/`: `aion/desktop@1.0`, `aion/pdf@1.2` (`manifests/aion-pdf-1.2.0.json`), `aion/ws@1.0`, `aion/network@1.0`, `aion/offline@1.0` (`manifests/aion-offline-1.0.0.json`, built-in multiplatform `cid`-isolated cache, connectivity check `is_online`, and FIFO mutation queue `queue_push`/`queue_list`/`queue_count`/`queue_remove`/`queue_fail`/`queue_clear`/`queue_drain` across Web `localStorage`+`IndexedDB`, Desktop atomic JSON IPC via `src/desktop_ipc.rs` + `extPlugins[alias]` (`builtin: true`) + `aion_runtime.js`, Android `SharedPreferences`+`ConnectivityManager`, iOS `UserDefaults`+`URLSession`, and `aion_sim`), `aion/maps@1.0`, `aion/icons-brand@1.0`, `aion/esp32-adc@1.0`, `aion/esp32-gpio@1.0`, `aion/esp32-i2c@1.0`, `aion/esp32-mqtt@1.0`, `aion/esp32-wifi@1.0`.
 
 ### `aion/pdf@1.2` `render_document(spec)` QR Blocks
 - `qr`: `{ type: "qr", data: str, size?: 72.0, ecc?: "L"|"M"|"Q"|"H", quiet_zone?: 4, align?: "left"|"center"|"right", caption?: str, radius?: f64, border?: bool, bg?: str }` — 100% vector PDF rectangles (`re f`); empty `data` returns `bad_request`.

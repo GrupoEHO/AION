@@ -145,6 +145,7 @@
         let main_rs = fs::read_to_string(tmp.join("src/main.rs")).unwrap();
         let embedded_rs = fs::read_to_string(tmp.join("src/embedded_server.rs")).unwrap();
         let html = fs::read_to_string(tmp.join("assets/index.html")).unwrap();
+        assert!(html.contains("aion_runtime.js"));
 
         assert!(cargo.contains("[workspace]"));
         assert!(cargo.contains("tao = \"0.30\""));
@@ -302,6 +303,7 @@
         let main_rs = fs::read_to_string(tmp.join("src/main.rs")).unwrap();
         let ipc_rs = fs::read_to_string(tmp.join("src/desktop_ipc.rs")).unwrap();
         let html = fs::read_to_string(tmp.join("assets/index.html")).unwrap();
+        assert!(html.contains("aion_runtime.js"));
 
         assert!(cargo.contains("rfd = \"0.15\""));
         assert_eq!(cargo.matches("serde_json =").count(), 1);
@@ -560,7 +562,7 @@
         let rep = aion_checker::check_program(&prog, &reg);
         assert!(rep.ok, "expected 0 errors, got: {:?}", rep.diagnostics);
 
-        let ipc_src = generate_desktop_ipc_module(true, true, true, true);
+        let ipc_src = generate_desktop_ipc_module(true, true, true, true, true);
         assert!(ipc_src.contains("os_secret_set"));
         assert!(ipc_src.contains("os_secret_get"));
         assert!(ipc_src.contains("os_secret_del"));
@@ -644,8 +646,9 @@
         let iss = generate_windows_inno_script("Mi App", "mi_app", "0.2.0", "dev.aion.mi-app", Path::new("build/win"));
         assert!(iss.contains("OutputBaseFilename=mi_app-0.2.0-setup"));
 
-        let ipc_src = generate_desktop_ipc_module(true, true, true, true);
+        let ipc_src = generate_desktop_ipc_module(true, true, true, true, true);
         assert!(ipc_src.contains("open_window"));
+        assert!(ipc_src.contains("dispatch_offline"));
 
         let out_dir = std::env::temp_dir().join(format!("aion_desk_dnd_{}", std::process::id()));
         let _ = fs::remove_dir_all(&out_dir);
@@ -660,6 +663,66 @@
         let main_rs = fs::read_to_string(out_dir.join("src").join("main.rs")).expect("main.rs");
         assert!(main_rs.contains("WindowEvent::DroppedFile"));
         assert!(main_rs.contains("aion:file-drop"));
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn offline_ext_generates_desktop_ipc_runtime_and_ext_plugins_entry() {
+        let src = r#"
+#EXT:off = "aion/offline@1.0"
+#S_online:bool = true
+#S_cnt:i32 = 0
+
+#ACT_ping {
+  #S_online = off.is_online();
+  off.cache_set("cid_1", "k", "{\"ok\":true}");
+  #S_cnt = off.queue_count("cid_1")
+}
+
+#N_root:ROOT[pad:16, w:100%, h:100%, bg:#F8FAFC]{#N_btn}
+#N_btn:BTN[w:160, h:42, r:8, bg:#2563EB]{#N_lbl} @tap->RUN(#ACT_ping)
+#N_lbl:TXT[size:14, weight:600, color:#FFFFFF]{"Check"}
+"#;
+        let prog = parse_program(src).expect("parse offline desktop app");
+        let reg = crate::build_registry(None).expect("registry");
+        let rep = aion_checker::check_program(&prog, &reg);
+        assert!(rep.ok, "expected 0 errors, got: {:?}", rep.diagnostics);
+
+        let out_dir =
+            std::env::temp_dir().join(format!("aion_desk_offline_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        let opts = DesktopBuildOptions {
+            app_name: "OfflineDesk".to_string(),
+            out_dir: out_dir.clone(),
+            generate_only: true,
+            ..Default::default()
+        };
+        let res = build_desktop_app(&prog, &opts).expect("generate desktop offline project");
+        assert!(res.ok);
+        assert!(res.desktop_ipc, "expected desktop_ipc=true for aion/offline");
+
+        let bundle_raw =
+            fs::read_to_string(out_dir.join("assets/aion_bundle.json")).expect("aion_bundle.json");
+        let bundle_json: serde_json::Value =
+            serde_json::from_str(&bundle_raw).expect("parse bundle json");
+        let off_plugin = &bundle_json["extPlugins"]["off"];
+        assert_eq!(off_plugin["moduleId"], "aion/offline");
+        assert_eq!(off_plugin["version"], "1.0.0");
+        assert_eq!(off_plugin["builtin"], true);
+
+        let runtime_js =
+            fs::read_to_string(out_dir.join("assets/aion_runtime.js")).expect("aion_runtime.js");
+        assert!(runtime_js.contains("invokeBuiltInOfflineExt"));
+        assert!(runtime_js.contains("moduleId === 'aion/offline'"));
+
+        let ipc_rs = fs::read_to_string(out_dir.join("src/desktop_ipc.rs")).expect("desktop_ipc.rs");
+        assert!(ipc_rs.contains("dispatch_offline"));
+        assert!(ipc_rs.contains("\"aion/offline\" => dispatch_offline"));
+
+        let main_rs = fs::read_to_string(out_dir.join("src/main.rs")).expect("main.rs");
+        assert!(main_rs.contains("mod desktop_ipc;"));
+        assert!(main_rs.contains("window.__AION_DESKTOP_IPC__"));
+
         let _ = fs::remove_dir_all(&out_dir);
     }
 

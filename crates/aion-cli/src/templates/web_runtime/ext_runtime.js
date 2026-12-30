@@ -390,11 +390,362 @@
       return { ...spec, header: { ...spec.header, logo: nextLogo } };
     }
 
+    const __AION_OFFLINE_CACHE_PREFIX = 'aion_off_c:';
+    const __AION_OFFLINE_QUEUE_PREFIX = 'aion_off_q:';
+    const __AION_OFFLINE_IDB_NAME = 'aion_offline_db';
+    const __AION_OFFLINE_IDB_STORE = 'kv';
+    const __AION_OFFLINE_LS_LIMIT = 240000;
+    let __aionOfflineIdbPromise = null;
+
+    function _offlineOpenIdb() {
+      if (__aionOfflineIdbPromise) return __aionOfflineIdbPromise;
+      __aionOfflineIdbPromise = new Promise((resolve) => {
+        if (typeof indexedDB === 'undefined') { resolve(null); return; }
+        try {
+          const req = indexedDB.open(__AION_OFFLINE_IDB_NAME, 1);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(__AION_OFFLINE_IDB_STORE)) {
+              db.createObjectStore(__AION_OFFLINE_IDB_STORE);
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        } catch (_) {
+          resolve(null);
+        }
+      });
+      return __aionOfflineIdbPromise;
+    }
+
+    async function _offlineIdbGet(key) {
+      const db = await _offlineOpenIdb();
+      if (!db) return null;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(__AION_OFFLINE_IDB_STORE, 'readonly');
+          const req = tx.objectStore(__AION_OFFLINE_IDB_STORE).get(key);
+          req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
+          req.onerror = () => resolve(null);
+        } catch (_) {
+          resolve(null);
+        }
+      });
+    }
+
+    async function _offlineIdbSet(key, value) {
+      const db = await _offlineOpenIdb();
+      if (!db) return false;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(__AION_OFFLINE_IDB_STORE, 'readwrite');
+          tx.objectStore(__AION_OFFLINE_IDB_STORE).put(value, key);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch (_) {
+          resolve(false);
+        }
+      });
+    }
+
+    async function _offlineIdbDel(key) {
+      const db = await _offlineOpenIdb();
+      if (!db) return false;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(__AION_OFFLINE_IDB_STORE, 'readwrite');
+          tx.objectStore(__AION_OFFLINE_IDB_STORE).delete(key);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch (_) {
+          resolve(false);
+        }
+      });
+    }
+
+    async function _offlineIdbClearPrefix(prefix) {
+      const db = await _offlineOpenIdb();
+      if (!db) return false;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(__AION_OFFLINE_IDB_STORE, 'readwrite');
+          const store = tx.objectStore(__AION_OFFLINE_IDB_STORE);
+          const req = store.openCursor();
+          req.onsuccess = (ev) => {
+            const cursor = ev.target.result;
+            if (cursor) {
+              if (String(cursor.key).startsWith(prefix)) cursor.delete();
+              cursor.continue();
+            }
+          };
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch (_) {
+          resolve(false);
+        }
+      });
+    }
+
+    function _offlineSanitizeCid(cid) {
+      return encodeURIComponent(String(cid || 'default').trim() || 'default');
+    }
+
+    function _offlineCacheKey(cid, key) {
+      return __AION_OFFLINE_CACHE_PREFIX + _offlineSanitizeCid(cid) + ':' + encodeURIComponent(String(key || ''));
+    }
+
+    function _offlineQueueKey(cid) {
+      return __AION_OFFLINE_QUEUE_PREFIX + _offlineSanitizeCid(cid);
+    }
+
+    async function _offlineKvSet(storageKey, rawStr) {
+      const val = String(rawStr ?? '');
+      if (val.length > __AION_OFFLINE_LS_LIMIT) {
+        const idbOk = await _offlineIdbSet(storageKey, val);
+        if (idbOk) {
+          try { localStorage.setItem(storageKey, '__AION_IDB__'); } catch (_) {}
+          return true;
+        }
+      }
+      try {
+        localStorage.setItem(storageKey, val);
+        await _offlineIdbDel(storageKey);
+        return true;
+      } catch (_) {
+        const idbOk = await _offlineIdbSet(storageKey, val);
+        if (idbOk) {
+          try { localStorage.setItem(storageKey, '__AION_IDB__'); } catch (_) {}
+        }
+        return idbOk;
+      }
+    }
+
+    async function _offlineKvGet(storageKey) {
+      let lsVal = null;
+      try { lsVal = localStorage.getItem(storageKey); } catch (_) {}
+      if (lsVal === '__AION_IDB__') {
+        return (await _offlineIdbGet(storageKey)) ?? '';
+      }
+      if (lsVal !== null && lsVal !== undefined) return lsVal;
+      return (await _offlineIdbGet(storageKey)) ?? '';
+    }
+
+    async function _offlineKvDel(storageKey) {
+      try { localStorage.removeItem(storageKey); } catch (_) {}
+      await _offlineIdbDel(storageKey);
+      return true;
+    }
+
+    async function _offlineKvClearPrefix(prefix) {
+      try {
+        const toDel = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith(prefix)) toDel.push(k);
+        }
+        for (const k of toDel) localStorage.removeItem(k);
+      } catch (_) {}
+      await _offlineIdbClearPrefix(prefix);
+      return true;
+    }
+
+    async function _offlineReadQueueWeb(cid) {
+      const raw = await _offlineKvGet(_offlineQueueKey(cid));
+      if (!raw) return [];
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) {
+        return [];
+      }
+    }
+
+    async function _offlineWriteQueueWeb(cid, items) {
+      if (!Array.isArray(items) || items.length === 0) {
+        return await _offlineKvDel(_offlineQueueKey(cid));
+      }
+      return await _offlineKvSet(_offlineQueueKey(cid), JSON.stringify(items));
+    }
+
+    async function invokeBuiltInOfflineExt(alias, method, evArgs) {
+      if (method === 'is_online') {
+        return typeof navigator !== 'undefined' ? Boolean(navigator.onLine) : true;
+      }
+      const useDesktopIpc = Boolean(window.__AION_DESKTOP_IPC__?.url);
+      if (method !== 'queue_drain' && useDesktopIpc) {
+        return await invokeDesktopExt(alias, method, evArgs);
+      }
+      const cid = String(evArgs[0] ?? '').trim() || 'default';
+      if (method === 'cache_set') {
+        const key = String(evArgs[1] ?? '');
+        const val = String(evArgs[2] ?? '');
+        if (!key) return false;
+        return await _offlineKvSet(_offlineCacheKey(cid, key), val);
+      }
+      if (method === 'cache_get') {
+        const key = String(evArgs[1] ?? '');
+        if (!key) return '';
+        return await _offlineKvGet(_offlineCacheKey(cid, key));
+      }
+      if (method === 'cache_del') {
+        const key = String(evArgs[1] ?? '');
+        if (!key) return false;
+        return await _offlineKvDel(_offlineCacheKey(cid, key));
+      }
+      if (method === 'cache_clear') {
+        return await _offlineKvClearPrefix(__AION_OFFLINE_CACHE_PREFIX + _offlineSanitizeCid(cid) + ':');
+      }
+      if (method === 'queue_push') {
+        const id = String(evArgs[1] ?? '').trim() || ('q_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
+        const httpMethod = String(evArgs[2] ?? 'POST').trim().toUpperCase();
+        const path = String(evArgs[3] ?? '').trim();
+        const payloadB64 = String(evArgs[4] ?? '');
+        const contentType = String(evArgs[5] ?? '').trim() || 'application/x-protobuf';
+        if (!path) throw new Error('bad_request: queue_push requires path');
+        const item = {
+          id,
+          cid,
+          method: httpMethod,
+          path,
+          payload_b64: payloadB64,
+          content_type: contentType,
+          created_at: new Date().toISOString(),
+          retries: 0,
+          last_error: ''
+        };
+        const q = await _offlineReadQueueWeb(cid);
+        q.push(item);
+        await _offlineWriteQueueWeb(cid, q);
+        return item;
+      }
+      if (method === 'queue_list') {
+        return await _offlineReadQueueWeb(cid);
+      }
+      if (method === 'queue_count') {
+        return (await _offlineReadQueueWeb(cid)).length;
+      }
+      if (method === 'queue_remove') {
+        const id = String(evArgs[1] ?? '');
+        const q = await _offlineReadQueueWeb(cid);
+        const next = q.filter(it => it && it.id !== id);
+        await _offlineWriteQueueWeb(cid, next);
+        return next.length !== q.length;
+      }
+      if (method === 'queue_fail') {
+        const id = String(evArgs[1] ?? '');
+        const errMsg = String(evArgs[2] ?? '');
+        const q = await _offlineReadQueueWeb(cid);
+        let found = false;
+        const next = q.map(it => {
+          if (it && it.id === id) {
+            found = true;
+            return { ...it, retries: (Number(it.retries) || 0) + 1, last_error: errMsg };
+          }
+          return it;
+        });
+        if (found) await _offlineWriteQueueWeb(cid, next);
+        return found;
+      }
+      if (method === 'queue_clear') {
+        return await _offlineKvDel(_offlineQueueKey(cid));
+      }
+      if (method === 'queue_drain') {
+        const baseUrl = String(evArgs[1] ?? '').replace(/\/+$/, '');
+        const token = String(evArgs[2] ?? '');
+        const cindx = String(evArgs[3] ?? '0');
+        const queue = useDesktopIpc
+          ? (await invokeDesktopExt(alias, 'queue_list', [cid])) || []
+          : await _offlineReadQueueWeb(cid);
+        let processed = 0;
+        let succeeded = 0;
+        let failed = 0;
+        let conflicts = 0;
+        const markFail = async (id, msg) => {
+          if (useDesktopIpc) await invokeDesktopExt(alias, 'queue_fail', [cid, id, msg]);
+          else await invokeBuiltInOfflineExt(alias, 'queue_fail', [cid, id, msg]);
+        };
+        const markRemove = async (id) => {
+          if (useDesktopIpc) await invokeDesktopExt(alias, 'queue_remove', [cid, id]);
+          else await invokeBuiltInOfflineExt(alias, 'queue_remove', [cid, id]);
+        };
+        for (const item of queue) {
+          if (!item || !item.id || !item.path) continue;
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            failed++;
+            await markFail(item.id, 'Sin conexión');
+            break;
+          }
+          processed++;
+          const m = String(item.method || 'POST').toUpperCase();
+          const url = baseUrl + (String(item.path).startsWith('/') ? item.path : ('/' + item.path));
+          const headers = {
+            'Accept': 'application/json',
+            'Cindx': cindx
+          };
+          if (token) {
+            headers['Authorization'] = 'Bearer ' + token;
+            headers['tokenID'] = token;
+          }
+          let body = undefined;
+          if (m !== 'GET' && m !== 'DELETE' && item.payload_b64) {
+            headers['Content-Type'] = item.content_type || 'application/x-protobuf';
+            body = _decodeBase64ToUint8(item.payload_b64);
+          }
+          try {
+            const resp = await fetch(url, { method: m, headers, body });
+            if (resp.ok) {
+              await markRemove(item.id);
+              succeeded++;
+            } else if (resp.status === 401 || resp.status === 403) {
+              let msg = 'HTTP ' + resp.status + ' (permiso denegado)';
+              try {
+                const errJson = await resp.json();
+                if (errJson?.error) msg = 'HTTP ' + resp.status + ': ' + errJson.error;
+              } catch (_) {}
+              await markFail(item.id, msg);
+              conflicts++;
+            } else if (resp.status >= 400 && resp.status < 500) {
+              let msg = 'HTTP ' + resp.status + ' (conflicto)';
+              try {
+                const errJson = await resp.json();
+                if (errJson?.error) msg = 'HTTP ' + resp.status + ': ' + errJson.error;
+              } catch (_) {}
+              await markFail(item.id, msg);
+              conflicts++;
+            } else {
+              await markFail(item.id, 'HTTP ' + resp.status);
+              failed++;
+              break;
+            }
+          } catch (err) {
+            await markFail(item.id, String(err?.message || err || 'network_error'));
+            failed++;
+            break;
+          }
+        }
+        const remainingItems = useDesktopIpc
+          ? (await invokeDesktopExt(alias, 'queue_list', [cid])) || []
+          : await _offlineReadQueueWeb(cid);
+        return {
+          processed,
+          succeeded,
+          failed,
+          conflicts,
+          remaining: remainingItems.length,
+          items: remainingItems
+        };
+      }
+      throw new Error('Unknown aion/offline method: ' + method);
+    }
+
     async function invokeClientExt(alias, method, evArgs) {
       const moduleId = resolveExtModuleId(alias);
       if (!moduleId) return null;
       if (moduleId === 'aion/ws') {
         return await invokeBuiltInWsExt(method, evArgs);
+      }
+      if (moduleId === 'aion/offline') {
+        return await invokeBuiltInOfflineExt(alias, method, evArgs);
       }
       if (moduleId === 'aion/pdf' && (method === 'save_or_download' || method === 'print_or_preview')) {
         return await invokeBuiltInPdfAction(alias, method, evArgs);

@@ -1789,7 +1789,7 @@ public class JSONTokener {
         ),
         (
             "android/os/Build.java",
-            "package android.os;\npublic class Build { public static class VERSION { public static int SDK_INT = 34; } }\n",
+            "package android.os;\npublic class Build {\n  public static class VERSION { public static int SDK_INT = 34; }\n  public static class VERSION_CODES { public static final int M = 23; public static final int TIRAMISU = 33; }\n}\n",
         ),
         (
             "android/os/Bundle.java",
@@ -1814,6 +1814,22 @@ public class JSONTokener {
         (
             "android/content/ClipData.java",
             "package android.content;\nimport android.net.Uri;\npublic class ClipData {\n  public static class Item { public Uri getUri() { return null; } }\n  public static ClipData newPlainText(CharSequence l, CharSequence t) { return new ClipData(); }\n  public int getItemCount() { return 0; }\n  public Item getItemAt(int i) { return new Item(); }\n}\n",
+        ),
+        (
+            "android/net/Network.java",
+            "package android.net;\npublic class Network {}\n",
+        ),
+        (
+            "android/net/NetworkCapabilities.java",
+            "package android.net;\npublic class NetworkCapabilities {\n  public static final int NET_CAPABILITY_INTERNET = 12;\n  public boolean hasCapability(int cap) { return true; }\n}\n",
+        ),
+        (
+            "android/net/NetworkInfo.java",
+            "package android.net;\npublic class NetworkInfo { public boolean isConnected() { return true; } }\n",
+        ),
+        (
+            "android/net/ConnectivityManager.java",
+            "package android.net;\npublic class ConnectivityManager {\n  public Network getActiveNetwork() { return new Network(); }\n  public NetworkCapabilities getNetworkCapabilities(Network nw) { return new NetworkCapabilities(); }\n  public NetworkInfo getActiveNetworkInfo() { return new NetworkInfo(); }\n}\n",
         ),
         (
             "android/net/Uri.java",
@@ -1853,11 +1869,11 @@ public class JSONTokener {
         ),
         (
             "android/content/SharedPreferences.java",
-            "package android.content;\nimport java.util.*;\npublic interface SharedPreferences {\n  String getString(String k, String def);\n  Editor edit();\n  interface Editor { Editor putString(String k, String v); Editor remove(String k); Editor clear(); void apply(); }\n}\n",
+            "package android.content;\nimport java.util.*;\npublic interface SharedPreferences {\n  String getString(String k, String def);\n  Map<String, ?> getAll();\n  Editor edit();\n  interface Editor { Editor putString(String k, String v); Editor remove(String k); Editor clear(); void apply(); }\n}\n",
         ),
         (
             "android/content/Context.java",
-            "package android.content;\nimport android.content.res.AssetManager;\nimport android.content.res.Resources;\nimport java.io.File;\npublic class Context {\n  public static final int MODE_PRIVATE = 0;\n  public static final String CLIPBOARD_SERVICE = \"clipboard\";\n  public static final String VIBRATOR_SERVICE = \"vibrator\";\n  public static final String NOTIFICATION_SERVICE = \"notification\";\n  private final java.util.Map<String, String> prefsMap = new java.util.HashMap<>();\n  public SharedPreferences getSharedPreferences(String name, int mode) {\n    return new SharedPreferences() {\n      @Override public String getString(String k, String def) { return prefsMap.containsKey(k) ? prefsMap.get(k) : def; }\n      @Override public Editor edit() {\n        return new Editor() {\n          @Override public Editor putString(String k, String v) { prefsMap.put(k, v); return this; }\n          @Override public Editor remove(String k) { prefsMap.remove(k); return this; }\n          @Override public Editor clear() { prefsMap.clear(); return this; }\n          @Override public void apply() {}\n        };\n      }\n    };\n  }\n  public Object getSystemService(String name) {\n    if (NOTIFICATION_SERVICE.equals(name)) return new android.app.NotificationManager();\n    if (VIBRATOR_SERVICE.equals(name)) return new android.os.Vibrator();\n    if (CLIPBOARD_SERVICE.equals(name)) return new ClipboardManager();\n    return null;\n  }\n  public int checkSelfPermission(String p) { return android.content.pm.PackageManager.PERMISSION_GRANTED; }\n  public void requestPermissions(String[] p, int code) {}\n  public AssetManager getAssets() { return new AssetManager(); }\n  public Resources getResources() { return new Resources(); }\n  public File getDatabasePath(String name) { return new File(name); }\n  public File getCacheDir() { return new File(System.getProperty(\"java.io.tmpdir\", \"/tmp\")); }\n  public ContentResolver getContentResolver() { return new ContentResolver(); }\n}\n",
+            "package android.content;\nimport android.content.res.AssetManager;\nimport android.content.res.Resources;\nimport java.io.File;\npublic class Context {\n  public static final int MODE_PRIVATE = 0;\n  public static final String CLIPBOARD_SERVICE = \"clipboard\";\n  public static final String VIBRATOR_SERVICE = \"vibrator\";\n  public static final String NOTIFICATION_SERVICE = \"notification\";\n  public static final String CONNECTIVITY_SERVICE = \"connectivity\";\n  private final java.util.Map<String, String> prefsMap = new java.util.HashMap<>();\n  public SharedPreferences getSharedPreferences(String name, int mode) {\n    return new SharedPreferences() {\n      @Override public String getString(String k, String def) { return prefsMap.containsKey(k) ? prefsMap.get(k) : def; }\n      @Override public java.util.Map<String, ?> getAll() { return new java.util.HashMap<>(prefsMap); }\n      @Override public Editor edit() {\n        return new Editor() {\n          @Override public Editor putString(String k, String v) { prefsMap.put(k, v); return this; }\n          @Override public Editor remove(String k) { prefsMap.remove(k); return this; }\n          @Override public Editor clear() { prefsMap.clear(); return this; }\n          @Override public void apply() {}\n        };\n      }\n    };\n  }\n  public Object getSystemService(String name) {\n    if (NOTIFICATION_SERVICE.equals(name)) return new android.app.NotificationManager();\n    if (VIBRATOR_SERVICE.equals(name)) return new android.os.Vibrator();\n    if (CLIPBOARD_SERVICE.equals(name)) return new ClipboardManager();\n    if (CONNECTIVITY_SERVICE.equals(name)) return new android.net.ConnectivityManager();\n    return null;\n  }\n  public int checkSelfPermission(String p) { return android.content.pm.PackageManager.PERMISSION_GRANTED; }\n  public void requestPermissions(String[] p, int code) {}\n  public AssetManager getAssets() { return new AssetManager(); }\n  public Resources getResources() { return new Resources(); }\n  public File getDatabasePath(String name) { return new File(name); }\n  public File getCacheDir() { return new File(System.getProperty(\"java.io.tmpdir\", \"/tmp\")); }\n  public ContentResolver getContentResolver() { return new ContentResolver(); }\n}\n",
         ),
         (
             "android/content/res/AssetManager.java",
@@ -1865,7 +1881,7 @@ public class JSONTokener {
         ),
         (
             "android/util/Base64.java",
-            "package android.util;\npublic class Base64 {\n  public static final int DEFAULT = 0;\n  public static final int NO_WRAP = 2;\n  public static String encodeToString(byte[] input, int flags) {\n    if (input == null) return \"\";\n    return java.util.Base64.getEncoder().encodeToString(input);\n  }\n  public static byte[] decode(String str, int flags) {\n    if (str == null) throw new IllegalArgumentException(\"null\");\n    return java.util.Base64.getDecoder().decode(str);\n  }\n}\n",
+            "package android.util;\npublic class Base64 {\n  public static final int DEFAULT = 0;\n  public static final int NO_PADDING = 1;\n  public static final int NO_WRAP = 2;\n  public static final int URL_SAFE = 8;\n  public static String encodeToString(byte[] input, int flags) {\n    if (input == null) return \"\";\n    String s = java.util.Base64.getEncoder().encodeToString(input);\n    if ((flags & URL_SAFE) != 0) s = s.replace('+', '-').replace('/', '_');\n    if ((flags & NO_PADDING) != 0) s = s.replace(\"=\", \"\");\n    return s;\n  }\n  public static byte[] decode(String str, int flags) {\n    if (str == null) throw new IllegalArgumentException(\"null\");\n    return java.util.Base64.getDecoder().decode(str);\n  }\n}\n",
         ),
         (
             "android/util/DisplayMetrics.java",

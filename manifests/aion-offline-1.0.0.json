@@ -1,0 +1,167 @@
+{
+  "abi": 1,
+  "id": "aion/offline",
+  "ver": "1.0.0",
+  "caps": ["net", "fs_read", "fs_write"],
+  "types": {
+    "OfflineQueueItem": {
+      "id": "str",
+      "cid": "str",
+      "method": "str",
+      "path": "str",
+      "payload_b64": "str",
+      "content_type": "str",
+      "created_at": "str",
+      "retries": "i32",
+      "last_error": "str"
+    },
+    "OfflineSyncResult": {
+      "processed": "i32",
+      "succeeded": "i32",
+      "failed": "i32",
+      "conflicts": "i32",
+      "remaining": "i32",
+      "items": "list<@OfflineQueueItem>"
+    }
+  },
+  "errs": [
+    "network_error",
+    "conflict",
+    "unauthorized",
+    "storage_error",
+    "bad_request"
+  ],
+  "fns": {
+    "is_online": {
+      "args": [],
+      "ret": "bool",
+      "async": false,
+      "scope": ["client"],
+      "errs": []
+    },
+    "cache_set": {
+      "args": [
+        { "n": "cid", "t": "str" },
+        { "n": "key", "t": "str" },
+        { "n": "value_json", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["storage_error"]
+    },
+    "cache_get": {
+      "args": [
+        { "n": "cid", "t": "str" },
+        { "n": "key", "t": "str" }
+      ],
+      "ret": "str",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["storage_error"]
+    },
+    "cache_del": {
+      "args": [
+        { "n": "cid", "t": "str" },
+        { "n": "key", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["storage_error"]
+    },
+    "cache_clear": {
+      "args": [
+        { "n": "cid", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["storage_error"]
+    },
+    "queue_push": {
+      "args": [
+        { "n": "cid", "t": "str" },
+        { "n": "id", "t": "str" },
+        { "n": "method", "t": "str" },
+        { "n": "path", "t": "str" },
+        { "n": "payload_b64", "t": "str" },
+        { "n": "content_type", "t": "str", "opt": true }
+      ],
+      "ret": "@OfflineQueueItem",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["bad_request", "storage_error"]
+    },
+    "queue_list": {
+      "args": [
+        { "n": "cid", "t": "str" }
+      ],
+      "ret": "list<@OfflineQueueItem>",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["storage_error"]
+    },
+    "queue_count": {
+      "args": [
+        { "n": "cid", "t": "str" }
+      ],
+      "ret": "i32",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["storage_error"]
+    },
+    "queue_remove": {
+      "args": [
+        { "n": "cid", "t": "str" },
+        { "n": "id", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["storage_error"]
+    },
+    "queue_fail": {
+      "args": [
+        { "n": "cid", "t": "str" },
+        { "n": "id", "t": "str" },
+        { "n": "error_msg", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["storage_error"]
+    },
+    "queue_clear": {
+      "args": [
+        { "n": "cid", "t": "str" }
+      ],
+      "ret": "bool",
+      "async": false,
+      "scope": ["client"],
+      "errs": ["storage_error"]
+    },
+    "queue_drain": {
+      "args": [
+        { "n": "cid", "t": "str" },
+        { "n": "base_url", "t": "str" },
+        { "n": "token", "t": "str" },
+        { "n": "cindx", "t": "str" }
+      ],
+      "ret": "@OfflineSyncResult",
+      "async": true,
+      "scope": ["client"],
+      "errs": ["network_error", "conflict", "unauthorized", "storage_error"]
+    }
+  },
+  "android": {
+    "permissions": [
+      "android.permission.ACCESS_NETWORK_STATE"
+    ]
+  },
+  "ios": {
+    "frameworks": [
+      "Network"
+    ]
+  }
+}

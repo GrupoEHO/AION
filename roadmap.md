@@ -95,7 +95,7 @@
   - Suite de conformidad multiplataforma (`aion conformance`) y benchmarks reproducibles (AION vs React+TS vs Flutter, y backend AION vs Go vs Node vs Rust).
 - [x] **7.3 Plugins `#EXT` Dinámicos (WASM + Nativos) y Dispositivo:**
   - Runtime WebAssembly (`wasmi` con *fuel*, sandbox de capacidades y *pooling* de instancias), `aion ext install/sync` vía GitHub y `aion.lock` con pinning SHA-256.
-  - Plugins nativos y de dispositivo: `aion/desktop@1.0.0`, `aion/biometrics@1.0.0` (con soporte `Info.plist` en iOS y servicios híbridos cliente), `aion/camera`, `aion/barcode`, `aion/fcm`, `aion/firestore`, `aion/firebase-storage`, `aion/ws`, `aion/pdf@1.2.0` (QR vectorial nativo `qr` y panel fiscal CFDI 4.0 `qr_panel`), `aion/sat`.
+  - Plugins nativos y de dispositivo: `aion/desktop@1.0.0`, `aion/biometrics@1.0.0` (con soporte `Info.plist` en iOS y servicios híbridos cliente), `aion/camera`, `aion/barcode`, `aion/fcm`, `aion/firestore`, `aion/firebase-storage`, `aion/ws`, `aion/offline@1.0.0` (caché multi-empresa por `cid`, `is_online` y cola FIFO `queue_push`/`queue_drain` en Web/Desktop/Android/iOS/`aion_sim`), `aion/pdf@1.2.0` (QR vectorial nativo `qr` y panel fiscal CFDI 4.0 `qr_panel`), `aion/sat`.
 - [x] **7.4 Ergonomía MCP Extendida (16 herramientas):**
   - `aion_create`, `aion_spec`, `aion_query`, `aion_sim` (simulador headless determinista), `aion check --fix` con `suggested_patch` y herramientas `aion_build_*`.
 
