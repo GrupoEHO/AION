@@ -812,14 +812,21 @@ fn ui_node_to_style(
         }
         "BTN" => {
             // BTN[w, h, r, bg]
-            let width =
-                responsive_width(ui, Some(0), viewport).unwrap_or_else(|| length(120.0_f32));
+            let width = responsive_width(ui, Some(0), viewport).unwrap_or_else(auto);
             let height = arg_as_dim(ui.get_arg("h", 1)).unwrap_or_else(|| length(44.0_f32));
+            let pad_x = arg_as_f32(ui.get_named("pad_x")).unwrap_or(0.0_f32);
+            let pad_y = arg_as_f32(ui.get_named("pad_y")).unwrap_or(0.0_f32);
             let style = Style {
                 display: Display::Flex,
                 flex_direction: FlexDirection::Row,
                 justify_content: Some(JustifyContent::Center),
                 align_items: Some(AlignItems::Center),
+                padding: Rect {
+                    left: length(pad_x),
+                    right: length(pad_x),
+                    top: length(pad_y),
+                    bottom: length(pad_y),
+                },
                 flex_shrink: 0.0,
                 flex_grow: opt_grow,
                 size: Size { width, height },

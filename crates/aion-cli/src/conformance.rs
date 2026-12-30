@@ -3893,7 +3893,7 @@ __emit(JSON.stringify(btns.map(b => ({{
         assert_eq!(grow["minWidth"], "0", "BTN[grow:1] must emit minWidth:0: {grow}");
 
         let def = by_text("Def");
-        assert_eq!(def["width"], "90px", "BTN without w must fall back to 90px: {def}");
+        assert_eq!(def["width"], "auto", "BTN without w must size to auto (intrinsic content): {def}");
         assert_eq!(def["height"], "32px", "BTN without h must fall back to 32px: {def}");
         assert_eq!(def["boxSizing"], "border-box", "default BTN must set boxSizing:border-box: {def}");
     }

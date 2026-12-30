@@ -3343,6 +3343,37 @@ function aionReportError(err, ctx) {
       };
     }
 
+    function getResponsiveRaw(u, mob, tab, desk, fb, viewportW) {
+      const vwCur = viewportW ?? Math.max(320, window.innerWidth || 1280);
+      if (vwCur < 600) return getUiNamedRaw(u, mob) ?? (fb ? getUiNamedRaw(u, fb) : undefined);
+      if (vwCur <= 1100) return getUiNamedRaw(u, tab) ?? getUiNamedRaw(u, desk) ?? (fb ? getUiNamedRaw(u, fb) : undefined);
+      return getUiNamedRaw(u, desk) ?? (fb ? getUiNamedRaw(u, fb) : undefined);
+    }
+
+    function dimToCss(raw) {
+      if (!raw) return null;
+      if (raw.arg_kind === 'percent') return raw.value + '%';
+      if (typeof raw.value === 'number') return raw.value + 'px';
+      return null;
+    }
+
+    function applyResponsiveFlexLayout(el, u, viewportW) {
+      const colsRaw = getResponsiveRaw(u, 'cols_mobile', 'cols_tablet', 'cols_desktop', 'cols', viewportW);
+      const cols = colsRaw && Number(colsRaw.value) > 0 ? Math.round(Number(colsRaw.value)) : 0;
+      const dirVal = getResponsiveRaw(u, 'dir_mobile', 'dir_tablet', 'dir_desktop', 'dir', viewportW)?.value ?? getUiArg(u, 'dir', 0);
+      const isRow = dirVal === 'h' || dirVal === 'row';
+      if (cols > 0) {
+        el.style.display = 'grid';
+        el.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+        el.style.alignContent = 'start';
+      } else {
+        el.style.display = 'flex';
+        el.style.flexDirection = isRow ? 'row' : 'column';
+        if (hasUiFlag(u, 'wrap')) el.style.flexWrap = 'wrap';
+      }
+      return { cols, isRow };
+    }
+
     function renderDynamicNode(tplId, nodeMap, itemCtx) {
       const ui = nodeMap[tplId];
       if (!ui || ui.node_type !== 'ui') return null;
@@ -3416,6 +3447,56 @@ function aionReportError(err, ctx) {
         el.appendChild(svg);
         return applyTooltip(el, ui, itemCtx);
       }
+      if (ui.widget === 'IMG') {
+        const img = document.createElement('img');
+        img.className = 'aion-node';
+        img.style.pointerEvents = 'none';
+        img.style.flexShrink = '0';
+        img.style.boxSizing = 'border-box';
+        const growArg = getUiArg(ui, 'grow', null);
+        if (growArg !== undefined && growArg !== null && Number(growArg) > 0) {
+          img.style.flexGrow = String(Number(growArg));
+          img.style.flexShrink = '1';
+          img.style.minWidth = '0';
+        }
+        const vwDyn = Math.max(320, window.innerWidth || 1280);
+        const wArg = getResponsiveRaw(ui, 'w_mobile', 'w_tablet', 'w_desktop', 'w', vwDyn);
+        const hArg = getUiNamedRaw(ui, 'h');
+        const wPos = !wArg ? getUiArg(ui, 'w', 0) : undefined;
+        const hPos = !hArg ? getUiArg(ui, 'h', 1) : undefined;
+        const wCss = wArg ? dimToCss(wArg) : (wPos !== undefined && wPos !== null ? (typeof wPos === 'number' ? wPos + 'px' : String(wPos)) : null);
+        const hCss = hArg ? dimToCss(hArg) : (hPos !== undefined && hPos !== null ? (typeof hPos === 'number' ? hPos + 'px' : String(hPos)) : null);
+        if (wCss) img.style.width = wCss;
+        if (hCss) img.style.height = hCss;
+        const maxWArg = getUiNamedRaw(ui, 'max_w');
+        if (maxWArg) img.style.maxWidth = dimToCss(maxWArg) || '';
+        img.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 0) + 'px';
+        img.style.objectFit = getUiArg(ui, 'fit', 3) === 'contain' ? 'contain' : 'cover';
+        img.style.background = '#E2E8F0';
+        const altRaw = getUiArg(ui, 'alt', null);
+        img.alt = (altRaw && typeof altRaw === 'object' && altRaw.kind)
+          ? String(evalExpr(altRaw, null, itemCtx) ?? '')
+          : resolveText(String(altRaw ?? ''), itemCtx);
+        const resolvedSrc = ui.body?.body_kind === 'text'
+          ? resolveText(ui.body.value.template, itemCtx).trim()
+          : '';
+        if (!resolvedSrc) {
+          img.style.display = 'none';
+        } else {
+          img.onerror = () => { img.style.display = 'none'; };
+          img.src = resolvedSrc;
+        }
+        applyVisualExtras(img, ui, itemCtx);
+        if ((ui.events || []).some(ev => ev.event === 'tap')) {
+          img.style.pointerEvents = 'auto';
+          img.style.cursor = 'pointer';
+          img.addEventListener('click', e => {
+            e.stopPropagation();
+            runNodeEvent(ui, 'tap', itemCtx);
+          });
+        }
+        return applyTooltip(img, ui, itemCtx);
+      }
       if (ui.widget === 'BTN') {
         const btn = document.createElement('button');
         btn.className = 'aion-btn';
@@ -3430,12 +3511,27 @@ function aionReportError(err, ctx) {
           btn.style.flexShrink = '1';
           btn.style.minWidth = '0';
         }
+        const vwDyn = Math.max(320, window.innerWidth || 1280);
         const wArg = getUiNamedRaw(ui, 'w');
-        if (wArg?.arg_kind === 'percent') btn.style.width = wArg.value + '%';
+        const wRespOnly = getResponsiveRaw(ui, 'w_mobile', 'w_tablet', 'w_desktop', null, vwDyn);
+        const wPos = (!wRespOnly && !wArg) ? getUiArg(ui, 'w', 0) : undefined;
+        if (wRespOnly) {
+          const cssW = dimToCss(wRespOnly);
+          if (cssW) btn.style.width = cssW;
+          if (wRespOnly.arg_kind !== 'percent' && wRespOnly.value === 0 && Number(growArg) > 0) btn.style.flexShrink = '1';
+        } else if (wArg?.arg_kind === 'percent') btn.style.width = wArg.value + '%';
         else if (wArg && typeof wArg.value === 'number') {
           btn.style.width = wArg.value + 'px';
           if (wArg.value === 0 && Number(growArg) > 0) btn.style.flexShrink = '1';
-        } else btn.style.width = (getUiArg(ui, 'w', 0) ?? 90) + 'px';
+        } else if (wPos !== undefined && wPos !== null) {
+          btn.style.width = typeof wPos === 'number' ? (wPos + 'px') : String(wPos);
+        } else {
+          btn.style.width = 'auto';
+        }
+        const minWArg = getUiNamedRaw(ui, 'min_w');
+        if (minWArg) btn.style.minWidth = dimToCss(minWArg) || '';
+        const maxWArg = getUiNamedRaw(ui, 'max_w');
+        if (maxWArg) btn.style.maxWidth = dimToCss(maxWArg) || '';
         const hArg = getUiNamedRaw(ui, 'h');
         if (hArg?.arg_kind === 'percent') btn.style.height = hArg.value + '%';
         else if (hArg && typeof hArg.value === 'number') btn.style.height = hArg.value + 'px';
@@ -3498,17 +3594,16 @@ function aionReportError(err, ctx) {
         return applyTooltip(el, ui, itemCtx);
       }
       const div = document.createElement('div');
-      div.style.display = 'flex';
       div.style.boxSizing = 'border-box';
       div.style.flexShrink = '0';
-      const dir = getUiArg(ui, 'dir', 0);
-      div.style.flexDirection = (dir === 'h' || dir === 'row') ? 'row' : 'column';
+      const vwDyn = Math.max(320, window.innerWidth || 1280);
+      applyResponsiveFlexLayout(div, ui, vwDyn);
       const j = getUiArg(ui, 'justify', 1);
       div.style.justifyContent = (j === 'sb' || j === 'space_between') ? 'space-between' : (j === 'sa' || j === 'space_around') ? 'space-around' : (j === 'c' || j === 'center') ? 'center' : (j === 'e' || j === 'end') ? 'flex-end' : 'flex-start';
       const al = getUiArg(ui, 'align', 2);
       div.style.alignItems = (al === 's' || al === 'start') ? 'flex-start' : (al === 'e' || al === 'end') ? 'flex-end' : (al === 'st' || al === 'stretch') ? 'stretch' : 'center';
       div.style.gap = (getUiArg(ui, 'gap', 3) ?? 8) + 'px';
-      const pad = getUiArg(ui, 'pad', null);
+      const pad = getResponsiveRaw(ui, 'pad_mobile', 'pad_tablet', 'pad_desktop', 'pad', vwDyn)?.value ?? getUiArg(ui, 'pad', null);
       const padX = getUiArg(ui, 'pad_x', null) ?? pad;
       const padY = getUiArg(ui, 'pad_y', null) ?? pad;
       div.style.padding = (padY !== undefined ? padY : 0) + 'px ' + (padX !== undefined ? padX : 0) + 'px';
@@ -3869,7 +3964,7 @@ function aionReportError(err, ctx) {
       } catch (_) {}
     }
 
-    function aionPatchNodeInPlace(id, ui, el, layout) {
+    function aionPatchNodeInPlace(id, ui, el, layout, itemCtx) {
       if (!ui || !el) return false;
       const curSigs = typeof currentSignals === "function" ? currentSignals() : signals;
       if (ui.widget === "TXT") {
@@ -4016,8 +4111,15 @@ function aionReportError(err, ctx) {
       }
       if (ui.widget === "IMG") {
         if (ui.body?.body_kind === "text") {
-          const nextSrc = resolveText(ui.body.value.template, null);
-          if (el.src !== nextSrc) el.src = nextSrc;
+          const nextSrc = resolveText(ui.body.value.template, itemCtx || null).trim();
+          if (!nextSrc) {
+            el.removeAttribute("src");
+            el.style.display = "none";
+          } else {
+            el.style.display = "";
+            el.onerror = () => { el.style.display = "none"; };
+            if (el.src !== nextSrc) el.src = nextSrc;
+          }
         }
         return true;
       }
@@ -4149,17 +4251,6 @@ function aionReportError(err, ctx) {
       const prevOpenModals = openModalIds;
       const nextOpenModals = canReconcile ? new Set(openModalIds) : new Set();
 
-      const getResponsiveRaw = (u, mob, tab, desk, fb) => {
-        if (vw < 600) return getUiNamedRaw(u, mob) ?? getUiNamedRaw(u, fb);
-        if (vw <= 1100) return getUiNamedRaw(u, tab) ?? getUiNamedRaw(u, desk) ?? getUiNamedRaw(u, fb);
-        return getUiNamedRaw(u, desk) ?? getUiNamedRaw(u, fb);
-      };
-      const dimToCss = (raw) => {
-        if (!raw) return null;
-        if (raw.arg_kind === 'percent') return raw.value + '%';
-        if (typeof raw.value === 'number') return raw.value + 'px';
-        return null;
-      };
       function scanFlowFlags(nid) {
         if (nid in hasDynListOrRouter) return;
         hasDynListOrRouter[nid] = false;
@@ -4211,19 +4302,7 @@ function aionReportError(err, ctx) {
         }
         if (u.widget === 'FLEX') {
           el.style.boxSizing = 'border-box';
-          const colsRaw = getResponsiveRaw(u, 'cols_mobile', 'cols_tablet', 'cols_desktop', 'cols');
-          const cols = colsRaw && Number(colsRaw.value) > 0 ? Math.round(Number(colsRaw.value)) : 0;
-          const dirVal = getResponsiveRaw(u, 'dir_mobile', 'dir_tablet', 'dir_desktop', 'dir')?.value ?? getUiArg(u, 'dir', 0);
-          const isRow = dirVal === 'h' || dirVal === 'row';
-          if (cols > 0) {
-            el.style.display = 'grid';
-            el.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-            el.style.alignContent = 'start';
-          } else {
-            el.style.display = 'flex';
-            el.style.flexDirection = isRow ? 'row' : 'column';
-            if (hasUiFlag(u, 'wrap')) el.style.flexWrap = 'wrap';
-          }
+          applyResponsiveFlexLayout(el, u, vw);
           const j = getUiArg(u, 'justify', 1);
           el.style.justifyContent = (j === 'c' || j === 'center') ? 'center'
             : (j === 'e' || j === 'end') ? 'flex-end'
@@ -4237,7 +4316,7 @@ function aionReportError(err, ctx) {
             : 'flex-start';
           const gapPx = Number(getUiArg(u, 'gap', 3) ?? 0) || 0;
           el.style.gap = gapPx + 'px';
-          const padAll = Number(getResponsiveRaw(u, 'pad_mobile', 'pad_tablet', 'pad_desktop', 'pad')?.value ?? getUiArg(u, 'pad', null) ?? 0) || 0;
+          const padAll = Number(getResponsiveRaw(u, 'pad_mobile', 'pad_tablet', 'pad_desktop', 'pad', vw)?.value ?? getUiArg(u, 'pad', null) ?? 0) || 0;
           const padX = Number(getUiArg(u, 'pad_x', null) ?? padAll) || 0;
           const padY = Number(getUiArg(u, 'pad_y', null) ?? padAll) || 0;
           el.style.padding = padY + 'px ' + padX + 'px';
@@ -4252,7 +4331,7 @@ function aionReportError(err, ctx) {
           el.style.minHeight = '0';
           el.style.flex = '1 1 auto';
           el.style.boxSizing = 'border-box';
-          const padAll = Number(getResponsiveRaw(u, 'pad_mobile', 'pad_tablet', 'pad_desktop', 'pad')?.value ?? getUiArg(u, 'pad', null) ?? 0) || 0;
+          const padAll = Number(getResponsiveRaw(u, 'pad_mobile', 'pad_tablet', 'pad_desktop', 'pad', vw)?.value ?? getUiArg(u, 'pad', null) ?? 0) || 0;
           const padX = Number(getUiArg(u, 'pad_x', 0) ?? padAll) || 0;
           const padY = Number(getUiArg(u, 'pad_y', 1) ?? padAll) || 0;
           el.style.padding = padY + 'px ' + padX + 'px';
@@ -4289,7 +4368,7 @@ function aionReportError(err, ctx) {
       }
 
 
-      function mountSingleNode(id, insertOrdered) {
+      function mountSingleNode(id, insertOrdered, itemCtx) {
         const box = layout.boxes[id];
         const ui = nodeMap[id];
         if (!box || !ui || ui.node_type !== 'ui') return false;
@@ -4888,12 +4967,22 @@ function aionReportError(err, ctx) {
           el = document.createElement('img');
           el.className = 'aion-node';
           el.style.pointerEvents = 'none';
+          el.style.flexShrink = '0';
           el.style.borderRadius = (getUiArg(ui, 'r', 2) ?? 0) + 'px';
           el.style.objectFit = getUiArg(ui, 'fit', 3) === 'contain' ? 'contain' : 'cover';
           el.style.background = '#E2E8F0';
-          el.alt = String(getUiArg(ui, 'alt', null) ?? '');
+          const altRaw = getUiArg(ui, 'alt', null);
+          el.alt = (altRaw && typeof altRaw === 'object' && altRaw.kind)
+            ? String(evalExpr(altRaw, null, itemCtx || null) ?? '')
+            : resolveText(String(altRaw ?? ''), itemCtx || null);
           if (ui.body?.body_kind === 'text') {
-            el.src = resolveText(ui.body.value.template, null);
+            const nextSrc = resolveText(ui.body.value.template, itemCtx || null).trim();
+            if (!nextSrc) {
+              el.style.display = 'none';
+            } else {
+              el.onerror = () => { el.style.display = 'none'; };
+              el.src = nextSrc;
+            }
           }
         } else if (ui.widget === 'ICON') {
           const size = getUiArg(ui, 'size', 0) ?? 24;
@@ -5984,10 +6073,10 @@ function aionReportError(err, ctx) {
           const parentIsModal = parentUi?.widget === 'MODAL';
           const parentModalSheet = parentIsModal ? (getUiArg(parentUi, 'sheet', null) || 'center') : null;
           const parentDir = parentUi?.widget === 'FLEX'
-            ? (getResponsiveRaw(parentUi, 'dir_mobile', 'dir_tablet', 'dir_desktop', 'dir')?.value ?? getUiArg(parentUi, 'dir', 0))
+            ? (getResponsiveRaw(parentUi, 'dir_mobile', 'dir_tablet', 'dir_desktop', 'dir', vw)?.value ?? getUiArg(parentUi, 'dir', 0))
             : (parentUi?.widget === 'NAV' || parentUi?.widget === 'BTN' ? 'row' : 'col');
           const parentColsRaw = parentUi?.widget === 'FLEX'
-            ? getResponsiveRaw(parentUi, 'cols_mobile', 'cols_tablet', 'cols_desktop', 'cols')
+            ? getResponsiveRaw(parentUi, 'cols_mobile', 'cols_tablet', 'cols_desktop', 'cols', vw)
             : null;
           const parentIsGrid = !!(parentColsRaw && Number(parentColsRaw.value) > 0);
           const parentIsRow = !parentIsGrid && (parentDir === 'h' || parentDir === 'row');
@@ -6005,7 +6094,7 @@ function aionReportError(err, ctx) {
             el.style.position = 'relative';
           }
           const growVal = Number(getUiArg(ui, 'grow', null) ?? 0) || 0;
-          const wRaw = getResponsiveRaw(ui, 'w_mobile', 'w_tablet', 'w_desktop', 'w');
+          const wRaw = getResponsiveRaw(ui, 'w_mobile', 'w_tablet', 'w_desktop', 'w', vw);
           const hRaw = getUiNamedRaw(ui, 'h');
           const maxWRaw = getUiNamedRaw(ui, 'max_w');
           const minWRaw = getUiNamedRaw(ui, 'min_w');
@@ -6077,6 +6166,25 @@ function aionReportError(err, ctx) {
               }
             } else {
               el.style.width = '100%';
+            }
+          } else if (ui.widget === 'BTN') {
+            const wPos = getUiArg(ui, 'w', 0);
+            el.style.boxSizing = 'border-box';
+            if (wPos !== undefined && wPos !== null) {
+              el.style.width = box.width + 'px';
+              el.style.flexShrink = growVal > 0 ? '1' : '0';
+              if (growVal > 0) {
+                el.style.flexGrow = String(growVal);
+                if (!minWRaw) el.style.minWidth = '0';
+              }
+            } else if (growVal > 0) {
+              el.style.width = 'auto';
+              el.style.flexGrow = String(growVal);
+              el.style.flexShrink = '1';
+              if (!minWRaw) el.style.minWidth = '0';
+            } else {
+              el.style.width = 'auto';
+              el.style.flexShrink = '0';
             }
           } else {
             el.style.width = box.width + 'px';

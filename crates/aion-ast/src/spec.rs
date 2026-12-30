@@ -1644,6 +1644,7 @@ pub fn build_spec_json(version: &str) -> Value {
             "E_UNKNOWN_FIELD_CONSTRAINT": "Unknown field constraint key (allowed: min, max, min_len, max_len, pattern, default).",
             "E_INVALID_THEME": "Theme declaration is empty or contains duplicate tokens.",
             "E_UNKNOWN_THEME_TOKEN": "Referenced theme.<token> does not exist in #THEME.",
+            "E_UNSUPPORTED_CMP_TEMPLATE_EXPR": "Component parameter passed an unsupported complex expression (e.g. binary/ternary) into a text template; use a literal, #S/#C ref, member path (e.g. item.field), or simple std call.",
             "E_INVALID_TEST": "Test block must be :UI, :API, or :PROP and contain valid statements (`forall` is only valid in :PROP; `cases` in 1..=10000 and `seed` int are only valid on :PROP).",
             "E_INVALID_EXT_TARGET": "`provide ext` / `provide ext_once` target must be in `alias.fn` form.",
             "E_UNKNOWN_EXT_ALIAS": "`provide ext` references an `#EXT` alias not declared in the program.",

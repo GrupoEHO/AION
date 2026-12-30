@@ -216,9 +216,17 @@ fn expand_single_instance(
             u.args = u
                 .args
                 .iter()
-                .map(|a| subst_ui_arg(a, &param_map, &id_remap))
+                .map(|a| subst_ui_arg(a, &param_map, &id_remap, inst_id, inst_span, diagnostics))
                 .collect();
-            u.body = subst_ui_body(&u.body, &param_map, &id_remap, &inst_ui.body);
+            u.body = subst_ui_body(
+                &u.body,
+                &param_map,
+                &id_remap,
+                &inst_ui.body,
+                inst_id,
+                inst_span,
+                diagnostics,
+            );
             u.events = u
                 .events
                 .iter()
@@ -264,7 +272,60 @@ fn expand_single_instance(
     result
 }
 
-fn ui_arg_to_string(arg: &UiArg) -> String {
+fn format_expr_path(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Ident(name) => Some(name.clone()),
+        ExprKind::NodeRef(id) => Some(id.to_string()),
+        ExprKind::Member { object, field } => {
+            let base = format_expr_path(object)?;
+            Some(format!("{base}.{field}"))
+        }
+        _ => None,
+    }
+}
+
+fn format_expr_for_call_arg(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Str(s) => Some(format!("\"{s}\"")),
+        ExprKind::Int(n) => Some(n.to_string()),
+        ExprKind::Float(f) => Some(f.to_string()),
+        ExprKind::Bool(b) => Some(b.to_string()),
+        ExprKind::Null => Some("null".to_string()),
+        _ => format_expr_path(expr),
+    }
+}
+
+fn format_expr_for_template(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Str(s) => Some(s.clone()),
+        ExprKind::Int(n) => Some(n.to_string()),
+        ExprKind::Float(f) => Some(f.to_string()),
+        ExprKind::Bool(b) => Some(b.to_string()),
+        ExprKind::Null => Some(String::new()),
+        ExprKind::NodeRef(id) => Some(format!("{{{id}}}")),
+        ExprKind::Member { .. } => format_expr_path(expr).map(|path| format!("{{{path}}}")),
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(fn_name) = &callee.kind {
+                let mut formatted = Vec::with_capacity(args.len());
+                for a in args {
+                    formatted.push(format_expr_for_call_arg(a)?);
+                }
+                Some(format!("{{{fn_name}({})}}", formatted.join(", ")))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn ui_arg_to_template_replacement(
+    param_name: &str,
+    arg: &UiArg,
+    inst_id: &NodeId,
+    inst_span: Span,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> String {
     match arg {
         UiArg::Str(s) => s.clone(),
         UiArg::Int(n) => n.to_string(),
@@ -273,10 +334,34 @@ fn ui_arg_to_string(arg: &UiArg) -> String {
         UiArg::Bool(b) => b.to_string(),
         UiArg::HexColor(c) => c.clone(),
         UiArg::Ident(s) => s.clone(),
-        UiArg::NodeRef(id) => id.to_string(),
+        UiArg::NodeRef(id) => format!("{{{id}}}"),
         UiArg::ThemeToken(tok) => format!("theme.{tok}"),
-        UiArg::Expr(e) => format!("{e:?}"),
-        UiArg::Named { value, .. } => ui_arg_to_string(value),
+        UiArg::Expr(e) => {
+            if let Some(rendered) = format_expr_for_template(e) {
+                rendered
+            } else {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "E_UNSUPPORTED_CMP_TEMPLATE_EXPR",
+                        Phase::Checker,
+                        format!(
+                            "component parameter `{param_name}` instantiated at `{inst_id}` cannot be interpolated into a text template because it uses an unsupported expression"
+                        ),
+                        inst_span,
+                    )
+                    .with_node_id(inst_id.as_str())
+                    .with_expected("literal, #S/#C ref, member path (e.g. item.field), or simple std call")
+                    .with_found("complex expression")
+                    .with_fix_hint(
+                        "Pass a literal, `#S_signal`, `item.field` member path, or precompute the value in a `#C_` computed signal before passing it into the component.",
+                    ),
+                );
+                String::new()
+            }
+        }
+        UiArg::Named { value, .. } => {
+            ui_arg_to_template_replacement(param_name, value, inst_id, inst_span, diagnostics)
+        }
     }
 }
 
@@ -305,11 +390,21 @@ fn subst_ui_arg(
     arg: &UiArg,
     params: &HashMap<String, UiArg>,
     id_remap: &HashMap<NodeId, NodeId>,
+    inst_id: &NodeId,
+    inst_span: Span,
+    diagnostics: &mut Vec<Diagnostic>,
 ) -> UiArg {
     match arg {
         UiArg::Named { key, value } => UiArg::Named {
             key: key.clone(),
-            value: Box::new(subst_ui_arg(value, params, id_remap)),
+            value: Box::new(subst_ui_arg(
+                value,
+                params,
+                id_remap,
+                inst_id,
+                inst_span,
+                diagnostics,
+            )),
         },
         UiArg::Ident(name) => {
             if let Some(bound) = params.get(name) {
@@ -328,7 +423,9 @@ fn subst_ui_arg(
             for (k, v) in params {
                 let placeholder = format!("{{{k}}}");
                 if out.contains(&placeholder) {
-                    out = out.replace(&placeholder, &ui_arg_to_string(v));
+                    let repl =
+                        ui_arg_to_template_replacement(k, v, inst_id, inst_span, diagnostics);
+                    out = out.replace(&placeholder, &repl);
                 }
             }
             UiArg::Str(out)
@@ -351,6 +448,9 @@ fn subst_ui_body(
     params: &HashMap<String, UiArg>,
     id_remap: &HashMap<NodeId, NodeId>,
     inst_body: &UiBody,
+    inst_id: &NodeId,
+    inst_span: Span,
+    diagnostics: &mut Vec<Diagnostic>,
 ) -> UiBody {
     match body {
         UiBody::Empty => UiBody::Empty,
@@ -387,10 +487,8 @@ fn subst_ui_body(
             for (k, v) in params {
                 let placeholder = format!("{{{k}}}");
                 if out.contains(&placeholder) {
-                    let replacement = match v {
-                        UiArg::NodeRef(id) => format!("{{{id}}}"),
-                        other => ui_arg_to_string(other),
-                    };
+                    let replacement =
+                        ui_arg_to_template_replacement(k, v, inst_id, inst_span, diagnostics);
                     out = out.replace(&placeholder, &replacement);
                 }
             }
@@ -413,7 +511,14 @@ fn subst_ui_body(
                     for (k, v) in params {
                         let placeholder = format!("{{{k}}}");
                         if out.contains(&placeholder) {
-                            out = out.replace(&placeholder, &ui_arg_to_string(v));
+                            let repl = ui_arg_to_template_replacement(
+                                k,
+                                v,
+                                inst_id,
+                                inst_span,
+                                diagnostics,
+                            );
+                            out = out.replace(&placeholder, &repl);
                         }
                     }
                     out
@@ -1100,5 +1205,231 @@ fn rewrite_expr_theme(
     Expr {
         kind,
         span: expr.span,
+    }
+}
+
+#[cfg(test)]
+mod cmp_template_tests {
+    use super::*;
+    use crate::ast::{ComponentParam, UiNode};
+
+    fn sp() -> Span {
+        Span::new(0, 0, 1, 1)
+    }
+
+    fn flat_ui(id: &str, ui: UiNode) -> FlatNode {
+        FlatNode {
+            id: NodeId::new(id),
+            span: sp(),
+            source_file: None,
+            module_id: None,
+            kind: NodeKind::Ui(ui),
+        }
+    }
+
+    fn make_member(obj: Expr, field: &str) -> Expr {
+        Expr {
+            kind: ExprKind::Member {
+                object: Box::new(obj),
+                field: field.to_string(),
+            },
+            span: sp(),
+        }
+    }
+
+    fn make_ident(name: &str) -> Expr {
+        Expr {
+            kind: ExprKind::Ident(name.to_string()),
+            span: sp(),
+        }
+    }
+
+    #[test]
+    fn cmp_interpolates_member_and_nested_member_in_text_and_str_args() {
+        let cmp_node = FlatNode {
+            id: NodeId::new("#CMP_Row"),
+            span: sp(),
+            source_file: None,
+            module_id: None,
+            kind: NodeKind::Component(ComponentNode {
+                name: "Row".to_string(),
+                params: vec![
+                    ComponentParam {
+                        name: "name".to_string(),
+                        ty: crate::AionType::Str,
+                        default: None,
+                        span: sp(),
+                    },
+                    ComponentParam {
+                        name: "photo".to_string(),
+                        ty: crate::AionType::Str,
+                        default: None,
+                        span: sp(),
+                    },
+                    ComponentParam {
+                        name: "sig_name".to_string(),
+                        ty: crate::AionType::Str,
+                        default: None,
+                        span: sp(),
+                    },
+                ],
+                nodes: vec![
+                    flat_ui(
+                        "#N_wrap",
+                        UiNode {
+                            widget: "FLEX".to_string(),
+                            args: vec![UiArg::Named {
+                                key: "tooltip".to_string(),
+                                value: Box::new(UiArg::Str("User: {name}".to_string())),
+                            }],
+                            body: UiBody::Children(vec![
+                                NodeId::new("#N_txt"),
+                                NodeId::new("#N_img"),
+                                NodeId::new("#N_sig"),
+                            ]),
+                            events: vec![],
+                        },
+                    ),
+                    flat_ui(
+                        "#N_txt",
+                        UiNode {
+                            widget: "TXT".to_string(),
+                            args: vec![],
+                            body: UiBody::Text {
+                                template: "{name}".to_string(),
+                                interpolations: vec![],
+                            },
+                            events: vec![],
+                        },
+                    ),
+                    flat_ui(
+                        "#N_img",
+                        UiNode {
+                            widget: "IMG".to_string(),
+                            args: vec![],
+                            body: UiBody::Text {
+                                template: "{photo}".to_string(),
+                                interpolations: vec![],
+                            },
+                            events: vec![],
+                        },
+                    ),
+                    flat_ui(
+                        "#N_sig",
+                        UiNode {
+                            widget: "TXT".to_string(),
+                            args: vec![],
+                            body: UiBody::Text {
+                                template: "{sig_name}".to_string(),
+                                interpolations: vec![],
+                            },
+                            events: vec![],
+                        },
+                    ),
+                ],
+            }),
+        };
+
+        let inst_node = flat_ui(
+            "#N_row_inst",
+            UiNode {
+                widget: "Row".to_string(),
+                args: vec![
+                    UiArg::Named {
+                        key: "name".to_string(),
+                        value: Box::new(UiArg::Expr(make_member(make_ident("item"), "full_name"))),
+                    },
+                    UiArg::Named {
+                        key: "photo".to_string(),
+                        value: Box::new(UiArg::Expr(make_member(
+                            make_member(make_ident("item"), "profile"),
+                            "avatar_url",
+                        ))),
+                    },
+                    UiArg::Named {
+                        key: "sig_name".to_string(),
+                        value: Box::new(UiArg::Expr(make_member(
+                            Expr {
+                                kind: ExprKind::NodeRef(NodeId::new("#S_user")),
+                                span: sp(),
+                            },
+                            "name",
+                        ))),
+                    },
+                ],
+                body: UiBody::Empty,
+                events: vec![],
+            },
+        );
+
+        let expanded = expand_components(&Program::new(vec![cmp_node, inst_node]))
+            .expect("component expansion should succeed");
+        let json = serde_json::to_string(&expanded).unwrap();
+        assert!(!json.contains("Expr { kind:"), "debug Expr leaked into JSON: {json}");
+        assert!(json.contains("\"{item.full_name}\""), "missing {{item.full_name}} in {json}");
+        assert!(
+            json.contains("\"{item.profile.avatar_url}\""),
+            "missing {{item.profile.avatar_url}} in {json}"
+        );
+        assert!(json.contains("\"{#S_user.name}\""), "missing {{#S_user.name}} in {json}");
+        assert!(json.contains("User: {item.full_name}"), "missing tooltip interp in {json}");
+    }
+
+    #[test]
+    fn cmp_rejects_unsupported_complex_expr_in_template() {
+        let cmp_node = FlatNode {
+            id: NodeId::new("#CMP_Bad"),
+            span: sp(),
+            source_file: None,
+            module_id: None,
+            kind: NodeKind::Component(ComponentNode {
+                name: "Bad".to_string(),
+                params: vec![ComponentParam {
+                    name: "label".to_string(),
+                    ty: crate::AionType::Str,
+                    default: None,
+                    span: sp(),
+                }],
+                nodes: vec![flat_ui(
+                    "#N_t",
+                    UiNode {
+                        widget: "TXT".to_string(),
+                        args: vec![],
+                        body: UiBody::Text {
+                            template: "{label}".to_string(),
+                            interpolations: vec![],
+                        },
+                        events: vec![],
+                    },
+                )],
+            }),
+        };
+
+        let inst_node = flat_ui(
+            "#N_bad",
+            UiNode {
+                widget: "Bad".to_string(),
+                args: vec![UiArg::Named {
+                    key: "label".to_string(),
+                    value: Box::new(UiArg::Expr(Expr {
+                        kind: ExprKind::Binary {
+                            op: crate::ast::BinaryOp::Add,
+                            left: Box::new(make_ident("a")),
+                            right: Box::new(make_ident("b")),
+                        },
+                        span: sp(),
+                    })),
+                }],
+                body: UiBody::Empty,
+                events: vec![],
+            },
+        );
+
+        let diags = expand_components(&Program::new(vec![cmp_node, inst_node]))
+            .expect_err("complex binary expr in text template must error");
+        assert!(
+            diags.iter().any(|d| d.code == "E_UNSUPPORTED_CMP_TEMPLATE_EXPR"),
+            "expected E_UNSUPPORTED_CMP_TEMPLATE_EXPR, got {diags:?}"
+        );
     }
 }

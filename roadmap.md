@@ -326,3 +326,12 @@
 - [x] **33.2 UI Multiplataforma:** Calendario modal/popover estilo Flutter/Material en Web/Desktop (`core.js`/`core.css`) sincronizado con `#THEME` (`color-scheme`, `accent`, modo año, teclado, Hoy/Limpiar/Cancelar/Aceptar, sentinel `"01/01/1970"` y `showPicker()` en modo `native`); `DatePickerDialog` nativo en Android (`MainActivity.java.tmpl`); y `UIDatePicker` `.graphical` en sheet modal en iOS (`AionApp.swift`).
 - [x] **33.3 Simulación y verificación:** Validación de `format`, `min`/`max`, limpieza con `""` y `disabled` en `aion_sim` y `#TEST:UI`, actualización de `aion_spec` y docs, y test integral `date_picker_inp_std_parse_date_ui_kit_sim_and_layout` con 0 fallos en `cargo test --workspace`.
 
+---
+
+## Hito 34: Correcciones de Producción en `LIST`, `BTN`, `FLEX` y `#CMP_*` `[COMPLETADO]`
+- [x] **34.1 `IMG` dentro de `LIST` (`renderDynamicNode`):** Rama `IMG` con interpolación de `src`/`alt` vía `itemCtx`, `w`/`h`/`max_w`/`r`/`fit`/`flexShrink`/`grow`, `visible:item.*`/`visible:!item.*`, `@tap`, `tooltip` y ocultado limpio en `src` vacío o `onerror`; paridad en `mountSingleNode` y `aionPatchNodeInPlace`.
+- [x] **34.2 `BTN` intrínseco (`width: auto`) sin `w:` explícito:** En `core.js` (layout principal y `renderDynamicNode`) y en Taffy (`crates/aion-runtime-ui/src/layout.rs`, con `padding` desde `pad_x`/`pad_y`), eliminando el ancho fijo de `120px`/`90px`, el desbordamiento de texto/iconos y falsos `E_UI_OVERFLOW`.
+- [x] **34.3 `FLEX` responsive en `renderDynamicNode`:** Helper compartido `applyResponsiveFlexLayout(el, u, viewportW)` reutilizado por `applyFlowContainerStyle` y `renderDynamicNode` para `cols_*` (CSS Grid), `dir_*`, `wrap` y `pad_*`.
+- [x] **34.4 Interpolación de `Expr::Member` en `#CMP_*`:** Eliminado `format!("{e:?}")` en `crates/aion-ast/src/lower.rs`; los parámetros `item.<campo>`, rutas anidadas, `#S_*.<campo>` y llamadas simples se expanden correctamente en templates de texto y `UiArg::Str` (expresiones complejas no soportadas emiten `E_UNSUPPORTED_CMP_TEMPLATE_EXPR`). Documentado en `aion_spec` y `.agents/skills/aion-language/references/ui_and_state.md`.
+- [x] **34.5 Verificación:** Pruebas `cmp_template_tests` (`aion-ast`) y `prod_fixes_img_in_list_btn_auto_width_flex_grid_and_cmp_member_interp` (`aion-cli`, con ejecución real en Node.js), `cargo test --workspace` en verde y binario release recompilado e instalado en `/opt/homebrew/bin/aion`.
+

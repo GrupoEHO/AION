@@ -3467,7 +3467,11 @@ CREATE TABLE IF NOT EXISTS notes (
         let dyn_start = html
             .find("function renderDynamicNode(")
             .expect("renderDynamicNode missing from prod bundle");
-        let dyn_slice = &html[dyn_start..html.len().min(dyn_start + 6500)];
+        let dyn_end = html[dyn_start..]
+            .find("let lastRenderW =")
+            .map(|rel| dyn_start + rel)
+            .unwrap_or_else(|| html.len().min(dyn_start + 12000));
+        let dyn_slice = &html[dyn_start..dyn_end];
         assert!(
             !dyn_slice.contains("btn.style.width = (getUiArg(ui, 'w', 0) ?? 90) + 'px';\n        btn.style.height"),
             "BTN must not unconditionally append 'px' to getUiArg('w') / getUiArg('h')"
@@ -3493,7 +3497,11 @@ CREATE TABLE IF NOT EXISTS notes (
         let shell_start = shell
             .find("function renderDynamicNode(")
             .expect("renderDynamicNode missing from rendered dev shell");
-        let shell_slice = &shell[shell_start..shell.len().min(shell_start + 6500)];
+        let shell_end = shell[shell_start..]
+            .find("let lastRenderW =")
+            .map(|rel| shell_start + rel)
+            .unwrap_or_else(|| shell.len().min(shell_start + 12000));
+        let shell_slice = &shell[shell_start..shell_end];
         assert!(
             shell_slice.contains("if (wArg?.arg_kind === 'percent') btn.style.width = wArg.value + '%';")
                 && shell_slice.contains("if (hArg?.arg_kind === 'percent') btn.style.height = hArg.value + '%';")
@@ -4706,6 +4714,319 @@ sales = { path = "libs/sales.aion", entry = "#N_scr_sales", depends = ["invoices
         )
         .expect("sim deferred load/unload");
         assert!(!sim_failed && sim_ok["ok"] == true, "sim failed: {sim_ok}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn prod_fixes_img_in_list_btn_auto_width_flex_grid_and_cmp_member_interp() {
+        let src = r#"
+#M_Person:M{id:str, full_name:str, initials:str, photo_url:str, has_photo:bool, status:str}
+#S_people:list<#M_Person> = []
+#S_cap:str = "Capacidad: 83 / 250"
+
+#CMP_StatusBadge(label:str) {
+  #N_badge_root:FLEX[dir:row, pad_x:8, pad_y:4, r:6, bg:#EEF2FF]{#N_badge_txt}
+  #N_badge_txt:TXT[size:12, weight:600, color:#3730A3]{"{label}"}
+}
+
+#N_root:ROOT[pad:16]{#N_btn_cap, #N_btn_fixed, #N_list_people}
+#N_btn_cap:BTN[h:40, r:8, pad_x:16, pad_y:8, bg:#2563EB]{#N_btn_cap_row}
+#N_btn_cap_row:FLEX[dir:row, gap:6, align:center]{#N_btn_cap_ico, #N_btn_cap_txt}
+#N_btn_cap_ico:ICON[size:16, color:#FFFFFF]{"users"}
+#N_btn_cap_txt:TXT[size:14, weight:600, color:#FFFFFF]{"{#S_cap}"}
+
+#N_btn_fixed:BTN[w:180, h:40, r:8, bg:#0F172A]{#N_btn_fixed_txt}
+#N_btn_fixed_txt:TXT[size:14, weight:600, color:#FFFFFF]{"Fijo"}
+
+#N_list_people:LIST[dir:col, gap:8, bind:#S_people]{#N_person_row}
+#N_person_row:FLEX[dir:col, gap:8, pad:12, bg:#FFFFFF, r:12]{#N_person_top, #N_person_grid}
+#N_person_top:FLEX[dir:row, gap:10, align:center]{#N_person_img, #N_person_initials, #N_person_name, #N_person_badge}
+#N_person_img:IMG[w:40, h:40, r:20, fit:cover, alt:"{item.full_name}", visible:item.has_photo]{"{item.photo_url}"}
+#N_person_initials:FLEX[w:40, h:40, r:20, bg:#DBEAFE, justify:center, align:center, visible:!item.has_photo]{#N_person_initials_txt}
+#N_person_initials_txt:TXT[size:14, weight:700, color:#1D4ED8]{"{item.initials}"}
+#N_person_name:TXT[size:14, weight:600, color:#0F172A]{"{item.full_name}"}
+#N_person_badge:StatusBadge[label:item.status]{}
+#N_person_grid:FLEX[cols_desktop:5, gap:8, wrap]{#N_cell_a, #N_cell_b}
+#N_cell_a:TXT[size:12, weight:400, color:#475569]{"A"}
+#N_cell_b:BTN[h:32, r:6, pad_x:12, pad_y:4, bg:#E2E8F0]{#N_cell_b_txt}
+#N_cell_b_txt:TXT[size:12, weight:600, color:#0F172A]{"{item.status}"}
+"#;
+
+        let raw_prog = aion_parser::parse_program(src).expect("parse program");
+        let prog = aion_ast::expand_components(&raw_prog).expect("expand components");
+        let reg = aion_ext::ExtRegistry::new();
+        let report = aion_checker::check_program(&prog, &reg);
+        let errors: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| matches!(d.severity, aion_ast::Severity::Error))
+            .collect();
+        assert!(errors.is_empty(), "aion_check produced errors: {errors:#?}");
+
+        let tmp = std::env::temp_dir().join(format!(
+            "aion_prod_4bugs_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let res = crate::web_build::build_web_bundle(
+            &prog,
+            &crate::web_build::WebBuildOptions {
+                out_dir: tmp.clone(),
+                release: false,
+                ..Default::default()
+            },
+        )
+        .expect("build web bundle");
+        assert!(res.ok);
+
+        let bundle_raw = fs::read_to_string(tmp.join("aion_bundle.json")).unwrap();
+        assert!(
+            !bundle_raw.contains("Expr { kind:"),
+            "bundle leaked Rust debug Expr string"
+        );
+        assert!(
+            bundle_raw.contains("{item.status}"),
+            "bundle must preserve expanded {{item.status}} inside #CMP"
+        );
+
+        let runtime_js = fs::read_to_string(tmp.join("aion_runtime.js")).unwrap();
+        let ver_info: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(tmp.join("version.json")).unwrap()).unwrap();
+        let full_ver = ver_info["fullVersion"].as_str().unwrap_or(&res.version);
+        let cache_tag = format!(
+            "{}-{}",
+            ver_info["version"].as_str().unwrap_or("0.1.0"),
+            ver_info["buildNumber"].as_u64().unwrap_or(1)
+        );
+        // Verify desktop packaging uses the exact same build_runtime_js / core.js source
+        let expected_js = crate::web_build::build_runtime_js(false, full_ver, &cache_tag, false);
+        assert_eq!(
+            runtime_js.len(),
+            expected_js.len(),
+            "aion_runtime.js differs from build_runtime_js(release=false)"
+        );
+        assert!(runtime_js == expected_js, "aion_runtime.js content mismatch");
+        assert!(runtime_js.contains("if (ui.widget === 'IMG')"));
+        assert!(runtime_js.contains("else if (ui.widget === 'BTN')"));
+        assert!(runtime_js.contains("applyResponsiveFlexLayout(div, ui, vwDyn);"));
+
+        // Run real JS execution test in Node.js if available
+        if let Ok(status_check) = std::process::Command::new("node").arg("--version").output() {
+            if status_check.status.success() {
+                let test_script = tmp.join("verify_runtime.mjs");
+                let script = format!(
+                    r#"
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+
+const runtimeCode = fs.readFileSync({runtime_path:?}, 'utf8');
+const bundle = JSON.parse(fs.readFileSync({bundle_path:?}, 'utf8'));
+
+function makeEl(tag) {{
+  return {{
+    tagName: tag.toUpperCase(),
+    className: '',
+    style: {{}},
+    dataset: {{}},
+    attrs: {{}},
+    children: [],
+    textContent: '',
+    alt: '',
+    src: '',
+    onerror: null,
+    onclick: null,
+    appendChild(c) {{ this.children.push(c); return c; }},
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return this.attrs[k]; }},
+    removeAttribute(k) {{ delete this.attrs[k]; }},
+    addEventListener() {{}},
+    removeEventListener() {{}},
+    querySelectorAll() {{ return []; }},
+    getBoundingClientRect() {{ return {{ width: 400, height: 600, left: 0, top: 0 }}; }},
+    classList: {{ add() {{}}, remove() {{}}, contains() {{ return false; }} }},
+  }};
+}}
+
+const win = {{
+  innerWidth: 1280,
+  innerHeight: 800,
+}};
+const doc = {{
+  createElement: makeEl,
+  createElementNS: (_ns, tag) => makeEl(tag),
+}};
+const ctx = vm.createContext({{
+  console,
+  document: doc,
+  window: win,
+  Map, Set, Object, Array, String, Number, Boolean, JSON, Math, Date, RegExp,
+  __runtimeCode: runtimeCode,
+  __bundle: bundle,
+}});
+
+const nodeMap = {{}};
+for (const n of bundle.program.nodes) {{
+  if (n.kind?.node_type === 'ui') nodeMap[n.id] = n.kind;
+}}
+
+const namedStart = runtimeCode.indexOf('function getUiNamedRaw(');
+const hasFlagStart = runtimeCode.indexOf('function hasUiFlag(');
+const btnStyleEnd = runtimeCode.indexOf('function applyShadowStyle(');
+const evalVisStart = runtimeCode.indexOf('function evalUiVisibleArg(');
+const evalVisEnd = runtimeCode.indexOf('function isNodeVisible(');
+const splitTplStart = runtimeCode.indexOf('function splitTplArgs(');
+const evalExprStart = runtimeCode.indexOf('function evalExpr(');
+const respStart = runtimeCode.indexOf('function getResponsiveRaw(');
+const helpersEnd = runtimeCode.indexOf('let lastRenderW =');
+assert.ok(
+  namedStart > 0 && hasFlagStart > namedStart && btnStyleEnd > hasFlagStart
+  && evalVisStart > 0 && evalVisEnd > evalVisStart
+  && splitTplStart > 0 && evalExprStart > splitTplStart
+  && respStart > 0 && helpersEnd > respStart,
+  'could not locate compiled runtime slices'
+);
+
+vm.runInContext(
+  `
+  const bundle = globalThis.__bundle;
+  const signals = {{ '#S_cap': 'Capacidad: 83 / 250' }};
+  const tplCache = new Map();
+  const themeNodeCache = null;
+  function sigVal(id) {{ return signals[id]; }}
+  function truthy(v) {{ return !!v && v !== 'false' && v !== 0; }}
+  function resolveColor(v, fb) {{ return (typeof v === 'string' && v) ? v : fb; }}
+  function resolveThemeTokenColor() {{ return null; }}
+  function applyTooltip(el) {{ return el; }}
+  function runNodeEvent() {{}}
+  function aionFmtMoney(v) {{ return String(v); }}
+  function aionFmtTime(v) {{ return String(v); }}
+  function aionFmtDate(v) {{ return String(v); }}
+  function applyShadowStyle() {{}}
+  ` + runtimeCode.slice(namedStart, hasFlagStart)
+    + '\n' + runtimeCode.slice(hasFlagStart, btnStyleEnd)
+    + '\n' + runtimeCode.slice(evalVisStart, evalVisEnd)
+    + '\n' + runtimeCode.slice(splitTplStart, evalExprStart)
+    + `\nfunction evalExpr(expr, resObj, itemCtx) {{
+    if (!expr || !expr.kind) return null;
+    const k = expr.kind.expr_kind;
+    const v = expr.kind.value;
+    if (k === 'int' || k === 'float' || k === 'str' || k === 'bool') return v;
+    if (k === 'ident') return v === 'item' ? itemCtx?.item : null;
+    if (k === 'member') {{
+      const o = evalExpr(v.object, resObj, itemCtx);
+      return o && typeof o === 'object' ? o[v.field] : null;
+    }}
+    if (k === 'not') return !truthy(evalExpr(v, resObj, itemCtx));
+    return null;
+  }}\n`
+    + runtimeCode.slice(respStart, helpersEnd)
+    + `\nglobalThis.__run = {{ renderDynamicNode, applyResponsiveFlexLayout, getUiArg, getUiNamedRaw }};\n`,
+  ctx
+);
+
+const {{ renderDynamicNode }} = ctx.__run;
+
+// 1a. Item WITH photo: IMG renders, initials hidden
+const rowWithPhoto = renderDynamicNode('#N_person_row', nodeMap, {{
+  item: {{
+    id: '1',
+    full_name: 'Ana Perez',
+    initials: 'AP',
+    photo_url: 'https://cdn.example.com/ana.jpg',
+    has_photo: true,
+    status: 'ACTIVO',
+  }},
+  index: 0,
+}});
+const topWithPhoto = rowWithPhoto.children[0];
+const imgEl = topWithPhoto.children[0];
+assert.equal(imgEl.tagName, 'IMG');
+assert.equal(imgEl.src, 'https://cdn.example.com/ana.jpg');
+assert.equal(imgEl.alt, 'Ana Perez');
+assert.equal(imgEl.style.width, '40px');
+assert.equal(imgEl.style.height, '40px');
+assert.equal(imgEl.style.borderRadius, '20px');
+assert.equal(imgEl.style.objectFit, 'cover');
+assert.equal(imgEl.style.flexShrink, '0');
+assert.equal(typeof imgEl.onerror, 'function');
+imgEl.onerror();
+assert.equal(imgEl.style.display, 'none', 'broken IMG must hide onerror');
+// Badge expanded from #CMP_StatusBadge received item.status cleanly (no Expr {{ kind: )
+const badgeEl = topWithPhoto.children[2];
+assert.equal(badgeEl.children[0].textContent, 'ACTIVO');
+
+// 1b. Item WITHOUT photo: IMG skipped, initials avatar rendered
+const rowNoPhoto = renderDynamicNode('#N_person_row', nodeMap, {{
+  item: {{
+    id: '2',
+    full_name: 'Luis Gomez',
+    initials: 'LG',
+    photo_url: '',
+    has_photo: false,
+    status: 'PENDIENTE',
+  }},
+  index: 1,
+}});
+const topNoPhoto = rowNoPhoto.children[0];
+assert.equal(topNoPhoto.children[0].tagName, 'DIV', 'initials fallback should replace IMG');
+assert.equal(topNoPhoto.children[0].children[0].textContent, 'LG');
+
+// 1c. Item with has_photo:true but empty photo_url: IMG hidden cleanly
+const rowEmptyUrl = renderDynamicNode('#N_person_row', nodeMap, {{
+  item: {{
+    id: '3',
+    full_name: 'Eva',
+    initials: 'EV',
+    photo_url: '   ',
+    has_photo: true,
+    status: 'OK',
+  }},
+  index: 2,
+}});
+assert.equal(rowEmptyUrl.children[0].children[0].tagName, 'IMG');
+assert.equal(rowEmptyUrl.children[0].children[0].style.display, 'none');
+
+// 2. FLEX[cols_desktop:5] inside LIST renders CSS Grid on desktop (1280px)
+const gridEl = rowWithPhoto.children[1];
+assert.equal(gridEl.style.display, 'grid');
+assert.equal(gridEl.style.gridTemplateColumns, 'repeat(5, minmax(0, 1fr))');
+
+// 3. BTN without w: inside LIST gets width: 'auto' and boxSizing: 'border-box'
+const dynBtn = gridEl.children[1];
+assert.equal(dynBtn.tagName, 'BUTTON');
+assert.equal(dynBtn.style.width, 'auto');
+assert.equal(dynBtn.style.boxSizing, 'border-box');
+assert.equal(dynBtn.style.flexShrink, '0');
+assert.equal(dynBtn.style.padding, '4px 12px');
+
+// 4. Verify top-level layout block sets BTN without w: to width: 'auto' (and keeps w:180 fixed)
+assert.ok(runtimeCode.includes("else if (ui.widget === 'BTN')"), 'top-level BTN branch missing');
+assert.ok(runtimeCode.includes("el.style.width = 'auto';"), 'top-level BTN auto width missing');
+
+console.log('ALL_NODE_RUNTIME_CHECKS_OK');
+"#,
+                    runtime_path = tmp.join("aion_runtime.js"),
+                    bundle_path = tmp.join("aion_bundle.json"),
+                );
+                fs::write(&test_script, script).unwrap();
+                let out = std::process::Command::new("node")
+                    .arg(&test_script)
+                    .output()
+                    .expect("run node runtime verification");
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    out.status.success() && stdout.contains("ALL_NODE_RUNTIME_CHECKS_OK"),
+                    "Node runtime verification failed:\nstdout: {stdout}\nstderr: {stderr}"
+                );
+            }
+        }
 
         let _ = fs::remove_dir_all(&tmp);
     }
