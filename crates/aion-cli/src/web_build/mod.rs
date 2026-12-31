@@ -71,6 +71,10 @@ pub struct ProjectMeta {
     pub entry: Option<String>,
     pub app_id: Option<String>,
     pub icon: Option<String>,
+    pub web_icon: Option<String>,
+    pub short_name: Option<String>,
+    pub theme_color: Option<String>,
+    pub background_color: Option<String>,
     pub client_env: BTreeMap<String, String>,
     pub lang: Option<String>,
     pub routing: Option<String>,
@@ -226,7 +230,22 @@ impl ProjectMeta {
                     continue;
                 }
                 if section == "desktop" && key == "icon" {
-                    meta.icon = Some(val);
+                    if meta.icon.is_none() {
+                        meta.icon = Some(val);
+                    }
+                    continue;
+                }
+                if section == "web" {
+                    match key {
+                        "icon" => meta.web_icon = Some(val),
+                        "short_name" => meta.short_name = Some(val),
+                        "theme_color" => meta.theme_color = Some(val),
+                        "background_color" => meta.background_color = Some(val),
+                        "lang" => meta.lang = Some(val),
+                        "routing" => meta.routing = Some(val),
+                        "source_map" => meta.source_map = val == "true",
+                        _ => {}
+                    }
                     continue;
                 }
                 if section != "project" {
@@ -234,6 +253,11 @@ impl ProjectMeta {
                 }
                 match key {
                     "name" => meta.name = Some(val),
+                    "short_name" => {
+                        if meta.short_name.is_none() {
+                            meta.short_name = Some(val);
+                        }
+                    }
                     "version" => {
                         if let Some((ver_part, build_part)) = val.split_once('+') {
                             meta.version = Some(ver_part.trim().to_string());
@@ -253,6 +277,16 @@ impl ProjectMeta {
                     "entry" => meta.entry = Some(val),
                     "app_id" | "bundle_id" => meta.app_id = Some(val),
                     "icon" => meta.icon = Some(val),
+                    "theme_color" => {
+                        if meta.theme_color.is_none() {
+                            meta.theme_color = Some(val);
+                        }
+                    }
+                    "background_color" => {
+                        if meta.background_color.is_none() {
+                            meta.background_color = Some(val);
+                        }
+                    }
                     "lang" => meta.lang = Some(val),
                     "routing" => meta.routing = Some(val),
                     "source_map" => meta.source_map = val == "true",
@@ -426,7 +460,8 @@ pub fn build_web_bundle(
     let cache_tag = format!("{}-{}", opts.version_name, opts.build_number);
 
     let reg = crate::build_registry_with_ext_dir(None, opts.ext_dir.as_deref()).unwrap_or_default();
-    let project_meta = ProjectMeta::load_from_dir(opts.project_dir.as_deref().unwrap_or(Path::new(".")));
+    let project_dir = opts.project_dir.as_deref().unwrap_or(Path::new("."));
+    let project_meta = ProjectMeta::load_from_dir(project_dir);
     let merged_client_env = project_meta.merged_client_env();
     let is_deferred = chunks::has_deferred_modules(program);
     let public_dir = if is_deferred {
@@ -645,7 +680,17 @@ pub fn build_web_bundle(
         .filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
         .unwrap_or("en");
     let html = html.replacen("<html lang=\"en\">", &format!("<html lang=\"{lang_attr}\">"), 1);
-    let html = apply_pwa_assets(&public_dir, &opts.app_name, &cache_tag, html);
+    let (theme_fallback, bg_fallback) = extract_theme_pwa_colors(program);
+    let html = apply_pwa_assets(
+        project_dir,
+        &public_dir,
+        &opts.app_name,
+        &cache_tag,
+        &project_meta,
+        theme_fallback.as_deref(),
+        bg_fallback.as_deref(),
+        html,
+    );
     fs::write(&index_html_path, &html).map_err(|e| format!("write index.html: {e}"))?;
 
     let total_size_bytes = bundle_json.len() as u64
@@ -689,6 +734,32 @@ pub(crate) fn generate_prod_html_for_test(app_name: &str, full_version: &str, ai
 #[cfg(test)]
 pub(crate) fn generate_wasm_html_for_test(app_name: &str, full_version: &str, aion_version: &str) -> String {
     generate_wasm_index_html(app_name, full_version, full_version, aion_version)
+}
+
+/// Extracts optional `(theme_color, background_color)` fallback hex colors from `#THEME`.
+fn extract_theme_pwa_colors(program: &Program) -> (Option<String>, Option<String>) {
+    let mut theme_color: Option<String> = None;
+    let mut bg_color: Option<String> = None;
+    let mut accent_color: Option<String> = None;
+    let mut surface_color: Option<String> = None;
+    for node in &program.nodes {
+        if let NodeKind::Theme(theme) = &node.kind {
+            for tok in &theme.tokens {
+                let val = tok.light.trim();
+                if !pwa::is_valid_css_hex_color(val) {
+                    continue;
+                }
+                match tok.name.as_str() {
+                    "primary" if theme_color.is_none() => theme_color = Some(val.to_string()),
+                    "accent" if accent_color.is_none() => accent_color = Some(val.to_string()),
+                    "bg" | "background" if bg_color.is_none() => bg_color = Some(val.to_string()),
+                    "surface" if surface_color.is_none() => surface_color = Some(val.to_string()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    (theme_color.or(accent_color), bg_color.or(surface_color))
 }
 
 /// Lightweight `node_id -> source line` table used by the runtime error hook.

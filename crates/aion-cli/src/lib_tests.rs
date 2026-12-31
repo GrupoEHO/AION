@@ -5246,3 +5246,317 @@ console.log('ALL_NODE_RUNTIME_CHECKS_OK');
 
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn web_build_respects_project_branding_icons_colors_static_web_and_doc_title() {
+        let tmp = std::env::temp_dir().join(format!("aion_web_branding_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let proj = tmp.join("promg");
+        let assets = proj.join("assets");
+        let web_dir = proj.join("web");
+        let well_known = web_dir.join(".well-known");
+        let out_dir = tmp.join("out_web");
+        fs::create_dir_all(&assets).unwrap();
+        fs::create_dir_all(&well_known).unwrap();
+
+        // Decode the embedded AION PNG favicon bytes so sips/PNG parser see a valid PNG file.
+        let b64 = crate::web_build::AION_FAVICON_DATA_URI
+            .split_once(',')
+            .map(|(_, data)| data)
+            .unwrap()
+            .trim();
+        let valid_png = aion_ast::stdlib_helpers::base64_decode_bytes(b64);
+        assert!(valid_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        fs::write(assets.join("logo.png"), &valid_png).unwrap();
+
+        fs::write(
+            proj.join("aion.toml"),
+            r##"
+[project]
+name = "PROMG"
+version = "1.6.51+208"
+icon = "assets/logo.png"
+short_name = "PROMG"
+theme_color = "#0E7490"
+background_color = "#0F172A"
+lang = "es"
+
+[desktop]
+icon = "assets/AppIcon.icns"
+"##,
+        )
+        .unwrap();
+
+        // Static files in project `web/` (plus a reserved filename that must NOT clobber runtime)
+        fs::write(web_dir.join("robots.txt"), "User-agent: *\nAllow: /\n").unwrap();
+        fs::write(web_dir.join("flutter_service_worker.js"), "// legacy cleanup sw\n").unwrap();
+        fs::write(well_known.join("assetlinks.json"), "[]\n").unwrap();
+        fs::write(web_dir.join("index.html"), "<html>stale</html>").unwrap();
+
+        let src = r#"
+#N_root:ROOT[dir:col, w:390, h:844]{#N_router}
+#N_router:ROUTER[initial:#N_scr_bi]{#N_scr_bi, #N_scr_sales}
+#N_scr_bi:FLEX[dir:col, grow:1]{#N_lbl1}
+#N_lbl1:TXT[]{"BI"}
+#N_scr_sales:FLEX[dir:col, grow:1, title:"Ventas"]{#N_lbl2}
+#N_lbl2:TXT[]{"Ventas"}
+"#;
+        let prog = parse_program(src).unwrap();
+        let meta = crate::web_build::ProjectMeta::load_from_dir(&proj);
+        // [desktop].icon must NOT overwrite [project].icon
+        assert_eq!(meta.icon.as_deref(), Some("assets/logo.png"));
+        assert_eq!(meta.theme_color.as_deref(), Some("#0E7490"));
+        assert_eq!(meta.background_color.as_deref(), Some("#0F172A"));
+        assert_eq!(meta.short_name.as_deref(), Some("PROMG"));
+
+        let opts = crate::web_build::WebBuildOptions {
+            app_name: meta.name.clone().unwrap(),
+            version_name: meta.version.clone().unwrap(),
+            build_number: meta.build_number.unwrap(),
+            out_dir: out_dir.clone(),
+            release: false,
+            project_dir: Some(proj.clone()),
+            ..Default::default()
+        };
+        let res = crate::web_build::build_web_bundle(&prog, &opts).unwrap();
+        assert!(res.ok);
+
+        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        let manifest_raw = fs::read_to_string(out_dir.join("manifest.webmanifest")).unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&manifest_raw).unwrap();
+        let rt_js = fs::read_to_string(out_dir.join("aion_runtime.js")).unwrap();
+
+        // 1. No hardcoded AION base64 favicon; real project icon + apple-touch-icon emitted
+        assert!(!html.contains(crate::web_build::AION_FAVICON_DATA_URI), "must not embed AION base64 favicon when project defines icon");
+        assert!(html.contains("apple-touch-icon"), "missing apple-touch-icon link");
+        assert!(out_dir.join("icons/apple-touch-icon.png").is_file());
+        let icons = manifest["icons"].as_array().expect("manifest icons array");
+        assert!(!icons.is_empty(), "manifest icons must not be empty");
+        assert!(icons.iter().any(|i| i["type"] == "image/png"));
+
+        // 2. Document title must NOT fall back to internal screen ID / slug
+        assert!(rt_js.contains("function aionUpdateDocTitle(screenId)"));
+        assert!(
+            !rt_js.contains("resolved || aionScreenSlug(screenId)"),
+            "aionUpdateDocTitle must not fall back to internal screen slug"
+        );
+        assert!(rt_js.contains("document.title = bundle.appName;"));
+
+        // 3. Project `web/` static files copied recursively, reserved index.html preserved
+        assert_eq!(
+            fs::read_to_string(out_dir.join("robots.txt")).unwrap(),
+            "User-agent: *\nAllow: /\n"
+        );
+        assert_eq!(
+            fs::read_to_string(out_dir.join("flutter_service_worker.js")).unwrap(),
+            "// legacy cleanup sw\n"
+        );
+        assert_eq!(
+            fs::read_to_string(out_dir.join(".well-known/assetlinks.json")).unwrap(),
+            "[]\n"
+        );
+        assert!(html.contains("AUTO-GENERATED BY AION"), "web/index.html must not clobber generated index.html");
+
+        // 4. PWA colors from aion.toml
+        assert!(html.contains("name=\"theme-color\" content=\"#0E7490\""));
+        assert!(!html.contains("content=\"#1B365D\""));
+        assert_eq!(manifest["theme_color"], "#0E7490");
+        assert_eq!(manifest["background_color"], "#0F172A");
+        assert_eq!(manifest["short_name"], "PROMG");
+        assert!(html.contains("<html lang=\"es\">"));
+
+        // 5. Runtime doc title verification via Node if available
+        if let Ok(check) = std::process::Command::new("node").arg("--version").output() {
+            if check.status.success() {
+                let test_script = tmp.join("test_title.cjs");
+                let script = format!(
+                    r#"
+const fs = require('fs');
+const assert = require('assert');
+const code = fs.readFileSync({rt_path:?}, 'utf8');
+const start = code.indexOf('function aionUpdateDocTitle(screenId)');
+const end = code.indexOf('let __aionHistoryBound = false;', start);
+assert.ok(start > 0 && end > start);
+const fnSrc = code.slice(start, end);
+const document = {{ title: 'PROMG' }};
+const bundle = {{ appName: 'PROMG', program: {{ nodes: [] }} }};
+const programNodeMap = {{
+  '#N_scr_bi': {{ widget: 'FLEX', args: [] }},
+  '#N_scr_sales': {{ widget: 'FLEX', args: [{{ arg_kind: 'named', value: {{ key: 'title', value: {{ arg_kind: 'str', value: 'Ventas' }} }} }}] }},
+}};
+const getUiArg = (ui, key, fallback) => {{
+  const found = (ui.args || []).find(a => a.arg_kind === 'named' && a.value.key === key);
+  return found ? found.value.value.value : fallback;
+}};
+const resolveText = (s) => s;
+const aionScreenSlug = (id) => String(id || '').replace(/^#N_?/, '');
+const fn = new Function('document', 'bundle', 'programNodeMap', 'getUiArg', 'resolveText', 'aionScreenSlug', fnSrc + '\nreturn aionUpdateDocTitle;')(document, bundle, programNodeMap, getUiArg, resolveText, aionScreenSlug);
+fn('#N_scr_sales');
+assert.equal(document.title, 'PROMG · Ventas');
+fn('#N_scr_bi');
+assert.equal(document.title, 'PROMG');
+console.log('DOC_TITLE_OK');
+"#,
+                    rt_path = out_dir.join("aion_runtime.js")
+                );
+                fs::write(&test_script, script).unwrap();
+                let out = std::process::Command::new("node").arg(&test_script).output().unwrap();
+                assert!(
+                    out.status.success() && String::from_utf8_lossy(&out.stdout).contains("DOC_TITLE_OK"),
+                    "node doc title check failed: {}\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn web_build_uses_theme_colors_fallback_and_custom_web_manifest() {
+        let tmp = std::env::temp_dir().join(format!("aion_web_theme_pwa_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let proj = tmp.join("app");
+        let web_dir = proj.join("web");
+        let out_dir = tmp.join("out");
+        fs::create_dir_all(&web_dir).unwrap();
+
+        let src = r#"
+#THEME{
+  primary: #7C3AED,
+  bg: #111827,
+  text: #F9FAFB
+}
+#N_root:ROOT[dir:col, w:390, h:844]{#N_lbl}
+#N_lbl:TXT[]{"Hello"}
+"#;
+        let prog = parse_program(src).unwrap();
+        let opts = crate::web_build::WebBuildOptions {
+            app_name: "ThemeApp".to_string(),
+            out_dir: out_dir.clone(),
+            release: true,
+            project_dir: Some(proj.clone()),
+            ..Default::default()
+        };
+        let res = crate::web_build::build_web_bundle(&prog, &opts).unwrap();
+        assert!(res.ok);
+
+        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("manifest.webmanifest")).unwrap())
+                .unwrap();
+        assert!(html.contains("name=\"theme-color\" content=\"#7C3AED\""));
+        assert_eq!(manifest["theme_color"], "#7C3AED");
+        assert_eq!(manifest["background_color"], "#111827");
+        // No project icon configured -> falls back to AION favicon cleanly
+        assert!(html.contains(crate::web_build::AION_FAVICON_DATA_URI));
+
+        // Now verify [web] overrides [project] and web/manifest.webmanifest overrides generated manifest
+        fs::write(
+            proj.join("aion.toml"),
+            "[project]\nname = \"ThemeApp\"\ntheme_color = \"#111111\"\nbackground_color = \"#222222\"\n\n[web]\ntheme_color = \"#059669\"\nbackground_color = \"#ECFDF5\"\nshort_name = \"Theme\"\n",
+        )
+        .unwrap();
+        let custom_manifest = r#"{"name":"Custom Manifest","short_name":"CM","start_url":"/app"}"#;
+        fs::write(web_dir.join("manifest.webmanifest"), custom_manifest).unwrap();
+
+        let opts2 = crate::web_build::WebBuildOptions {
+            app_name: "ThemeApp".to_string(),
+            out_dir: tmp.join("out2"),
+            release: true,
+            project_dir: Some(proj.clone()),
+            ..Default::default()
+        };
+        crate::web_build::build_web_bundle(&prog, &opts2).unwrap();
+        let html2 = fs::read_to_string(tmp.join("out2/index.html")).unwrap();
+        assert!(html2.contains("name=\"theme-color\" content=\"#059669\""));
+        assert_eq!(
+            fs::read_to_string(tmp.join("out2/manifest.webmanifest")).unwrap(),
+            custom_manifest
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_aion_build_web_reads_aion_toml_from_absolute_file_path() {
+        let reg = build_registry(None).unwrap();
+        let tmp = std::env::temp_dir().join(format!("aion_mcp_web_toml_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let proj = tmp.join("promg_proj");
+        let assets = proj.join("assets");
+        let out_dir = tmp.join("dist_web");
+        fs::create_dir_all(&assets).unwrap();
+
+        let b64 = crate::web_build::AION_FAVICON_DATA_URI
+            .split_once(',')
+            .map(|(_, data)| data)
+            .unwrap()
+            .trim();
+        let valid_png = aion_ast::stdlib_helpers::base64_decode_bytes(b64);
+        fs::write(assets.join("logo.png"), &valid_png).unwrap();
+
+        fs::write(
+            proj.join("aion.toml"),
+            r##"
+[project]
+name = "PROMG"
+version = "1.6.51+208"
+icon = "assets/logo.png"
+theme_color = "#123456"
+background_color = "#FAFAFA"
+"##,
+        )
+        .unwrap();
+
+        let app_file = proj.join("app.aion");
+        fs::write(
+            &app_file,
+            "#N_root:ROOT[w:390, h:844]{#N_lbl}\n#N_lbl:TXT[]{\"PROMG\"}\n",
+        )
+        .unwrap();
+
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {
+                "name": "aion_build_web",
+                "arguments": {
+                    "file_path": app_file.to_string_lossy(),
+                    "out_dir": out_dir.to_string_lossy(),
+                    "release": true
+                }
+            }
+        });
+        let input = format!("{}\n", serde_json::to_string(&req).unwrap());
+        let mut out = Vec::new();
+        serve_mcp_stdio(Cursor::new(input), &mut out, &reg).unwrap();
+        let resp: serde_json::Value =
+            serde_json::from_str(String::from_utf8(out).unwrap().trim()).unwrap();
+        assert_eq!(resp["result"]["isError"], false, "unexpected MCP error: {resp}");
+
+        let version_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("version.json")).unwrap())
+                .unwrap();
+        assert_eq!(version_json["appName"], "PROMG");
+        assert_eq!(version_json["version"], "1.6.51");
+        assert_eq!(version_json["buildNumber"], 208);
+        assert_eq!(version_json["fullVersion"], "1.6.51+208");
+
+        let html = fs::read_to_string(out_dir.join("index.html")).unwrap();
+        assert!(html.contains("<title>PROMG</title>"));
+        assert!(html.contains("content=\"#123456\""));
+        assert!(!html.contains(crate::web_build::AION_FAVICON_DATA_URI));
+
+        let manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("manifest.webmanifest")).unwrap())
+                .unwrap();
+        assert_eq!(manifest["name"], "PROMG");
+        assert_eq!(manifest["theme_color"], "#123456");
+        assert_eq!(manifest["background_color"], "#FAFAFA");
+        assert!(!manifest["icons"].as_array().unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }

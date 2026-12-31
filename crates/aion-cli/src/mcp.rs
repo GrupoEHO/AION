@@ -435,13 +435,15 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "aion_build_web",
-            "description": "Validate an AION program and compile a standalone static Web bundle (index.html, aion_bundle.json, schema.proto) ready for hosting. Accepts `file_path` or `source`.",
+            "description": "Validate an AION program and compile a standalone static Web bundle (index.html, aion_bundle.json, schema.proto, manifest.webmanifest, sw.js) ready for hosting. Accepts `file_path` or `source`. Reads branding/version defaults (`name`, `version`, `icon`, `short_name`, `theme_color`, `background_color`, `lang`, `routing`) from `aion.toml` next to `file_path` (or CWD), and copies static files from `web/`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "file_path": { "type": "string", "description": "Path to a .aion file on disk." },
                     "source": { "type": "string", "description": "Inline AION source code." },
-                    "app_name": { "type": "string", "default": "AION App" },
+                    "app_name": { "type": "string", "description": "Optional override for app name (defaults to `aion.toml` `name`, else `AION App`)." },
+                    "version_name": { "type": "string", "description": "Optional override for version name (defaults to `aion.toml` `version`, else `0.1.0`)." },
+                    "build_number": { "type": "integer", "description": "Optional override for build number (defaults to `aion.toml` `+build`, else `1`)." },
                     "api_base_url": { "type": "string" },
                     "out_dir": { "type": "string", "default": "build/web" },
                     "release": { "type": "boolean", "default": true },
@@ -1474,6 +1476,26 @@ fn call_tool(
                 return Ok((to_json_val(report)?, true));
             }
             let mut opts = crate::web_build::WebBuildOptions::default();
+            if let Some(fp) = args.get("file_path").and_then(Value::as_str) {
+                let project_dir = std::path::Path::new(fp)
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| std::path::Path::new("."));
+                opts.project_dir = Some(project_dir.to_path_buf());
+                let meta = crate::web_build::ProjectMeta::load_from_dir(project_dir);
+                if let Some(name) = meta.name {
+                    opts.app_name = name;
+                }
+                if let Some(ver) = meta.version {
+                    opts.version_name = ver;
+                }
+                if let Some(bn) = meta.build_number {
+                    opts.build_number = bn;
+                }
+                if let Some(aion_v) = meta.aion_version {
+                    opts.aion_version = aion_v;
+                }
+            }
             if let Some(v) = args.get("app_name").and_then(Value::as_str) {
                 opts.app_name = v.to_string();
             }
@@ -1491,14 +1513,6 @@ fn call_tool(
             }
             opts.release = args.get("release").and_then(Value::as_bool).unwrap_or(true);
             opts.wasm = args.get("wasm").and_then(Value::as_bool).unwrap_or(false);
-            if let Some(fp) = args.get("file_path").and_then(Value::as_str) {
-                if let Some(parent) = std::path::Path::new(fp)
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                {
-                    opts.project_dir = Some(parent.to_path_buf());
-                }
-            }
             match crate::web_build::build_web_bundle(&prog, &opts) {
                 Ok(res) => Ok((to_json_val(res)?, false)),
                 Err(err) => Ok((json!({ "ok": false, "error": err }), true)),

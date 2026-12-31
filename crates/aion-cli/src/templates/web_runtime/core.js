@@ -125,8 +125,11 @@
       }
 
       if (typeof computedGraph !== 'undefined') {
-        computedGraph.built = false;
+        computedGraph.programRef = null;
         computedGraph.initialized = false;
+      }
+      if (typeof depGraphProgramRef !== 'undefined') {
+        depGraphProgramRef = null;
       }
       recomputeComputedSignals();
 
@@ -281,8 +284,11 @@
 
       loadedModules.delete(name);
       if (typeof computedGraph !== 'undefined') {
-        computedGraph.built = false;
+        computedGraph.programRef = null;
         computedGraph.initialized = false;
+      }
+      if (typeof depGraphProgramRef !== 'undefined') {
+        depGraphProgramRef = null;
       }
       recomputeComputedSignals();
       startTicks();
@@ -647,7 +653,7 @@
       }
       applyVisualExtras(el, ui, itemCtx);
       const isDisabled = resolveBoolProp(getUiArg(ui, 'disabled', null), itemCtx);
-      if (isDisabled) el.disabled = true;
+      el.disabled = Boolean(isDisabled);
       return isDisabled;
     }
 
@@ -946,9 +952,10 @@ function aionReportError(err, ctx) {
       const resolved = (rawTitle !== null && rawTitle !== undefined && rawTitle !== '')
         ? resolveText(String(rawTitle), null).trim()
         : '';
-      const screenTitle = resolved || aionScreenSlug(screenId);
-      if (screenTitle) {
-        document.title = (bundle?.appName ? bundle.appName + ' · ' : '') + screenTitle;
+      if (resolved) {
+        document.title = (bundle?.appName ? bundle.appName + ' · ' : '') + resolved;
+      } else if (bundle?.appName) {
+        document.title = bundle.appName;
       }
     }
     let __aionHistoryBound = false;
@@ -2452,7 +2459,7 @@ function aionReportError(err, ctx) {
       }
 
       async function execAction(act, ctx, depth) {
-        if (!act || depth > 16 || state.aborted) return;
+        if (!act || depth > 64 || state.aborted) return;
         if (act.action_kind === 'block') {
           const childCtx = { ...(ctx || {}), locals: { ...(ctx?.locals || {}) } };
           await execActionList(act.actions, childCtx, depth + 1);
@@ -5831,6 +5838,7 @@ function aionReportError(err, ctx) {
                     }
                   };
 
+                  syncExtentDom();
                   renderWindow(useAncestorVirtualScroll ? Math.max(0, savedScroll - listOffsetInAnc) : savedScroll);
 
                   if (useAncestorVirtualScroll) {
