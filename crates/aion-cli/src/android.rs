@@ -650,26 +650,56 @@ pub fn build_android_aab(
     )
     .map_err(|e| format!("write app/proguard-rules.pro: {e}"))?;
 
-    let proj_icon_512 = Path::new("assets/icons/icon-512.png");
-    let proj_icon_192 = Path::new("assets/icons/icon-192.png");
-    let custom_hi = fs::read(&proj_icon_512).ok();
-    let custom_lo = fs::read(&proj_icon_192).ok().or_else(|| custom_hi.clone());
-    for (density, default_bytes, use_hi) in [
-        ("mipmap-mdpi", include_bytes!("../../../assets/icons/android/mipmap-mdpi/ic_launcher.png").as_slice(), false),
-        ("mipmap-hdpi", include_bytes!("../../../assets/icons/android/mipmap-hdpi/ic_launcher.png").as_slice(), false),
-        ("mipmap-xhdpi", include_bytes!("../../../assets/icons/android/mipmap-xhdpi/ic_launcher.png").as_slice(), false),
-        ("mipmap-xxhdpi", include_bytes!("../../../assets/icons/android/mipmap-xxhdpi/ic_launcher.png").as_slice(), true),
-        ("mipmap-xxxhdpi", include_bytes!("../../../assets/icons/android/mipmap-xxxhdpi/ic_launcher.png").as_slice(), true),
+    let configured_icon = crate::web_build::pwa::resolve_project_icon_path(
+        project_root,
+        project_meta.icon.as_deref(),
+    )
+    .filter(|p| {
+        matches!(
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref(),
+            Some("png" | "jpg" | "jpeg" | "webp")
+        )
+    });
+    let proj_icon_512 = project_root.join("assets/icons/icon-512.png");
+    let proj_icon_192 = project_root.join("assets/icons/icon-192.png");
+    let custom_hi_path = configured_icon
+        .clone()
+        .or_else(|| proj_icon_512.is_file().then_some(proj_icon_512));
+    let custom_lo_path = configured_icon
+        .or_else(|| proj_icon_192.is_file().then_some(proj_icon_192))
+        .or_else(|| custom_hi_path.clone());
+    let custom_hi = custom_hi_path.as_ref().and_then(|p| fs::read(p).ok());
+    let custom_lo = custom_lo_path
+        .as_ref()
+        .and_then(|p| fs::read(p).ok())
+        .or_else(|| custom_hi.clone());
+    for (density, px, default_bytes, use_hi) in [
+        ("mipmap-mdpi", 48u32, include_bytes!("../../../assets/icons/android/mipmap-mdpi/ic_launcher.png").as_slice(), false),
+        ("mipmap-hdpi", 72u32, include_bytes!("../../../assets/icons/android/mipmap-hdpi/ic_launcher.png").as_slice(), false),
+        ("mipmap-xhdpi", 96u32, include_bytes!("../../../assets/icons/android/mipmap-xhdpi/ic_launcher.png").as_slice(), false),
+        ("mipmap-xxhdpi", 144u32, include_bytes!("../../../assets/icons/android/mipmap-xxhdpi/ic_launcher.png").as_slice(), true),
+        ("mipmap-xxxhdpi", 192u32, include_bytes!("../../../assets/icons/android/mipmap-xxxhdpi/ic_launcher.png").as_slice(), true),
     ] {
         let res_dir = app_dir.join("src/main/res").join(density);
         fs::create_dir_all(&res_dir).map_err(|e| format!("mkdir {density}: {e}"))?;
-        let bytes = if use_hi {
-            custom_hi.as_deref().unwrap_or(default_bytes)
-        } else {
-            custom_lo.as_deref().unwrap_or(default_bytes)
-        };
-        fs::write(res_dir.join("ic_launcher.png"), bytes)
-            .map_err(|e| format!("write {density}/ic_launcher.png: {e}"))?;
+        let dst = res_dir.join("ic_launcher.png");
+        let src_path = if use_hi { &custom_hi_path } else { &custom_lo_path };
+        let resized = src_path
+            .as_ref()
+            .map(|p| crate::web_build::pwa::resize_png_with_sips(p, &dst, px, true))
+            .unwrap_or(false);
+        if !resized {
+            let bytes = if use_hi {
+                custom_hi.as_deref().unwrap_or(default_bytes)
+            } else {
+                custom_lo.as_deref().unwrap_or(default_bytes)
+            };
+            fs::write(&dst, bytes)
+                .map_err(|e| format!("write {density}/ic_launcher.png: {e}"))?;
+        }
     }
 
     fs::write(

@@ -1,6 +1,6 @@
 pub mod chunks;
 mod prod_html;
-mod pwa;
+pub(crate) mod pwa;
 mod wasm_html;
 
 use prod_html::generate_prod_index_html;

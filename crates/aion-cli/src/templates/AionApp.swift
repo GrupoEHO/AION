@@ -99,6 +99,24 @@ final class AionExtRegistry {
 }
 
 final class AionStore: ObservableObject {
+    private static let dataUriImageCache = NSCache<NSString, UIImage>()
+
+    static func decodeDataUriImage(_ rawUrl: String) -> UIImage? {
+        guard rawUrl.hasPrefix("data:"),
+              let comma = rawUrl.firstIndex(of: ",") else { return nil }
+        let header = rawUrl[..<comma].lowercased()
+        guard header.contains(";base64") else { return nil }
+        let key = "\(rawUrl.hashValue)_\(rawUrl.count)" as NSString
+        if let cached = dataUriImageCache.object(forKey: key) {
+            return cached
+        }
+        let b64 = String(rawUrl[rawUrl.index(after: comma)...])
+        guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
+              let img = UIImage(data: data) else { return nil }
+        dataUriImageCache.setObject(img, forKey: key)
+        return img
+    }
+
     // Hito 29: Granular signal storage (avoids global @Published blast radius)
     var signals: [String: Any] = [:]
     private var signalVersions: [String: Int] = [:]
@@ -1175,7 +1193,23 @@ final class AionStore: ObservableObject {
 
     var loadedDeferredModuleNodes: [String: [String]] = [:]
     var loadedDeferredModuleSignals: [String: [String]] = [:]
+    var loadedDeferredModuleLayoutIds: [String: [String]] = [:]
+    var loadedDeferredModuleEntries: [String: (routerId: String, entry: String)] = [:]
     var inFlightDeferredModules: Set<String> = []
+
+    func findDeferredRouterId() -> String? {
+        var fallback: String? = nil
+        for (routerId, ui) in nodeMap {
+            if (ui["node_type"] as? String) == "ui", (ui["widget"] as? String) == "ROUTER" {
+                let args = (ui["args"] as? [[String: Any]]) ?? []
+                if hasUiFlag(args, "deferred") {
+                    return routerId
+                }
+                if fallback == nil { fallback = routerId }
+            }
+        }
+        return fallback
+    }
 
     func findDeferredModuleByEntry(_ targetId: String) -> String? {
         guard let def = deferredManifest,
@@ -1261,50 +1295,162 @@ final class AionStore: ObservableObject {
         if loadedDeferredModuleNodes[modName] != nil { return }
         var addedNodes: [String] = []
         var addedSigs: [String] = []
+        var addedLayoutIds: [String] = []
+        var computedAdded = false
+
+        if let chunkIcons = chunk["icons"] as? [String: String] {
+            for (k, v) in chunkIcons where icons[k] == nil {
+                icons[k] = v
+            }
+        }
+
         let chunkSigs = (chunk["signals"] as? [String: Any]) ?? [:]
         if let nodes = chunk["nodes"] as? [[String: Any]] {
             for n in nodes {
                 guard let id = n["id"] as? String, let kind = n["kind"] as? [String: Any] else { continue }
-                if nodeMap[id] == nil {
+                let isNewNode = (nodeMap[id] == nil)
+                if isNewNode {
                     nodeMap[id] = kind
                     addedNodes.append(id)
                 }
                 let nt = (kind["node_type"] as? String) ?? ""
-                if (nt == "signal" || nt == "computed") && signals[id] == nil {
-                    signals[id] = chunkSigs[id] ?? NSNull()
-                    addedSigs.append(id)
-                }
-            }
-        }
-        if let entry = chunk["entry"] as? String, !entry.isEmpty {
-            for (routerId, var ui) in nodeMap {
-                if (ui["node_type"] as? String) == "ui", (ui["widget"] as? String) == "ROUTER",
-                   var body = ui["body"] as? [String: Any], (body["body_kind"] as? String) == "children",
-                   var children = body["value"] as? [String] {
-                    if !children.contains(entry) {
-                        children.append(entry)
-                        body["value"] = children
-                        ui["body"] = body
-                        nodeMap[routerId] = ui
+                if nt == "signal" {
+                    if let tyStr = kind["ty"] as? String {
+                        signalTypes[id] = tyStr
                     }
-                    break
+                    let isSensitive = (kind["sensitive"] as? Bool) ?? false
+                    let isPersisted = ((kind["persist"] as? Bool) ?? false) && !isSensitive
+                    if isPersisted { persistedSignals.insert(id) }
+                    if signals[id] == nil {
+                        var val: Any = chunkSigs[id] ?? NSNull()
+                        if isPersisted && persistenceEnabled,
+                           let savedStr = UserDefaults.standard.string(forKey: "aion_persist:" + id),
+                           let savedData = savedStr.data(using: .utf8),
+                           let savedVal = try? JSONSerialization.jsonObject(with: savedData, options: .fragmentsAllowed) {
+                            val = savedVal
+                        }
+                        signals[id] = val
+                        addedSigs.append(id)
+                    }
+                } else if nt == "computed" {
+                    if isNewNode, let expr = kind["expr"] as? [String: Any] {
+                        computedNodes.append((id: id, expr: expr))
+                        computedAdded = true
+                    }
+                    if signals[id] == nil {
+                        signals[id] = chunkSigs[id] ?? NSNull()
+                        addedSigs.append(id)
+                    }
                 }
             }
         }
+
+        let entry = (chunk["entry"] as? String) ?? ""
+        let targetRouterId = findDeferredRouterId()
+        if !entry.isEmpty, let routerId = targetRouterId, var ui = nodeMap[routerId],
+           var body = ui["body"] as? [String: Any], (body["body_kind"] as? String) == "children",
+           var children = body["value"] as? [String] {
+            if !children.contains(entry) {
+                children.append(entry)
+                body["value"] = children
+                ui["body"] = body
+                nodeMap[routerId] = ui
+            }
+            loadedDeferredModuleEntries[modName] = (routerId: routerId, entry: entry)
+        }
+
+        if let chunkLayouts = chunk["layouts"] as? [String: Any] {
+            let chunkLayout = (chunkLayouts["mobile"] as? [String: Any])
+                ?? (chunkLayouts.values.first as? [String: Any])
+            if let cl = chunkLayout {
+                if let po = cl["paint_order"] as? [String] {
+                    var existingPaint = Set(paintOrder)
+                    for pid in po where !existingPaint.contains(pid) {
+                        paintOrder.append(pid)
+                        existingPaint.insert(pid)
+                        addedLayoutIds.append(pid)
+                    }
+                }
+                if let rawBoxes = cl["boxes"] as? [String: [String: Any]] {
+                    for (bid, b) in rawBoxes {
+                        var p = b["parent"] as? String
+                        if bid == entry, (p == nil || p!.isEmpty), let rid = targetRouterId {
+                            p = rid
+                        }
+                        let box = AionBox(
+                            x: CGFloat((b["x"] as? NSNumber)?.doubleValue ?? 0),
+                            y: CGFloat((b["y"] as? NSNumber)?.doubleValue ?? 0),
+                            width: max(1, CGFloat((b["width"] as? NSNumber)?.doubleValue ?? 1)),
+                            height: max(1, CGFloat((b["height"] as? NSNumber)?.doubleValue ?? 1)),
+                            parent: p
+                        )
+                        boxes[bid] = box
+                        if let p = p, !p.isEmpty {
+                            parentMap[bid] = p
+                        }
+                    }
+                }
+            }
+        }
+        if !entry.isEmpty, let rid = targetRouterId, (parentMap[entry] ?? "").isEmpty {
+            parentMap[entry] = rid
+        }
+
         loadedDeferredModuleNodes[modName] = addedNodes
         loadedDeferredModuleSignals[modName] = addedSigs
+        loadedDeferredModuleLayoutIds[modName] = addedLayoutIds
+
+        if computedAdded {
+            computedGraphReady = false
+            buildComputedGraph()
+            recomputeComputedSignals()
+        }
+        layoutRevision &+= 1
         objectWillChange.send()
     }
 
     func unloadDeferredModule(_ modName: String) {
         let nIds = loadedDeferredModuleNodes.removeValue(forKey: modName) ?? []
         let sIds = loadedDeferredModuleSignals.removeValue(forKey: modName) ?? []
+        let lIds = loadedDeferredModuleLayoutIds.removeValue(forKey: modName) ?? []
+        let entryPair = loadedDeferredModuleEntries.removeValue(forKey: modName)
         let nSet = Set(nIds)
+        let rmLayoutSet = nSet.union(lIds)
+
+        if let pair = entryPair, var ui = nodeMap[pair.routerId],
+           var body = ui["body"] as? [String: Any], (body["body_kind"] as? String) == "children",
+           let children = body["value"] as? [String] {
+            body["value"] = children.filter { $0 != pair.entry }
+            ui["body"] = body
+            nodeMap[pair.routerId] = ui
+        }
+
         for nid in nIds { nodeMap.removeValue(forKey: nid) }
-        for sid in sIds { signals.removeValue(forKey: sid) }
+        let beforeComputed = computedNodes.count
+        computedNodes.removeAll { nSet.contains($0.id) }
+        let computedRemoved = computedNodes.count != beforeComputed
+
+        for sid in sIds {
+            signals.removeValue(forKey: sid)
+            signalTypes.removeValue(forKey: sid)
+            persistedSignals.remove(sid)
+        }
+        for rid in rmLayoutSet {
+            boxes.removeValue(forKey: rid)
+            parentMap.removeValue(forKey: rid)
+        }
+        if !rmLayoutSet.isEmpty {
+            paintOrder.removeAll { rmLayoutSet.contains($0) }
+        }
         for (routerId, active) in activeScreens {
             if nSet.contains(active) { activeScreens.removeValue(forKey: routerId) }
         }
+        if computedRemoved {
+            computedGraphReady = false
+            buildComputedGraph()
+            recomputeComputedSignals()
+        }
+        layoutRevision &+= 1
         objectWillChange.send()
     }
 
@@ -3277,7 +3423,7 @@ final class AionStore: ObservableObject {
                     return s == "true" || s == "on"
                 }
                 if iak == "int" { return ((inner["value"] as? NSNumber)?.intValue ?? 0) != 0 }
-                return true
+                return false
             }
         }
         return false
@@ -4067,17 +4213,29 @@ struct AionNodeView: View {
             let radius = store.uiFloat(args, "r", 2, 0) * scale
             let isContain = store.uiString(args, "fit", 3, "cover") == "contain"
             let rawUrl = ((bodyDict?["value"] as? [String: Any])?["template"] as? String).map { store.resolveText($0) } ?? ""
-            AsyncImage(url: URL(string: rawUrl)) { img in
-                if isContain {
-                    img.resizable().scaledToFit()
-                } else {
-                    img.resizable().scaledToFill()
+            if rawUrl.hasPrefix("data:"), let uiImg = AionStore.decodeDataUriImage(rawUrl) {
+                Group {
+                    if isContain {
+                        Image(uiImage: uiImg).resizable().scaledToFit()
+                    } else {
+                        Image(uiImage: uiImg).resizable().scaledToFill()
+                    }
                 }
-            } placeholder: {
-                Color(aionHex: "#E2E8F0")
+                .clipShape(RoundedRectangle(cornerRadius: radius))
+                .allowsHitTesting(false)
+            } else {
+                AsyncImage(url: URL(string: rawUrl)) { img in
+                    if isContain {
+                        img.resizable().scaledToFit()
+                    } else {
+                        img.resizable().scaledToFill()
+                    }
+                } placeholder: {
+                    Color(aionHex: "#E2E8F0")
+                }
+                .clipShape(RoundedRectangle(cornerRadius: radius))
+                .allowsHitTesting(false)
             }
-            .clipShape(RoundedRectangle(cornerRadius: radius))
-            .allowsHitTesting(false)
         case "ICON":
             let size = store.uiFloat(args, "size", 0, 24) * scale
             let colorHex = store.resolveColor(store.uiString(args, "color", 1, "#0F172A"), "#0F172A")

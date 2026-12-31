@@ -63,8 +63,22 @@ fn png_sizes_attr(path: &Path, fallback: &str) -> String {
     }
 }
 
-fn try_resize_png_with_sips(src: &Path, dst: &Path, size: u32) -> bool {
-    if dst.is_file() {
+pub(crate) fn resolve_project_icon_path(project_dir: &Path, icon_cfg: Option<&str>) -> Option<std::path::PathBuf> {
+    let raw_str = icon_cfg?.trim();
+    if raw_str.is_empty() {
+        return None;
+    }
+    let raw = Path::new(raw_str);
+    let candidate = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        project_dir.join(raw)
+    };
+    candidate.is_file().then_some(candidate)
+}
+
+pub(crate) fn resize_png_with_sips(src: &Path, dst: &Path, size: u32, overwrite: bool) -> bool {
+    if !overwrite && dst.is_file() {
         return true;
     }
     if let Some(parent) = dst.parent() {
@@ -89,6 +103,10 @@ fn try_resize_png_with_sips(src: &Path, dst: &Path, size: u32) -> bool {
         let _ = (src, size);
         false
     }
+}
+
+fn try_resize_png_with_sips(src: &Path, dst: &Path, size: u32) -> bool {
+    resize_png_with_sips(src, dst, size, false)
 }
 
 /// Recursively copies `src` into `dst`, skipping reserved root filenames and guarding

@@ -567,6 +567,11 @@ pub fn build_desktop_app(
         .map(|e| e.dependencies_toml.as_str())
         .unwrap_or("");
     let merged_deps = merge_cargo_dependencies(&base_deps, extra_deps);
+    let macos_menu_deps = if resolved_platform == DesktopPlatform::Macos {
+        "\n[target.'cfg(target_os = \"macos\")'.dependencies]\ncocoa = \"0.26\"\nobjc = \"0.2\"\n"
+    } else {
+        ""
+    };
     let mut win_icon_build_deps = String::new();
     if resolved_platform == DesktopPlatform::Windows {
         if let Some(ref icon_path) = opts.icon {
@@ -614,7 +619,7 @@ version = "{semver}"
 edition = "2021"
 
 [dependencies]
-{merged_deps}{win_icon_build_deps}
+{merged_deps}{win_icon_build_deps}{macos_menu_deps}
 [profile.release]
 opt-level = "s"
 lto = true
@@ -862,6 +867,69 @@ fn handle_desktop_download_ipc(body: &str) {{
     }}
 }}
 
+#[cfg(target_os = "macos")]
+fn install_macos_main_menu(app_name: &str) {{
+    use cocoa::appkit::{{NSApp, NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem}};
+    use cocoa::base::{{id, nil}};
+    use cocoa::foundation::NSString;
+    use objc::{{sel, sel_impl}};
+
+    unsafe fn add_item(menu: id, title: &str, action: objc::runtime::Sel, key: &str, shift: bool) {{
+        let item = NSMenuItem::alloc(nil).initWithTitle_action_keyEquivalent_(
+            NSString::alloc(nil).init_str(title),
+            action,
+            NSString::alloc(nil).init_str(key),
+        );
+        let mut mask = NSEventModifierFlags::NSCommandKeyMask;
+        if shift {{
+            mask |= NSEventModifierFlags::NSShiftKeyMask;
+        }}
+        if !key.is_empty() {{
+            item.setKeyEquivalentModifierMask_(mask);
+        }}
+        menu.addItem_(item);
+    }}
+
+    unsafe {{
+        let app = NSApp();
+        let menubar = NSMenu::new(nil);
+
+        // App menu
+        let app_menu_item = NSMenuItem::new(nil);
+        menubar.addItem_(app_menu_item);
+        let app_menu = NSMenu::alloc(nil).initWithTitle_(NSString::alloc(nil).init_str(app_name));
+        add_item(app_menu, &format!("Hide {{app_name}}"), sel!(hide:), "h", false);
+        add_item(app_menu, "Hide Others", sel!(hideOtherApplications:), "h", true);
+        add_item(app_menu, "Show All", sel!(unhideAllApplications:), "", false);
+        app_menu.addItem_(NSMenuItem::separatorItem(nil));
+        add_item(app_menu, &format!("Quit {{app_name}}"), sel!(terminate:), "q", false);
+        app_menu_item.setSubmenu_(app_menu);
+
+        // Edit menu (required for Cmd+C / Cmd+V / Cmd+X / Cmd+A / Cmd+Z in WKWebView)
+        let edit_menu_item = NSMenuItem::new(nil);
+        menubar.addItem_(edit_menu_item);
+        let edit_menu = NSMenu::alloc(nil).initWithTitle_(NSString::alloc(nil).init_str("Edit"));
+        add_item(edit_menu, "Undo", sel!(undo:), "z", false);
+        add_item(edit_menu, "Redo", sel!(redo:), "z", true);
+        edit_menu.addItem_(NSMenuItem::separatorItem(nil));
+        add_item(edit_menu, "Cut", sel!(cut:), "x", false);
+        add_item(edit_menu, "Copy", sel!(copy:), "c", false);
+        add_item(edit_menu, "Paste", sel!(paste:), "v", false);
+        add_item(edit_menu, "Select All", sel!(selectAll:), "a", false);
+        edit_menu_item.setSubmenu_(edit_menu);
+
+        // Window menu
+        let win_menu_item = NSMenuItem::new(nil);
+        menubar.addItem_(win_menu_item);
+        let win_menu = NSMenu::alloc(nil).initWithTitle_(NSString::alloc(nil).init_str("Window"));
+        add_item(win_menu, "Minimize", sel!(performMiniaturize:), "m", false);
+        add_item(win_menu, "Close Window", sel!(performClose:), "w", false);
+        win_menu_item.setSubmenu_(win_menu);
+
+        app.setMainMenu_(menubar);
+    }}
+}}
+
 #[cfg(target_os = "windows")]
 const APP_URL: &str = "http://aion.localhost/index.html";
 #[cfg(not(target_os = "windows"))]
@@ -909,6 +977,8 @@ fn main() -> wry::Result<()> {{
     }};
     #[cfg(not(target_os = "linux"))]
     let webview = builder.build(&window)?;
+    #[cfg(target_os = "macos")]
+    install_macos_main_menu("{escaped_title}");
 
 {event_loop_handler}
 }}

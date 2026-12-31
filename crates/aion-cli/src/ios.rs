@@ -406,19 +406,38 @@ pub fn build_ios_app(
         "{\n  \"images\" : [\n    {\n      \"filename\" : \"AppIcon-1024.png\",\n      \"idiom\" : \"universal\",\n      \"platform\" : \"ios\",\n      \"size\" : \"1024x1024\"\n    }\n  ],\n  \"info\" : {\n    \"author\" : \"xcode\",\n    \"version\" : 1\n  }\n}\n",
     )
     .map_err(|e| format!("write AppIcon.appiconset/Contents.json: {e}"))?;
-    let custom_icon = [
-        Path::new("assets/icons/AppIcon-1024.png"),
-        Path::new("assets/icons/icon-1024.png"),
-        Path::new("assets/icons/ios/AppIcon-1024.png"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file());
+    let configured_icon = crate::web_build::pwa::resolve_project_icon_path(
+        project_root,
+        project_meta.icon.as_deref(),
+    )
+    .filter(|p| {
+        matches!(
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref(),
+            Some("png" | "jpg" | "jpeg" | "webp")
+        )
+    });
+    let custom_icon = configured_icon.or_else(|| {
+        [
+            project_root.join("assets/icons/AppIcon-1024.png"),
+            project_root.join("assets/icons/icon-1024.png"),
+            project_root.join("assets/icons/ios/AppIcon-1024.png"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+    });
+    let icon_dst = appicon_dir.join("AppIcon-1024.png");
     if let Some(icon_src) = custom_icon {
-        fs::copy(icon_src, appicon_dir.join("AppIcon-1024.png"))
-            .map_err(|e| format!("copy AppIcon-1024.png from {}: {e}", icon_src.display()))?;
+        let resized = crate::web_build::pwa::resize_png_with_sips(&icon_src, &icon_dst, 1024, true);
+        if !resized {
+            fs::copy(&icon_src, &icon_dst)
+                .map_err(|e| format!("copy AppIcon-1024.png from {}: {e}", icon_src.display()))?;
+        }
     } else {
         fs::write(
-            appicon_dir.join("AppIcon-1024.png"),
+            &icon_dst,
             include_bytes!("../../../assets/icons/ios/AppIcon-1024.png").as_slice(),
         )
         .map_err(|e| format!("write AppIcon-1024.png: {e}"))?;

@@ -2217,7 +2217,51 @@ public class MainActivity extends Activity {
 
     private final Map<String, List<String>> loadedDeferredModuleNodes = new HashMap<>();
     private final Map<String, List<String>> loadedDeferredModuleSignals = new HashMap<>();
+    private final Map<String, List<String>> loadedDeferredModuleLayoutIds = new HashMap<>();
+    private final Map<String, String[]> loadedDeferredModuleEntries = new HashMap<>();
     private final Set<String> inFlightDeferredModules = java.util.Collections.synchronizedSet(new HashSet<>());
+
+    private String findDeferredRouterId() {
+        String fallback = null;
+        for (Map.Entry<String, JSONObject> e : nodeMap.entrySet()) {
+            JSONObject ui = e.getValue();
+            if ("ui".equals(ui.optString("node_type")) && "ROUTER".equals(ui.optString("widget"))) {
+                if (hasUiFlag(ui.optJSONArray("args"), "deferred")) {
+                    return e.getKey();
+                }
+                if (fallback == null) fallback = e.getKey();
+            }
+        }
+        return fallback;
+    }
+
+    private JSONObject getActiveBundleLayout() {
+        if (bundle == null) return null;
+        JSONObject layout = bundle.optJSONObject("layout");
+        if (layout != null) return layout;
+        JSONObject layouts = bundle.optJSONObject("layouts");
+        if (layouts == null) return null;
+        layout = layouts.optJSONObject("mobile");
+        if (layout != null) return layout;
+        Iterator<String> keys = layouts.keys();
+        return keys.hasNext() ? layouts.optJSONObject(keys.next()) : null;
+    }
+
+    private void rebuildStageKeepingState() {
+        try {
+            parentMap.clear();
+            viewMap.clear();
+            textBindings.clear();
+            styleUpdaters.clear();
+            listUpdaters.clear();
+            shapeViews.clear();
+            extSignalListeners.clear();
+            setContentView(renderStage());
+            updateTexts();
+        } catch (Exception ignored) {
+            applyRouterVisibility();
+        }
+    }
 
     private String findDeferredModuleByEntry(String targetId) {
         if (bundle == null || targetId == null) return null;
@@ -2333,8 +2377,23 @@ public class MainActivity extends Activity {
         if (loadedDeferredModuleNodes.containsKey(modName)) return;
         List<String> addedNodes = new ArrayList<>();
         List<String> addedSigs = new ArrayList<>();
+        List<String> addedLayoutIds = new ArrayList<>();
+        boolean computedAdded = false;
+
+        JSONObject chunkIcons = chunk.optJSONObject("icons");
+        if (chunkIcons != null) {
+            Iterator<String> ik = chunkIcons.keys();
+            while (ik.hasNext()) {
+                String k = ik.next();
+                if (!icons.containsKey(k)) {
+                    icons.put(k, chunkIcons.optString(k, ""));
+                }
+            }
+        }
+
+        SharedPreferences prefs = getSharedPreferences("aion_persist", MODE_PRIVATE);
         JSONArray nodes = chunk.optJSONArray("nodes");
-        JSONObject progNodesObj = bundle.optJSONObject("program");
+        JSONObject progNodesObj = bundle != null ? bundle.optJSONObject("program") : null;
         JSONArray progNodes = progNodesObj != null ? progNodesObj.optJSONArray("nodes") : null;
         JSONObject chunkSigs = chunk.optJSONObject("signals");
         if (nodes != null) {
@@ -2344,49 +2403,168 @@ public class MainActivity extends Activity {
                 String id = n.optString("id", "");
                 JSONObject kind = n.optJSONObject("kind");
                 if (id.isEmpty() || kind == null) continue;
-                if (!nodeMap.containsKey(id)) {
+                boolean isNewNode = !nodeMap.containsKey(id);
+                if (isNewNode) {
                     nodeMap.put(id, kind);
                     addedNodes.add(id);
                     if (progNodes != null) progNodes.put(n);
                 }
                 String nt = kind.optString("node_type", "");
-                if (("signal".equals(nt) || "computed".equals(nt)) && !signals.containsKey(id)) {
-                    Object v = (chunkSigs != null && chunkSigs.has(id)) ? chunkSigs.opt(id) : null;
-                    signals.put(id, v);
-                    addedSigs.add(id);
-                }
-            }
-        }
-        String entry = chunk.optString("entry", "");
-        if (!entry.isEmpty()) {
-            for (Map.Entry<String, JSONObject> e : nodeMap.entrySet()) {
-                JSONObject ui = e.getValue();
-                if ("ui".equals(ui.optString("node_type")) && "ROUTER".equals(ui.optString("widget"))) {
-                    JSONObject body = ui.optJSONObject("body");
-                    if (body != null && "children".equals(body.optString("body_kind"))) {
-                        JSONArray ch = body.optJSONArray("value");
-                        if (ch != null) {
-                            boolean exists = false;
-                            for (int ci = 0; ci < ch.length(); ci++) {
-                                if (entry.equals(ch.optString(ci))) { exists = true; break; }
+                if ("signal".equals(nt)) {
+                    signalTypes.put(id, kind.optString("ty", ""));
+                    boolean isSensitive = kind.optBoolean("sensitive", false);
+                    boolean isPersisted = (kind.optBoolean("persist", false) && !isSensitive)
+                        || (isSensitive && id.endsWith("_refresh_token"));
+                    if (isPersisted) persistedSignals.add(id);
+                    if (!signals.containsKey(id)) {
+                        Object v = (chunkSigs != null && chunkSigs.has(id)) ? chunkSigs.opt(id) : null;
+                        if (isPersisted) {
+                            String saved = prefs.getString(id, null);
+                            if (saved != null) {
+                                try { v = new JSONTokener(saved).nextValue(); } catch (Exception ignored) {}
                             }
-                            if (!exists) ch.put(entry);
                         }
+                        signals.put(id, v);
+                        addedSigs.add(id);
                     }
-                    break;
+                } else if ("computed".equals(nt)) {
+                    if (isNewNode) {
+                        computedNodes.add(n);
+                        computedAdded = true;
+                    }
+                    if (!signals.containsKey(id)) {
+                        Object v = (chunkSigs != null && chunkSigs.has(id)) ? chunkSigs.opt(id) : null;
+                        signals.put(id, v);
+                        addedSigs.add(id);
+                    }
                 }
             }
         }
+
+        String entry = chunk.optString("entry", "");
+        String targetRouterId = findDeferredRouterId();
+        if (!entry.isEmpty() && targetRouterId != null) {
+            JSONObject routerUi = nodeMap.get(targetRouterId);
+            if (routerUi != null) {
+                JSONObject body = routerUi.optJSONObject("body");
+                if (body != null && "children".equals(body.optString("body_kind"))) {
+                    JSONArray ch = body.optJSONArray("value");
+                    if (ch != null) {
+                        boolean exists = false;
+                        for (int ci = 0; ci < ch.length(); ci++) {
+                            if (entry.equals(ch.optString(ci))) { exists = true; break; }
+                        }
+                        if (!exists) ch.put(entry);
+                        loadedDeferredModuleEntries.put(modName, new String[] { targetRouterId, entry });
+                    }
+                }
+            }
+        }
+
+        JSONObject targetLayout = getActiveBundleLayout();
+        JSONObject chunkLayouts = chunk.optJSONObject("layouts");
+        JSONObject chunkLayout = null;
+        if (chunkLayouts != null) {
+            chunkLayout = chunkLayouts.optJSONObject("mobile");
+            if (chunkLayout == null) {
+                Iterator<String> lk = chunkLayouts.keys();
+                if (lk.hasNext()) chunkLayout = chunkLayouts.optJSONObject(lk.next());
+            }
+        }
+        if (targetLayout != null && chunkLayout != null) {
+            JSONObject targetBoxes = targetLayout.optJSONObject("boxes");
+            JSONArray targetPaint = targetLayout.optJSONArray("paint_order");
+            JSONObject chunkBoxes = chunkLayout.optJSONObject("boxes");
+            JSONArray chunkPaint = chunkLayout.optJSONArray("paint_order");
+            if (targetBoxes != null && chunkBoxes != null) {
+                Iterator<String> bk = chunkBoxes.keys();
+                while (bk.hasNext()) {
+                    String bid = bk.next();
+                    JSONObject b = chunkBoxes.optJSONObject(bid);
+                    if (b == null) continue;
+                    try {
+                        JSONObject copy = new JSONObject(b.toString());
+                        if (bid.equals(entry) && targetRouterId != null) {
+                            String curParent = copy.optString("parent", "");
+                            if (curParent.isEmpty() || "null".equals(curParent)) {
+                                copy.put("parent", targetRouterId);
+                            }
+                        }
+                        targetBoxes.put(bid, copy);
+                    } catch (Exception ignored) {}
+                }
+            }
+            if (targetPaint != null && chunkPaint != null) {
+                Set<String> existingPaint = new HashSet<>();
+                for (int pi = 0; pi < targetPaint.length(); pi++) {
+                    existingPaint.add(targetPaint.optString(pi, ""));
+                }
+                for (int pi = 0; pi < chunkPaint.length(); pi++) {
+                    String pid = chunkPaint.optString(pi, "");
+                    if (!pid.isEmpty() && !existingPaint.contains(pid)) {
+                        targetPaint.put(pid);
+                        existingPaint.add(pid);
+                        addedLayoutIds.add(pid);
+                    }
+                }
+            }
+        }
+
         loadedDeferredModuleNodes.put(modName, addedNodes);
         loadedDeferredModuleSignals.put(modName, addedSigs);
+        loadedDeferredModuleLayoutIds.put(modName, addedLayoutIds);
+
+        if (computedAdded) {
+            computedGraphReady = false;
+            recomputeComputedSignals();
+        }
+        rebuildStageKeepingState();
     }
 
     private void unloadDeferredModule(String modName) {
         List<String> nIds = loadedDeferredModuleNodes.remove(modName);
         List<String> sIds = loadedDeferredModuleSignals.remove(modName);
+        List<String> lIds = loadedDeferredModuleLayoutIds.remove(modName);
+        String[] entryPair = loadedDeferredModuleEntries.remove(modName);
+        boolean computedRemoved = false;
+
+        if (entryPair != null && entryPair.length == 2) {
+            JSONObject routerUi = nodeMap.get(entryPair[0]);
+            if (routerUi != null) {
+                JSONObject body = routerUi.optJSONObject("body");
+                JSONArray ch = body != null ? body.optJSONArray("value") : null;
+                if (ch != null) {
+                    JSONArray nextCh = new JSONArray();
+                    for (int i = 0; i < ch.length(); i++) {
+                        String cid = ch.optString(i, "");
+                        if (!entryPair[1].equals(cid)) nextCh.put(cid);
+                    }
+                    try { body.put("value", nextCh); } catch (Exception ignored) {}
+                }
+            }
+        }
+
         if (nIds != null) {
             Set<String> nSet = new HashSet<>(nIds);
             for (String nid : nIds) nodeMap.remove(nid);
+            Iterator<JSONObject> cIt = computedNodes.iterator();
+            while (cIt.hasNext()) {
+                JSONObject cn = cIt.next();
+                if (nSet.contains(cn.optString("id", ""))) {
+                    cIt.remove();
+                    computedRemoved = true;
+                }
+            }
+            JSONObject progNodesObj = bundle != null ? bundle.optJSONObject("program") : null;
+            JSONArray progNodes = progNodesObj != null ? progNodesObj.optJSONArray("nodes") : null;
+            if (progNodes != null) {
+                JSONArray kept = new JSONArray();
+                for (int i = 0; i < progNodes.length(); i++) {
+                    JSONObject pn = progNodes.optJSONObject(i);
+                    if (pn != null && !nSet.contains(pn.optString("id", ""))) kept.put(pn);
+                }
+                try { progNodesObj.put("nodes", kept); } catch (Exception ignored) {}
+            }
             for (Map.Entry<String, JSONObject> e : nodeMap.entrySet()) {
                 JSONObject ui = e.getValue();
                 if ("ui".equals(ui.optString("node_type")) && "ROUTER".equals(ui.optString("widget"))) {
@@ -2396,10 +2574,39 @@ public class MainActivity extends Activity {
                 }
             }
         }
-        if (sIds != null) {
-            for (String sid : sIds) signals.remove(sid);
+
+        JSONObject targetLayout = getActiveBundleLayout();
+        if (targetLayout != null && (lIds != null || nIds != null)) {
+            Set<String> rmSet = new HashSet<>();
+            if (lIds != null) rmSet.addAll(lIds);
+            if (nIds != null) rmSet.addAll(nIds);
+            JSONObject targetBoxes = targetLayout.optJSONObject("boxes");
+            if (targetBoxes != null) {
+                for (String rid : rmSet) targetBoxes.remove(rid);
+            }
+            JSONArray targetPaint = targetLayout.optJSONArray("paint_order");
+            if (targetPaint != null) {
+                JSONArray nextPaint = new JSONArray();
+                for (int i = 0; i < targetPaint.length(); i++) {
+                    String pid = targetPaint.optString(i, "");
+                    if (!rmSet.contains(pid)) nextPaint.put(pid);
+                }
+                try { targetLayout.put("paint_order", nextPaint); } catch (Exception ignored) {}
+            }
         }
-        applyRouterVisibility();
+
+        if (sIds != null) {
+            for (String sid : sIds) {
+                signals.remove(sid);
+                signalTypes.remove(sid);
+                persistedSignals.remove(sid);
+            }
+        }
+        if (computedRemoved) {
+            computedGraphReady = false;
+            recomputeComputedSignals();
+        }
+        rebuildStageKeepingState();
     }
 
     private void unloadAllDeferredModules() {
@@ -4502,35 +4709,58 @@ public class MainActivity extends Activity {
     }
 
     private void loadImageCached(String rawUrl, int reqW, int reqH, ImageView iv) {
-        String cacheKey = rawUrl + "@" + reqW + "x" + reqH;
+        if (rawUrl == null || rawUrl.isEmpty()) return;
+        String cacheKey = (rawUrl.startsWith("data:")
+            ? ("data:" + Integer.toHexString(rawUrl.hashCode()) + "_" + rawUrl.length())
+            : rawUrl) + "@" + reqW + "x" + reqH;
         Bitmap mem = imageMemoryCache.get(cacheKey);
         if (mem != null && !mem.isRecycled()) {
+            iv.setBackground(null);
             iv.setImageBitmap(mem);
             return;
         }
         executor.execute(() -> {
             try {
-                java.io.File cacheDir = new java.io.File(getCacheDir(), "aion_img_cache");
-                if (!cacheDir.exists()) cacheDir.mkdirs();
-                String diskName = Integer.toHexString(rawUrl.hashCode()) + "_" + Math.abs(rawUrl.length()) + ".img";
-                java.io.File diskFile = new java.io.File(cacheDir, diskName);
-                if (!diskFile.exists() || diskFile.length() == 0) {
-                    try (InputStream is = new URL(rawUrl).openStream();
-                         java.io.FileOutputStream fos = new java.io.FileOutputStream(diskFile)) {
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = is.read(buf)) >= 0) fos.write(buf, 0, n);
+                Bitmap bmp;
+                if (rawUrl.startsWith("data:")) {
+                    int comma = rawUrl.indexOf(',');
+                    if (comma < 0) return;
+                    String header = rawUrl.substring(0, comma).toLowerCase(java.util.Locale.ROOT);
+                    if (!header.contains(";base64")) return;
+                    byte[] decoded = Base64.decode(rawUrl.substring(comma + 1), Base64.DEFAULT);
+                    BitmapFactory.Options bounds = new BitmapFactory.Options();
+                    bounds.inJustDecodeBounds = true;
+                    BitmapFactory.decodeByteArray(decoded, 0, decoded.length, bounds);
+                    BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+                    decodeOpts.inSampleSize = calculateInSampleSize(bounds, reqW, reqH);
+                    bmp = BitmapFactory.decodeByteArray(decoded, 0, decoded.length, decodeOpts);
+                } else {
+                    java.io.File cacheDir = new java.io.File(getCacheDir(), "aion_img_cache");
+                    if (!cacheDir.exists()) cacheDir.mkdirs();
+                    String diskName = Integer.toHexString(rawUrl.hashCode()) + "_" + Math.abs(rawUrl.length()) + ".img";
+                    java.io.File diskFile = new java.io.File(cacheDir, diskName);
+                    if (!diskFile.exists() || diskFile.length() == 0) {
+                        try (InputStream is = new URL(rawUrl).openStream();
+                             java.io.FileOutputStream fos = new java.io.FileOutputStream(diskFile)) {
+                            byte[] buf = new byte[8192];
+                            int n;
+                            while ((n = is.read(buf)) >= 0) fos.write(buf, 0, n);
+                        }
                     }
+                    BitmapFactory.Options bounds = new BitmapFactory.Options();
+                    bounds.inJustDecodeBounds = true;
+                    BitmapFactory.decodeFile(diskFile.getAbsolutePath(), bounds);
+                    BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+                    decodeOpts.inSampleSize = calculateInSampleSize(bounds, reqW, reqH);
+                    bmp = BitmapFactory.decodeFile(diskFile.getAbsolutePath(), decodeOpts);
                 }
-                BitmapFactory.Options bounds = new BitmapFactory.Options();
-                bounds.inJustDecodeBounds = true;
-                BitmapFactory.decodeFile(diskFile.getAbsolutePath(), bounds);
-                BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
-                decodeOpts.inSampleSize = calculateInSampleSize(bounds, reqW, reqH);
-                Bitmap bmp = BitmapFactory.decodeFile(diskFile.getAbsolutePath(), decodeOpts);
                 if (bmp != null) {
                     imageMemoryCache.put(cacheKey, bmp);
-                    mainHandler.post(() -> iv.setImageBitmap(bmp));
+                    final Bitmap ready = bmp;
+                    mainHandler.post(() -> {
+                        iv.setBackground(null);
+                        iv.setImageBitmap(ready);
+                    });
                 }
             } catch (Exception ignored) {}
         });
@@ -5795,7 +6025,7 @@ public class MainActivity extends Activity {
                         return "true".equals(s) || "on".equals(s);
                     }
                     if ("int".equals(iak)) return inner.optInt("value", 0) != 0;
-                    return true;
+                    return false;
                 }
             }
         }
