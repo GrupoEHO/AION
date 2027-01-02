@@ -836,11 +836,19 @@ pub fn build_android_aab(
         (false, false) => ":app:bundleRelease",
     };
 
-    let output = Command::new(&gradle_bin)
+    let mut gradle_cmd = Command::new(&gradle_bin);
+    gradle_cmd
         .current_dir(project_dir)
         .env("JAVA_HOME", &java_home)
         .env("ANDROID_HOME", &sdk)
-        .env("ANDROID_SDK_ROOT", &sdk)
+        .env("ANDROID_SDK_ROOT", &sdk);
+    if let Some(ref kp) = opts.keystore_pass {
+        gradle_cmd.env("AION_KEYSTORE_PASS", kp);
+    }
+    if let Some(ref keyp) = opts.key_pass {
+        gradle_cmd.env("AION_KEY_PASS", keyp);
+    }
+    let output = gradle_cmd
         .arg(task)
         .arg("--no-daemon")
         .output()
@@ -1112,16 +1120,25 @@ fn generate_app_build_gradle(
         &opts.key_alias,
         &opts.key_pass,
     ) {
-        (Some(ks), Some(kp), Some(alias), Some(keyp)) => {
-            let ks_escaped = ks.display().to_string().replace('\\', "\\\\");
+        (Some(ks), Some(_kp), Some(alias), Some(_keyp)) => {
+            let ks_escaped = ks
+                .display()
+                .to_string()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('$', "\\$");
+            let alias_escaped = alias
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('$', "\\$");
             format!(
                 r#"
     signingConfigs {{
         create("release") {{
             storeFile = file("{ks_escaped}")
-            storePassword = "{kp}"
-            keyAlias = "{alias}"
-            keyPassword = "{keyp}"
+            storePassword = System.getenv("AION_KEYSTORE_PASS") ?: ""
+            keyAlias = "{alias_escaped}"
+            keyPassword = System.getenv("AION_KEY_PASS") ?: ""
         }}
     }}"#
             )

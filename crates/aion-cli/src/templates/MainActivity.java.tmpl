@@ -2247,6 +2247,15 @@ public class MainActivity extends Activity {
                         builtNodes.add(nodeMap.get(cid));
                     }
                 }
+                boolean rowHasGrow = false;
+                for (int i = 0; i < builtNodes.size(); i++) {
+                    JSONObject bn = builtNodes.get(i);
+                    if (bn != null && getUiFloat(bn.optJSONArray("args"), "grow", -1, 0f) > 0f) {
+                        rowHasGrow = true;
+                        break;
+                    }
+                }
+                if (rowHasGrow) rowSB = false;
                 for (int i = 0; i < builtKids.size(); i++) {
                     View childView = builtKids.get(i);
                     JSONObject cNode = builtNodes.get(i);

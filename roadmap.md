@@ -335,3 +335,10 @@
 - [x] **34.4 Interpolación de `Expr::Member` en `#CMP_*`:** Eliminado `format!("{e:?}")` en `crates/aion-ast/src/lower.rs`; los parámetros `item.<campo>`, rutas anidadas, `#S_*.<campo>` y llamadas simples se expanden correctamente en templates de texto y `UiArg::Str` (expresiones complejas no soportadas emiten `E_UNSUPPORTED_CMP_TEMPLATE_EXPR`). Documentado en `aion_spec` y `.agents/skills/aion-language/references/ui_and_state.md`.
 - [x] **34.5 Verificación:** Pruebas `cmp_template_tests` (`aion-ast`) y `prod_fixes_img_in_list_btn_auto_width_flex_grid_and_cmp_member_interp` (`aion-cli`, con ejecución real en Node.js), `cargo test --workspace` en verde y binario release recompilado e instalado en `/opt/homebrew/bin/aion`.
 
+---
+
+## Hito 35: Endurecimiento de Seguridad y Robustez del Compilador/Runtime `[COMPLETADO]`
+- [x] **35.1 Seguridad Desktop, Android y Stubs:** Token IPC de escritorio generado con 256 bits de entropía CSPRNG (`getrandom`) y recuperación segura en `dispatch_offline`; firma de release Android por variables de entorno (`AION_KEYSTORE_PASS`/`AION_KEY_PASS`) sin contraseñas en texto plano en `build.gradle.kts`; verificación SHA-256 *fail-closed* de *stubs* descargados (`SHA256SUMS`, opt-out explícito `AION_ALLOW_UNVERIFIED_STUB=1`).
+- [x] **35.2 Paridad AOT `aion/crypto`, Jail `aion/fs` y `ERR` en `#FN`:** Implementadas las 9 funciones de `aion/crypto` en `aion build server --codegen-rust`; jail por defecto en `aion/fs` del servidor (`AION_FS_ROOT` o `current_dir`, opt-out `AION_FS_ALLOW_UNJAILED=1`); propagación de `ERR(...)` dentro de `#FN` mediante `AionResult<T>` y `?` sin `panic!`.
+- [x] **35.3 Estabilidad y Conformance:** Eliminados los `.unwrap()` en código de producción de `web.rs`, `ios_dev.rs`, `aion-runtime-net/src/bundle.rs` y `main.rs`; shims headless de `conformance.rs` actualizados para Android/iOS y documentación sincronizada.
+

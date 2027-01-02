@@ -10,8 +10,8 @@ Read this reference whenever declaring, inspecting, installing, editing, mocking
 ## 2. Built-in SDK Primitives (4 Core Local Modules)
 Shipped inside the `aion` binary (zero download):
 - `aion/http@1.0` — HTTP client (SSRF-protected against loopback/private/metadata IPs; `AION_HTTP_ALLOW_PRIVATE_NET=1` to opt out).
-- `aion/fs@1.0` — Local file & CSV I/O (`AION_FS_ROOT` jailing on servers; see `references/desktop.md`).
-- `aion/crypto@1.0` — Server-only (`scope: ["server"]`) hashing, HMAC-SHA256, PBKDF2-SHA256, AES-256-GCM (Go stdlib compatible), and OS CSPRNG random bytes.
+- `aion/fs@1.0` — Local file & CSV I/O (jailed by default on servers to `AION_FS_ROOT` or cwd; `AION_FS_ALLOW_UNJAILED=1` to opt out; see `references/desktop.md`).
+- `aion/crypto@1.0` — Server-only (`scope: ["server"]`) hashing, HMAC-SHA256 (`hex`/`b64`), PBKDF2-SHA256, AES-256-GCM (Go stdlib compatible), and OS CSPRNG random bytes (full parity in both runtime and AOT `aion build server --codegen-rust`).
 - `aion/sqlite@1.0` — Embedded local SQLite `.db` with WAL + pagination (overridable per-project with Turso/libSQL WASM via `aion ext install aion/sqlite`; see `references/backend_and_server.md`).
 
 ## 3. Official External Catalog (`ext-registry.json`)

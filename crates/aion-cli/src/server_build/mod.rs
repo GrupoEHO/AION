@@ -77,6 +77,7 @@ pub struct ServerBuildResult {
 enum RetMode {
     ApiResponse,
     FnValue,
+    FnResult,
     JsonValue,
     Middleware,
 }
@@ -166,6 +167,7 @@ struct CodegenCtx<'a> {
     fns: HashMap<String, &'a FnNode>,     // #FN_id -> FnNode
     async_fns: BTreeSet<String>,          // #FN_id that must be async fn
     ctx_fns: BTreeSet<String>,            // #FN_id that need `&AionCtx`
+    fallible_fns: BTreeSet<String>,       // #FN_id that return AionResult<T>
     fn_state_needed: HashMap<String, bool>, // #FN_id -> whether fn references AppState
     mw_needs: HashMap<String, HandlerNeeds>, // #MW_id -> static usage of state/ctx
     regex_literals: BTreeMap<String, String>, // pattern -> static fn name
@@ -305,6 +307,7 @@ impl<'a> CodegenCtx<'a> {
             fns,
             async_fns: BTreeSet::new(),
             ctx_fns: BTreeSet::new(),
+            fallible_fns: BTreeSet::new(),
             fn_state_needed: HashMap::new(),
             mw_needs: HashMap::new(),
             regex_literals: BTreeMap::new(),
@@ -550,19 +553,25 @@ impl<'a> CodegenCtx<'a> {
             for (fn_id, fn_node) in &self.fns {
                 let mut is_async = self.async_fns.contains(fn_id);
                 let mut needs_ctx = self.ctx_fns.contains(fn_id);
+                let mut is_fallible = self.fallible_fns.contains(fn_id);
                 scan_fn_effects_in_stmts(
                     &fn_node.body,
                     &self.ext_aliases,
                     &self.rust_plugins,
                     &self.async_fns,
                     &self.ctx_fns,
+                    &self.fallible_fns,
                     &mut is_async,
                     &mut needs_ctx,
+                    &mut is_fallible,
                 );
                 if is_async && self.async_fns.insert(fn_id.clone()) {
                     changed = true;
                 }
                 if needs_ctx && self.ctx_fns.insert(fn_id.clone()) {
+                    changed = true;
+                }
+                if is_fallible && self.fallible_fns.insert(fn_id.clone()) {
                     changed = true;
                 }
             }
@@ -1307,7 +1316,12 @@ impl<'a> CodegenCtx<'a> {
                         } else {
                             ""
                         };
-                        return Ok(format!("{fname}({}){await_suffix}", parts.join(", ")));
+                        let try_suffix = if self.fallible_fns.contains(fn_id.as_str()) {
+                            "?"
+                        } else {
+                            ""
+                        };
+                        return Ok(format!("{fname}({}){await_suffix}{try_suffix}", parts.join(", ")));
                     }
                 }
                 // 3. Built-in `aion/std` functions
@@ -1435,7 +1449,62 @@ impl<'a> CodegenCtx<'a> {
             ));
         }
         match (mod_id, func) {
-            ("aion/crypto", _) | ("aion/fs", _) => {
+            ("aion/crypto", "hmac_sha256_hex") => {
+                let data = self.emit_str_ref(&args[0], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                let secret = self.emit_str_ref(&args[1], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("aion_crypto_hmac_hex({data}, {secret})"))
+            }
+            ("aion/crypto", "hmac_sha256_b64") => {
+                let data = self.emit_str_ref(&args[0], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                let secret = self.emit_str_ref(&args[1], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("aion_crypto_hmac_b64({data}, {secret})"))
+            }
+            ("aion/crypto", "assert_hmac_sha256") => {
+                let data = self.emit_str_ref(&args[0], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                let secret = self.emit_str_ref(&args[1], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                let sig = self.emit_str_ref(&args[2], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                let enc = self.emit_str_ref(&args[3], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("aion_crypto_assert_hmac({data}, {secret}, {sig}, {enc})"))
+            }
+            ("aion/crypto", "verify_hmac_sha256") => {
+                let data = self.emit_str_ref(&args[0], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                let secret = self.emit_str_ref(&args[1], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                let sig = self.emit_str_ref(&args[2], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                let enc = self.emit_str_ref(&args[3], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("aion_crypto_verify_hmac({data}, {secret}, {sig}, {enc})"))
+            }
+            ("aion/crypto", "sha256_hex") => {
+                let data = self.emit_str_ref(&args[0], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("aion_crypto_sha256_hex({data})"))
+            }
+            ("aion/crypto", "derive_key_pbkdf2_sha256") => {
+                let secret = self.emit_str_ref(&args[0], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                let salt = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Value), ctx_ident, in_fn, borrowed_locals)?;
+                let iters = self.emit_expr(&args[2], locals, in_fields, Some(&RType::I32), ctx_ident, in_fn, borrowed_locals)?;
+                let klen = self.emit_expr(&args[3], locals, in_fields, Some(&RType::I32), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!(
+                    "aion_crypto_derive_key_pbkdf2_sha256({secret}, &serde_json::json!({salt}), {iters}, {klen})"
+                ))
+            }
+            ("aion/crypto", "encrypt_aes_256_gcm") => {
+                let pt = self.emit_str_ref(&args[0], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                let key = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Value), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!(
+                    "aion_crypto_encrypt_aes_256_gcm({pt}, &serde_json::json!({key}))"
+                ))
+            }
+            ("aion/crypto", "decrypt_aes_256_gcm") => {
+                let ct = self.emit_str_ref(&args[0], locals, in_fields, ctx_ident, in_fn, borrowed_locals)?;
+                let key = self.emit_expr(&args[1], locals, in_fields, Some(&RType::Value), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!(
+                    "aion_crypto_decrypt_aes_256_gcm({ct}, &serde_json::json!({key}))"
+                ))
+            }
+            ("aion/crypto", "generate_random_bytes") => {
+                let len = self.emit_expr(&args[0], locals, in_fields, Some(&RType::I32), ctx_ident, in_fn, borrowed_locals)?;
+                Ok(format!("aion_crypto_generate_random_bytes({len})"))
+            }
+            ("aion/fs", _) => {
                 let mut sargs = Vec::new();
                 for a in args {
                     sargs.push(self.emit_str_ref(
@@ -1447,30 +1516,14 @@ impl<'a> CodegenCtx<'a> {
                         borrowed_locals,
                     )?);
                 }
-                match (mod_id, func) {
-                    ("aion/crypto", "hmac_sha256_hex") => {
-                        Ok(format!("aion_crypto_hmac_hex({}, {})", sargs[0], sargs[1]))
-                    }
-                    ("aion/crypto", "assert_hmac_sha256") => Ok(format!(
-                        "aion_crypto_assert_hmac({}, {}, {}, {})",
-                        sargs[0], sargs[1], sargs[2], sargs[3]
-                    )),
-                    ("aion/crypto", "verify_hmac_sha256") => Ok(format!(
-                        "aion_crypto_verify_hmac({}, {}, {}, {})",
-                        sargs[0], sargs[1], sargs[2], sargs[3]
-                    )),
-                    ("aion/crypto", "sha256_hex") => {
-                        Ok(format!("aion_crypto_sha256_hex({})", sargs[0]))
-                    }
-                    ("aion/fs", "exists") => Ok(format!("aion_fs_exists({})", sargs[0])),
-                    ("aion/fs", "read_text") => {
-                        Ok(format!("aion_fs_read_text(&state.fs_lock, {})", sargs[0]))
-                    }
-                    ("aion/fs", "write_text") => Ok(format!(
+                match func {
+                    "exists" => Ok(format!("aion_fs_exists({})", sargs[0])),
+                    "read_text" => Ok(format!("aion_fs_read_text(&state.fs_lock, {})", sargs[0])),
+                    "write_text" => Ok(format!(
                         "aion_fs_write_text(&state.fs_lock, {}, {})",
                         sargs[0], sargs[1]
                     )),
-                    ("aion/fs", "append_line") => Ok(format!(
+                    "append_line" => Ok(format!(
                         "aion_fs_append_line(&state.fs_lock, {}, {})",
                         sargs[0], sargs[1]
                     )),
@@ -1971,7 +2024,7 @@ impl<'a> CodegenCtx<'a> {
         indent: usize,
         out: &mut String,
     ) -> Result<(), String> {
-        let in_fn = ret_mode == RetMode::FnValue;
+        let in_fn = matches!(ret_mode, RetMode::FnValue | RetMode::FnResult);
         let in_mw = ret_mode == RetMode::Middleware;
         let pad = " ".repeat(indent);
         for stmt in stmts {
@@ -2245,6 +2298,9 @@ impl<'a> CodegenCtx<'a> {
                             RetMode::FnValue => {
                                 out.push_str(&format!("{pad}return {ec};\n"));
                             }
+                            RetMode::FnResult => {
+                                out.push_str(&format!("{pad}return Ok({ec});\n"));
+                            }
                             RetMode::ApiResponse => {
                                 out.push_str(&format!(
                                     "{pad}return Ok(axum::Json({ec}).into_response());\n"
@@ -2312,11 +2368,7 @@ impl<'a> CodegenCtx<'a> {
             borrowed_locals,
         )?;
         let status = err_act.status.clamp(100, 599) as u16;
-        if in_fn {
-            Ok(format!("panic!(\"ERR({status}, {{}})\", {msg})"))
-        } else {
-            Ok(format!("return Err(aion_err({status}, {msg}))"))
-        }
+        Ok(format!("return Err(aion_err({status}, {msg}))"))
     }
 }
 

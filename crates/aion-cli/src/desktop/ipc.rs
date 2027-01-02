@@ -1238,9 +1238,19 @@ fn dispatch_offline(method: &str, args: &[Value]) -> Result<Value, String> {
             let key = args.get(1).and_then(Value::as_str).unwrap_or("").to_string();
             let val = args.get(2).and_then(Value::as_str).unwrap_or("").to_string();
             if key.is_empty() { return Ok(Value::Bool(false)); }
-            let cache = store.as_object_mut().unwrap().entry("cache").or_insert_with(|| json!({}));
-            let bucket = cache.as_object_mut().unwrap().entry(cid).or_insert_with(|| json!({}));
-            bucket.as_object_mut().unwrap().insert(key, Value::String(val));
+            let Some(root_obj) = store.as_object_mut() else {
+                return Err("storage_error: offline store is not a JSON object".to_string());
+            };
+            let cache = root_obj.entry("cache").or_insert_with(|| json!({}));
+            if !cache.is_object() { *cache = json!({}); }
+            let Some(cache_obj) = cache.as_object_mut() else {
+                return Err("storage_error: offline cache is not a JSON object".to_string());
+            };
+            let bucket = cache_obj.entry(cid).or_insert_with(|| json!({}));
+            if !bucket.is_object() { *bucket = json!({}); }
+            if let Some(bucket_obj) = bucket.as_object_mut() {
+                bucket_obj.insert(key, Value::String(val));
+            }
             offline_write_store(&store)?;
             Ok(Value::Bool(true))
         }
@@ -1293,9 +1303,19 @@ fn dispatch_offline(method: &str, args: &[Value]) -> Result<Value, String> {
                 "retries": 0,
                 "last_error": ""
             });
-            let queues = store.as_object_mut().unwrap().entry("queues").or_insert_with(|| json!({}));
-            let q = queues.as_object_mut().unwrap().entry(cid).or_insert_with(|| json!([]));
-            q.as_array_mut().unwrap().push(item.clone());
+            let Some(root_obj) = store.as_object_mut() else {
+                return Err("storage_error: offline store is not a JSON object".to_string());
+            };
+            let queues = root_obj.entry("queues").or_insert_with(|| json!({}));
+            if !queues.is_object() { *queues = json!({}); }
+            let Some(queues_obj) = queues.as_object_mut() else {
+                return Err("storage_error: offline queues is not a JSON object".to_string());
+            };
+            let q = queues_obj.entry(cid).or_insert_with(|| json!([]));
+            if !q.is_array() { *q = json!([]); }
+            if let Some(q_arr) = q.as_array_mut() {
+                q_arr.push(item.clone());
+            }
             offline_write_store(&store)?;
             Ok(item)
         }
@@ -1491,17 +1511,13 @@ pub fn start_desktop_ipc(
 ) -> (u16, String) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("failed to bind desktop IPC socket");
     let port = listener.local_addr().expect("ipc local_addr").port();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let stack_addr = (&port as *const u16) as usize;
-    let token = format!(
-        "{:016x}{:08x}{:016x}",
-        nanos as u64,
-        std::process::id(),
-        stack_addr as u64 ^ (nanos >> 32) as u64
-    );
+    let mut rand_bytes = [0u8; 32];
+    getrandom::getrandom(&mut rand_bytes).expect("OS CSPRNG unavailable for desktop IPC token");
+    let mut token = String::with_capacity(64);
+    for b in rand_bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut token, "{b:02x}");
+    }
     let token_clone = token.clone();
     let dbs: SqliteMap = Arc::new(Mutex::new(HashMap::new()));
 

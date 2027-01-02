@@ -555,6 +555,7 @@ pub fn build_desktop_app(
     ];
     if desktop_ipc {
         base_deps.push(("serde", "{ version = \"1.0\", features = [\"derive\"] }"));
+        base_deps.push(("getrandom", "\"0.2\""));
     }
     if has_sqlite_ext && desktop_ipc {
         base_deps.push((

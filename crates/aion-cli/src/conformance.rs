@@ -1499,6 +1499,7 @@ public class JSONObject {
     public JSONObject put(String k, boolean v) throws JSONException { return put(k, Boolean.valueOf(v)); }
     public Object remove(String k) { return map.remove(k); }
     public boolean has(String k) { return map.containsKey(k); }
+    public boolean isNull(String k) { Object v = map.get(k); return v == null || v == NULL; }
     public int length() { return map.size(); }
     public Iterator<String> keys() { return map.keySet().iterator(); }
     public Object opt(String k) { Object v = map.get(k); return v == NULL ? null : v; }
@@ -1948,8 +1949,12 @@ public class JSONTokener {
             "package android.graphics;\npublic class Bitmap { public int getByteCount() { return 1024; } public boolean isRecycled() { return false; } }\n",
         ),
         (
+            "android/graphics/Outline.java",
+            "package android.graphics;\npublic class Outline { public void setRoundRect(int left, int top, int right, int bottom, float radius) {} }\n",
+        ),
+        (
             "android/graphics/BitmapFactory.java",
-            "package android.graphics;\nimport java.io.InputStream;\npublic class BitmapFactory {\n  public static class Options { public boolean inJustDecodeBounds; public int outWidth; public int outHeight; public int inSampleSize = 1; }\n  public static Bitmap decodeStream(InputStream is) { return null; }\n  public static Bitmap decodeFile(String path, Options opts) { return null; }\n}\n",
+            "package android.graphics;\nimport java.io.InputStream;\npublic class BitmapFactory {\n  public static class Options { public boolean inJustDecodeBounds; public int outWidth; public int outHeight; public int inSampleSize = 1; }\n  public static Bitmap decodeStream(InputStream is) { return null; }\n  public static Bitmap decodeFile(String path, Options opts) { return null; }\n  public static Bitmap decodeByteArray(byte[] data, int offset, int length, Options opts) { return null; }\n}\n",
         ),
         (
             "android/graphics/drawable/Drawable.java",
@@ -1985,11 +1990,15 @@ public class JSONTokener {
         ),
         (
             "android/view/View.java",
-            "package android.view;\nimport android.content.Context;\nimport android.graphics.Canvas;\nimport android.graphics.drawable.Drawable;\npublic class View {\n  public static final int VISIBLE = 0;\n  public static final int INVISIBLE = 4;\n  public static final int GONE = 8;\n  private int vis = VISIBLE;\n  private float tx = 0f;\n  private Object tag = null;\n  private ViewGroup.LayoutParams lp = new ViewGroup.LayoutParams(0, 0);\n  public interface OnClickListener { void onClick(View v); }\n  public interface OnTouchListener { boolean onTouch(View v, MotionEvent e); }\n  public interface OnFocusChangeListener { void onFocusChange(View v, boolean hasFocus); }\n  public interface OnApplyWindowInsetsListener { WindowInsets onApplyWindowInsets(View v, WindowInsets insets); }\n  public interface OnLayoutChangeListener { void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or2, int ob); }\n  public View(Context c) {}\n  public void setVisibility(int v) { vis = v; }\n  public int getVisibility() { return vis; }\n  public void setTag(Object t) { tag = t; }\n  public Object getTag() { return tag; }\n  public void setBackgroundColor(int c) {}\n  public void setBackground(Drawable d) {}\n  public void setPadding(int l, int t, int r, int b) {}\n  public void setClickable(boolean b) {}\n  public void setFocusable(boolean b) {}\n  public void bringToFront() {}\n  private boolean enabled = true;\n  public void setEnabled(boolean b) { enabled = b; }\n  public boolean isEnabled() { return enabled; }\n  public void setAlpha(float a) {}\n  public void setClipToOutline(boolean b) {}\n  public void setElevation(float e) {}\n  public void setStateListAnimator(Object o) {}\n  public void setOnClickListener(OnClickListener l) {}\n  public void setOnTouchListener(OnTouchListener l) {}\n  public void setOnFocusChangeListener(OnFocusChangeListener l) {}\n  public void setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener l) {}\n  public void addOnLayoutChangeListener(OnLayoutChangeListener l) {}\n  public void setLayoutParams(ViewGroup.LayoutParams p) { lp = p; }\n  public ViewGroup.LayoutParams getLayoutParams() { return lp; }\n  public void invalidate() {}\n  public Drawable getBackground() { return null; }\n  public ViewPropertyAnimator animate() { return new ViewPropertyAnimator(this); }\n  public void setTranslationX(float v) { tx = v; }\n  public float getTranslationX() { return tx; }\n  public void setTranslationY(float v) {}\n  public float getTranslationY() { return 0f; }\n  public ViewParent getParent() { return null; }\n  public int getWidth() { return 100; }\n  public int getHeight() { return 100; }\n  public void setMinimumHeight(int h) {}\n  public void setMinimumWidth(int w) {}\n  public static final int NO_ID = -1;\n  private int id = -1;\n  public static int generateViewId() { return 1; }\n  public int getId() { return id; }\n  public void setId(int i) { id = i; }\n  public void setContentDescription(CharSequence d) {}\n  public void setAccessibilityHeading(boolean b) {}\n  public void setLabelFor(int i) {}\n  public boolean post(Runnable r) { r.run(); return true; }\n  protected void onDraw(Canvas c) {}\n  public boolean onTouchEvent(MotionEvent e) { return false; }\n  public boolean onHoverEvent(MotionEvent e) { return false; }\n}\n",
+            "package android.view;\nimport android.content.Context;\nimport android.graphics.Canvas;\nimport android.graphics.drawable.Drawable;\npublic class View {\n  public static final int VISIBLE = 0;\n  public static final int INVISIBLE = 4;\n  public static final int GONE = 8;\n  private int vis = VISIBLE;\n  private float tx = 0f;\n  private Object tag = null;\n  private ViewGroup.LayoutParams lp = new ViewGroup.LayoutParams(0, 0);\n  public interface OnClickListener { void onClick(View v); }\n  public interface OnTouchListener { boolean onTouch(View v, MotionEvent e); }\n  public interface OnFocusChangeListener { void onFocusChange(View v, boolean hasFocus); }\n  public interface OnApplyWindowInsetsListener { WindowInsets onApplyWindowInsets(View v, WindowInsets insets); }\n  public interface OnLayoutChangeListener { void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or2, int ob); }\n  public View(Context c) {}\n  public void setVisibility(int v) { vis = v; }\n  public int getVisibility() { return vis; }\n  public void setTag(Object t) { tag = t; }\n  public Object getTag() { return tag; }\n  public void setBackgroundColor(int c) {}\n  public void setBackground(Drawable d) {}\n  public void setPadding(int l, int t, int r, int b) {}\n  public void setClickable(boolean b) {}\n  public void setFocusable(boolean b) {}\n  public void bringToFront() {}\n  private boolean enabled = true;\n  public void setEnabled(boolean b) { enabled = b; }\n  public boolean isEnabled() { return enabled; }\n  public void setAlpha(float a) {}\n  public void setClipToOutline(boolean b) {} public void setOutlineProvider(ViewOutlineProvider provider) {}\n  public void setElevation(float e) {}\n  public void setStateListAnimator(Object o) {}\n  public void setOnClickListener(OnClickListener l) {}\n  public void setOnTouchListener(OnTouchListener l) {}\n  public void setOnFocusChangeListener(OnFocusChangeListener l) {}\n  public void setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener l) {}\n  public void addOnLayoutChangeListener(OnLayoutChangeListener l) {}\n  public void setLayoutParams(ViewGroup.LayoutParams p) { lp = p; }\n  public ViewGroup.LayoutParams getLayoutParams() { return lp; }\n  public void invalidate() {}\n  public Drawable getBackground() { return null; }\n  public ViewPropertyAnimator animate() { return new ViewPropertyAnimator(this); }\n  public void setTranslationX(float v) { tx = v; }\n  public float getTranslationX() { return tx; }\n  public void setTranslationY(float v) {}\n  public float getTranslationY() { return 0f; }\n  public ViewParent getParent() { return null; }\n  public int getWidth() { return 100; }\n  public int getHeight() { return 100; }\n  public void setMinimumHeight(int h) {}\n  public void setMinimumWidth(int w) {}\n  public static final int NO_ID = -1;\n  private int id = -1;\n  public static int generateViewId() { return 1; }\n  public int getId() { return id; }\n  public void setId(int i) { id = i; }\n  public void setContentDescription(CharSequence d) {}\n  public void setAccessibilityHeading(boolean b) {}\n  public void setLabelFor(int i) {}\n  public boolean post(Runnable r) { r.run(); return true; }\n  protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {}\n  protected final void setMeasuredDimension(int measuredWidth, int measuredHeight) {}\n  public static int resolveSize(int size, int measureSpec) { return size; }\n  protected void onDraw(Canvas c) {}\n  public boolean onTouchEvent(MotionEvent e) { return false; }\n  public boolean onHoverEvent(MotionEvent e) { return false; }\n}\n",
         ),
         (
             "android/view/ViewParent.java",
             "package android.view;\npublic interface ViewParent { void requestDisallowInterceptTouchEvent(boolean b); }\n",
+        ),
+        (
+            "android/view/ViewOutlineProvider.java",
+            "package android.view;\nimport android.graphics.Outline;\npublic abstract class ViewOutlineProvider { public abstract void getOutline(View view, Outline outline); }\n",
         ),
         (
             "android/view/ViewPropertyAnimator.java",
@@ -1997,7 +2006,7 @@ public class JSONTokener {
         ),
         (
             "android/view/ViewGroup.java",
-            "package android.view;\nimport android.content.Context;\npublic class ViewGroup extends View {\n  public static class LayoutParams { public static final int MATCH_PARENT = -1; public static final int WRAP_CONTENT = -2; public int width; public int height; public LayoutParams(int w, int h) { width = w; height = h; } }\n  public ViewGroup(Context c) { super(c); }\n  public boolean onInterceptTouchEvent(MotionEvent e) { return false; }\n  public void addView(View v) {}\n  public void addView(View v, int index) {}\n  public void addView(View v, LayoutParams lp) {}\n  public void removeView(View v) {}\n  public void removeViewAt(int index) {}\n  public int getChildCount() { return 0; }\n  public int indexOfChild(View v) { return -1; }\n  public void removeAllViews() {}\n  public void setClipChildren(boolean b) {}\n  public void setClipToPadding(boolean b) {}\n}\n",
+            "package android.view;\nimport android.content.Context;\npublic class ViewGroup extends View {\n  public static class LayoutParams { public static final int MATCH_PARENT = -1; public static final int WRAP_CONTENT = -2; public int width; public int height; public LayoutParams(int w, int h) { width = w; height = h; } }\n  public ViewGroup(Context c) { super(c); }\n  public boolean onInterceptTouchEvent(MotionEvent e) { return false; }\n  public void addView(View v) {}\n  public void addView(View v, int index) {}\n  public void addView(View v, LayoutParams lp) {}\n  public void addView(View v, int index, LayoutParams lp) {}\n  public void removeView(View v) {}\n  public void removeViewAt(int index) {}\n  public int getChildCount() { return 0; }\n  public int indexOfChild(View v) { return -1; }\n  public void removeAllViews() {}\n  public void setClipChildren(boolean b) {}\n  public void setClipToPadding(boolean b) {}\n}\n",
         ),
         (
             "android/widget/FrameLayout.java",
@@ -2057,7 +2066,7 @@ public class JSONTokener {
         ),
         (
             "android/widget/ArrayAdapter.java",
-            "package android.widget;\nimport android.content.Context;\nimport java.util.List;\npublic class ArrayAdapter<T> { public ArrayAdapter(Context c, int res, List<T> items) {} public void notifyDataSetChanged() {} }\n",
+            "package android.widget;\nimport android.content.Context;\nimport java.util.List;\npublic class ArrayAdapter<T> { private final Context ctx; public ArrayAdapter(Context c, int res, List<T> items) { this.ctx = c; } public void setDropDownViewResource(int res) {} public android.view.View getView(int position, android.view.View convertView, android.view.ViewGroup parent) { return new TextView(ctx); } public android.view.View getDropDownView(int position, android.view.View convertView, android.view.ViewGroup parent) { return new TextView(ctx); } public void notifyDataSetChanged() {} }\n",
         ),
         (
             "android/widget/ListView.java",
@@ -2447,6 +2456,13 @@ final class UINotificationFeedbackGenerator {{
 final class UIPasteboard {{
     static let general = UIPasteboard()
     var string: String? = nil
+}}
+final class UIImage: NSObject {{
+    init?(data: Data) {{ super.init() }}
+}}
+final class UIScreen {{
+    static let main = UIScreen()
+    let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
 }}
 final class AionNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {{
     static let shared = AionNotificationDelegate()

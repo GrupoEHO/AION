@@ -25,7 +25,7 @@ Access env vars in `#MW`/`#API`/`#FN`/`#JOB`/`#TASK` via `CFG.MONGO_URI`, `CFG.F
 - `mode`: `debug` (default, Gin-style HTTP access logs) or `prod` (silent). Overridable via `AION_MODE=prod|debug` or `--prod`/`--debug`.
 - **Built-in endpoints:** `/__aion/schema.proto`, `/healthz`, `/readyz`, `/metrics` (Prometheus), automatic `x-trace-id`/`traceparent` propagation (`ctx.get("trace_id")`), SSE streaming (`stream:true` on `#API`).
 - **Security props:** `max_body:<bytes>` (default `2MB`), `timeout_ms:<ms>` (default `30000`), `cors:"https://a.com,https://*.b.com"`, `cors_env:"CORS_ORIGINS"` (or `AION_CORS_ORIGINS`), `cors_credentials:true`, `cors_headers:"..."`, `rate_limit:<max_reqs>`, `rate_window_ms:<ms>` (default `60000`), default headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`).
-- **Static & runtime hardening:** `E_DYNAMIC_SQL` rejects dynamic SQL; `W_CFG_EXPOSURE` warns on secret `CFG.*` leaks; `aion/http` blocks SSRF to loopback/private/metadata IPs (`AION_HTTP_ALLOW_PRIVATE_NET=1` to opt out); `aion/fs` supports root jailing via `AION_FS_ROOT`.
+- **Static & runtime hardening:** `E_DYNAMIC_SQL` rejects dynamic SQL; `W_CFG_EXPOSURE` warns on secret `CFG.*` leaks; `aion/http` blocks SSRF to loopback/private/metadata IPs (`AION_HTTP_ALLOW_PRIVATE_NET=1` to opt out); `aion/fs` enforces root jailing by default to `AION_FS_ROOT` or current working directory (`AION_FS_ALLOW_UNJAILED=1` to opt out); `ERR(...)` / `? ERR(...)` inside `#FN` propagates cleanly as `AionResult` HTTP errors without panicking.
 
 ## 2. Nominal Enums (`#E`) & Data Models (`#M`) with Protobuf `@tag(N)`
 ```aion

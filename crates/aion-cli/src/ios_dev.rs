@@ -114,7 +114,7 @@ pub fn build_ios_dev_router(state: IosDevState) -> Router {
 }
 
 async fn handle_poll(State(state): State<IosDevState>, Query(q): Query<PollParams>) -> Response {
-    let (ver, restart, _) = state.version.read().unwrap().clone();
+    let (ver, restart, _) = state.version.read().unwrap_or_else(|e| e.into_inner()).clone();
     let changed = ver > q.since;
     (
         StatusCode::OK,
@@ -126,7 +126,7 @@ async fn handle_poll(State(state): State<IosDevState>, Query(q): Query<PollParam
 
 async fn handle_bundle(State(state): State<IosDevState>) -> Response {
     let body = {
-        let guard = state.version.read().unwrap();
+        let guard = state.version.read().unwrap_or_else(|e| e.into_inner());
         serde_json::to_string(&guard.2).unwrap_or_else(|_| "{}".to_string())
     };
     (
@@ -171,7 +171,7 @@ pub async fn run_ios_dev(opts: IosDevOptions) -> Result<(), String> {
         build_res.project_dir
     );
     if opts.generate_only {
-        println!("{}", serde_json::to_string_pretty(&build_res).unwrap());
+        println!("{}", serde_json::to_string_pretty(&build_res).map_err(|e| format!("failed to serialize iOS dev build result: {e}"))?);
         return Ok(());
     }
 
@@ -210,7 +210,7 @@ pub async fn run_ios_dev(opts: IosDevOptions) -> Result<(), String> {
             if let Ok(payload) =
                 build_ios_dev_bundle_payload(&prog, watch_state.api_base_url.as_deref(), &watch_url)
             {
-                let mut g = watch_state.version.write().unwrap();
+                let mut g = watch_state.version.write().unwrap_or_else(|e| e.into_inner());
                 g.0 += 1;
                 g.1 = false;
                 g.2 = payload;

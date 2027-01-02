@@ -228,10 +228,10 @@ pub fn read_bundle_from_path(exe_path: &Path) -> Result<Option<LoadedServerBundl
         return Ok(None);
     }
 
-    let bundle_offset = u64::from_le_bytes(trailer[0..8].try_into().unwrap());
-    let index_offset = u64::from_le_bytes(trailer[8..16].try_into().unwrap());
-    let index_len = u64::from_le_bytes(trailer[16..24].try_into().unwrap());
-    let payload_len = u64::from_le_bytes(trailer[24..32].try_into().unwrap());
+    let bundle_offset = u64::from_le_bytes(trailer[0..8].try_into().map_err(|_| "E_BUNDLE_CORRUPT: invalid trailer slice".to_string())?);
+    let index_offset = u64::from_le_bytes(trailer[8..16].try_into().map_err(|_| "E_BUNDLE_CORRUPT: invalid trailer slice".to_string())?);
+    let index_len = u64::from_le_bytes(trailer[16..24].try_into().map_err(|_| "E_BUNDLE_CORRUPT: invalid trailer slice".to_string())?);
+    let payload_len = u64::from_le_bytes(trailer[24..32].try_into().map_err(|_| "E_BUNDLE_CORRUPT: invalid trailer slice".to_string())?);
     let expected_sha = &trailer[32..64];
 
     let trailer_start = file_len - TRAILER_BYTES as u64;
@@ -346,7 +346,7 @@ pub fn run_bundled_server_cli(
             "wasm_exts": bundle.manifest.wasm_exts.iter().map(|e| format!("{}@{}", e.id, e.ver)).collect::<Vec<_>>(),
             "web_assets": bundle.web_assets.len(),
         });
-        println!("{}", serde_json::to_string_pretty(&info).unwrap());
+        println!("{}", serde_json::to_string_pretty(&info).unwrap_or_else(|_| "{}".to_string()));
         return Ok(());
     }
 
@@ -395,7 +395,7 @@ pub fn run_bundled_server_cli(
                             "task": flag,
                             "result": ext_value_to_json(&val)
                         }))
-                        .unwrap()
+                        .unwrap_or_else(|_| "{}".to_string())
                     );
                 }
                 Ok(EvalOutcome::Next) => {
@@ -405,7 +405,7 @@ pub fn run_bundled_server_cli(
                             "ok": true,
                             "task": flag
                         }))
-                        .unwrap()
+                        .unwrap_or_else(|_| "{}".to_string())
                     );
                 }
                 Ok(EvalOutcome::Err { status, message }) => {

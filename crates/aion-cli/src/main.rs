@@ -162,6 +162,15 @@ fn read_file_or_exit(path: &Path) -> String {
     }
 }
 
+fn new_tokio_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Runtime::new().unwrap_or_else(|e| {
+        let msg = serde_json::to_string(&format!("failed to create tokio runtime: {e}"))
+            .unwrap_or_else(|_| "\"failed to create tokio runtime\"".to_string());
+        eprintln!("{{\"ok\":false,\"error\":{msg}}}");
+        process::exit(1);
+    })
+}
+
 fn main() {
     // Self-stub fallback: if this `aion` executable carries an appended AIONBIN1 bundle,
     // immediately boot the embedded backend server instead of running CLI subcommands.
@@ -214,7 +223,7 @@ fn main() {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
             match cmd_create(&args[2], &base_dir) {
-                Ok(payload) => println!("{}", serde_json::to_string_pretty(&payload).unwrap()),
+                Ok(payload) => println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                 Err(err) => {
                     println!("{{\"ok\":false,\"error\":\"{err}\"}}");
                     process::exit(1);
@@ -363,7 +372,7 @@ fn main() {
                     Ok(p) => Some(p),
                     Err(diags) => {
                         let report = DiagnosticReport::from_diagnostics(diags);
-                        println!("{}", report.to_json_pretty().unwrap());
+                        println!("{}", report.to_json_pretty().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                         process::exit(1);
                     }
                 }
@@ -373,7 +382,7 @@ fn main() {
 
             match aion_cli::preview::run_preview(prog.as_ref(), file_path, &payload_args) {
                 Ok((val, is_err)) => {
-                    println!("{}", serde_json::to_string_pretty(&val).unwrap());
+                    println!("{}", serde_json::to_string_pretty(&val).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                     if is_err {
                         process::exit(1);
                     }
@@ -412,7 +421,7 @@ fn main() {
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    println!("{}", report.to_json_pretty().unwrap());
+                    println!("{}", report.to_json_pretty().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                     process::exit(1);
                 }
             };
@@ -425,11 +434,11 @@ fn main() {
             };
             let check_rep = check_program(&prog, &reg);
             if !check_rep.ok {
-                println!("{}", check_rep.to_json_pretty().unwrap());
+                println!("{}", check_rep.to_json_pretty().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                 process::exit(1);
             }
             let (report, ok) = run_program_tests(&prog, reg, RuntimeConfig::new());
-            println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            println!("{}", serde_json::to_string_pretty(&report).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
             if !ok {
                 process::exit(1);
             }
@@ -453,10 +462,10 @@ fn main() {
                 process::exit(2);
             }
             match parse_file_with_includes(Path::new(&args[2])) {
-                Ok(prog) => println!("{}", serde_json::to_string_pretty(&prog).unwrap()),
+                Ok(prog) => println!("{}", serde_json::to_string_pretty(&prog).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    println!("{}", report.to_json_pretty().unwrap());
+                    println!("{}", report.to_json_pretty().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                     process::exit(1);
                 }
             }
@@ -500,7 +509,7 @@ fn main() {
                         }
                     }
                 }
-                let mut val = serde_json::to_value(&res.report).unwrap();
+                let mut val = serde_json::to_value(&res.report).unwrap_or_else(|_| serde_json::json!({"ok": res.report.ok}));
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("applied_fixes".to_string(), serde_json::json!(res.applied_fixes));
                     if res.applied_fixes > 0 {
@@ -510,7 +519,7 @@ fn main() {
                         );
                     }
                 }
-                println!("{}", serde_json::to_string_pretty(&val).unwrap());
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                 if !res.report.ok {
                     process::exit(1);
                 }
@@ -519,12 +528,12 @@ fn main() {
                     Ok(p) => p,
                     Err(diags) => {
                         let report = DiagnosticReport::from_diagnostics(diags);
-                        println!("{}", report.to_json_pretty().unwrap());
+                        println!("{}", report.to_json_pretty().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                         process::exit(1);
                     }
                 };
                 let report = check_program(&prog, &reg);
-                println!("{}", report.to_json_pretty().unwrap());
+                println!("{}", report.to_json_pretty().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                 if !report.ok {
                     process::exit(1);
                 }
@@ -541,7 +550,7 @@ fn main() {
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    println!("{}", report.to_json_pretty().unwrap());
+                    println!("{}", report.to_json_pretty().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                     process::exit(1);
                 }
             };
@@ -558,7 +567,7 @@ fn main() {
                         "file": target_file.display().to_string(),
                         "bytes": formatted.len()
                     }))
-                    .unwrap()
+                    .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                 );
             } else {
                 print!("{formatted}");
@@ -630,13 +639,13 @@ fn main() {
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    println!("{}", report.to_json_pretty().unwrap());
+                    println!("{}", report.to_json_pretty().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                     process::exit(1);
                 }
             };
             let report = check_program(&prog, &reg);
             if !report.ok {
-                println!("{}", report.to_json_pretty().unwrap());
+                println!("{}", report.to_json_pretty().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                 process::exit(1);
             }
 
@@ -707,7 +716,7 @@ fn main() {
                     opts.project_dir = Some(project_dir.clone());
 
                     match build_android_aab(&prog, &opts) {
-                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(err) => {
                             println!(
                                 "{}",
@@ -715,7 +724,7 @@ fn main() {
                                     "ok": false,
                                     "error": err
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                             process::exit(1);
                         }
@@ -760,7 +769,7 @@ fn main() {
                     opts.project_dir = Some(project_dir.clone());
 
                     match build_web_bundle(&prog, &opts) {
-                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(err) => {
                             println!(
                                 "{}",
@@ -768,7 +777,7 @@ fn main() {
                                     "ok": false,
                                     "error": err
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                             process::exit(1);
                         }
@@ -829,7 +838,7 @@ fn main() {
                     opts.generate_only = args.iter().any(|a| a == "--generate-only");
 
                     match build_ios_app(&prog, &opts) {
-                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(err) => {
                             println!(
                                 "{}",
@@ -837,7 +846,7 @@ fn main() {
                                     "ok": false,
                                     "error": err
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                             process::exit(1);
                         }
@@ -895,7 +904,7 @@ fn main() {
                     opts.generate_only = args.iter().any(|a| a == "--generate-only");
 
                     match build_windows_exe(&prog, &opts) {
-                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(err) => {
                             println!(
                                 "{}",
@@ -903,7 +912,7 @@ fn main() {
                                     "ok": false,
                                     "error": err
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                             process::exit(1);
                         }
@@ -924,7 +933,7 @@ fn main() {
                                         "ok": false,
                                         "error": err
                                     }))
-                                    .unwrap()
+                                    .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                                 );
                                 process::exit(1);
                             })
@@ -1005,7 +1014,7 @@ fn main() {
                     opts.bundle_id = find_flag(&args, "--bundle-id").or_else(|| meta.app_id.clone());
 
                     match build_desktop_app(&prog, &opts) {
-                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(err) => {
                             println!(
                                 "{}",
@@ -1013,7 +1022,7 @@ fn main() {
                                     "ok": false,
                                     "error": err
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                             process::exit(1);
                         }
@@ -1047,7 +1056,7 @@ fn main() {
                     opts.ext_dir = ext_dir.clone();
 
                     match build_server(&prog, &opts) {
-                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(err) => {
                             println!(
                                 "{}",
@@ -1055,7 +1064,7 @@ fn main() {
                                     "ok": false,
                                     "error": err
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                             process::exit(1);
                         }
@@ -1077,7 +1086,7 @@ fn main() {
                                     "ok": false,
                                     "error": err
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                             process::exit(1);
                         });
@@ -1092,7 +1101,7 @@ fn main() {
                     opts.flash = args.iter().any(|a| a == "--flash");
 
                     match generate_esp32_project(&prog, &opts) {
-                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(err) => {
                             println!(
                                 "{}",
@@ -1100,7 +1109,7 @@ fn main() {
                                     "ok": false,
                                     "error": err
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                             process::exit(1);
                         }
@@ -1122,7 +1131,7 @@ fn main() {
                                     "ok": false,
                                     "error": err
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                             process::exit(1);
                         });
@@ -1133,7 +1142,7 @@ fn main() {
                     opts.generate_only = args.iter().any(|a| a == "--generate-only");
 
                     match generate_rt_project(&prog, &opts) {
-                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(err) => {
                             println!(
                                 "{}",
@@ -1141,7 +1150,7 @@ fn main() {
                                     "ok": false,
                                     "error": err
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                             process::exit(1);
                         }
@@ -1178,7 +1187,7 @@ fn main() {
                     opts.ext_dir = ext_dir.clone();
 
                     match build_embedded_standalone(&prog, &opts) {
-                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                        Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(err) => {
                             println!(
                                 "{}",
@@ -1186,7 +1195,7 @@ fn main() {
                                     "ok": false,
                                     "error": err
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                             process::exit(1);
                         }
@@ -1200,7 +1209,7 @@ fn main() {
         }
         "devices" => {
             let report = list_android_devices();
-            println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            println!("{}", serde_json::to_string_pretty(&report).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
         }
         "dev" => {
             if args.len() >= 3 && args[2] == "ios" {
@@ -1227,7 +1236,7 @@ fn main() {
                     ext_dir: ext_dir.clone(),
                     generate_only: args.iter().any(|a| a == "--generate-only"),
                 };
-                let rt = tokio::runtime::Runtime::new().unwrap();
+                let rt = new_tokio_runtime();
                 if let Err(err) = rt.block_on(aion_cli::ios_dev::run_ios_dev(opts)) {
                     eprintln!("{err}");
                     process::exit(1);
@@ -1239,7 +1248,7 @@ fn main() {
                 process::exit(2);
             } else {
                 let dev_opts = parse_android_dev_options(&args, 3, &manifests_dir, ext_dir.as_deref());
-                let rt = tokio::runtime::Runtime::new().unwrap();
+                let rt = new_tokio_runtime();
                 if let Err(err) = rt.block_on(run_android_dev(dev_opts)) {
                     eprintln!("{err}");
                     process::exit(1);
@@ -1258,7 +1267,7 @@ fn main() {
                 };
                 let dev_opts =
                     parse_android_dev_options(&args, skip, &manifests_dir, ext_dir.as_deref());
-                let rt = tokio::runtime::Runtime::new().unwrap();
+                let rt = new_tokio_runtime();
                 if let Err(err) = rt.block_on(run_android_dev(dev_opts)) {
                     eprintln!("{err}");
                     process::exit(1);
@@ -1279,13 +1288,13 @@ fn main() {
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    println!("{}", report.to_json_pretty().unwrap());
+                    println!("{}", report.to_json_pretty().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                     process::exit(1);
                 }
             };
             let report = check_program(&prog, &reg);
             if !report.ok {
-                println!("{}", report.to_json_pretty().unwrap());
+                println!("{}", report.to_json_pretty().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                 process::exit(1);
             }
             let reg = Arc::new(reg);
@@ -1332,7 +1341,7 @@ fn main() {
                                     "task": flag,
                                     "result": ext_value_to_json(&val)
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                         }
                         Ok(EvalOutcome::Next) => {
@@ -1342,7 +1351,7 @@ fn main() {
                                     "ok": true,
                                     "task": flag
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                         }
                         Ok(EvalOutcome::Err { status, message }) => {
@@ -1354,7 +1363,7 @@ fn main() {
                                     "status": status,
                                     "error": message
                                 }))
-                                .unwrap()
+                                .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                             );
                             process::exit(1);
                         }
@@ -1403,13 +1412,13 @@ fn main() {
                 Ok(p) => p,
                 Err(diags) => {
                     let report = DiagnosticReport::from_diagnostics(diags);
-                    println!("{}", report.to_json_pretty().unwrap());
+                    println!("{}", report.to_json_pretty().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                     process::exit(1);
                 }
             };
             let report = check_program(&prog, &reg);
             if !report.ok {
-                println!("{}", report.to_json_pretty().unwrap());
+                println!("{}", report.to_json_pretty().unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                 process::exit(1);
             }
             let open_browser = !args.iter().any(|a| a == "--no-open");
@@ -1464,7 +1473,7 @@ fn main() {
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&cmd_ext_catalog(&reg, q.as_deref(), &cwd))
-                            .unwrap()
+                            .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                     );
                 }
                 "list" => {
@@ -1473,7 +1482,7 @@ fn main() {
                             eprintln!("{{\"ok\":false,\"error\":\"{e}\"}}");
                             process::exit(1);
                         });
-                    println!("{}", serde_json::to_string_pretty(&cmd_ext_list(&reg)).unwrap());
+                    println!("{}", serde_json::to_string_pretty(&cmd_ext_list(&reg)).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                 }
                 "install" => {
                     if args.len() < 4 {
@@ -1489,9 +1498,9 @@ fn main() {
                         None
                     };
                     match install_ext_smart(source, &target_root, project_toml, &cwd) {
-                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(e) => {
-                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap_or_else(|_| "\"error\"".to_string()));
                             process::exit(1);
                         }
                     }
@@ -1499,9 +1508,9 @@ fn main() {
                 "sync" => {
                     let target_root = resolve_target_root(is_global);
                     match sync_ext_from_toml(Path::new("aion.toml"), &target_root) {
-                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(e) => {
-                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap_or_else(|_| "\"error\"".to_string()));
                             process::exit(1);
                         }
                     }
@@ -1513,9 +1522,9 @@ fn main() {
                     }
                     let custom_dir = find_flag(&args, "--dir").map(PathBuf::from);
                     match cmd_ext_checkout(&args[3], custom_dir.as_deref(), &cwd) {
-                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(e) => {
-                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap_or_else(|_| "\"error\"".to_string()));
                             process::exit(1);
                         }
                     }
@@ -1528,9 +1537,9 @@ fn main() {
                     let install = !args.iter().any(|a| a == "--no-install");
                     let target_root = resolve_target_root(is_global);
                     match cmd_ext_build(&args[3], &cwd, &target_root, install) {
-                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(e) => {
-                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap_or_else(|_| "\"error\"".to_string()));
                             process::exit(1);
                         }
                     }
@@ -1550,9 +1559,9 @@ fn main() {
                         .map(PathBuf::from)
                         .unwrap_or_else(|| cwd.join(&default_name));
                     match cmd_ext_new(module_id, &template, &out_dir, Some(&cwd)) {
-                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(e) => {
-                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap_or_else(|_| "\"error\"".to_string()));
                             process::exit(1);
                         }
                     }
@@ -1563,9 +1572,9 @@ fn main() {
                         process::exit(2);
                     }
                     match cmd_ext_unlink(&args[3], &cwd) {
-                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(e) => {
-                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap_or_else(|_| "\"error\"".to_string()));
                             process::exit(1);
                         }
                     }
@@ -1584,9 +1593,9 @@ fn main() {
                         .map(PathBuf::from)
                         .unwrap_or_else(|| cwd.join("exports").join(&default_name));
                     match cmd_ext_export_repo(module_id, &cwd, &out_dir) {
-                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(e) => {
-                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap_or_else(|_| "\"error\"".to_string()));
                             process::exit(1);
                         }
                     }
@@ -1598,9 +1607,9 @@ fn main() {
                     }
                     let target_root = resolve_target_root(is_global);
                     match cmd_ext_remove(&args[3], &target_root) {
-                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(e) => {
-                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap_or_else(|_| "\"error\"".to_string()));
                             process::exit(1);
                         }
                     }
@@ -1617,9 +1626,9 @@ fn main() {
                         });
                     let ver = args.get(4).filter(|a| !a.starts_with('-')).map(String::as_str);
                     match cmd_ext_inspect(&reg, &args[3], ver) {
-                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                        Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                         Err(e) => {
-                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                            eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap_or_else(|_| "\"error\"".to_string()));
                             process::exit(1);
                         }
                     }
@@ -1640,7 +1649,7 @@ fn main() {
             let prog = aion_parser::parse_file_with_includes(&input_path).unwrap_or_else(|e| {
                 eprintln!(
                     "{{\"ok\":false,\"error\":{}}}",
-                    serde_json::to_string(&format!("{e:?}")).unwrap()
+                    serde_json::to_string(&format!("{e:?}")).unwrap_or_else(|_| "\"error\"".to_string())
                 );
                 process::exit(1);
             });
@@ -1656,7 +1665,7 @@ fn main() {
                                 "ok": true,
                                 "jobs": results
                             }))
-                            .unwrap()
+                            .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                         );
                     }
                     Err(err) => {
@@ -1666,7 +1675,7 @@ fn main() {
                                 "ok": false,
                                 "error": err
                             }))
-                            .unwrap()
+                            .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                         );
                         process::exit(1);
                     }
@@ -1696,7 +1705,7 @@ fn main() {
                     job_filter.as_deref(),
                     &assignments,
                 ) {
-                    Ok(val) => println!("{}", serde_json::to_string_pretty(&val).unwrap()),
+                    Ok(val) => println!("{}", serde_json::to_string_pretty(&val).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))),
                     Err(err) => {
                         eprintln!(
                             "{}",
@@ -1704,7 +1713,7 @@ fn main() {
                                 "ok": false,
                                 "error": err
                             }))
-                            .unwrap()
+                            .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                         );
                         process::exit(1);
                     }
@@ -1737,7 +1746,7 @@ fn main() {
                                 "ok": true,
                                 "samples": snaps
                             }))
-                            .unwrap()
+                            .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                         );
                     }
                     Err(err) => {
@@ -1747,7 +1756,7 @@ fn main() {
                                 "ok": false,
                                 "error": err
                             }))
-                            .unwrap()
+                            .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}"))
                         );
                         process::exit(1);
                     }
@@ -1764,17 +1773,17 @@ fn main() {
                 .map(|d| aion_cli::migrate::SqlDialect::parse(&d))
                 .transpose()
                 .unwrap_or_else(|e| {
-                    eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                    eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap_or_else(|_| "\"error\"".to_string()));
                     process::exit(2);
                 })
                 .unwrap_or(aion_cli::migrate::SqlDialect::Sqlite);
             let prog = aion_parser::parse_file_with_includes(&input_path).unwrap_or_else(|e| {
-                eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&format!("{e:?}")).unwrap());
+                eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&format!("{e:?}")).unwrap_or_else(|_| "\"error\"".to_string()));
                 process::exit(1);
             });
             let prev = find_flag(&args, "--from").map(|fp| {
                 aion_parser::parse_file_with_includes(&PathBuf::from(fp)).unwrap_or_else(|e| {
-                    eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&format!("{e:?}")).unwrap());
+                    eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&format!("{e:?}")).unwrap_or_else(|_| "\"error\"".to_string()));
                     process::exit(1);
                 })
             });
@@ -1789,7 +1798,7 @@ fn main() {
                     eprintln!("failed to write `{}`: {e}", op.display());
                     process::exit(1);
                 }
-                println!("{}", serde_json::to_string_pretty(&plan).unwrap());
+                println!("{}", serde_json::to_string_pretty(&plan).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
             } else {
                 print!("{}", plan.sql);
             }
@@ -1848,13 +1857,13 @@ fn main() {
                             process::exit(1);
                         }
                         summary.output_path = Some(op.display().to_string());
-                        println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+                        println!("{}", serde_json::to_string_pretty(&summary).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                     } else {
                         print!("{}", summary.source);
                     }
                 }
                 Err(e) => {
-                    eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                    eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap_or_else(|_| "\"error\"".to_string()));
                     process::exit(1);
                 }
             }
@@ -1863,13 +1872,13 @@ fn main() {
             let filter = find_flag(&args, "--filter");
             match run_conformance_suite(filter.as_deref()) {
                 Ok(report) => {
-                    println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                    println!("{}", serde_json::to_string_pretty(&report).unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization failed: {e}\"}}")));
                     if report.get("ok").and_then(|v| v.as_bool()) != Some(true) {
                         process::exit(1);
                     }
                 }
                 Err(e) => {
-                    eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                    eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap_or_else(|_| "\"error\"".to_string()));
                     process::exit(1);
                 }
             }

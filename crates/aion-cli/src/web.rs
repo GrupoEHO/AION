@@ -85,7 +85,7 @@ impl WebState {
     /// When `restart` is `true`, emits `hot_restart` (resetting `#S` signals).
     pub fn reload_from_disk(&self, restart: bool) -> Result<u64, DiagnosticReport> {
         let Some(ref path) = self.file_path else {
-            let rev = self.live.read().unwrap().revision;
+            let rev = self.live.read().unwrap_or_else(|e| e.into_inner()).revision;
             let ev = if restart { "hot_restart" } else { "hot_reload" };
             let _ = self
                 .events_tx
@@ -97,7 +97,7 @@ impl WebState {
             Ok(p) => p,
             Err(diags) => {
                 let report = DiagnosticReport::from_diagnostics(diags);
-                self.live.write().unwrap().last_error = Some(report.clone());
+                self.live.write().unwrap_or_else(|e| e.into_inner()).last_error = Some(report.clone());
                 let _ = self
                     .events_tx
                     .send(json!({ "type": "check_error", "report": report }).to_string());
@@ -107,7 +107,7 @@ impl WebState {
 
         let check = check_program(&prog, &self.registry);
         if !check.ok {
-            self.live.write().unwrap().last_error = Some(check.clone());
+            self.live.write().unwrap_or_else(|e| e.into_inner()).last_error = Some(check.clone());
             let _ = self
                 .events_tx
                 .send(json!({ "type": "check_error", "report": check }).to_string());
@@ -128,7 +128,7 @@ impl WebState {
                     aion_ast::Span::default(),
                 );
                 let report = DiagnosticReport::from_diagnostics(vec![diag]);
-                self.live.write().unwrap().last_error = Some(report.clone());
+                self.live.write().unwrap_or_else(|e| e.into_inner()).last_error = Some(report.clone());
                 let _ = self
                     .events_tx
                     .send(json!({ "type": "check_error", "report": report }).to_string());
@@ -138,7 +138,7 @@ impl WebState {
 
         let proto = generate_proto3(&prog);
         let new_rev = {
-            let mut guard = self.live.write().unwrap();
+            let mut guard = self.live.write().unwrap_or_else(|e| e.into_inner());
             guard.revision += 1;
             guard.program = prog;
             guard.proto = proto;
@@ -293,7 +293,7 @@ async fn wait_for_termination_signal() {
 }
 
 async fn get_rt_shm_telem(State(state): State<WebState>) -> Response {
-    let prog = { state.live.read().unwrap().program.clone() };
+    let prog = { state.live.read().unwrap_or_else(|e| e.into_inner()).program.clone() };
     let app_name = state
         .file_path
         .as_ref()
@@ -334,7 +334,7 @@ async fn post_rt_shm_set(
                 .into_response();
         }
     };
-    let prog = { state.live.read().unwrap().program.clone() };
+    let prog = { state.live.read().unwrap_or_else(|e| e.into_inner()).program.clone() };
     let app_name = payload
         .get("name")
         .and_then(|v| v.as_str())
@@ -485,12 +485,12 @@ async fn post_agent_state(
     State(state): State<WebState>,
     axum::Json(snapshot): axum::Json<serde_json::Value>,
 ) -> Response {
-    *state.agent_state.write().unwrap() = Some(snapshot);
+    *state.agent_state.write().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
     (StatusCode::OK, axum::Json(json!({ "ok": true }))).into_response()
 }
 
 async fn get_agent_state(State(state): State<WebState>) -> Response {
-    let snap = state.agent_state.read().unwrap().clone();
+    let snap = state.agent_state.read().unwrap_or_else(|e| e.into_inner()).clone();
     match snap {
         Some(val) => (StatusCode::OK, axum::Json(json!({ "ok": true, "state": val }))).into_response(),
         None => (
@@ -519,7 +519,7 @@ async fn serve_sse_events(State(state): State<WebState>) -> Response {
         .header(header::CONTENT_TYPE, "text/event-stream")
         .header(header::CACHE_CONTROL, "no-cache")
         .body(Body::from_stream(stream))
-        .unwrap()
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 struct ReceiverStream(tokio::sync::mpsc::Receiver<Result<String, std::io::Error>>);
@@ -536,7 +536,7 @@ impl futures_core::Stream for ReceiverStream {
 }
 
 async fn forward_to_live_api(State(state): State<WebState>, req: Request) -> Response {
-    let router = state.live.read().unwrap().api_router.clone();
+    let router = state.live.read().unwrap_or_else(|e| e.into_inner()).api_router.clone();
     match router.oneshot(req).await {
         Ok(resp) => resp,
         Err(infallible) => match infallible {},
@@ -553,7 +553,7 @@ async fn serve_bundle(
     };
 
     let (revision, program, proto, last_error) = {
-        let guard = state.live.read().unwrap();
+        let guard = state.live.read().unwrap_or_else(|e| e.into_inner());
         (
             guard.revision,
             guard.program.clone(),
@@ -693,7 +693,7 @@ async fn serve_bundle(
             (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, "application/json")],
-                serde_json::to_string(&payload).unwrap(),
+                serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string()),
             )
                 .into_response()
         }
@@ -711,7 +711,7 @@ async fn serve_deferred_module_chunk(
     AxumPath(module_name): AxumPath<String>,
 ) -> Response {
     let (revision, program) = {
-        let guard = state.live.read().unwrap();
+        let guard = state.live.read().unwrap_or_else(|e| e.into_inner());
         (guard.revision, guard.program.clone())
     };
     let program = aion_ir::LoweredProgram::for_ui_target(&program)
@@ -751,5 +751,5 @@ async fn serve_deferred_module_chunk(
         .header(header::CACHE_CONTROL, "private, no-cache")
         .header(header::ETAG, format!("\"{}\"", chunk.sha256))
         .body(Body::from(chunk.payload_json.clone()))
-        .unwrap()
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }

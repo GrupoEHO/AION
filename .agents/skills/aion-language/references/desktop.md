@@ -47,7 +47,7 @@ Verified against `manifests/aion-fs-1.0.0.json` (`caps: ["fs_read", "fs_write"]`
 - `write_csv(path:str, headers:list<str>, rows:list<any>) -> i32`
 - `exists(path:str) -> bool`
 - Errors: `not_found`, `path_traversal`, `io_error`, `invalid_csv`.
-- Supports strict root jailing on servers via `AION_FS_ROOT`, and user-selected / drag-and-dropped paths (`aion:file-drop`) on desktop.
+- Enforces strict root jailing by default on servers (`AION_FS_ROOT` or current working directory; set `AION_FS_ALLOW_UNJAILED=1` to opt out), and supports user-selected / drag-and-dropped paths (`aion:file-drop`) on desktop.
 
 ## 4. Signed Desktop Auto-Updater (`#EXT:upd = "aion/updater@1.0"`)
 Verified against `manifests/aion-updater-1.0.0.json` (`scope: ["client"]`):

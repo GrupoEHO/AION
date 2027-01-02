@@ -110,7 +110,10 @@ fn generate_server_core(
         src.push_str("use std::sync::OnceLock;\n");
     }
     if ctx.uses_crypto {
+        src.push_str("use aes_gcm::{aead::{Aead, KeyInit}, Aes256Gcm, Nonce};\n");
+        src.push_str("use base64::Engine as _;\n");
         src.push_str("use hmac::{Hmac, Mac};\n");
+        src.push_str("use pbkdf2::pbkdf2_hmac;\n");
         src.push_str("use sha2::{Digest, Sha256};\n");
         src.push_str("use subtle::ConstantTimeEq;\n");
     }
@@ -562,14 +565,29 @@ fn aion_crypto_hmac_hex(data: &str, secret: &str) -> String {
     String::from_utf8(hex.to_vec()).unwrap()
 }
 
-fn aion_crypto_verify_hmac(data: &str, secret: &str, sig: &str, _enc: &str) -> bool {
-    if sig.len() != 64 {
-        return false;
-    }
+fn aion_crypto_hmac_b64(data: &str, secret: &str) -> String {
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("valid key");
     mac.update(data.as_bytes());
-    let expected = aion_hex_encode_32(&mac.finalize().into_bytes());
-    bool::from(sig.as_bytes().ct_eq(&expected))
+    base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
+}
+
+fn aion_crypto_verify_hmac(data: &str, secret: &str, sig: &str, enc: &str) -> bool {
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("valid key");
+    mac.update(data.as_bytes());
+    let raw = mac.finalize().into_bytes();
+    match enc.trim().to_ascii_lowercase().as_str() {
+        "b64" | "base64" => {
+            let expected = base64::engine::general_purpose::STANDARD.encode(raw);
+            sig.len() == expected.len() && bool::from(sig.as_bytes().ct_eq(expected.as_bytes()))
+        }
+        _ => {
+            if sig.len() != 64 {
+                return false;
+            }
+            let expected = aion_hex_encode_32(&raw);
+            bool::from(sig.as_bytes().ct_eq(&expected))
+        }
+    }
 }
 
 fn aion_crypto_assert_hmac(data: &str, secret: &str, sig: &str, enc: &str) -> Result<(), &'static str> {
@@ -585,6 +603,90 @@ fn aion_crypto_sha256_hex(data: &str) -> String {
     hasher.update(data.as_bytes());
     let hex = aion_hex_encode_32(&hasher.finalize());
     String::from_utf8(hex.to_vec()).unwrap()
+}
+
+fn aion_crypto_bytes_from_val(v: &serde_json::Value) -> Result<Vec<u8>, &'static str> {
+    match v {
+        serde_json::Value::Array(arr) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let n = item.as_u64().ok_or("invalid_input")?;
+                if n > 255 {
+                    return Err("invalid_input");
+                }
+                out.push(n as u8);
+            }
+            Ok(out)
+        }
+        serde_json::Value::String(s) => Ok(s.as_bytes().to_vec()),
+        _ => Err("invalid_input"),
+    }
+}
+
+fn aion_crypto_derive_key_pbkdf2_sha256(
+    secret: &str,
+    salt: &serde_json::Value,
+    iterations: i32,
+    key_len: i32,
+) -> Result<serde_json::Value, &'static str> {
+    if iterations <= 0 || key_len <= 0 || key_len > 1024 {
+        return Err("invalid_input");
+    }
+    let salt_bytes = aion_crypto_bytes_from_val(salt)?;
+    let mut out = vec![0u8; key_len as usize];
+    pbkdf2_hmac::<Sha256>(secret.as_bytes(), &salt_bytes, iterations as u32, &mut out);
+    Ok(serde_json::json!(out))
+}
+
+fn aion_crypto_generate_random_bytes(len: i32) -> Result<serde_json::Value, &'static str> {
+    if len <= 0 || len > 65536 {
+        return Err("invalid_input");
+    }
+    let mut buf = vec![0u8; len as usize];
+    getrandom::getrandom(&mut buf).map_err(|_| "encryption_failed")?;
+    Ok(serde_json::json!(buf))
+}
+
+fn aion_crypto_encrypt_aes_256_gcm(
+    plaintext: &str,
+    key: &serde_json::Value,
+) -> Result<String, &'static str> {
+    let key_bytes = aion_crypto_bytes_from_val(key).map_err(|_| "invalid_key_length")?;
+    if key_bytes.len() != 32 {
+        return Err("invalid_key_length");
+    }
+    let cipher = Aes256Gcm::new_from_slice(&key_bytes).map_err(|_| "invalid_key_length")?;
+    let mut nonce_bytes = [0u8; 12];
+    getrandom::getrandom(&mut nonce_bytes).map_err(|_| "encryption_failed")?;
+    let ct = cipher
+        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_bytes())
+        .map_err(|_| "encryption_failed")?;
+    let mut combined = Vec::with_capacity(12 + ct.len());
+    combined.extend_from_slice(&nonce_bytes);
+    combined.extend_from_slice(&ct);
+    Ok(base64::engine::general_purpose::STANDARD.encode(combined))
+}
+
+fn aion_crypto_decrypt_aes_256_gcm(
+    ciphertext_b64: &str,
+    key: &serde_json::Value,
+) -> Result<String, &'static str> {
+    let key_bytes = aion_crypto_bytes_from_val(key).map_err(|_| "invalid_key_length")?;
+    if key_bytes.len() != 32 {
+        return Err("invalid_key_length");
+    }
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(ciphertext_b64.trim())
+        .map_err(|_| "invalid_input")?;
+    if raw.len() < 12 {
+        return Err("invalid_input");
+    }
+    let (nonce_bytes, ct) = raw.split_at(12);
+    let cipher = Aes256Gcm::new_from_slice(&key_bytes).map_err(|_| "invalid_key_length")?;
+    let pt = cipher
+        .decrypt(Nonce::from_slice(nonce_bytes), ct)
+        .map_err(|_| "decryption_failed")?;
+    String::from_utf8(pt).map_err(|_| "decryption_failed")
 }
 
 "#,
@@ -605,34 +707,36 @@ fn aion_crypto_sha256_hex(data: &str) -> String {
             return Err("path_traversal");
         }
     }
-    if let Ok(root_str) = std::env::var("AION_FS_ROOT") {
-        let root_trim = root_str.trim();
-        if !root_trim.is_empty() {
-            if p.is_absolute() {
-                return Err("path_traversal");
-            }
-            let root = PathBuf::from(root_trim);
-            let canon_root = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-            let joined = root.join(p);
-            let check = if joined.exists() {
-                fs::canonicalize(&joined).map_err(|_| "path_traversal")?
-            } else if let Some(parent) = joined.parent() {
-                let cp = if parent.exists() {
-                    fs::canonicalize(parent).map_err(|_| "path_traversal")?
-                } else {
-                    canon_root.clone()
-                };
-                cp.join(joined.file_name().unwrap_or_default())
-            } else {
-                joined.clone()
-            };
-            if !check.starts_with(&canon_root) {
-                return Err("path_traversal");
-            }
-            return Ok(joined);
-        }
+    if std::env::var("AION_FS_ALLOW_UNJAILED").ok().as_deref() == Some("1") {
+        return Ok(p.to_path_buf());
     }
-    Ok(p.to_path_buf())
+    if p.is_absolute() {
+        return Err("path_traversal");
+    }
+    let root = match std::env::var("AION_FS_ROOT") {
+        Ok(root_str) if !root_str.trim().is_empty() => PathBuf::from(root_str.trim()),
+        _ => std::env::current_dir().map_err(|_| "path_traversal")?,
+    };
+    let canon_root = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    let joined = root.join(p);
+    let check = if joined.exists() {
+        fs::canonicalize(&joined).map_err(|_| "path_traversal")?
+    } else {
+        let mut ancestor = joined.parent();
+        let mut resolved = canon_root.clone();
+        while let Some(a) = ancestor {
+            if a.exists() {
+                resolved = fs::canonicalize(a).map_err(|_| "path_traversal")?;
+                break;
+            }
+            ancestor = a.parent();
+        }
+        resolved.join(joined.file_name().unwrap_or_default())
+    };
+    if !check.starts_with(&canon_root) {
+        return Err("path_traversal");
+    }
+    Ok(joined)
 }
 
 fn aion_fs_exists(path: &str) -> Result<bool, &'static str> {
@@ -887,6 +991,7 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
             let ret_ty = RType::from_aion(&f.ret_ty, &ctx.model_names);
             let is_async = ctx.async_fns.contains(node.id.as_str());
             let needs_ctx = ctx.ctx_fns.contains(node.id.as_str());
+            let is_fallible = ctx.fallible_fns.contains(node.id.as_str());
             let fn_needs_state = ctx
                 .fn_state_needed
                 .get(node.id.as_str())
@@ -906,10 +1011,19 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
                 params_code.push(format!("{}: {}", rust_ident(&p.name), pty.rust_type()));
                 locals.insert(p.name.clone(), pty);
             }
-            src.push_str(&format!(
-                "{async_kw}fn {fname}({}) -> {} {{\n",
-                params_code.join(", "),
+            let ret_decl = if is_fallible {
+                format!("AionResult<{}>", ret_ty.rust_type())
+            } else {
                 ret_ty.rust_type()
+            };
+            let ret_mode = if is_fallible {
+                RetMode::FnResult
+            } else {
+                RetMode::FnValue
+            };
+            src.push_str(&format!(
+                "{async_kw}fn {fname}({}) -> {ret_decl} {{\n",
+                params_code.join(", "),
             ));
             let empty_in = HashMap::new();
             let mut borrowed = HashSet::new();
@@ -919,7 +1033,7 @@ fn aion_sqlite_tx(slot: &Mutex<Option<rusqlite::Connection>>, sql: &str) -> Resu
                 &empty_in,
                 &ret_ty,
                 "ctx",
-                RetMode::FnValue,
+                ret_mode,
                 &mut borrowed,
                 4,
                 &mut src,
@@ -1879,14 +1993,47 @@ fn parse_sha256sums_for_file(sums_text: &str, filename: &str) -> Option<String> 
     None
 }
 
+pub(crate) fn verify_stub_sha256(
+    bytes: &[u8],
+    filename: &str,
+    sums_text: Option<&str>,
+    sums_url: &str,
+    allow_unverified: bool,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+
+    let Some(text) = sums_text else {
+        if allow_unverified {
+            return Ok(());
+        }
+        return Err(format!(
+            "E_STUB_SUMS_UNAVAILABLE: could not fetch `{sums_url}` to verify `{filename}`. Set `AION_ALLOW_UNVERIFIED_STUB=1` to bypass checksum verification."
+        ));
+    };
+    let Some(expected) = parse_sha256sums_for_file(text, filename) else {
+        if allow_unverified {
+            return Ok(());
+        }
+        return Err(format!(
+            "E_STUB_HASH_MISSING: `{filename}` not listed in `{sums_url}`. Set `AION_ALLOW_UNVERIFIED_STUB=1` to bypass checksum verification."
+        ));
+    };
+    let digest = Sha256::digest(bytes);
+    let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    if actual != expected {
+        return Err(format!(
+            "E_STUB_HASH_MISMATCH: `{filename}` sha256 `{actual}` != expected `{expected}` from `{sums_url}`"
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn download_named_stub_to_cache(
     stub_prefix: &str,
     target_name: &str,
     suffix: &str,
     dest_path: &Path,
 ) -> Result<PathBuf, String> {
-    use sha2::{Digest, Sha256};
-
     let version = env!("CARGO_PKG_VERSION");
     let base = std::env::var("AION_STUBS_BASE_URL")
         .ok()
@@ -1916,22 +2063,16 @@ pub(crate) fn download_named_stub_to_cache(
         .bytes()
         .map_err(|e| format!("failed to read `{stub_url}` body: {e}"))?;
 
-    // Verify SHA-256 against SHA256SUMS.txt when available on the release.
-    if let Ok(sums_resp) = client.get(&sums_url).send() {
-        if sums_resp.status().is_success() {
-            if let Ok(sums_text) = sums_resp.text() {
-                if let Some(expected) = parse_sha256sums_for_file(&sums_text, &filename) {
-                    let digest = Sha256::digest(&bytes);
-                    let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-                    if actual != expected {
-                        return Err(format!(
-                            "E_STUB_HASH_MISMATCH: `{filename}` sha256 `{actual}` != expected `{expected}` from `{sums_url}`"
-                        ));
-                    }
-                }
-            }
-        }
-    }
+    let allow_unverified = std::env::var("AION_ALLOW_UNVERIFIED_STUB")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let sums_text = client
+        .get(&sums_url)
+        .send()
+        .ok()
+        .filter(|r| r.status().is_success())
+        .and_then(|r| r.text().ok());
+    verify_stub_sha256(&bytes, &filename, sums_text.as_deref(), &sums_url, allow_unverified)?;
 
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent)

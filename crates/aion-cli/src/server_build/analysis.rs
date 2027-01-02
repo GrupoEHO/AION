@@ -28,26 +28,62 @@ pub(super) fn collect_regex_in_stmts(stmts: &[Stmt], pats: &mut BTreeSet<String>
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn scan_fn_effects_in_stmts(
     stmts: &[Stmt],
     ext_aliases: &HashMap<String, String>,
     rust_plugins: &HashMap<String, ResolvedRustPlugin>,
     async_fns: &BTreeSet<String>,
     ctx_fns: &BTreeSet<String>,
+    fallible_fns: &BTreeSet<String>,
     is_async: &mut bool,
     needs_ctx: &mut bool,
+    is_fallible: &mut bool,
 ) {
     for s in stmts {
         match s {
-            Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+            Stmt::Let {
+                value,
+                fallback_err,
+                ..
+            } => {
                 scan_fn_effects_in_expr(
                     value,
                     ext_aliases,
                     rust_plugins,
                     async_fns,
                     ctx_fns,
+                    fallible_fns,
                     is_async,
                     needs_ctx,
+                    is_fallible,
+                );
+                if let Some(err_act) = fallback_err {
+                    *is_fallible = true;
+                    scan_fn_effects_in_expr(
+                        &err_act.message,
+                        ext_aliases,
+                        rust_plugins,
+                        async_fns,
+                        ctx_fns,
+                        fallible_fns,
+                        is_async,
+                        needs_ctx,
+                        is_fallible,
+                    );
+                }
+            }
+            Stmt::Assign { value, .. } => {
+                scan_fn_effects_in_expr(
+                    value,
+                    ext_aliases,
+                    rust_plugins,
+                    async_fns,
+                    ctx_fns,
+                    fallible_fns,
+                    is_async,
+                    needs_ctx,
+                    is_fallible,
                 );
             }
             Stmt::If {
@@ -62,8 +98,10 @@ pub(super) fn scan_fn_effects_in_stmts(
                     rust_plugins,
                     async_fns,
                     ctx_fns,
+                    fallible_fns,
                     is_async,
                     needs_ctx,
+                    is_fallible,
                 );
                 scan_fn_effects_in_stmts(
                     then_body,
@@ -71,8 +109,10 @@ pub(super) fn scan_fn_effects_in_stmts(
                     rust_plugins,
                     async_fns,
                     ctx_fns,
+                    fallible_fns,
                     is_async,
                     needs_ctx,
+                    is_fallible,
                 );
                 if let Some(eb) = else_body {
                     scan_fn_effects_in_stmts(
@@ -81,8 +121,10 @@ pub(super) fn scan_fn_effects_in_stmts(
                         rust_plugins,
                         async_fns,
                         ctx_fns,
+                        fallible_fns,
                         is_async,
                         needs_ctx,
+                        is_fallible,
                     );
                 }
             }
@@ -93,8 +135,10 @@ pub(super) fn scan_fn_effects_in_stmts(
                     rust_plugins,
                     async_fns,
                     ctx_fns,
+                    fallible_fns,
                     is_async,
                     needs_ctx,
+                    is_fallible,
                 );
                 scan_fn_effects_in_stmts(
                     body,
@@ -102,32 +146,74 @@ pub(super) fn scan_fn_effects_in_stmts(
                     rust_plugins,
                     async_fns,
                     ctx_fns,
+                    fallible_fns,
                     is_async,
                     needs_ctx,
+                    is_fallible,
                 );
             }
-            Stmt::Expr { expr, .. } => scan_fn_effects_in_expr(
+            Stmt::Expr {
                 expr,
-                ext_aliases,
-                rust_plugins,
-                async_fns,
-                ctx_fns,
-                is_async,
-                needs_ctx,
-            ),
+                fallback_err,
+                flow,
+                ..
+            } => {
+                scan_fn_effects_in_expr(
+                    expr,
+                    ext_aliases,
+                    rust_plugins,
+                    async_fns,
+                    ctx_fns,
+                    fallible_fns,
+                    is_async,
+                    needs_ctx,
+                    is_fallible,
+                );
+                if let Some(err_act) = fallback_err {
+                    *is_fallible = true;
+                    scan_fn_effects_in_expr(
+                        &err_act.message,
+                        ext_aliases,
+                        rust_plugins,
+                        async_fns,
+                        ctx_fns,
+                        fallible_fns,
+                        is_async,
+                        needs_ctx,
+                        is_fallible,
+                    );
+                }
+                if let Some(FlowControl::Err(err_act)) = flow {
+                    *is_fallible = true;
+                    scan_fn_effects_in_expr(
+                        &err_act.message,
+                        ext_aliases,
+                        rust_plugins,
+                        async_fns,
+                        ctx_fns,
+                        fallible_fns,
+                        is_async,
+                        needs_ctx,
+                        is_fallible,
+                    );
+                }
+            }
             Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn scan_fn_effects_in_expr(
     expr: &Expr,
     ext_aliases: &HashMap<String, String>,
     rust_plugins: &HashMap<String, ResolvedRustPlugin>,
     async_fns: &BTreeSet<String>,
     ctx_fns: &BTreeSet<String>,
+    fallible_fns: &BTreeSet<String>,
     is_async: &mut bool,
     needs_ctx: &mut bool,
+    is_fallible: &mut bool,
 ) {
     match &expr.kind {
         ExprKind::Call { callee, args } => {
@@ -155,6 +241,9 @@ pub(super) fn scan_fn_effects_in_expr(
                 if ctx_fns.contains(fn_id.as_str()) {
                     *needs_ctx = true;
                 }
+                if fallible_fns.contains(fn_id.as_str()) {
+                    *is_fallible = true;
+                }
             }
             if let ExprKind::Ident(fname) = &callee.kind {
                 if fname == "SLEEP" {
@@ -168,8 +257,10 @@ pub(super) fn scan_fn_effects_in_expr(
                 rust_plugins,
                 async_fns,
                 ctx_fns,
+                fallible_fns,
                 is_async,
                 needs_ctx,
+                is_fallible,
             );
             for a in args {
                 scan_fn_effects_in_expr(
@@ -178,8 +269,10 @@ pub(super) fn scan_fn_effects_in_expr(
                     rust_plugins,
                     async_fns,
                     ctx_fns,
+                    fallible_fns,
                     is_async,
                     needs_ctx,
+                    is_fallible,
                 );
             }
         }
@@ -190,8 +283,10 @@ pub(super) fn scan_fn_effects_in_expr(
                 rust_plugins,
                 async_fns,
                 ctx_fns,
+                fallible_fns,
                 is_async,
                 needs_ctx,
+                is_fallible,
             );
         }
         ExprKind::Binary { left, right, .. } => {
@@ -201,8 +296,10 @@ pub(super) fn scan_fn_effects_in_expr(
                 rust_plugins,
                 async_fns,
                 ctx_fns,
+                fallible_fns,
                 is_async,
                 needs_ctx,
+                is_fallible,
             );
             scan_fn_effects_in_expr(
                 right,
@@ -210,8 +307,10 @@ pub(super) fn scan_fn_effects_in_expr(
                 rust_plugins,
                 async_fns,
                 ctx_fns,
+                fallible_fns,
                 is_async,
                 needs_ctx,
+                is_fallible,
             );
         }
         ExprKind::Ternary {
@@ -225,8 +324,10 @@ pub(super) fn scan_fn_effects_in_expr(
                 rust_plugins,
                 async_fns,
                 ctx_fns,
+                fallible_fns,
                 is_async,
                 needs_ctx,
+                is_fallible,
             );
             scan_fn_effects_in_expr(
                 then_expr,
@@ -234,8 +335,10 @@ pub(super) fn scan_fn_effects_in_expr(
                 rust_plugins,
                 async_fns,
                 ctx_fns,
+                fallible_fns,
                 is_async,
                 needs_ctx,
+                is_fallible,
             );
             scan_fn_effects_in_expr(
                 else_expr,
@@ -243,8 +346,10 @@ pub(super) fn scan_fn_effects_in_expr(
                 rust_plugins,
                 async_fns,
                 ctx_fns,
+                fallible_fns,
                 is_async,
                 needs_ctx,
+                is_fallible,
             );
         }
         ExprKind::List(items) => {
@@ -255,8 +360,10 @@ pub(super) fn scan_fn_effects_in_expr(
                     rust_plugins,
                     async_fns,
                     ctx_fns,
+                    fallible_fns,
                     is_async,
                     needs_ctx,
+                    is_fallible,
                 );
             }
         }
@@ -268,8 +375,10 @@ pub(super) fn scan_fn_effects_in_expr(
                     rust_plugins,
                     async_fns,
                     ctx_fns,
+                    fallible_fns,
                     is_async,
                     needs_ctx,
+                    is_fallible,
                 );
             }
         }
@@ -497,7 +606,11 @@ serde_json = "1.0"
     );
     if ctx.uses_crypto {
         deps.push_str(
-            r#"hmac = "0.12"
+            r#"aes-gcm = "0.10"
+base64 = "0.22"
+getrandom = "0.2"
+hmac = "0.12"
+pbkdf2 = "0.12"
 sha2 = "0.10"
 subtle = "2"
 "#,

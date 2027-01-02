@@ -14,3 +14,6 @@ benchmarks/flutter-harness/build/
 benchmarks/flutter-harness/lib/
 benchmarks/last_flutter_report.json
 benchmarks/react-harness/src/
+
+# Local auto-generated preview artifacts
+examples/.aion/

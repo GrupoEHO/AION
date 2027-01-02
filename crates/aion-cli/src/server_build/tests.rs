@@ -223,3 +223,162 @@
         assert!(order_rs.contains("skus.push(sku.clone());"));
         assert!(order_rs.contains("aion_re_0().is_match(sku.as_str())"));
     }
+
+    #[test]
+    fn verify_stub_sha256_fails_closed_by_default_and_honors_explicit_bypass() {
+        use sha2::{Digest, Sha256};
+
+        let payload = b"aion-stub-binary-bytes";
+        let digest = Sha256::digest(payload);
+        let good_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let sums = format!("{good_hex}  aion-server-stub-aarch64-apple-darwin\n");
+
+        // 1. Valid checksum passes.
+        assert!(verify_stub_sha256(
+            payload,
+            "aion-server-stub-aarch64-apple-darwin",
+            Some(&sums),
+            "https://example.test/SHA256SUMS.txt",
+            false,
+        )
+        .is_ok());
+
+        // 2. Checksum mismatch ALWAYS fails even when allow_unverified is true.
+        let bad_sums = format!("{}  aion-server-stub-aarch64-apple-darwin\n", "0".repeat(64));
+        let err_mismatch = verify_stub_sha256(
+            payload,
+            "aion-server-stub-aarch64-apple-darwin",
+            Some(&bad_sums),
+            "https://example.test/SHA256SUMS.txt",
+            true,
+        )
+        .unwrap_err();
+        assert!(err_mismatch.contains("E_STUB_HASH_MISMATCH"));
+
+        // 3. Missing SHA256SUMS.txt fails closed unless explicitly bypassed.
+        let err_unavail = verify_stub_sha256(
+            payload,
+            "aion-server-stub-aarch64-apple-darwin",
+            None,
+            "https://example.test/SHA256SUMS.txt",
+            false,
+        )
+        .unwrap_err();
+        assert!(err_unavail.contains("E_STUB_SUMS_UNAVAILABLE"));
+        assert!(verify_stub_sha256(
+            payload,
+            "aion-server-stub-aarch64-apple-darwin",
+            None,
+            "https://example.test/SHA256SUMS.txt",
+            true,
+        )
+        .is_ok());
+
+        // 4. Missing filename entry in SHA256SUMS.txt fails closed unless explicitly bypassed.
+        let err_missing = verify_stub_sha256(
+            payload,
+            "aion-server-stub-x86_64-unknown-linux-gnu",
+            Some(&sums),
+            "https://example.test/SHA256SUMS.txt",
+            false,
+        )
+        .unwrap_err();
+        assert!(err_missing.contains("E_STUB_HASH_MISSING"));
+        assert!(verify_stub_sha256(
+            payload,
+            "aion-server-stub-x86_64-unknown-linux-gnu",
+            Some(&sums),
+            "https://example.test/SHA256SUMS.txt",
+            true,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn codegen_supports_all_aion_crypto_manifest_functions() {
+        let src = r#"
+#CFG:ENV{ENC_SECRET}
+#EXT:crypto = "aion/crypto@1.0"
+#SRV_main:HTTP[port:18085, mode:prod]
+#M_EncOut:EncOut{sig_b64:str, encrypted:str, plain:str}
+#API_seal:#SRV_main.POST["/v1/seal"] IN{secret:str} OUT{#M_EncOut} {
+  let salt = crypto.generate_random_bytes(16) ? ERR(500, "rng_failed")
+  let key = crypto.derive_key_pbkdf2_sha256(CFG.ENC_SECRET, salt, 10000, 32) ? ERR(500, "kdf_failed")
+  let encrypted = crypto.encrypt_aes_256_gcm(in.secret, key) ? ERR(500, "enc_failed")
+  let plain = crypto.decrypt_aes_256_gcm(encrypted, key) ? ERR(500, "dec_failed")
+  let sig_b64 = crypto.hmac_sha256_b64(plain, CFG.ENC_SECRET)
+  {sig_b64:sig_b64, encrypted:encrypted, plain:plain} -> RET
+}
+"#;
+        let prog = parse_program(src).expect("parse crypto program");
+        let (cargo_toml, main_rs, routes) =
+            generate_server_rust_source(&prog).expect("codegen all aion/crypto functions");
+        assert_eq!(routes, 1);
+        assert!(cargo_toml.contains("aes-gcm = \"0.10\""));
+        assert!(cargo_toml.contains("pbkdf2 = \"0.12\""));
+        assert!(cargo_toml.contains("base64 = \"0.22\""));
+        assert!(cargo_toml.contains("getrandom = \"0.2\""));
+        assert!(main_rs.contains("aion_crypto_generate_random_bytes("));
+        assert!(main_rs.contains("aion_crypto_derive_key_pbkdf2_sha256("));
+        assert!(main_rs.contains("aion_crypto_encrypt_aes_256_gcm("));
+        assert!(main_rs.contains("aion_crypto_decrypt_aes_256_gcm("));
+        assert!(main_rs.contains("aion_crypto_hmac_b64("));
+    }
+
+    #[test]
+    fn codegen_jails_aion_fs_by_default_with_explicit_opt_out() {
+        let src = r#"
+#EXT:fs = "aion/fs@1.0"
+#SRV_main:HTTP[port:18086, mode:prod]
+#M_CheckOut:CheckOut{ok:bool}
+#API_check:#SRV_main.GET["/check"] OUT{#M_CheckOut} {
+  let ok = fs.exists("notes.txt") ? ERR(500, "fs_failed")
+  {ok:ok} -> RET
+}
+"#;
+        let prog = parse_program(src).expect("parse fs program");
+        let (_cargo, main_rs, routes) =
+            generate_server_rust_source(&prog).expect("codegen aion/fs");
+        assert_eq!(routes, 1);
+        assert!(main_rs.contains("AION_FS_ALLOW_UNJAILED"));
+        assert!(main_rs.contains("std::env::current_dir()"));
+        assert!(main_rs.contains("if p.is_absolute()"));
+        assert!(main_rs.contains("if !check.starts_with(&canon_root)"));
+    }
+
+    #[test]
+    fn codegen_propagates_err_in_fn_without_panic() {
+        let src = r#"
+#SRV_main:HTTP[port:18087, mode:prod]
+#M_CalcOut:CalcOut{result:i32}
+#FN_validate(x:i32) -> i32 {
+  if x < 0 {
+    -> ERR(400, "negative_not_allowed")
+  }
+  x * 2 -> RET
+}
+#FN_outer(x:i32) -> i32 {
+  let v = #FN_validate(x)
+  v + 1 -> RET
+}
+#FN_pure(x:i32) -> i32 {
+  x + 1 -> RET
+}
+#API_calc:#SRV_main.POST["/calc"] IN{x:i32} OUT{#M_CalcOut} {
+  let a = #FN_outer(in.x)
+  let b = #FN_pure(a)
+  {result:b} -> RET
+}
+"#;
+        let prog = parse_program(src).expect("parse fn err program");
+        let (_cargo, main_rs, routes) =
+            generate_server_rust_source(&prog).expect("codegen fn err");
+        assert_eq!(routes, 1);
+        assert!(!main_rs.contains("panic!(\"ERR("), "must not emit panic! for ERR in #FN");
+        assert!(main_rs.contains("fn fn_FN_validate(x: i32) -> AionResult<i32>"));
+        assert!(main_rs.contains("fn fn_FN_outer(x: i32) -> AionResult<i32>"));
+        assert!(main_rs.contains("fn fn_FN_pure(x: i32) -> i32"));
+        assert!(main_rs.contains("return Err(aion_err(400,"));
+        assert!(main_rs.contains("fn_FN_validate(x)?"));
+        assert!(main_rs.contains("fn_FN_outer(input.x)?") || main_rs.contains("fn_FN_outer("));
+    }
