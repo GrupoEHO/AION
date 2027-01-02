@@ -19,7 +19,7 @@ const RESERVED_ROOT_FILES: &[&str] = &[
     "schema.proto",
 ];
 
-pub(super) fn is_valid_css_hex_color(s: &str) -> bool {
+pub(crate) fn is_valid_css_hex_color(s: &str) -> bool {
     let Some(hex) = s.strip_prefix('#') else {
         return false;
     };

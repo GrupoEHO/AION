@@ -406,6 +406,13 @@ pub fn build_ios_app(
         "{\n  \"images\" : [\n    {\n      \"filename\" : \"AppIcon-1024.png\",\n      \"idiom\" : \"universal\",\n      \"platform\" : \"ios\",\n      \"size\" : \"1024x1024\"\n    }\n  ],\n  \"info\" : {\n    \"author\" : \"xcode\",\n    \"version\" : 1\n  }\n}\n",
     )
     .map_err(|e| format!("write AppIcon.appiconset/Contents.json: {e}"))?;
+    let platform_ios_icon = [
+        project_root.join("assets/icons/ios/AppIcon-1024.png"),
+        project_root.join("assets/icons/AppIcon-1024.png"),
+        project_root.join("assets/icons/icon-1024.png"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file());
     let configured_icon = crate::web_build::pwa::resolve_project_icon_path(
         project_root,
         project_meta.icon.as_deref(),
@@ -419,15 +426,7 @@ pub fn build_ios_app(
             Some("png" | "jpg" | "jpeg" | "webp")
         )
     });
-    let custom_icon = configured_icon.or_else(|| {
-        [
-            project_root.join("assets/icons/AppIcon-1024.png"),
-            project_root.join("assets/icons/icon-1024.png"),
-            project_root.join("assets/icons/ios/AppIcon-1024.png"),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-    });
+    let custom_icon = platform_ios_icon.or(configured_icon);
     let icon_dst = appicon_dir.join("AppIcon-1024.png");
     if let Some(icon_src) = custom_icon {
         let resized = crate::web_build::pwa::resize_png_with_sips(&icon_src, &icon_dst, 1024, true);

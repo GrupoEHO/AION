@@ -71,6 +71,9 @@ pub struct ProjectMeta {
     pub entry: Option<String>,
     pub app_id: Option<String>,
     pub icon: Option<String>,
+    pub adaptive_icon_background: Option<String>,
+    pub adaptive_icon_foreground: Option<String>,
+    pub adaptive_icon_monochrome: Option<String>,
     pub web_icon: Option<String>,
     pub short_name: Option<String>,
     pub theme_color: Option<String>,
@@ -277,6 +280,9 @@ impl ProjectMeta {
                     "entry" => meta.entry = Some(val),
                     "app_id" | "bundle_id" => meta.app_id = Some(val),
                     "icon" => meta.icon = Some(val),
+                    "adaptive_icon_background" => meta.adaptive_icon_background = Some(val),
+                    "adaptive_icon_foreground" => meta.adaptive_icon_foreground = Some(val),
+                    "adaptive_icon_monochrome" => meta.adaptive_icon_monochrome = Some(val),
                     "theme_color" => {
                         if meta.theme_color.is_none() {
                             meta.theme_color = Some(val);

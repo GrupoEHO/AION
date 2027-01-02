@@ -702,6 +702,84 @@ pub fn build_android_aab(
         }
     }
 
+    // Adaptive / themed launcher icons (API 26+ foreground + API 33+ monochrome).
+    let adaptive_fg = crate::web_build::pwa::resolve_project_icon_path(
+        project_root,
+        project_meta.adaptive_icon_foreground.as_deref(),
+    )
+    .or_else(|| {
+        let fallback = project_root.join("assets/icons/app_icon_adaptive_foreground.png");
+        fallback.is_file().then_some(fallback)
+    });
+    let adaptive_mono = crate::web_build::pwa::resolve_project_icon_path(
+        project_root,
+        project_meta.adaptive_icon_monochrome.as_deref(),
+    )
+    .or_else(|| {
+        let fallback = project_root.join("assets/icons/app_icon_monochrome.png");
+        fallback.is_file().then_some(fallback)
+    });
+    if let Some(fg_src) = adaptive_fg {
+        let bg_color = project_meta
+            .adaptive_icon_background
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| crate::web_build::pwa::is_valid_css_hex_color(s))
+            .unwrap_or("#FFFFFF");
+        let values_dir = app_dir.join("src/main/res/values");
+        fs::create_dir_all(&values_dir).map_err(|e| format!("mkdir values: {e}"))?;
+        fs::write(
+            values_dir.join("colors.xml"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <color name=\"ic_launcher_background\">{bg_color}</color>\n</resources>\n"
+            ),
+        )
+        .map_err(|e| format!("write values/colors.xml: {e}"))?;
+
+        for (density, px) in [
+            ("drawable-mdpi", 108u32),
+            ("drawable-hdpi", 162u32),
+            ("drawable-xhdpi", 216u32),
+            ("drawable-xxhdpi", 324u32),
+            ("drawable-xxxhdpi", 432u32),
+        ] {
+            let ddir = app_dir.join("src/main/res").join(density);
+            fs::create_dir_all(&ddir).map_err(|e| format!("mkdir {density}: {e}"))?;
+            let fg_dst = ddir.join("ic_launcher_foreground.png");
+            if !crate::web_build::pwa::resize_png_with_sips(&fg_src, &fg_dst, px, true) {
+                fs::copy(&fg_src, &fg_dst)
+                    .map_err(|e| format!("copy {density}/ic_launcher_foreground.png: {e}"))?;
+            }
+            if let Some(ref mono_src) = adaptive_mono {
+                let mono_dst = ddir.join("ic_launcher_monochrome.png");
+                if !crate::web_build::pwa::resize_png_with_sips(mono_src, &mono_dst, px, true) {
+                    fs::copy(mono_src, &mono_dst)
+                        .map_err(|e| format!("copy {density}/ic_launcher_monochrome.png: {e}"))?;
+                }
+            }
+        }
+
+        let anydpi_dir = app_dir.join("src/main/res/mipmap-anydpi-v26");
+        fs::create_dir_all(&anydpi_dir).map_err(|e| format!("mkdir mipmap-anydpi-v26: {e}"))?;
+        let mono_xml = if adaptive_mono.is_some() {
+            "  <monochrome>\n      <inset\n          android:drawable=\"@drawable/ic_launcher_monochrome\"\n          android:inset=\"16%\" />\n  </monochrome>\n"
+        } else {
+            ""
+        };
+        fs::write(
+            anydpi_dir.join("ic_launcher.xml"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\">\n  <background android:drawable=\"@color/ic_launcher_background\"/>\n  <foreground>\n      <inset\n          android:drawable=\"@drawable/ic_launcher_foreground\"\n          android:inset=\"16%\" />\n  </foreground>\n{mono_xml}</adaptive-icon>\n"
+            ),
+        )
+        .map_err(|e| format!("write mipmap-anydpi-v26/ic_launcher.xml: {e}"))?;
+    } else {
+        let stale_anydpi = app_dir.join("src/main/res/mipmap-anydpi-v26/ic_launcher.xml");
+        if stale_anydpi.is_file() {
+            let _ = fs::remove_file(stale_anydpi);
+        }
+    }
+
     fs::write(
         app_dir.join("src/main/AndroidManifest.xml"),
         generate_manifest(
