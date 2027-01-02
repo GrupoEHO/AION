@@ -115,6 +115,8 @@ public class MainActivity extends Activity {
     private final List<TextBinding> textBindings = new ArrayList<>();
     private final List<Runnable> styleUpdaters = new ArrayList<>();
     private final List<Runnable> listUpdaters = new ArrayList<>();
+    private int actionFlushDepth = 0;
+    private boolean actionUiDirty = false;
     private boolean updatingWidgets = false;
     private float currentScale = 1f;
     private final ExecutorService executor = Executors.newFixedThreadPool(
@@ -497,7 +499,7 @@ public class MainActivity extends Activity {
                 btn.setGravity(Gravity.CENTER);
                 btn.setClickable(true);
                 btn.setFocusable(true);
-                int bPadX = Math.round(getUiFloat(args, "pad_x", -1, 12f) * density);
+                int bPadX = Math.round(getUiFloat(args, "pad_x", -1, 0f) * density);
                 int bPadY = Math.round(getUiFloat(args, "pad_y", -1, 0f) * density);
                 btn.setPadding(bPadX, bPadY, bPadX, bPadY);
                 containerInnerMap.put(id, btn);
@@ -893,16 +895,38 @@ public class MainActivity extends Activity {
                     view = pickerBtn;
                 } else {
                     Spinner spinner = new Spinner(this);
-                    final List<String[]> opts = extractSelectOptions(ui);
-                    List<String> labels = new ArrayList<>();
-                    int selIdx = 0;
-                    String curVal = boundSig != null && signals.get(boundSig) != null ? formatSignalScalar(signals.get(boundSig)) : "";
-                    for (int oi = 0; oi < opts.size(); oi++) {
-                        labels.add(resolveText(opts.get(oi)[1], null));
-                        if (opts.get(oi)[0].equals(curVal)) selIdx = oi;
-                    }
-                    spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
-                    spinner.setSelection(selIdx, false);
+                    final List<String[]> opts = new ArrayList<>();
+                    final List<String> labels = new ArrayList<>();
+                    final String selTextColorRaw = textRaw;
+                    final String selPlaceholder = getUiString(args, "placeholder", -1, "");
+                    final ArrayAdapter<String> selAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, labels) {
+                        @Override public View getView(int position, View convertView, ViewGroup parent) {
+                            TextView tv = (TextView) super.getView(position, convertView, parent);
+                            tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(11f, 12.5f * scale));
+                            tv.setTextColor(parseColorSafe(resolveColor(selTextColorRaw, "#0F172A"), Color.BLACK));
+                            int pH = Math.round(10f * density);
+                            tv.setPadding(pH, 0, Math.round(28f * density), 0);
+                            tv.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+                            tv.setSingleLine(true);
+                            tv.setEllipsize(TextUtils.TruncateAt.END);
+                            return tv;
+                        }
+                        @Override public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                            TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+                            tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(12f, 13.5f * scale));
+                            tv.setTextColor(parseColorSafe(resolveColor(selTextColorRaw, "#0F172A"), Color.BLACK));
+                            tv.setBackgroundColor(parseColorSafe(resolveColor(bgRaw, "#FFFFFF"), Color.WHITE));
+                            tv.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+                            tv.setSingleLine(false);
+                            tv.setMaxLines(3);
+                            int pH = Math.round(12f * density);
+                            int pV = Math.round(10f * density);
+                            tv.setPadding(pH, pV, pH, pV);
+                            return tv;
+                        }
+                    };
+                    selAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                    spinner.setAdapter(selAdapter);
                     Runnable applySelStyle = () -> {
                         spinner.setBackground(makeBoxDrawable(
                             resolveColor(bgRaw, "#FFFFFF"),
@@ -910,16 +934,41 @@ public class MainActivity extends Activity {
                             borderRaw != null ? resolveColor(borderRaw, "#CBD5E1") : null,
                             strokePx
                         ));
-                        if (boundSig != null && !opts.isEmpty()) {
-                            String v = signals.get(boundSig) != null ? formatSignalScalar(signals.get(boundSig)) : "";
-                            for (int oi = 0; oi < opts.size(); oi++) {
-                                if (opts.get(oi)[0].equals(v) && spinner.getSelectedItemPosition() != oi) {
-                                    boolean prev = updatingWidgets;
-                                    updatingWidgets = true;
-                                    try { spinner.setSelection(oi, false); } finally { updatingWidgets = prev; }
+                        List<String[]> freshOpts = extractSelectOptions(ui);
+                        boolean optsChanged = freshOpts.size() != opts.size();
+                        if (!optsChanged) {
+                            for (int oi = 0; oi < freshOpts.size(); oi++) {
+                                if (!freshOpts.get(oi)[0].equals(opts.get(oi)[0]) || !freshOpts.get(oi)[1].equals(opts.get(oi)[1])) {
+                                    optsChanged = true;
                                     break;
                                 }
                             }
+                        }
+                        boolean prev = updatingWidgets;
+                        updatingWidgets = true;
+                        try {
+                            if (optsChanged) {
+                                opts.clear();
+                                opts.addAll(freshOpts);
+                                labels.clear();
+                                for (int oi = 0; oi < opts.size(); oi++) {
+                                    labels.add(resolveText(opts.get(oi)[1], null));
+                                }
+                                selAdapter.notifyDataSetChanged();
+                            }
+                            if (boundSig != null && !opts.isEmpty()) {
+                                String v = signals.get(boundSig) != null ? formatSignalScalar(signals.get(boundSig)) : "";
+                                for (int oi = 0; oi < opts.size(); oi++) {
+                                    if (opts.get(oi)[0].equals(v)) {
+                                        if (spinner.getSelectedItemPosition() != oi) {
+                                            spinner.setSelection(oi, false);
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        } finally {
+                            updatingWidgets = prev;
                         }
                     };
                     styleUpdaters.add(applySelStyle);
@@ -987,9 +1036,10 @@ public class MainActivity extends Activity {
                 view = iv;
             } else if ("ICON".equals(widget)) {
                 String colorRaw = getUiString(args, "color", 1, "#0F172A");
+                int iconSizePx = Math.max(1, Math.round(getUiFloat(args, "size", 0, 24f) * density));
                 JSONObject bVal = body != null ? body.optJSONObject("value") : null;
                 String tpl = bVal != null ? bVal.optString("template", "") : "";
-                IconView ic = new IconView(tpl, colorRaw);
+                IconView ic = new IconView(tpl, colorRaw, iconSizePx);
                 shapeViews.add(ic);
                 view = ic;
             } else if ("CANVAS".equals(widget)) {
@@ -1004,11 +1054,13 @@ public class MainActivity extends Activity {
                     ? new ShapeView(true, getUiString(args, "bind", 4, null),
                         getUiString(args, "track", 2, "#E2E8F0"),
                         getUiString(args, "fill", 3, "#2563EB"),
-                        getUiFloat(args, "thickness", 1, 10f) * scale, 0f)
+                        getUiFloat(args, "thickness", 1, 10f) * scale, 0f,
+                        Math.max(1, Math.round(getUiFloat(args, "size", 0, 56f) * density)))
                     : new ShapeView(false, getUiString(args, "bind", 5, null),
                         getUiString(args, "track", 3, "#E2E8F0"),
                         getUiString(args, "fill", 4, "#2563EB"),
-                        0f, getUiFloat(args, "r", 2, 6f) * scale);
+                        0f, getUiFloat(args, "r", 2, 6f) * scale,
+                        Math.max(1, Math.round(getUiFloat(args, "h", 1, 8f) * density)));
                 shapeViews.add(sh);
                 view = sh;
             } else if ("TXT".equals(widget)) {
@@ -1126,8 +1178,26 @@ public class MainActivity extends Activity {
                         }
                         if (ll.indexOfChild(desired) != idx) {
                             if (desired.getParent() == ll) ll.removeView(desired);
-                            if (idx <= ll.getChildCount()) ll.addView(desired, idx);
-                            else ll.addView(desired);
+                            int listGapPx = Math.round(getResponsiveFloat(args, "gap", 1, 0f) * density);
+                            ViewGroup.LayoutParams curLp = desired.getLayoutParams();
+                            LinearLayout.LayoutParams rlp;
+                            if (curLp instanceof LinearLayout.LayoutParams) {
+                                rlp = (LinearLayout.LayoutParams) curLp;
+                            } else {
+                                rlp = new LinearLayout.LayoutParams(
+                                    isHoriz ? LinearLayout.LayoutParams.WRAP_CONTENT : LinearLayout.LayoutParams.MATCH_PARENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT
+                                );
+                            }
+                            if (isHoriz) {
+                                rlp.rightMargin = listGapPx;
+                                rlp.bottomMargin = 0;
+                            } else {
+                                rlp.bottomMargin = listGapPx;
+                                rlp.rightMargin = 0;
+                            }
+                            if (idx <= ll.getChildCount()) ll.addView(desired, idx, rlp);
+                            else ll.addView(desired, rlp);
                         }
                     }
                     lastRowKeys.clear();
@@ -1402,6 +1472,10 @@ public class MainActivity extends Activity {
                     ll.setOrientation(isNav ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
                     if (isNav) {
                         ll.setGravity(Gravity.CENTER_VERTICAL);
+                        int nPadAll = Math.round(getResponsiveFloat(args, "pad", -1, 0f) * density);
+                        int nPadX = Math.round(getUiFloat(args, "pad_x", -1, nPadAll / density) * density);
+                        int nPadY = Math.round(getUiFloat(args, "pad_y", -1, nPadAll / density) * density);
+                        ll.setPadding(nPadX, nPadY, nPadX, nPadY);
                         String navBg = getUiString(args, "bg", 2, null);
                         if (navBg != null) ll.setBackgroundColor(parseColorSafe(resolveColor(navBg, "#0F172A"), Color.DKGRAY));
                     } else {
@@ -1428,15 +1502,15 @@ public class MainActivity extends Activity {
                     view = rv;
                 } else if ("FLEX".equals(widget)) {
                     final LinearLayout flexLL = new LinearLayout(this);
-                    String fDir = getUiString(args, "dir", 0, "col");
+                    String fDir = getResponsiveString(args, "dir", 0, "col");
                     boolean isRow = "h".equals(fDir) || "row".equals(fDir);
                     flexLL.setOrientation(isRow ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-                    int fPadAll = Math.round(getUiFloat(args, "pad", -1, 0f) * density);
+                    int fPadAll = Math.round(getResponsiveFloat(args, "pad", -1, 0f) * density);
                     int fPadX = Math.round(getUiFloat(args, "pad_x", -1, fPadAll / density) * density);
                     int fPadY = Math.round(getUiFloat(args, "pad_y", -1, fPadAll / density) * density);
                     flexLL.setPadding(fPadX, fPadY, fPadX, fPadY);
-                    String fAlign = getUiString(args, "align", 2, "start");
-                    String fJust = getUiString(args, "justify", 1, "start");
+                    String fAlign = getResponsiveString(args, "align", 2, "start");
+                    String fJust = getResponsiveString(args, "justify", 1, "start");
                     int g = Gravity.TOP | Gravity.START;
                     if (isRow) {
                         int vG = ("c".equals(fAlign) || "center".equals(fAlign)) ? Gravity.CENTER_VERTICAL : ("e".equals(fAlign) || "end".equals(fAlign) ? Gravity.BOTTOM : Gravity.TOP);
@@ -1557,8 +1631,8 @@ public class MainActivity extends Activity {
                 float growVal = getUiFloat(uArgs, "grow", -1, 0f);
                 boolean parentIsLL = parentVg instanceof LinearLayout;
                 boolean parentIsRow = parentIsLL && ((LinearLayout) parentVg).getOrientation() == LinearLayout.HORIZONTAL;
-                JSONObject wObj = getUiArgObj(uArgs, "w", ("BTN".equals(wName) || "INP".equals(wName) || "SEL".equals(wName) || "IMG".equals(wName) || "PROG".equals(wName) || "CANVAS".equals(wName) || "NAV".equals(wName)) ? 0 : -1);
-                JSONObject hObj = getUiArgObj(uArgs, "h", ("BTN".equals(wName) || "INP".equals(wName) || "SEL".equals(wName) || "IMG".equals(wName) || "PROG".equals(wName) || "CANVAS".equals(wName) || "NAV".equals(wName)) ? 1 : -1);
+                JSONObject wObj = getResponsiveArgObj(uArgs, "w", ("BTN".equals(wName) || "INP".equals(wName) || "SEL".equals(wName) || "IMG".equals(wName) || "PROG".equals(wName) || "CANVAS".equals(wName) || "NAV".equals(wName)) ? 0 : -1);
+                JSONObject hObj = getResponsiveArgObj(uArgs, "h", ("BTN".equals(wName) || "INP".equals(wName) || "SEL".equals(wName) || "IMG".equals(wName) || "PROG".equals(wName) || "CANVAS".equals(wName) || "NAV".equals(wName)) ? 1 : -1);
                 int lpW = ViewGroup.LayoutParams.WRAP_CONTENT;
                 int lpH = ViewGroup.LayoutParams.WRAP_CONTENT;
                 if ("ROOT".equals(wName) || "ROUTER".equals(wName) || "MODAL".equals(wName)) {
@@ -1567,6 +1641,14 @@ public class MainActivity extends Activity {
                 } else if ("NAV".equals(wName)) {
                     lpW = ViewGroup.LayoutParams.MATCH_PARENT;
                     lpH = hObj != null ? Math.max(1, Math.round((float) hObj.optDouble("value", 56) * density)) : Math.round(56 * density);
+                } else if ("ICON".equals(wName)) {
+                    int iconSz = Math.max(1, Math.round(getUiFloat(uArgs, "size", 0, 24f) * density));
+                    lpW = wObj != null ? ("percent".equals(wObj.optString("arg_kind")) ? ViewGroup.LayoutParams.MATCH_PARENT : Math.max(1, Math.round((float) wObj.optDouble("value", 24) * density))) : iconSz;
+                    lpH = hObj != null ? ("percent".equals(hObj.optString("arg_kind")) ? ViewGroup.LayoutParams.MATCH_PARENT : Math.max(1, Math.round((float) hObj.optDouble("value", 24) * density))) : iconSz;
+                } else if ("RING".equals(wName)) {
+                    int ringSz = Math.max(1, Math.round(getUiFloat(uArgs, "size", 0, 56f) * density));
+                    lpW = wObj != null ? ("percent".equals(wObj.optString("arg_kind")) ? ViewGroup.LayoutParams.MATCH_PARENT : Math.max(1, Math.round((float) wObj.optDouble("value", 56) * density))) : ringSz;
+                    lpH = hObj != null ? ("percent".equals(hObj.optString("arg_kind")) ? ViewGroup.LayoutParams.MATCH_PARENT : Math.max(1, Math.round((float) hObj.optDouble("value", 56) * density))) : ringSz;
                 } else {
                     if (wObj != null) {
                         if ("percent".equals(wObj.optString("arg_kind"))) lpW = ViewGroup.LayoutParams.MATCH_PARENT;
@@ -1580,18 +1662,36 @@ public class MainActivity extends Activity {
                     }
                 }
                 if (parentIsLL) {
+                    String pNodeId = parentMap.get(nid);
+                    JSONObject pNode = pNodeId != null ? nodeMap.get(pNodeId) : null;
+                    boolean allowVertGrow = growVal > 0f && !parentIsRow && hasBoundedHeight(pNodeId);
+                    int effLpH = lpH;
+                    if (growVal > 0f && !parentIsRow && !allowVertGrow && effLpH == 0) {
+                        effLpH = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    }
                     LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
                         (growVal > 0f && parentIsRow) ? 0 : lpW,
-                        (growVal > 0f && !parentIsRow) ? 0 : lpH,
-                        growVal > 0f ? growVal : 0f
+                        allowVertGrow ? 0 : effLpH,
+                        (growVal > 0f && (parentIsRow || allowVertGrow)) ? growVal : 0f
                     );
-                    JSONObject pNode = parentMap.containsKey(nid) ? nodeMap.get(parentMap.get(nid)) : null;
-                    if (pNode != null && "NAV".equals(pNode.optString("widget"))) {
+                    if (pNode != null && "NAV".equals(pNode.optString("widget")) && growVal <= 0f && wObj == null) {
                         llp.width = 0;
                         llp.weight = 1f;
                     }
-                    if (pNode != null && "FLEX".equals(pNode.optString("widget"))) {
-                        int gapPx = Math.round(getUiFloat(pNode.optJSONArray("args"), "gap", 3, 0f) * density);
+                    if (pNode != null && ("FLEX".equals(pNode.optString("widget")) || "NAV".equals(pNode.optString("widget")))) {
+                        List<String> sibs = childOrder.get(pNodeId);
+                        boolean isLastVisible = true;
+                        if (sibs != null) {
+                            int myIdx = sibs.indexOf(nid);
+                            for (int si = myIdx + 1; si < sibs.size(); si++) {
+                                JSONObject su = nodeMap.get(sibs.get(si));
+                                if (su != null && evalVisibleArg(getUiArgObj(su.optJSONArray("args"), "visible_" + getViewportTier(), -1))) {
+                                    isLastVisible = false;
+                                    break;
+                                }
+                            }
+                        }
+                        int gapPx = isLastVisible ? 0 : Math.round(getResponsiveFloat(pNode.optJSONArray("args"), "gap", 3, 0f) * density);
                         if (gapPx > 0) {
                             if (parentIsRow) llp.rightMargin = gapPx;
                             else llp.bottomMargin = gapPx;
@@ -1605,8 +1705,37 @@ public class MainActivity extends Activity {
                 if (inner != null) {
                     List<String> kids = childOrder.get(nid);
                     if (kids != null) {
-                        for (String kid : kids) {
+                        boolean isFlexLL = "FLEX".equals(wName) && inner instanceof LinearLayout;
+                        String flexJust = isFlexLL ? getResponsiveString(uArgs, "justify", 1, "start") : "start";
+                        boolean flexIsRow = isFlexLL && ((LinearLayout) inner).getOrientation() == LinearLayout.HORIZONTAL;
+                        boolean hasGrowChild = false;
+                        if (isFlexLL) {
+                            for (int ki = 0; ki < kids.size(); ki++) {
+                                JSONObject ku = nodeMap.get(kids.get(ki));
+                                if (ku != null && getUiFloat(ku.optJSONArray("args"), "grow", -1, 0f) > 0f) {
+                                    hasGrowChild = true;
+                                    break;
+                                }
+                            }
+                        }
+                        boolean canDistribute = isFlexLL && !hasGrowChild && (flexIsRow || hasBoundedHeight(nid));
+                        boolean isSB = canDistribute && ("sb".equals(flexJust) || "space_between".equals(flexJust));
+                        boolean isSA = canDistribute && ("sa".equals(flexJust) || "space_around".equals(flexJust));
+                        if (isSA && !kids.isEmpty()) {
+                            View leadSp = new View(MainActivity.this);
+                            inner.addView(leadSp, new LinearLayout.LayoutParams(flexIsRow ? 0 : 1, flexIsRow ? 1 : 0, 1f));
+                        }
+                        for (int ki = 0; ki < kids.size(); ki++) {
+                            String kid = kids.get(ki);
                             accept(kid, inner);
+                            if ((isSB || isSA) && ki < kids.size() - 1) {
+                                View midSp = new View(MainActivity.this);
+                                inner.addView(midSp, new LinearLayout.LayoutParams(flexIsRow ? 0 : 1, flexIsRow ? 1 : 0, 1f));
+                            }
+                        }
+                        if (isSA && !kids.isEmpty()) {
+                            View trailSp = new View(MainActivity.this);
+                            inner.addView(trailSp, new LinearLayout.LayoutParams(flexIsRow ? 0 : 1, flexIsRow ? 1 : 0, 1f));
                         }
                     }
                 }
@@ -1789,9 +1918,62 @@ public class MainActivity extends Activity {
         return wrap;
     }
 
+    private String resolveColorArg(JSONObject argObj, String fallback, Object item, int index) {
+        if (argObj == null) return fallback;
+        String ak = argObj.optString("arg_kind", "");
+        if ("expr".equals(ak)) {
+            Object v = evalExpr(argObj.optJSONObject("value"), null, item, index);
+            if (v != null && v != JSONObject.NULL) {
+                String s = String.valueOf(v).trim();
+                if (!s.isEmpty()) return resolveColor(s, fallback);
+            }
+            return fallback;
+        }
+        if ("member".equals(ak) || "ident".equals(ak) || "str".equals(ak) || "hex_color".equals(ak) || "node_ref".equals(ak)) {
+            Object rawVal = argObj.opt("value");
+            if (rawVal instanceof String) {
+                String s = ((String) rawVal).trim();
+                if (s.startsWith("item.") && item instanceof JSONObject) {
+                    String field = s.substring(5);
+                    String iv = ((JSONObject) item).optString(field, "").trim();
+                    if (!iv.isEmpty()) return resolveColor(iv, fallback);
+                    return fallback;
+                }
+                return resolveColor(s, fallback);
+            }
+        }
+        if (argObj.has("value") && !argObj.isNull("value")) {
+            return resolveColor(String.valueOf(argObj.opt("value")), fallback);
+        }
+        return fallback;
+    }
+
+    private boolean isItemVisibleProp(JSONObject ui, Object item, int index) {
+        if (ui == null) return true;
+        JSONArray args = ui.optJSONArray("args");
+        JSONObject visObj = getUiArgObj(args, "visible", -1);
+        if (visObj != null) {
+            String ak = visObj.optString("arg_kind", "");
+            if ("expr".equals(ak)) {
+                if (!truthy(evalExpr(visObj.optJSONObject("value"), null, item, index))) return false;
+            } else if ("str".equals(ak) || "ident".equals(ak) || "member".equals(ak)) {
+                String sv = visObj.optString("value", "");
+                if (sv.startsWith("item.") && item instanceof JSONObject) {
+                    if (!truthy(((JSONObject) item).opt(sv.substring(5)))) return false;
+                } else if (!evalVisibleArg(visObj)) {
+                    return false;
+                }
+            } else if (!evalVisibleArg(visObj)) {
+                return false;
+            }
+        }
+        JSONObject rVis = getUiArgObj(args, "visible_" + getViewportTier(), -1);
+        return evalVisibleArg(rVis);
+    }
+
     private View buildDynamicRow(String tplId, Object item, int index) {
         JSONObject ui = nodeMap.get(tplId);
-        if (ui == null || !isSingleNodeVisibleProp(ui)) return null;
+        if (ui == null || !isItemVisibleProp(ui, item, index)) return null;
         String w = ui.optString("widget");
         JSONArray args = ui.optJSONArray("args");
         JSONObject body = ui.optJSONObject("body");
@@ -1801,8 +1983,12 @@ public class MainActivity extends Activity {
             tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, getUiFloat(args, "size", 0, 14f) * currentScale * 1.18f);
             int weight = Math.round(getUiFloat(args, "weight", 1, 400f));
             if (weight >= 600) tv.setTypeface(null, Typeface.BOLD);
-            String colorHex = resolveColor(getUiString(args, "color", 2, "#0F172A"), "#0F172A");
+            String colorHex = resolveColorArg(getUiArgObj(args, "color", 2), "#0F172A", item, index);
             tv.setTextColor(parseColorSafe(colorHex, Color.BLACK));
+            if (hasUiFlag(args, "ellipsis")) {
+                tv.setSingleLine(true);
+                tv.setEllipsize(TextUtils.TruncateAt.END);
+            }
             JSONObject bodyVal = body != null ? body.optJSONObject("value") : null;
             String tpl = bodyVal != null ? bodyVal.optString("template", "") : "";
             tv.setText(resolveText(tpl, item));
@@ -1880,15 +2066,18 @@ public class MainActivity extends Activity {
             String colorRaw = getUiString(args, "color", 1, "#0F172A");
             JSONObject bodyVal = body != null ? body.optJSONObject("value") : null;
             String tpl = bodyVal != null ? resolveText(bodyVal.optString("template", ""), item) : "";
-            IconView ic = new IconView(tpl, colorRaw);
+            IconView ic = new IconView(tpl, colorRaw, sz);
             ic.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
             return ic;
         }
         if ("BTN".equals(w)) {
-            String bgHex = resolveColor(getUiString(args, "bg", 3, "#2563EB"), "#2563EB");
-            String bdRaw = getUiString(args, "border", -1, null);
-            String bdHex = bdRaw != null ? resolveColor(bdRaw, null) : null;
+            String bgHex = resolveColorArg(getUiArgObj(args, "bg", 3), "#2563EB", item, index);
+            JSONObject bdArg = getUiArgObj(args, "border", -1);
+            String bdHex = bdArg != null ? resolveColorArg(bdArg, null, item, index) : null;
             float rPx = getUiFloat(args, "r", 2, 6f) * currentScale;
+            float btnPadAll = getResponsiveFloat(args, "pad", -1, 0f);
+            int btnPadX = Math.round(getUiFloat(args, "pad_x", -1, btnPadAll) * currentScale);
+            int btnPadY = Math.round(getUiFloat(args, "pad_y", -1, btnPadAll) * currentScale);
             JSONObject bwObj = getUiArgObj(args, "w", 0);
             JSONObject bhObj = getUiArgObj(args, "h", 1);
             boolean bwPct = bwObj != null && "percent".equals(bwObj.optString("arg_kind"));
@@ -1908,6 +2097,7 @@ public class MainActivity extends Activity {
             String childWidget = firstChild != null ? firstChild.optString("widget") : "";
             if ("ICON".equals(childWidget) || "FLEX".equals(childWidget)) {
                 FrameLayout box = new FrameLayout(this);
+                box.setPadding(btnPadX, btnPadY, btnPadX, btnPadY);
                 box.setBackground(makeBoxDrawable(bgHex, rPx, bdHex, strokePx));
                 box.setClickable(true);
                 box.setFocusable(true);
@@ -1962,43 +2152,81 @@ public class MainActivity extends Activity {
             return b;
         }
         LinearLayout row = new LinearLayout(this);
-        String dir = getUiString(args, "dir", 0, "row");
+        String dir = getResponsiveString(args, "dir", 0, "row");
         boolean isCol = "v".equals(dir) || "col".equals(dir);
         row.setOrientation(isCol ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         row.setGravity(isCol ? Gravity.START : Gravity.CENTER_VERTICAL);
-        int pad = Math.round(getUiFloat(args, "pad", -1, 8f) * currentScale);
-        row.setPadding(pad, pad, pad, pad);
-        String bgRaw = getUiString(args, "bg", -1, null);
-        String bdRaw = getUiString(args, "border", -1, null);
+        float padAll = getResponsiveFloat(args, "pad", -1, 0f);
+        int padX = Math.round(getUiFloat(args, "pad_x", -1, padAll) * currentScale);
+        int padY = Math.round(getUiFloat(args, "pad_y", -1, padAll) * currentScale);
+        row.setPadding(padX, padY, padX, padY);
+        JSONObject bgArg = getUiArgObj(args, "bg", -1);
+        JSONObject bdArg = getUiArgObj(args, "border", -1);
         float rPx = getUiFloat(args, "r", -1, 0f) * currentScale;
-        if (bgRaw != null || bdRaw != null || rPx > 0f) {
+        if (bgArg != null || bdArg != null || rPx > 0f) {
             row.setBackground(makeBoxDrawable(
-                bgRaw != null ? resolveColor(bgRaw, "#00000000") : null,
+                bgArg != null ? resolveColorArg(bgArg, "#00000000", item, index) : null,
                 rPx,
-                bdRaw != null ? resolveColor(bdRaw, null) : null,
+                bdArg != null ? resolveColorArg(bdArg, null, item, index) : null,
                 strokePx
             ));
         }
+        JSONObject hArg = getResponsiveArgObj(args, "h", -1);
+        JSONObject wArg = getResponsiveArgObj(args, "w", -1);
+        int rowW = LinearLayout.LayoutParams.WRAP_CONTENT;
+        int rowH = LinearLayout.LayoutParams.WRAP_CONTENT;
+        if (wArg != null) {
+            rowW = "percent".equals(wArg.optString("arg_kind")) ? LinearLayout.LayoutParams.MATCH_PARENT : Math.max(0, Math.round((float) wArg.optDouble("value", 0) * currentScale));
+        }
+        if (hArg != null) {
+            rowH = "percent".equals(hArg.optString("arg_kind")) ? LinearLayout.LayoutParams.MATCH_PARENT : Math.max(1, Math.round((float) hArg.optDouble("value", 0) * currentScale));
+        }
+        if (wArg != null || hArg != null) {
+            row.setLayoutParams(new LinearLayout.LayoutParams(rowW, rowH));
+        }
+        int rowGapPx = Math.round(getResponsiveFloat(args, "gap", 3, 0f) * currentScale);
         if (body != null && "children".equals(body.optString("body_kind"))) {
             JSONArray ch = body.optJSONArray("value");
             if (ch != null) {
+                String rowJust = getResponsiveString(args, "justify", 1, "start");
+                boolean rowSB = !isCol && ("sb".equals(rowJust) || "space_between".equals(rowJust));
+                List<View> builtKids = new ArrayList<>();
+                List<JSONObject> builtNodes = new ArrayList<>();
                 for (int i = 0; i < ch.length(); i++) {
-                    View childView = buildDynamicRow(ch.optString(i), item, index);
+                    String cid = ch.optString(i);
+                    View childView = buildDynamicRow(cid, item, index);
                     if (childView != null) {
-                        ViewGroup.LayoutParams existing = childView.getLayoutParams();
-                        int cw = existing != null && existing.width > 0 ? existing.width : LinearLayout.LayoutParams.WRAP_CONTENT;
-                        int chH = existing != null && existing.height > 0 ? existing.height : LinearLayout.LayoutParams.WRAP_CONTENT;
-                        LinearLayout.LayoutParams lp = isCol
-                            ? new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                            : new LinearLayout.LayoutParams(
-                                i == 0 ? 0 : cw,
-                                chH,
-                                i == 0 ? 1f : 0f
-                            );
-                        if (!isCol && i > 0) {
-                            lp.leftMargin = Math.round(getUiFloat(args, "gap", 3, 8f) * currentScale);
-                        }
-                        row.addView(childView, lp);
+                        builtKids.add(childView);
+                        builtNodes.add(nodeMap.get(cid));
+                    }
+                }
+                for (int i = 0; i < builtKids.size(); i++) {
+                    View childView = builtKids.get(i);
+                    JSONObject cNode = builtNodes.get(i);
+                    JSONArray cArgs = cNode != null ? cNode.optJSONArray("args") : null;
+                    float cGrow = getUiFloat(cArgs, "grow", -1, 0f);
+                    ViewGroup.LayoutParams existing = childView.getLayoutParams();
+                    int cw = existing != null && existing.width != 0 ? existing.width : LinearLayout.LayoutParams.WRAP_CONTENT;
+                    int chH = existing != null && existing.height != 0 ? existing.height : LinearLayout.LayoutParams.WRAP_CONTENT;
+                    LinearLayout.LayoutParams lp;
+                    if (isCol) {
+                        lp = new LinearLayout.LayoutParams(
+                            existing != null && existing.width > 0 ? existing.width : LinearLayout.LayoutParams.MATCH_PARENT,
+                            existing != null && existing.height > 0 ? existing.height : LinearLayout.LayoutParams.WRAP_CONTENT
+                        );
+                        if (rowGapPx > 0 && i < builtKids.size() - 1) lp.bottomMargin = rowGapPx;
+                    } else {
+                        lp = new LinearLayout.LayoutParams(
+                            cGrow > 0f ? 0 : cw,
+                            chH,
+                            cGrow > 0f ? cGrow : 0f
+                        );
+                        if (rowGapPx > 0 && i < builtKids.size() - 1) lp.rightMargin = rowGapPx;
+                    }
+                    row.addView(childView, lp);
+                    if (rowSB && i < builtKids.size() - 1) {
+                        View sp = new View(this);
+                        row.addView(sp, new LinearLayout.LayoutParams(0, 1, 1f));
                     }
                 }
             }
@@ -2116,16 +2344,83 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    private boolean isSingleNodeVisibleProp(JSONObject mu) {
-        if (mu == null) return true;
-        JSONObject visObj = getUiArgObj(mu.optJSONArray("args"), "visible", -1);
+    private boolean hasBoundedHeight(String nodeId) {
+        String cur = nodeId;
+        int guard = 0;
+        while (cur != null && guard++ < 64) {
+            JSONObject u = nodeMap.get(cur);
+            if (u == null) return false;
+            String w = u.optString("widget");
+            if ("ROOT".equals(w) || "ROUTER".equals(w) || "MODAL".equals(w)) return true;
+            JSONArray args = u.optJSONArray("args");
+            if ("FLEX".equals(w) && hasUiFlag(args, "scroll")) return false;
+            JSONObject hObj = getResponsiveArgObj(args, "h", ("BTN".equals(w) || "INP".equals(w) || "SEL".equals(w) || "IMG".equals(w) || "PROG".equals(w) || "CANVAS".equals(w) || "NAV".equals(w)) ? 1 : -1);
+            if (hObj != null) {
+                if ("percent".equals(hObj.optString("arg_kind"))) {
+                    cur = parentMap.get(cur);
+                    continue;
+                }
+                return hObj.optDouble("value", 0) > 0;
+            }
+            if (getUiFloat(args, "grow", -1, 0f) > 0f) {
+                String pId = parentMap.get(cur);
+                JSONObject pU = pId != null ? nodeMap.get(pId) : null;
+                if (pU != null) {
+                    String pDir = getResponsiveString(pU.optJSONArray("args"), "dir", 0, "col");
+                    boolean pIsRow = "h".equals(pDir) || "row".equals(pDir);
+                    if (!pIsRow) return hasBoundedHeight(pId);
+                }
+            }
+            return false;
+        }
+        return false;
+    }
+
+    private String getViewportTier() {
+        float density = getResources().getDisplayMetrics().density;
+        float widthDp = density > 0f ? (getResources().getDisplayMetrics().widthPixels / density) : 390f;
+        if (widthDp > 1100f) return "desktop";
+        if (widthDp >= 600f) return "tablet";
+        return "mobile";
+    }
+
+    private JSONObject getResponsiveArgObj(JSONArray args, String baseKey, int posIdx) {
+        if (args == null) return null;
+        JSONObject r = getUiArgObj(args, baseKey + "_" + getViewportTier(), -1);
+        if (r != null) return r;
+        return getUiArgObj(args, baseKey, posIdx);
+    }
+
+    private float getResponsiveFloat(JSONArray args, String baseKey, int posIdx, float fallback) {
+        JSONObject a = getResponsiveArgObj(args, baseKey, posIdx);
+        if (a == null || !a.has("value")) return fallback;
+        return (float) a.optDouble("value", fallback);
+    }
+
+    private String getResponsiveString(JSONArray args, String baseKey, int posIdx, String fallback) {
+        JSONObject a = getResponsiveArgObj(args, baseKey, posIdx);
+        if (a == null || !a.has("value")) return fallback;
+        Object v = a.opt("value");
+        return v == null || v == JSONObject.NULL ? fallback : String.valueOf(v);
+    }
+
+    private boolean evalVisibleArg(JSONObject visObj) {
         if (visObj == null) return true;
         String ak = visObj.optString("arg_kind", "");
         if ("bool".equals(ak)) return visObj.optBoolean("value", true);
         if ("node_ref".equals(ak)) return truthy(signals.get(visObj.optString("value", "")));
+        if ("expr".equals(ak)) return truthy(evalExpr(visObj.optJSONObject("value"), null, null, -1));
         String sv = visObj.optString("value", "");
         if (sv.startsWith("#S") || sv.startsWith("#C")) return truthy(signals.get(sv));
         return truthy(visObj.opt("value"));
+    }
+
+    private boolean isSingleNodeVisibleProp(JSONObject mu) {
+        if (mu == null) return true;
+        JSONArray args = mu.optJSONArray("args");
+        if (!evalVisibleArg(getUiArgObj(args, "visible", -1))) return false;
+        JSONObject rVis = getUiArgObj(args, "visible_" + getViewportTier(), -1);
+        return evalVisibleArg(rVis);
     }
 
     private boolean isNodeVisible(String id) {
@@ -2330,6 +2625,7 @@ public class MainActivity extends Activity {
                     if (onReady != null) onReady.run();
                 });
             } catch (Exception ex) {
+                android.util.Log.e("AION", "Failed to load deferred module '" + modName + "': " + ex.getMessage(), ex);
                 mainHandler.post(() -> {
                     inFlightDeferredModules.remove(modName);
                     if (callerUi != null) runNodeEvent(callerUi, "err", null, -1);
@@ -2719,7 +3015,36 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void flushActionUi() {
+        if (!actionUiDirty) return;
+        actionUiDirty = false;
+        savePersistedSignals();
+        updateTexts();
+    }
+
+    private void deferOrFlushActionUi() {
+        recomputeComputedSignals();
+        if (actionFlushDepth > 0) {
+            actionUiDirty = true;
+        } else {
+            savePersistedSignals();
+            updateTexts();
+        }
+    }
+
     private void runActionChain(JSONObject ui, JSONArray events, List<JSONObject> chain, int startIdx, Object itemCtx, int indexCtx, boolean allowLoading) {
+        actionFlushDepth++;
+        try {
+            runActionChainInner(ui, events, chain, startIdx, itemCtx, indexCtx, allowLoading);
+        } finally {
+            actionFlushDepth--;
+            if (actionFlushDepth == 0 && actionUiDirty) {
+                flushActionUi();
+            }
+        }
+    }
+
+    private void runActionChainInner(JSONObject ui, JSONArray events, List<JSONObject> chain, int startIdx, Object itemCtx, int indexCtx, boolean allowLoading) {
         for (int idx = startIdx; idx < chain.size(); idx++) {
             JSONObject act = chain.get(idx);
             if (act == null) continue;
@@ -2744,7 +3069,19 @@ public class MainActivity extends Activity {
                 String lName = act.optString("name", "");
                 Object lVal = evalExpr(act.optJSONObject("value"), null, itemCtx, indexCtx);
                 if (localFrames.isEmpty()) localFrames.add(new HashMap<>());
-                localFrames.get(localFrames.size() - 1).put(lName, lVal);
+                if ("assign_local".equals(actKind)) {
+                    boolean updated = false;
+                    for (int fi = localFrames.size() - 1; fi >= 0; fi--) {
+                        if (localFrames.get(fi).containsKey(lName)) {
+                            localFrames.get(fi).put(lName, lVal);
+                            updated = true;
+                            break;
+                        }
+                    }
+                    if (!updated) localFrames.get(localFrames.size() - 1).put(lName, lVal);
+                } else {
+                    localFrames.get(localFrames.size() - 1).put(lName, lVal);
+                }
                 continue;
             }
             if ("if".equals(actKind)) {
@@ -2812,6 +3149,7 @@ public class MainActivity extends Activity {
                         continue;
                     }
                     JSONArray evalArgs = evalExtArgArray(gArgs, itemCtx, indexCtx);
+                    flushActionUi();
                     dispatchExtServiceCall(ui, events, chain, idx, null, alias, method, evalArgs, itemCtx, indexCtx, allowLoading);
                     return;
                 }
@@ -2919,9 +3257,7 @@ public class MainActivity extends Activity {
                             JSONArray next = new JSONArray();
                             for (int i = 0; i < cur.length(); i++) next.put(i == at ? val : cur.opt(i));
                             mutateSignal(sigId, next);
-                            recomputeComputedSignals();
-                            savePersistedSignals();
-                            updateTexts();
+                            deferOrFlushActionUi();
                         }
                     }
                     continue;
@@ -2935,9 +3271,7 @@ public class MainActivity extends Activity {
                         JSONArray cur = (signals.get(sigId) instanceof JSONArray) ? (JSONArray) signals.get(sigId) : new JSONArray();
                         cur.put(elem);
                         mutateSignal(sigId, cur);
-                        recomputeComputedSignals();
-                        savePersistedSignals();
-                        updateTexts();
+                        deferOrFlushActionUi();
                     }
                     continue;
                 }
@@ -2966,9 +3300,7 @@ public class MainActivity extends Activity {
                             }
                         }
                         mutateSignal(sigId, next);
-                        recomputeComputedSignals();
-                        savePersistedSignals();
-                        updateTexts();
+                        deferOrFlushActionUi();
                     }
                     continue;
                 }
@@ -3017,9 +3349,7 @@ public class MainActivity extends Activity {
                             }
                         }
                         mutateSignal(sigId, next);
-                        recomputeComputedSignals();
-                        savePersistedSignals();
-                        updateTexts();
+                        deferOrFlushActionUi();
                     }
                     continue;
                 }
@@ -3045,9 +3375,7 @@ public class MainActivity extends Activity {
                             }
                         }
                         mutateSignal(sigId, next);
-                        recomputeComputedSignals();
-                        savePersistedSignals();
-                        updateTexts();
+                        deferOrFlushActionUi();
                     }
                     continue;
                 }
@@ -3070,9 +3398,7 @@ public class MainActivity extends Activity {
                         }
                         if (!removed) next.put(val);
                         mutateSignal(sigId, next);
-                        recomputeComputedSignals();
-                        savePersistedSignals();
-                        updateTexts();
+                        deferOrFlushActionUi();
                     }
                     continue;
                 }
@@ -3087,9 +3413,7 @@ public class MainActivity extends Activity {
                         JSONObject cur = signals.get(sigId) instanceof JSONObject ? (JSONObject) signals.get(sigId) : new JSONObject();
                         try { cur.put(mapKey, mapVal); } catch (Exception ignored) {}
                         mutateSignal(sigId, cur);
-                        recomputeComputedSignals();
-                        savePersistedSignals();
-                        updateTexts();
+                        deferOrFlushActionUi();
                     }
                     continue;
                 }
@@ -3133,16 +3457,16 @@ public class MainActivity extends Activity {
                     String alias = extCall.optString("alias");
                     String method = extCall.optString("method");
                     JSONArray evalArgs = evalExtArgArray(extCall.optJSONArray("args"), itemCtx, indexCtx);
+                    flushActionUi();
                     dispatchExtServiceCall(ui, events, chain, idx, sigId, alias, method, evalArgs, itemCtx, indexCtx, allowLoading);
                     return;
                 }
                 mutateSignal(sigId, coerceSignalObj(sigId, evalExpr(valExpr, null, itemCtx, indexCtx)));
-                recomputeComputedSignals();
-                savePersistedSignals();
-                updateTexts();
+                deferOrFlushActionUi();
                 continue;
             }
             if ("toast".equals(actKind)) {
+                flushActionUi();
                 Object msg = evalExpr(act.optJSONObject("message"), null, itemCtx, indexCtx);
                 String text = resolveText(msg == null ? "" : String.valueOf(msg), itemCtx);
                 Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
@@ -3150,6 +3474,7 @@ public class MainActivity extends Activity {
             }
             if (!"call".equals(actKind)) continue;
 
+            flushActionUi();
             String apiId = act.optString("api");
             JSONObject apiNode = nodeMap.get(apiId);
             if (apiNode == null) continue;
@@ -3813,7 +4138,7 @@ public class MainActivity extends Activity {
         if (allowLoading && findEvent(events, "loading") != null) {
             runNodeEvent(ui, "loading", itemCtx, indexCtx);
         }
-        final boolean showSpinner = allowLoading && !"bio".equals(alias);
+        final boolean showSpinner = allowLoading && !"bio".equals(alias) && !"analytics".equals(alias);
         if (showSpinner) {
             showLoadingOverlay();
         }
@@ -4197,6 +4522,131 @@ public class MainActivity extends Activity {
             }
             if ("PICK_FILES".equals(cn)) {
                 return new JSONArray();
+            }
+            if ("LIST_PUSH".equals(cn)) {
+                Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                Object elem = (cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : JSONObject.NULL;
+                JSONArray out = new JSONArray();
+                if (arrO instanceof JSONArray) {
+                    JSONArray ja = (JSONArray) arrO;
+                    for (int i = 0; i < ja.length(); i++) out.put(ja.opt(i));
+                }
+                out.put(elem == null ? JSONObject.NULL : elem);
+                return out;
+            }
+            if ("JOIN".equals(cn)) {
+                Object arrO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
+                String sep = (cargs != null && cargs.length() > 1) ? String.valueOf(evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx)) : ",";
+                if (!(arrO instanceof JSONArray)) return "";
+                JSONArray ja = (JSONArray) arrO;
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < ja.length(); i++) {
+                    if (i > 0) sb.append(sep);
+                    Object v = ja.opt(i);
+                    sb.append(v == null || v == JSONObject.NULL ? "" : String.valueOf(v));
+                }
+                return sb.toString();
+            }
+            if ("SPLIT".equals(cn)) {
+                Object sO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : "";
+                String s = sO == null || sO == JSONObject.NULL ? "" : String.valueOf(sO);
+                String sep = (cargs != null && cargs.length() > 1) ? String.valueOf(evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx)) : "";
+                JSONArray out = new JSONArray();
+                if (sep.isEmpty()) {
+                    for (int i = 0; i < s.length(); i++) out.put(String.valueOf(s.charAt(i)));
+                } else {
+                    for (String part : s.split(java.util.regex.Pattern.quote(sep), -1)) out.put(part);
+                }
+                return out;
+            }
+            if ("REPLACE".equals(cn)) {
+                Object sO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : "";
+                String s = sO == null || sO == JSONObject.NULL ? "" : String.valueOf(sO);
+                String from = (cargs != null && cargs.length() > 1) ? String.valueOf(evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx)) : "";
+                String to = (cargs != null && cargs.length() > 2) ? String.valueOf(evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx)) : "";
+                return from.isEmpty() ? s : s.replace(from, to);
+            }
+            if ("MERGE".equals(cn)) {
+                JSONObject out = new JSONObject();
+                for (int mi = 0; mi < 2; mi++) {
+                    Object mO = (cargs != null && cargs.length() > mi) ? evalExpr(cargs.optJSONObject(mi), resObj, itemCtx, indexCtx) : null;
+                    if (mO instanceof JSONObject) {
+                        JSONObject jm = (JSONObject) mO;
+                        java.util.Iterator<String> it = jm.keys();
+                        while (it.hasNext()) {
+                            String mk = it.next();
+                            try { out.put(mk, jm.opt(mk)); } catch (Exception ignored) {}
+                        }
+                    }
+                }
+                return out;
+            }
+            if ("URL_ENCODE".equals(cn)) {
+                Object sO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : "";
+                String s = sO == null || sO == JSONObject.NULL ? "" : String.valueOf(sO);
+                try { return java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20"); } catch (Exception e) { return s; }
+            }
+            if ("REGEX_REPLACE".equals(cn)) {
+                Object sO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : "";
+                String s = sO == null || sO == JSONObject.NULL ? "" : String.valueOf(sO);
+                String pat = (cargs != null && cargs.length() > 1) ? String.valueOf(evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx)) : "";
+                String rep = (cargs != null && cargs.length() > 2) ? String.valueOf(evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx)) : "";
+                try { return s.replaceAll(pat, rep); } catch (Exception e) { return s; }
+            }
+            if ("REGEX_FIND".equals(cn)) {
+                Object sO = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : "";
+                String s = sO == null || sO == JSONObject.NULL ? "" : String.valueOf(sO);
+                String pat = (cargs != null && cargs.length() > 1) ? String.valueOf(evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx)) : "";
+                JSONArray out = new JSONArray();
+                try {
+                    java.util.regex.Matcher m = java.util.regex.Pattern.compile(pat).matcher(s);
+                    while (m.find()) out.put(m.group());
+                } catch (Exception ignored) {}
+                return out;
+            }
+            if ("DATE_ADD".equals(cn)) {
+                long ts = (long) toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0);
+                int amt = (int) toNum((cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : 0);
+                String u = ((cargs != null && cargs.length() > 2) ? String.valueOf(evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx)) : "days").toLowerCase(Locale.US);
+                if (u.startsWith("ms")) return (double) (ts + amt);
+                if (u.startsWith("s")) return (double) (ts + amt * 1000L);
+                if ("m".equals(u) || u.startsWith("min")) return (double) (ts + amt * 60000L);
+                if (u.startsWith("h")) return (double) (ts + amt * 3600000L);
+                if (u.startsWith("d")) return (double) (ts + amt * 86400000L);
+                if (u.startsWith("w")) return (double) (ts + amt * 604800000L);
+                java.util.Calendar cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+                cal.setTimeInMillis(ts);
+                if (u.startsWith("mo")) cal.add(java.util.Calendar.MONTH, amt);
+                else if (u.startsWith("y")) cal.add(java.util.Calendar.YEAR, amt);
+                return (double) cal.getTimeInMillis();
+            }
+            if ("DATE_DIFF".equals(cn)) {
+                double d1 = toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0);
+                double d2 = toNum((cargs != null && cargs.length() > 1) ? evalExpr(cargs.optJSONObject(1), resObj, itemCtx, indexCtx) : 0);
+                String u = ((cargs != null && cargs.length() > 2) ? String.valueOf(evalExpr(cargs.optJSONObject(2), resObj, itemCtx, indexCtx)) : "days").toLowerCase(Locale.US);
+                double diff = d1 - d2;
+                if (u.startsWith("ms")) return diff;
+                if (u.startsWith("s")) return diff / 1000.0;
+                if ("m".equals(u) || u.startsWith("min")) return diff / 60000.0;
+                if (u.startsWith("h")) return diff / 3600000.0;
+                if (u.startsWith("w")) return diff / 604800000.0;
+                return diff / 86400000.0;
+            }
+            if ("DATE_PARTS".equals(cn)) {
+                long ts = (long) toNum(cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : 0);
+                java.util.Calendar cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+                cal.setTimeInMillis(ts);
+                JSONObject out = new JSONObject();
+                try {
+                    out.put("year", cal.get(java.util.Calendar.YEAR));
+                    out.put("month", cal.get(java.util.Calendar.MONTH) + 1);
+                    out.put("day", cal.get(java.util.Calendar.DAY_OF_MONTH));
+                    out.put("hour", cal.get(java.util.Calendar.HOUR_OF_DAY));
+                    out.put("minute", cal.get(java.util.Calendar.MINUTE));
+                    out.put("second", cal.get(java.util.Calendar.SECOND));
+                    out.put("weekday", cal.get(java.util.Calendar.DAY_OF_WEEK) - 1);
+                } catch (Exception ignored) {}
+                return out;
             }
             if ("MAP_GET".equals(cn)) {
                 Object obj = cargs != null ? evalExpr(cargs.optJSONObject(0), resObj, itemCtx, indexCtx) : null;
@@ -5689,9 +6139,10 @@ public class MainActivity extends Activity {
         final String sigId;
         final String trackRaw, fillRaw;
         final float thick, radius;
+        final int sizePx;
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-        ShapeView(boolean ring, String sigId, String trackRaw, String fillRaw, float thick, float radius) {
+        ShapeView(boolean ring, String sigId, String trackRaw, String fillRaw, float thick, float radius, int sizePx) {
             super(MainActivity.this);
             this.ring = ring;
             this.sigId = sigId;
@@ -5699,6 +6150,22 @@ public class MainActivity extends Activity {
             this.fillRaw = fillRaw;
             this.thick = thick;
             this.radius = radius;
+            this.sizePx = Math.max(1, sizePx);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            if (ring) {
+                setMeasuredDimension(
+                    resolveSize(sizePx, widthMeasureSpec),
+                    resolveSize(sizePx, heightMeasureSpec)
+                );
+            } else {
+                setMeasuredDimension(
+                    resolveSize(Math.round(120f * currentScale), widthMeasureSpec),
+                    resolveSize(sizePx, heightMeasureSpec)
+                );
+            }
         }
 
         @Override
@@ -6210,16 +6677,26 @@ public class MainActivity extends Activity {
     private class IconView extends View {
         private final String template;
         private final String colorRaw;
+        private final int sizePx;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
 
-        IconView(String template, String colorRaw) {
+        IconView(String template, String colorRaw, int sizePx) {
             super(MainActivity.this);
             this.template = template;
             this.colorRaw = colorRaw;
+            this.sizePx = Math.max(1, sizePx);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            setMeasuredDimension(
+                resolveSize(sizePx, widthMeasureSpec),
+                resolveSize(sizePx, heightMeasureSpec)
+            );
         }
 
         @Override

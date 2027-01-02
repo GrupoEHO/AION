@@ -1146,18 +1146,52 @@ final class AionStore: ObservableObject {
         return nil
     }
 
-    func isSingleNodeVisibleProp(_ mu: [String: Any]) -> Bool {
-        let margs = mu["args"] as? [[String: Any]] ?? []
-        guard let visObj = uiArgObj(margs, "visible", -1) else { return true }
+    func viewportTier() -> String {
+        let w = max(UIScreen.main.bounds.width, viewportWidth > 0 ? 0 : 390)
+        let effW = w > 0 ? w : viewportWidth
+        if effW > 1100 { return "desktop" }
+        if effW >= 600 { return "tablet" }
+        return "mobile"
+    }
+
+    func responsiveArgObj(_ args: [[String: Any]], _ baseKey: String, _ posIdx: Int) -> [String: Any]? {
+        if let r = uiArgObj(args, "\(baseKey)_\(viewportTier())", -1) { return r }
+        return uiArgObj(args, baseKey, posIdx)
+    }
+
+    func responsiveFloat(_ args: [[String: Any]], _ baseKey: String, _ posIdx: Int, _ def: CGFloat) -> CGFloat {
+        guard let a = responsiveArgObj(args, baseKey, posIdx), let n = a["value"] as? NSNumber else { return def }
+        return CGFloat(n.doubleValue)
+    }
+
+    func responsiveString(_ args: [[String: Any]], _ baseKey: String, _ posIdx: Int, _ def: String) -> String {
+        guard let a = responsiveArgObj(args, baseKey, posIdx) else { return def }
+        if let s = a["value"] as? String { return s }
+        if let v = a["value"], !(v is NSNull) { return stringifyValue(v) }
+        return def
+    }
+
+    private func evalVisibleArg(_ visObj: [String: Any]?) -> Bool {
+        guard let visObj = visObj else { return true }
         let ak = visObj["arg_kind"] as? String ?? ""
         if ak == "bool" { return truthy(visObj["value"]) }
         if ak == "node_ref", let sigId = visObj["value"] as? String {
             return truthy(signals[sigId])
         }
+        if ak == "expr", let expr = visObj["value"] as? [String: Any] {
+            return truthy(evalExpr(expr, res: nil, item: nil, index: nil))
+        }
         if let sv = visObj["value"] as? String, (sv.hasPrefix("#S") || sv.hasPrefix("#C")) {
             return truthy(signals[sv])
         }
         return truthy(visObj["value"])
+    }
+
+    func isSingleNodeVisibleProp(_ mu: [String: Any]) -> Bool {
+        let margs = mu["args"] as? [[String: Any]] ?? []
+        if !evalVisibleArg(uiArgObj(margs, "visible", -1)) { return false }
+        let rObj = uiArgObj(margs, "visible_\(viewportTier())", -1)
+        return evalVisibleArg(rObj)
     }
 
     func isNodeVisible(_ id: String) -> Bool {
@@ -1805,7 +1839,19 @@ final class AionStore: ObservableObject {
                 let lName = act["name"] as? String ?? ""
                 let lVal = evalExpr(act["value"] as? [String: Any], res: nil, item: item, index: index)
                 if localFrames.isEmpty { localFrames.append([:]) }
-                localFrames[localFrames.count - 1][lName] = lVal
+                if actKind == "assign_local" {
+                    var updated = false
+                    for fi in stride(from: localFrames.count - 1, through: 0, by: -1) {
+                        if localFrames[fi].keys.contains(lName) {
+                            localFrames[fi][lName] = lVal
+                            updated = true
+                            break
+                        }
+                    }
+                    if !updated { localFrames[localFrames.count - 1][lName] = lVal }
+                } else {
+                    localFrames[localFrames.count - 1][lName] = lVal
+                }
                 idx += 1
                 continue
             }
@@ -2865,6 +2911,44 @@ final class AionStore: ObservableObject {
                 if cn == "PICK_FILES" {
                     return [[String: Any]]()
                 }
+                if cn == "LIST_PUSH" {
+                    var out = (evArgs.first as? [Any]) ?? []
+                    if evArgs.count > 1 { out.append(evArgs[1]) }
+                    return out
+                }
+                if cn == "JOIN" {
+                    let arr = (evArgs.first as? [Any]) ?? []
+                    let sep = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ","
+                    return arr.map { stringifyValue($0) }.joined(separator: sep)
+                }
+                if cn == "SPLIT" {
+                    let s = evArgs.first.map { stringifyValue($0) } ?? ""
+                    let sep = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""
+                    if sep.isEmpty { return s.map { String($0) } }
+                    return s.components(separatedBy: sep)
+                }
+                if cn == "REPLACE" {
+                    let s = evArgs.first.map { stringifyValue($0) } ?? ""
+                    let from = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""
+                    let to = evArgs.count > 2 ? stringifyValue(evArgs[2]) : ""
+                    return from.isEmpty ? s : s.replacingOccurrences(of: from, with: to)
+                }
+                if cn == "REGEX_REPLACE" {
+                    let s = evArgs.first.map { stringifyValue($0) } ?? ""
+                    let pat = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""
+                    let rep = evArgs.count > 2 ? stringifyValue(evArgs[2]) : ""
+                    if let re = try? NSRegularExpression(pattern: pat) {
+                        return re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: rep)
+                    }
+                    return s
+                }
+                if cn == "REGEX_FIND" {
+                    let s = evArgs.first.map { stringifyValue($0) } ?? ""
+                    let pat = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""
+                    guard let re = try? NSRegularExpression(pattern: pat) else { return [String]() }
+                    let ns = s as NSString
+                    return re.matches(in: s, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) }
+                }
                 if cn == "MAP_GET" {
                     let key = evArgs.count > 1 ? stringifyValue(evArgs[1]) : ""
                     let def: Any = evArgs.count > 2 ? evArgs[2] : ""
@@ -3542,7 +3626,7 @@ struct AionFluidNodeView: View {
     }
 
     private func argDim(_ args: [[String: Any]], _ key: String, _ pos: Int) -> (value: CGFloat, isPct: Bool)? {
-        guard let o = store.uiArgObj(args, key, pos) else { return nil }
+        guard let o = store.responsiveArgObj(args, key, pos) else { return nil }
         let ak = o["arg_kind"] as? String ?? ""
         if ak == "percent", let n = (o["value"] as? NSNumber)?.doubleValue {
             return (CGFloat(n), true)
@@ -3554,6 +3638,14 @@ struct AionFluidNodeView: View {
     }
 
     private func applyBoxSizing<V: View>(_ v: V, args: [[String: Any]], widget: String) -> AnyView {
+        if widget == "ICON" {
+            let sz = max(1, store.uiFloat(args, "size", 0, 24))
+            return AnyView(v.frame(width: sz, height: sz))
+        }
+        if widget == "RING" {
+            let sz = max(1, store.uiFloat(args, "size", 0, 56))
+            return AnyView(v.frame(width: sz, height: sz))
+        }
         let wDim = argDim(args, "w", ["BTN", "INP", "SEL", "SELECT", "SW", "SWITCH", "IMG", "PROG", "CANVAS", "NAV"].contains(widget) ? 0 : -1)
         let hDim = argDim(args, "h", ["BTN", "INP", "SEL", "SELECT", "SW", "SWITCH", "IMG", "PROG", "CANVAS", "NAV"].contains(widget) ? 1 : -1)
         let growVal = store.uiFloat(args, "grow", -1, 0)
@@ -3636,7 +3728,7 @@ struct AionFluidNodeView: View {
                 let borderHex = store.uiStringOpt(args, "border", -1).map { store.resolveColor($0, "#00000000") }
                 let borderW = store.uiFloat(args, "border_w", -1, borderHex != nil ? 1.5 : 0)
                 let opacity = store.uiFloat(args, "opacity", -1, 1.0)
-                let padX = store.uiFloat(args, "pad_x", -1, 12)
+                let padX = store.uiFloat(args, "pad_x", -1, 0)
                 let padY = store.uiFloat(args, "pad_y", -1, 0)
                 let shadowKind = store.uiString(args, "shadow", -1, "none")
                 let shadowRad: CGFloat = shadowKind == "lg" ? 12 : (shadowKind == "md" ? 6 : (shadowKind == "sm" ? 3 : 0))
@@ -3672,12 +3764,12 @@ struct AionFluidNodeView: View {
                 .opacity(isDis ? 0.48 : opacity)
                 return applyBoxSizing(btnView, args: args, widget: widget)
             case "FLEX":
-                let dir = store.uiString(args, "dir", 0, "col")
+                let dir = store.responsiveString(args, "dir", 0, "col")
                 let isRow = (dir == "h" || dir == "row")
-                let just = store.uiString(args, "justify", 1, "start")
-                let al = store.uiString(args, "align", 2, "start")
-                let gap = store.uiFloat(args, "gap", 3, 0)
-                let pad = store.uiFloat(args, "pad", -1, 0)
+                let just = store.responsiveString(args, "justify", 1, "start")
+                let al = store.responsiveString(args, "align", 2, "start")
+                let gap = store.responsiveFloat(args, "gap", 3, 0)
+                let pad = store.responsiveFloat(args, "pad", -1, 0)
                 let padX = store.uiFloat(args, "pad_x", -1, pad)
                 let padY = store.uiFloat(args, "pad_y", -1, pad)
                 let scroll = store.hasUiFlag(args, "scroll")
@@ -3737,15 +3829,26 @@ struct AionFluidNodeView: View {
                 return applyBoxSizing(maybeScrolled, args: args, widget: widget)
             case "NAV":
                 let bg = Color(aionHex: store.resolveColor(store.uiString(args, "bg", 2, "#0F172A"), "#0F172A"))
-                let nav = HStack {
+                let padAll = store.responsiveFloat(args, "pad", -1, 0)
+                let padX = store.uiFloat(args, "pad_x", -1, padAll)
+                let padY = store.uiFloat(args, "pad_y", -1, padAll)
+                let nav = HStack(spacing: store.responsiveFloat(args, "gap", 3, 0)) {
                     ForEach(childrenIds, id: \.self) { cid in
                         if store.isNodeVisible(cid), let cui = store.nodeMap[cid] {
-                            AionFluidNodeView(store: store, nodeId: cid, ui: cui, parentIsRow: true)
-                                .frame(maxWidth: .infinity)
+                            let cArgs = (cui["args"] as? [[String: Any]]) ?? []
+                            let hasExplicitW = store.responsiveArgObj(cArgs, "w", 0) != nil
+                            let hasGrow = store.uiFloat(cArgs, "grow", -1, 0) > 0
+                            if hasExplicitW && !hasGrow {
+                                AionFluidNodeView(store: store, nodeId: cid, ui: cui, parentIsRow: true)
+                            } else {
+                                AionFluidNodeView(store: store, nodeId: cid, ui: cui, parentIsRow: true)
+                                    .frame(maxWidth: .infinity)
+                            }
                         }
                     }
                 }
-                .padding(.vertical, 8)
+                .padding(.horizontal, padX)
+                .padding(.vertical, padY)
                 .background(bg)
                 return applyBoxSizing(nav, args: args, widget: widget)
             default:
