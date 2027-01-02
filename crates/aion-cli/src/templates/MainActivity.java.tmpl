@@ -1025,7 +1025,15 @@ public class MainActivity extends Activity {
                 iv.setScaleType("contain".equals(getUiString(args, "fit", 3, "cover"))
                     ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
                 iv.setBackground(makeBoxDrawable("#E2E8F0", radius, null, 0));
-                if (radius > 0f && Build.VERSION.SDK_INT >= 21) iv.setClipToOutline(true);
+                if (radius > 0f && Build.VERSION.SDK_INT >= 21) {
+                    final float outlineR = radius;
+                    iv.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                        @Override public void getOutline(View v, android.graphics.Outline outline) {
+                            outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), outlineR);
+                        }
+                    });
+                    iv.setClipToOutline(true);
+                }
                 JSONObject bVal = body != null ? body.optJSONObject("value") : null;
                 String rawUrl = bVal != null ? resolveText(bVal.optString("template", ""), null) : "";
                 if (!rawUrl.isEmpty()) {
@@ -2070,6 +2078,31 @@ public class MainActivity extends Activity {
             ic.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
             return ic;
         }
+        if ("IMG".equals(w)) {
+            ImageView iv = new ImageView(this);
+            float radius = getUiFloat(args, "r", 2, 0f) * currentScale;
+            iv.setScaleType("contain".equals(getUiString(args, "fit", 3, "cover"))
+                ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
+            iv.setBackground(makeBoxDrawable("#2D3748", radius, null, 0));
+            if (radius > 0f && Build.VERSION.SDK_INT >= 21) {
+                final float outlineR = radius;
+                iv.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                    @Override public void getOutline(View v, android.graphics.Outline outline) {
+                        outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), outlineR);
+                    }
+                });
+                iv.setClipToOutline(true);
+            }
+            int imgW = Math.max(1, Math.round(getUiFloat(args, "w", 0, 40f) * currentScale));
+            int imgH = Math.max(1, Math.round(getUiFloat(args, "h", 1, 40f) * currentScale));
+            iv.setLayoutParams(new LinearLayout.LayoutParams(imgW, imgH));
+            JSONObject bVal = body != null ? body.optJSONObject("value") : null;
+            String rawUrl = bVal != null ? resolveText(bVal.optString("template", ""), item) : "";
+            if (!rawUrl.isEmpty()) {
+                loadImageCached(rawUrl, Math.max(64, imgW * 2), Math.max(64, imgH * 2), iv);
+            }
+            return iv;
+        }
         if ("BTN".equals(w)) {
             String bgHex = resolveColorArg(getUiArgObj(args, "bg", 3), "#2563EB", item, index);
             JSONObject bdArg = getUiArgObj(args, "border", -1);
@@ -2155,7 +2188,21 @@ public class MainActivity extends Activity {
         String dir = getResponsiveString(args, "dir", 0, "row");
         boolean isCol = "v".equals(dir) || "col".equals(dir);
         row.setOrientation(isCol ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        row.setGravity(isCol ? Gravity.START : Gravity.CENTER_VERTICAL);
+        String flexJust = getResponsiveString(args, "justify", 1, "start");
+        String flexAlign = getResponsiveString(args, "align", 2, isCol ? "start" : "center");
+        int gH, gV;
+        if (isCol) {
+            gV = ("c".equals(flexJust) || "center".equals(flexJust)) ? Gravity.CENTER_VERTICAL
+                : (("e".equals(flexJust) || "end".equals(flexJust)) ? Gravity.BOTTOM : Gravity.TOP);
+            gH = ("c".equals(flexAlign) || "center".equals(flexAlign)) ? Gravity.CENTER_HORIZONTAL
+                : (("e".equals(flexAlign) || "end".equals(flexAlign)) ? Gravity.END : Gravity.START);
+        } else {
+            gH = ("c".equals(flexJust) || "center".equals(flexJust)) ? Gravity.CENTER_HORIZONTAL
+                : (("e".equals(flexJust) || "end".equals(flexJust)) ? Gravity.END : Gravity.START);
+            gV = ("c".equals(flexAlign) || "center".equals(flexAlign)) ? Gravity.CENTER_VERTICAL
+                : (("e".equals(flexAlign) || "end".equals(flexAlign)) ? Gravity.BOTTOM : Gravity.TOP);
+        }
+        row.setGravity(gH | gV);
         float padAll = getResponsiveFloat(args, "pad", -1, 0f);
         int padX = Math.round(getUiFloat(args, "pad_x", -1, padAll) * currentScale);
         int padY = Math.round(getUiFloat(args, "pad_y", -1, padAll) * currentScale);
@@ -5212,7 +5259,9 @@ public class MainActivity extends Activity {
                         iv.setImageBitmap(ready);
                     });
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                android.util.Log.e("AION", "Failed to load image: " + rawUrl, e);
+            }
         });
     }
 

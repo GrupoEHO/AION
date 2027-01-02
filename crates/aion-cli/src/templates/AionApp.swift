@@ -4861,6 +4861,34 @@ struct AionDynamicRowView: View {
                     style: StrokeStyle(lineWidth: max(1.5, 2.0 * (sz / 24.0)), lineCap: .round, lineJoin: .round)
                 )
                 .frame(width: sz, height: sz)
+        } else if widget == "IMG" {
+            let iw = store.uiFloat(args, "w", 0, 40) * scale
+            let ih = store.uiFloat(args, "h", 1, 40) * scale
+            let radius = store.uiFloat(args, "r", 2, 0) * scale
+            let isContain = store.uiString(args, "fit", 3, "cover") == "contain"
+            let rawUrl = ((bodyDict?["value"] as? [String: Any])?["template"] as? String).map { store.resolveText($0, item: item) } ?? ""
+            Group {
+                if rawUrl.hasPrefix("data:"), let uiImg = AionStore.decodeDataUriImage(rawUrl) {
+                    if isContain {
+                        Image(uiImage: uiImg).resizable().scaledToFit()
+                    } else {
+                        Image(uiImage: uiImg).resizable().scaledToFill()
+                    }
+                } else {
+                    AsyncImage(url: URL(string: rawUrl)) { img in
+                        if isContain {
+                            img.resizable().scaledToFit()
+                        } else {
+                            img.resizable().scaledToFill()
+                        }
+                    } placeholder: {
+                        Color(aionHex: "#2D3748")
+                    }
+                }
+            }
+            .frame(width: iw, height: ih)
+            .clipShape(RoundedRectangle(cornerRadius: radius))
+            .allowsHitTesting(false)
         } else if widget == "BTN" {
             let bw = store.uiFloat(args, "w", 0, 80) * scale
             let bh = store.uiFloat(args, "h", 1, 32) * scale
